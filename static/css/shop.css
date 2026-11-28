@@ -12425,7 +12425,7 @@ body.page-shop #shopCartPanel > .panel-body.shop-cart-body > .shop-cart > .shop-
     padding-top: 0;
   }
 
-  body.shop-benefits-page-active .shop-mobile-bottom-container{
+  body.shop-benefits-page-active:not(:has(.shop-checkout-benefit-detail-content:not(.hidden))) .shop-mobile-bottom-container{
     display: none !important;
   }
 
@@ -12464,7 +12464,7 @@ body.page-shop #shopCartPanel > .panel-body.shop-cart-body > .shop-cart > .shop-
     height: 44px;
   }
 
-  body.shop-benefits-page-active .shop-checkout-benefits-modal-scroll{
+  body.shop-benefits-page-active:not(:has(.shop-checkout-benefit-detail-content:not(.hidden))) .shop-checkout-benefits-modal-scroll{
     padding-bottom: 12px;
   }
 
@@ -12567,6 +12567,13 @@ body.page-shop #shopCartPanel > .panel-body.shop-cart-body > .shop-cart > .shop-
     transform: translateX(-50%);
     transition: opacity 160ms ease, transform 160ms ease;
     pointer-events: auto;
+  }
+
+  body.page-shop:not(.page-kso) .shop-cart-page-floating-checkout{
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: min(520px, calc(100% - 24px));
   }
 
   body.shop-checkout-overlay-open .shop-cart-page-floating-checkout{
@@ -15344,6 +15351,51 @@ body.page-kso .shop-cart-items-section .shop-cart-item-row .cart-bottom-row{
 
 body.page-shop #shopCartFooterActions > #shopCartClearBtn{
   display: none !important;
+}
+
+.shop-cart-benefits-button{
+  display: none;
+}
+
+body.page-shop:not(.page-kso) .shop-cart-benefits-button{
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: var(--shop-mobile-action-h, 52px);
+  height: var(--shop-mobile-action-h, 52px);
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 50%;
+  background: var(--color-surface);
+  color: var(--shop-buy);
+  font-size: 20px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+body.page-shop:not(.page-kso) .shop-cart-benefits-count{
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--shop-buy);
+  color: var(--shop-buy-text);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+body.page-shop:not(.page-kso) :is(.shop-cart-footer-actions, .shop-mobile-cart-actions-cart, .shop-cart-page-floating-checkout) > .shop-checkout-btn{
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .shop-checkout-footer-actions{

@@ -8543,9 +8543,9 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     }
   }
 
-  async function openCartBenefitsInitialSection(initialSection) {
+  async function openCartBenefitsInitialSection(initialSection = null) {
     const normalizedSection = normalizeCheckoutBenefitsInitialSection(initialSection);
-    if (!normalizedSection) return false;
+    if (initialSection && !normalizedSection) return false;
     captureCartBenefitsReturnState(buildCheckoutBenefitsCurrentPreviewRequest());
     return openUnifiedBenefitsSheet({
       sourceScreen: "cart-service",
@@ -8774,9 +8774,27 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     const root = scope && typeof scope.querySelectorAll === "function" ? scope : document;
     const sections = Array.from(root.querySelectorAll(".shop-cart-benefits-service-section"))
       .filter((node) => node && node.isConnected);
-    if (!sections.length) return;
+    const buttons = document.body.classList.contains("page-kso")
+      ? []
+      : Array.from(document.querySelectorAll("[data-cart-benefits-open]"));
+    if (!sections.length && !buttons.length) return;
 
     const snapshot = buildCartBenefitsServiceSnapshot();
+    const availableCount = snapshot.discountAvailableCount + snapshot.giftAvailableCount + snapshot.promoAvailableCount;
+    buttons.forEach((button) => {
+      const badge = button.querySelector("[data-cart-benefits-count]");
+      if (badge) {
+        const countText = String(availableCount);
+        if (badge.textContent !== countText) badge.textContent = countText;
+        badge.classList.toggle("hidden", availableCount <= 0);
+      }
+      if (button.dataset.benefitsBound !== "1") {
+        button.addEventListener("click", () => {
+          void openCartBenefitsInitialSection();
+        });
+        button.dataset.benefitsBound = "1";
+      }
+    });
 
     sections.forEach((sectionEl) => {
       sectionEl.classList.toggle("hidden", snapshot.visible === false);
@@ -20312,6 +20330,15 @@ function openCartSheet() {
   btn.innerHTML = `Оформить · <span class="shop-sheet-checkout-total">0 ₽</span>`;
 
   cartActions.appendChild(clearBtn);
+  if (!document.body.classList.contains("page-kso")) {
+    const benefitsBtn = document.createElement("button");
+    benefitsBtn.type = "button";
+    benefitsBtn.className = "shop-cart-benefits-button";
+    benefitsBtn.dataset.cartBenefitsOpen = "";
+    benefitsBtn.setAttribute("aria-label", "\u0412\u044b\u0433\u043e\u0434\u044b");
+    benefitsBtn.innerHTML = '<i class="fas fa-percent" aria-hidden="true"></i><span class="shop-cart-benefits-count hidden" data-cart-benefits-count>0</span>';
+    cartActions.appendChild(benefitsBtn);
+  }
   cartActions.appendChild(btn);
   footer.appendChild(cartActions);
   if(document.body.classList.contains('page-kso')){
@@ -20552,6 +20579,7 @@ function applySheetAddressTitle(backMode = "cart") {
     benefitsPromoInputValue: "",
     benefitsPromoDirty: false,
   };
+  if (!document.body.classList.contains("page-kso")) syncCartBenefitsServiceBlocksUi();
   moveCartPageUpsellToCheckoutFooter();
   if (typeof window.syncKsoFloatingCartButton === "function") {
     window.syncKsoFloatingCartButton();
@@ -20700,7 +20728,35 @@ function applySheetAddressTitle(backMode = "cart") {
     });
   }
 
+  function buildBenefitsPageHeader(title, onBack) {
+    const benefitsPageHeader = document.createElement("header");
+    benefitsPageHeader.className = "shop-page-header shop-benefits-page-header hidden";
+    const benefitsPageBackBtn = document.createElement("button");
+    benefitsPageBackBtn.type = "button";
+    benefitsPageBackBtn.className = "shop-page-header-btn";
+    benefitsPageBackBtn.setAttribute("aria-label", "Назад");
+    benefitsPageBackBtn.innerHTML = '<i class="fas fa-arrow-left" aria-hidden="true"></i>';
+    const benefitsPageTitle = document.createElement("div");
+    benefitsPageTitle.className = "shop-benefits-page-title";
+    benefitsPageTitle.textContent = title;
+    const benefitsPageHeaderSpacer = document.createElement("div");
+    benefitsPageHeaderSpacer.className = "shop-benefits-page-header-spacer";
+    benefitsPageHeader.appendChild(benefitsPageBackBtn);
+    benefitsPageHeader.appendChild(benefitsPageTitle);
+    benefitsPageHeader.appendChild(benefitsPageHeaderSpacer);
+    benefitsPageBackBtn.onclick = onBack;
+    return benefitsPageHeader;
+  }
+
   async function showSheetBenefits(previewRequest = null, options = {}) {
+    if (useCartPage && window.history.state?.shopBenefitDetail === true) {
+      window.history.back();
+      return;
+    }
+    if (typeof openCartSheetCtx?.benefitsPagePopHandler === "function") {
+      window.removeEventListener("popstate", openCartSheetCtx.benefitsPagePopHandler, true);
+      openCartSheetCtx.benefitsPagePopHandler = null;
+    }
     invalidateAddressSheetUiState();
     cleanupCheckoutViewSubscriptions();
     clearBenefitsInnerOverlayHost();
@@ -20779,21 +20835,9 @@ function applySheetAddressTitle(backMode = "cart") {
 
     const benefitsModalShell = document.createElement("div");
     benefitsModalShell.className = "shop-checkout-benefits-modal-shell";
-    const benefitsPageHeader = document.createElement("header");
-    benefitsPageHeader.className = "shop-page-header shop-benefits-page-header hidden";
-    const benefitsPageBackBtn = document.createElement("button");
-    benefitsPageBackBtn.type = "button";
-    benefitsPageBackBtn.className = "shop-page-header-btn";
-    benefitsPageBackBtn.setAttribute("aria-label", "Назад");
-    benefitsPageBackBtn.innerHTML = '<i class="fas fa-arrow-left" aria-hidden="true"></i>';
-    const benefitsPageTitle = document.createElement("div");
-    benefitsPageTitle.className = "shop-benefits-page-title";
-    benefitsPageTitle.textContent = benefitsSheetTitle;
-    const benefitsPageHeaderSpacer = document.createElement("div");
-    benefitsPageHeaderSpacer.className = "shop-benefits-page-header-spacer";
-    benefitsPageHeader.appendChild(benefitsPageBackBtn);
-    benefitsPageHeader.appendChild(benefitsPageTitle);
-    benefitsPageHeader.appendChild(benefitsPageHeaderSpacer);
+    const benefitsPageHeader = buildBenefitsPageHeader(benefitsSheetTitle, () => {
+      void closeBenefitsModal();
+    });
     const benefitsScrollEl = document.createElement("div");
     benefitsScrollEl.className = "shop-checkout-benefits-modal-scroll";
     const benefitsFooterEl = document.createElement("div");
@@ -20852,6 +20896,9 @@ function applySheetAddressTitle(backMode = "cart") {
       document.body.classList.remove("shop-benefits-page-active");
       if (benefitsPagePopHandler) {
         window.removeEventListener("popstate", benefitsPagePopHandler, true);
+        if (openCartSheetCtx?.benefitsPagePopHandler === benefitsPagePopHandler) {
+          openCartSheetCtx.benefitsPagePopHandler = null;
+        }
         benefitsPagePopHandler = null;
       }
     };
@@ -20935,15 +20982,19 @@ function applySheetAddressTitle(backMode = "cart") {
         );
       }
       benefitsPagePopHandler = (event) => {
+        if (openCartSheetCtx?.benefitsPagePopHandler !== benefitsPagePopHandler) return;
         if (!document.body.classList.contains("shop-benefits-page-active")) return;
+        if (sheetNavigationState.screen === "benefitDetail") {
+          event.stopImmediatePropagation();
+          void sheetNavigationState.data?.customBackHandler?.({ fromHistory: true });
+          return;
+        }
         if (event.state?.shopBenefitsPage === true) return;
         event.stopImmediatePropagation();
         void closeBenefitsWithSave({ fromHistory: true });
       };
+      openCartSheetCtx.benefitsPagePopHandler = benefitsPagePopHandler;
       window.addEventListener("popstate", benefitsPagePopHandler, true);
-      benefitsPageBackBtn.addEventListener("click", () => {
-        void closeBenefitsModal();
-      });
     }
     const animateBenefitsModalEnter = () => {
       if (isMobile || previousSheetScreen === "benefits") return;
@@ -21152,12 +21203,13 @@ function applySheetAddressTitle(backMode = "cart") {
       || detailMode === "gift-action"
       || detailMode === "benefit-apply"
     ) && !isMobileDetail;
-    const hideMobileHeaderBack = (
-      detailMode === "gift-claim"
-      || detailMode === "gift-action"
-      || detailMode === "benefit-apply"
-    ) && isMobileDetail;
-    const returnFromDetail = async () => {
+    const usesBenefitsPageHistory = useCartPage && isMobileDetail
+      && typeof openCartSheetCtx?.benefitsPagePopHandler === "function";
+    const returnFromDetail = async ({ fromHistory = false } = {}) => {
+      if (usesBenefitsPageHistory && window.history.state?.shopBenefitDetail === true && !fromHistory) {
+        window.history.back();
+        return;
+      }
       if (typeof onBack === "function") {
         await onBack();
         return;
@@ -21196,7 +21248,10 @@ function applySheetAddressTitle(backMode = "cart") {
         title: getCheckoutBenefitsSectionTitle(detailReturnSectionFilter),
         showAddressChip: false,
         showProfileActions: false,
-        showBack: false,
+        showBack: true,
+        onBack: () => {
+          void returnFromDetail();
+        },
         showFav: false,
         hideTitle: false,
         addressAsTitle: false,
@@ -21216,15 +21271,6 @@ function applySheetAddressTitle(backMode = "cart") {
 
       const desktopShell = document.createElement("div");
       desktopShell.className = "shop-checkout-benefit-detail-screen";
-
-      const desktopBackBtn = document.createElement("button");
-      desktopBackBtn.type = "button";
-      desktopBackBtn.className = "shop-checkout-benefits-back";
-      desktopBackBtn.innerHTML = '<i class="fas fa-arrow-left"></i><span>Назад</span>';
-      desktopBackBtn.addEventListener("click", async () => {
-        await returnFromDetail();
-      });
-      desktopShell.appendChild(desktopBackBtn);
 
       if (showContentTitle && title) {
         const titleEl = document.createElement("div");
@@ -21273,7 +21319,7 @@ function applySheetAddressTitle(backMode = "cart") {
     resetMobileCheckoutCommentUi();
     resetMobileBenefitsPromoUi();
     resetMobileBenefitGiftClaimUi();
-    benefitDetailWrap.classList.remove("shop-checkout-benefit-detail-content--with-footer");
+    benefitDetailWrap.classList.remove("shop-checkout-benefit-detail-content--with-footer", "shop-checkout-benefits-content--modal-layout");
     benefitDetailWrap.innerHTML = "";
     benefitDetailWrap.scrollTop = 0;
 
@@ -21294,7 +21340,21 @@ function applySheetAddressTitle(backMode = "cart") {
       shell.appendChild(descriptionEl);
     }
 
-    if (useFooterActionLayout) {
+    if (useCartPage && isMobileDetail) {
+      benefitDetailWrap.classList.add("shop-checkout-benefits-content--modal-layout");
+      document.body.classList.add("shop-benefits-page-active");
+      const pageShell = document.createElement("div");
+      pageShell.className = "shop-checkout-benefits-modal-shell";
+      const pageHeader = buildBenefitsPageHeader(sheetTitle || "\u0414\u0435\u0442\u0430\u043b\u0438 \u0430\u043a\u0446\u0438\u0438", () => {
+        void returnFromDetail();
+      });
+      pageHeader.classList.remove("hidden");
+      const scrollHost = document.createElement("div");
+      scrollHost.className = "shop-checkout-benefits-modal-scroll";
+      scrollHost.appendChild(shell);
+      pageShell.append(pageHeader, scrollHost);
+      benefitDetailWrap.appendChild(pageShell);
+    } else if (useFooterActionLayout) {
       benefitDetailWrap.classList.add("shop-checkout-benefit-detail-content--with-footer");
       const scrollHost = document.createElement("div");
       scrollHost.className = "shop-checkout-benefit-detail-scroll";
@@ -21315,7 +21375,7 @@ function applySheetAddressTitle(backMode = "cart") {
       onBack: () => {
         void returnFromDetail();
       },
-      showBackInHeader: !hideMobileHeaderBack,
+      showBackInHeader: true,
     });
     setShopModalCloseBehavior("default");
     setShopModalHeaderShellMode(true);
@@ -21346,6 +21406,12 @@ function applySheetAddressTitle(backMode = "cart") {
       returnContext: detailReturnContext,
       customBackHandler: returnFromDetail,
     };
+    if (usesBenefitsPageHistory && window.history.state?.shopBenefitDetail !== true) {
+      window.history.pushState({
+        ...(window.history.state || {}),
+        shopBenefitDetail: true,
+      }, "", window.location.href);
+    }
     if (typeof queueMobileUiStateSync === "function") {
       queueMobileUiStateSync("openCheckoutBenefitDetailScreen");
     } else if (typeof window.queueShopMobileUiStateSync === "function") {
@@ -31901,6 +31967,8 @@ function setBottomNavActive(tab) {
     try {
       return JSON.stringify({
         items: normalizedItems,
+        scope: buildDeliveryCacheScopeKey(),
+        catalog_revision: storefrontCatalogRevision,
         method_code: resolveCartPricingMethodCode(safeDraft),
         promo_code: normalizeCheckoutBenefitsPromoInputValue(safeDraft?.promo_code || "", { trim: true }),
         selected_discount_id: normalizeCheckoutSelectedDiscountId(safeDraft?.selected_discount_id),
@@ -31913,6 +31981,81 @@ function setBottomNavActive(tab) {
     } catch {
       return "";
     }
+  }
+
+  let checkoutProductConditionsCache = null;
+
+  function ensureCheckoutProductConditions() {
+    if (document.body.classList.contains("page-kso")) return Promise.resolve();
+    const productIds = new Set();
+    const comboIds = new Set();
+    const addProducts = item => {
+      const id = Number(item.product_id);
+      if (id > 0) productIds.add(id);
+      const product = state.productCache.get(id);
+      for (const rule of getSharedShopProductRuntime().getProductPreorderProducts(product, item)) productIds.add(Number(rule.id));
+      for (const option of item.option_items || item.options || []) {
+        const target = Number(option.target_product_id || option.product_id);
+        if (target > 0 && Number(option.qty ?? option.quantity ?? 1) > 0) productIds.add(target);
+      }
+    };
+    for (const item of state.cart || []) {
+      if (!(Number(item.qty) > 0)) continue;
+      if (item.type === 'combo') {
+        comboIds.add(Number(item.combo_id));
+        for (const selection of item.selections || []) addProducts(selection);
+      } else addProducts(item);
+    }
+
+    const ids = [...productIds].sort((a, b) => a - b);
+    const combos = [...comboIds].sort((a, b) => a - b);
+    const scopeKey = buildDeliveryCacheScopeKey();
+    const revision = storefrontCatalogRevision;
+    const generations = ids.map(id => [id, getStockConfigGeneration(id)]);
+    const key = JSON.stringify([
+      scopeKey,
+      revision,
+      generations,
+      combos,
+    ]);
+    const cached = checkoutProductConditionsCache;
+    if (cached?.key === key) {
+      if (cached.promise) return cached.promise;
+      if (cached.expiresAt > Date.now()
+        && ids.every(id => ['order', 'preorder'].includes(state.productCache.get(id)?.sale_mode))
+        && combos.every(id => comboDetailsCache.get(id)?.data && comboDetailsCache.get(id).expiresAt > Date.now())) {
+        return Promise.resolve();
+      }
+    }
+
+    const entry = { key, expiresAt: 0, promise: null };
+    checkoutProductConditionsCache = entry;
+    entry.promise = (async () => {
+      const [response] = await Promise.all([
+        productIds.size ? apiJson('/api/public/products/batch/by-ids', { method:'POST', body:{ ids:[...productIds] } }) : Promise.resolve({data:{}}),
+        ...[...comboIds].map(id => resolveComboDetails(id, {force:true})),
+      ]);
+      if (checkoutProductConditionsCache !== entry
+        || scopeKey !== buildDeliveryCacheScopeKey()
+        || revision !== storefrontCatalogRevision
+        || generations.some(([id, generation]) => getStockConfigGeneration(id) !== generation)) {
+        throw new Error("CHECKOUT_PRODUCT_CONDITIONS_CHANGED");
+      }
+      for (const id of productIds) {
+        const product = response?.data?.[id];
+        if (!product || !['order','preorder'].includes(product.sale_mode)) throw new Error('Не удалось обновить условия товаров корзины.');
+        const updated = { ...state.productCache.get(id), ...product };
+        state.productCache.set(id,updated);
+        mergeProductPassport(id,{product:updated});
+      }
+      entry.expiresAt = Date.now() + COMBO_DETAILS_CACHE_TTL_MS;
+    })().catch(error => {
+      if (checkoutProductConditionsCache === entry) checkoutProductConditionsCache = null;
+      throw error;
+    }).finally(() => {
+      entry.promise = null;
+    });
+    return entry.promise;
   }
 
   async function runCheckoutOpenPrewarm(reason = "checkout", explicitKey = "", explicitItems = null, explicitDraft = null) {
@@ -31941,6 +32084,10 @@ function setBottomNavActive(tab) {
     });
 
     const prewarmPromise = Promise.all([
+      Promise.resolve(ensureCheckoutProductConditions()).catch(error => {
+        console.warn("Checkout product conditions prewarm failed", error);
+        return null;
+      }),
       Promise.resolve(getOrderConfig()).catch(() => null),
       Promise.resolve(warmCheckoutDeliveryConditions(`${reason}:delivery`)).catch(() => null),
       token
@@ -33680,44 +33827,17 @@ function setBottomNavActive(tab) {
     })).catch(() => {});
 
     if (!isKsoCheckout) {
-      const productIds = new Set();
-      const comboIds = new Set();
-      const addProducts = item => {
-        const id = Number(item.product_id);
-        if (id > 0) productIds.add(id);
-        const product = state.productCache.get(id);
-        for (const rule of getSharedShopProductRuntime().getProductPreorderProducts(product, item)) productIds.add(Number(rule.id));
-        for (const option of item.option_items || item.options || []) {
-          const target = Number(option.target_product_id || option.product_id);
-          if (target > 0 && Number(option.qty ?? option.quantity ?? 1) > 0) productIds.add(target);
-        }
-      };
-      for (const item of state.cart || []) {
-        if (!(Number(item.qty) > 0)) continue;
-        if (item.type === 'combo') {
-          comboIds.add(Number(item.combo_id));
-          for (const selection of item.selections || []) addProducts(selection);
-        } else addProducts(item);
-      }
       try {
-        const [response] = await Promise.all([
-          productIds.size ? apiJson('/api/public/products/batch/by-ids', { method:'POST', body:{ ids:[...productIds] } }) : Promise.resolve({data:{}}),
-          ...[...comboIds].map(id => resolveComboDetails(id, {force:true})),
-        ]);
-        for (const id of productIds) {
-          const product = response?.data?.[id];
-          if (!product || !['order','preorder'].includes(product.sale_mode)) throw new Error('Не удалось обновить условия товаров корзины.');
-          const updated = { ...state.productCache.get(id), ...product };
-          state.productCache.set(id,updated);
-          mergeProductPassport(id,{product:updated});
-        }
+        await ensureCheckoutProductConditions();
       } catch (error) {
+        if (!isCheckoutViewCurrent()) return;
         console.error('Checkout product conditions refresh failed',error);
         alert('Не удалось обновить условия товаров корзины. Повторите открытие оформления.');
         __forceHideCheckoutDeliveryProgress = false;
         return;
       }
     }
+    if (!isCheckoutViewCurrent()) return;
     const cfg = await getOrderConfig();
     let defaultDeliverySettings = getCartPricingCachedDeliverySettings();
     const initialPricingSnapshot = buildCartPricingSnapshot();
@@ -38191,6 +38311,7 @@ function initShopLate() {
         "shopCheckoutAuthPage",
         "shopBenefitsPage",
         "shopBenefitsSource",
+        "shopBenefitDetail",
         "shopCategoriesPage",
         "shopFavoritesPage",
         "shopFavoritesSource",
@@ -39742,6 +39863,7 @@ window.getAvailableBenefitsCount = getAvailableBenefitsCount;
 window.getShopBenefitsSectionCounts = getShopBenefitsSectionCounts;
 window.syncBenefitsBadgesUi = syncBenefitsBadgesUi;
 window.syncShopCartBenefitsServiceUi = syncCartBenefitsServiceBlocksUi;
+syncCartBenefitsServiceBlocksUi();
 window.handleShopBenefitsOrderStateChange = handleShopBenefitsOrderStateChange;
 window.openShopBenefitsSheet = openUnifiedBenefitsSheet;
 window.openCategoriesSheet = openCategoriesSheet;

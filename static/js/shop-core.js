@@ -14154,6 +14154,7 @@ async function initAddresses() {
     };
 
     // Core renders cart immediately; late bundle wires complex flows (checkout, clear with confirm, etc.).
+    document.querySelectorAll("[data-cart-benefits-open]").forEach(bindClickLazy);
     bindClickLazy(elCheckoutBtn);
     bindClickLazy(elCartClearBtn);
     bindClickLazy(elHeaderProfileBtn);
@@ -16050,7 +16051,9 @@ async function initAddresses() {
     }
 
     if (listEl) {
-      listEl.appendChild(buildCartBenefitsServiceSection());
+      if (document.body.classList.contains("page-kso")) {
+        listEl.appendChild(buildCartBenefitsServiceSection());
+      }
       const bonusRedeemSection = buildCartBonusRedeemSection();
       if (bonusRedeemSection) listEl.appendChild(bonusRedeemSection);
       else refreshCartBonusSectionAfterConfigLoad(listEl, totalEl);
