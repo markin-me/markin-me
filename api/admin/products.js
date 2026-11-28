@@ -3770,6 +3770,7 @@ router.post('/admin/options/group-bundle', async (req, res) => {
   const isPackaging = helpers.toBool(group.is_packaging, false);
   const componentDefault = !isPackaging && helpers.toBool(group.is_component_default, true);
   const hidePackagingPrice = isPackaging && helpers.toBool(group.hide_packaging_price, false);
+  const packagingAddSeparately = isPackaging && helpers.toBool(group.packaging_add_separately, false);
   const selectionType = isPackaging || group.selection_type === 'multiple' ? 'multiple' : 'single';
 
   const minSelect = helpers.numOrNull(group.min_select) ?? 0;
@@ -3857,10 +3858,10 @@ router.post('/admin/options/group-bundle', async (req, res) => {
 
     const [result] = await conn.query(
       `INSERT INTO prod_option_groups
-       (tenant_id, title, selection_type, min_select, max_select, is_active, is_required, allow_variants, out_of_stock_action, sort_order, is_packaging, is_component_default, hide_packaging_price)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       (tenant_id, title, selection_type, min_select, max_select, is_active, is_required, allow_variants, out_of_stock_action, sort_order, is_packaging, is_component_default, hide_packaging_price, packaging_add_separately)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [tenantId, title, selectionType, minSelect, maxSelect, isActive, isRequired, allowVariants, outOfStockAction,
-        sortOrder, Number(isPackaging), Number(componentDefault), Number(hidePackagingPrice)]
+        sortOrder, Number(isPackaging), Number(componentDefault), Number(hidePackagingPrice), Number(packagingAddSeparately)]
     );
     const groupId = result.insertId;
 
@@ -4078,7 +4079,7 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
     try {
       await conn.beginTransaction();
       const [[currentGroup]] = await conn.query(
-        'SELECT id, is_packaging, is_component_default, hide_packaging_price FROM prod_option_groups WHERE tenant_id=? AND id=? LIMIT 1 FOR UPDATE',
+        'SELECT id, is_packaging, is_component_default, hide_packaging_price, packaging_add_separately FROM prod_option_groups WHERE tenant_id=? AND id=? LIMIT 1 FOR UPDATE',
         [tenantId, groupId]
       );
       if (!currentGroup) {
@@ -4089,6 +4090,7 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
       const isPackaging = helpers.toBool(groupInput.is_packaging, Number(currentGroup.is_packaging) === 1);
       const componentDefault = !isPackaging && helpers.toBool(groupInput.is_component_default, Number(currentGroup.is_component_default) === 1);
       const hidePackagingPrice = isPackaging && helpers.toBool(groupInput.hide_packaging_price, Number(currentGroup.hide_packaging_price) === 1);
+      const packagingAddSeparately = isPackaging && helpers.toBool(groupInput.packaging_add_separately, Number(currentGroup.packaging_add_separately) === 1);
       const selectionType = isPackaging || groupInput.selection_type === 'multiple' ? 'multiple' : 'single';
       const minSelect = helpers.numOrNull(groupInput.min_select) ?? 0;
       const maxSelect = helpers.numOrNull(groupInput.max_select);
@@ -4164,14 +4166,14 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
       await conn.query(
         `UPDATE prod_option_groups
          SET title=?, selection_type=?, min_select=?, max_select=?, is_active=?, is_required=?,
-             allow_variants=?, out_of_stock_action=?, sort_order=?, is_packaging=?, is_component_default=?, hide_packaging_price=?
+             allow_variants=?, out_of_stock_action=?, sort_order=?, is_packaging=?, is_component_default=?, hide_packaging_price=?, packaging_add_separately=?
          WHERE tenant_id=? AND id=?`,
         [title, selectionType, minSelect, maxSelect,
           helpers.toBool(groupInput.is_active, true) ? 1 : 0,
           isPackaging || (selectionType === 'single' && helpers.toBool(groupInput.is_required, true)) ? 1 : 0,
           allowVariants, helpers.numOrNull(groupInput.out_of_stock_action) ?? 1,
           helpers.numOrNull(groupInput.sort_order) ?? 0, Number(isPackaging), Number(componentDefault),
-          Number(hidePackagingPrice), tenantId, groupId]
+          Number(hidePackagingPrice), Number(packagingAddSeparately), tenantId, groupId]
       );
       const [oldItems] = await conn.query(
         "SELECT id, target_product_id FROM prod_option_items WHERE tenant_id=? AND group_id=? AND target_type='product' FOR UPDATE",

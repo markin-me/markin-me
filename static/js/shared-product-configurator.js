@@ -41,7 +41,7 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
   const productDetailsConfig = await runtime.resolveProductDetailsConfig(product.id);
   if (Number(container.__shopProductRenderGeneration || 0) !== renderGeneration) return;
   if (document.body?.matches(".page-shop:not(.page-kso)")) {
-    product = runtime.getProductPassport?.(product.id)?.product ?? product;
+    product = productDetailsConfig.product ?? runtime.getProductPassport?.(product.id)?.product ?? product;
   }
   let optionGroups = configurationOnly ? [] : runtime.normalizeProductOptionGroups(productDetailsConfig?.optionGroups);
   const ingredients = runtime.getConfigurableIngredients(product, productDetailsConfig?.ingredients);
@@ -134,7 +134,7 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
       if (group.is_packaging) return true;
       const mode = item.product_sale_mode ?? runtime.state.productCache.get(Number(item.target_product_id || item.product_id))?.sale_mode;
       if (!['order', 'preorder'].includes(mode)) throw new Error('PREORDER_SETTINGS_INVALID');
-      return product.sale_mode === 'preorder' || mode === 'order';
+      return true;
     }),
   }));
   const unavailableRequiredOption = optionGroups.some(group => {
@@ -188,7 +188,7 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
   }
   const productId = Number(product?.id || 0);
   let effectiveDefaultConfig = !editingItem && !prefillItem && typeof runtime.getProductPassport === "function"
-    ? runtime.getProductPassport(productId)?.defaultConfig
+    ? productDetailsConfig.defaultConfig ?? runtime.getProductPassport(productId)?.defaultConfig
     : null;
   if (!editingItem && !prefillItem && !effectiveDefaultConfig && productId > 0) {
     try {
@@ -200,7 +200,7 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
       console.error('Failed to load product default option configuration', error);
     }
   }
-  const seedItem =
+  let seedItem =
     editingItem && typeof editingItem === "object"
       ? editingItem
       : (prefillItem && typeof prefillItem === "object"
@@ -213,9 +213,13 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
       ...(seedItem?.option_items || seedItem?.options || []).filter(item => Number(item.qty ?? item.quantity ?? 1) > 0).map(item => Number(item.id)),
     ]);
     if ([...selectedOptionIds].some(id => id > 0 && !availableOptionIds.has(id))) {
-      runtime.showToast('\u0421\u043e\u0441\u0442\u0430\u0432 \u043e\u043f\u0446\u0438\u0439 \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u0441\u044f. \u0423\u0434\u0430\u043b\u0438\u0442\u0435 \u043f\u043e\u0437\u0438\u0446\u0438\u044e \u0438 \u0432\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u043e\u043f\u0446\u0438\u0438 \u0437\u0430\u043d\u043e\u0432\u043e.');
-      onBack?.();
-      return;
+      // Keep valid choices; obsolete entries cannot be selected in the current
+      // form. The existing required/default selection logic fills new groups.
+      seedItem = { ...seedItem,
+        option_item_ids: (seedItem.option_item_ids || []).filter(id => availableOptionIds.has(Number(id))),
+        option_items: (seedItem.option_items || seedItem.options || []).filter(item => availableOptionIds.has(Number(item.id))),
+      };
+      runtime.showToast('Проверьте выбор опций товара.');
     }
   }
   const editMode = !isReadOnlyView && (!!editingItem || (isAdminOrderMode && !!prefillItem));
@@ -237,8 +241,9 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
     typeof runtime.isProductBlockedByIngredientRequirements === "function"
       ? runtime.isProductBlockedByIngredientRequirements(productId)
       : false;
-  const available = configurationOnly || isSelectionMode || (stockAvailable && !unavailableRequiredOption && !blockedByProductStockLimit && !blockedByIngredientRequirements
-    && runtime.getProductPreorderInfo(product)?.isOpen !== false);
+  const baseAvailable = configurationOnly || isSelectionMode || (stockAvailable && !unavailableRequiredOption && !blockedByProductStockLimit && !blockedByIngredientRequirements);
+  let available = baseAvailable;
+  let selectedPreorderInfo = null;
 
   const editVariantGroupIdRaw = seedItem?.variant_group_id ?? seedItem?.variant?.variant_group_id;
   const editVariantValueIndexRaw = seedItem?.variant_value_index ?? seedItem?.variant?.variant_value_index;
@@ -489,9 +494,13 @@ optionGroups.forEach((group) => {
   const calculateProductDiscountAmount = runtime.calculateProductDiscountAmount;
 
   let refreshPackagingUi = () => {};
+  let refreshPreorderUi = () => {};
   let updateActionText = () => {
     if (Number(container.__shopProductRenderGeneration || 0) !== renderGeneration || !container.isConnected) return;
     refreshPackagingUi();
+    selectedPreorderInfo = runtime.getProductPreorderInfo(product, { option_items: runtime.collectSelectedOptionItems(optionGroups, selectionState) });
+    available = baseAvailable && (configurationOnly || isSelectionMode || selectedPreorderInfo?.isOpen !== false);
+    refreshPreorderUi();
     if (!actionBtnRef) return;
     if (isReadOnlyView) {
       actionBtnRef.textContent = '\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c';
@@ -500,6 +509,7 @@ optionGroups.forEach((group) => {
     }
     if (!available) {
       actionBtnRef.innerHTML = `<span class="shop-pd-action-label">Нет в наличии</span>`;
+      if (baseAvailable && selectedPreorderInfo?.isOpen === false) actionBtnRef.textContent = selectedPreorderInfo.label;
       actionBtnRef.disabled = true;
       if (runtime.elMobileProductPrice) runtime.elMobileProductPrice.textContent = "";
       const mobileOldPrice = runtime.elMobileAddToCartBtn?.querySelector(".shop-pd-action-old");
@@ -1148,7 +1158,7 @@ optionGroups.forEach((group) => {
     refreshVariantAvailabilityUi();
   };
 
-  const { wrap, actionBtn, basePriceEl, refreshVariantAvailability, refreshNutritionCard, refreshPackaging, heroMedia } = runtime.buildProductDetailsContent(
+  const { wrap, actionBtn, basePriceEl, refreshVariantAvailability, refreshNutritionCard, refreshPackaging, refreshPreorder, heroMedia } = runtime.buildProductDetailsContent(
     product,
     optionGroups,
     selectionState,
@@ -1179,10 +1189,12 @@ optionGroups.forEach((group) => {
       guardDraftMutation,
       getQuantity: () => qty,
       groupPackaging: isAdminOrderMode,
+      getPreorderConfiguration: () => ({ option_items: runtime.collectSelectedOptionItems(optionGroups, selectionState) }),
     }
   );
 
   refreshPackagingUi = refreshPackaging;
+  refreshPreorderUi = refreshPreorder;
   actionBtnRef = actionBtn;
   basePriceElRef = basePriceEl;
   heroMediaRef = heroMedia || null;
@@ -1244,7 +1256,7 @@ optionGroups.forEach((group) => {
       originalUpdateActionText();
       if (runtime.elMobileProductPrice && runtime.elMobileProductLabel) {
         if (!available) {
-          runtime.elMobileProductLabel.textContent = "Нет в наличии";
+          runtime.elMobileProductLabel.textContent = baseAvailable && selectedPreorderInfo?.isOpen === false ? selectedPreorderInfo.label : "Нет в наличии";
           runtime.elMobileProductPrice.textContent = "";
           const mobileOldPrice = runtime.elMobileAddToCartBtn?.querySelector(".shop-pd-action-old");
           if (mobileOldPrice) {

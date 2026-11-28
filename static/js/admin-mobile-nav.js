@@ -412,6 +412,7 @@
   function goBack() {
     if (!isMobile() || restoringView) return;
     if (backGesture?.source) clearSwipe();
+    if (sidebar.classList.contains('is-open')) { closeSidebar(); return; }
     if (mobileSubview) {
       if (mobileSubview.beforeBack && mobileSubview.beforeBack() === false) return;
       const subview = mobileSubview;
@@ -696,6 +697,7 @@
   let backGesture = null;
   let swipeFrame = null;
   let swipeTimer = null;
+  let swipeBackGuardUntil = 0;
   function clearSwipe() {
     if (swipeFrame !== null) cancelAnimationFrame(swipeFrame);
     if (swipeTimer !== null) clearTimeout(swipeTimer);
@@ -716,7 +718,7 @@
   function startSwipe(gesture, direction) {
     const previous = viewStack[viewStack.length - 2];
     gesture.direction = direction;
-    gesture.source = mobileSubview?.element || (gesture.fromCenter ? centerColumn : rightColumn);
+    gesture.source = mobileSubview?.element || (gesture.fromLeft ? leftColumn : gesture.fromCenter ? centerColumn : rightColumn);
     if (direction < 0) gesture.preview = rightColumn;
     else if (mobileSubview) gesture.preview = previous?.subview?.element || (currentLevel === 'left' ? leftColumn : currentLevel === 'center' ? centerColumn : rightColumn);
     else if (!usesDedicatedMobileNavigation() && previous?.level === 'left') gesture.preview = leftColumn;
@@ -744,6 +746,7 @@
   function finishSwipe(commit) {
     const gesture = backGesture;
     if (gesture?.settling) return;
+    if (commit) swipeBackGuardUntil = Date.now() + 400;
     if (!gesture?.source) { clearSwipe(); return; }
     if (swipeFrame !== null) { cancelAnimationFrame(swipeFrame); swipeFrame = null; }
     gesture.settling = true;
@@ -760,17 +763,20 @@
   document.addEventListener('touchstart', function (event) {
     if (backGesture?.settling) return;
     clearSwipe();
+    swipeBackGuardUntil = 0;
     if (!isMobile() || restoringView || event.touches.length !== 1 || sidebar.classList.contains('is-open')
       || window.__adminSidebarApi?.ownsTouch?.(event.touches[0].identifier)) return;
     if (!mobileSubview && (body.classList.contains('modal-open') || body.classList.contains('sheet-open'))) return;
     const target = event.target;
     const fromCenter = !mobileSubview && centerColumn.contains(target)
       && (usesDedicatedMobileNavigation() ? !body.classList.contains('chat-mobile-left-open') && !body.classList.contains('chat-mobile-right-open') : currentLevel === 'center');
-    if (!fromCenter && (mobileSubview ? !mobileSubview.element?.contains(target) : !rightColumn.contains(target))) return;
-    if (!fromCenter && !mobileSubview && (usesDedicatedMobileNavigation() ? !body.classList.contains('chat-mobile-right-open') : currentLevel !== 'right')) return;
-    if (target.closest('input, textarea, select, [contenteditable="true"], canvas, video, .leaflet-container, [role="slider"], .chat-message-bubble')) return;
+    const fromLeft = !mobileSubview && !usesDedicatedMobileNavigation() && currentLevel === 'left'
+      && leftColumn.contains(target) && window.__adminMobilePages.canGoBack();
+    if (!fromCenter && !fromLeft && (mobileSubview ? !mobileSubview.element?.contains(target) : !rightColumn.contains(target))) return;
+    if (!fromCenter && !fromLeft && !mobileSubview && (usesDedicatedMobileNavigation() ? !body.classList.contains('chat-mobile-right-open') : currentLevel !== 'right')) return;
+    if (target.closest('input, textarea, select, [contenteditable="true"], canvas, video, .leaflet-container, [role="slider"], .chat-message-bubble, .cash-expense-document-row')) return;
     let node = target;
-    while (node && node !== (fromCenter ? centerColumn : rightColumn)) {
+    while (node && node !== (mobileSubview?.element || (fromLeft ? leftColumn : fromCenter ? centerColumn : rightColumn))) {
       if (node.scrollWidth > node.clientWidth + 2) {
         const style = getComputedStyle(node);
         const scrollsVertically = node.scrollHeight > node.clientHeight + 2 && /auto|scroll/.test(style.overflowY);
@@ -779,7 +785,7 @@
       node = node.parentElement;
     }
     const touch = event.touches[0];
-    backGesture = { id: touch.identifier, x: touch.clientX, y: touch.clientY, dx: 0, time: event.timeStamp, fromCenter, canBackFromCenter: fromCenter && window.__adminMobilePages.canGoBack() };
+    backGesture = { id: touch.identifier, x: touch.clientX, y: touch.clientY, dx: 0, time: event.timeStamp, fromCenter, fromLeft, canBackFromCenter: fromCenter && window.__adminMobilePages.canGoBack() };
   }, { capture: true, passive: true });
   document.addEventListener('touchmove', function (event) {
     const gesture = backGesture;
@@ -824,16 +830,19 @@
     history.pushState({ ...history.state, adminMobileBack: true }, '', location.href);
   }
 
-  window.addEventListener('popstate', function () {
+  window.addEventListener('popstate', function (event) {
     if (!isMobile()) {
       if (!window.NewOrderBridge?.hasEditingOrders() || !isEditorNavigation()) return;
       goBack();
       history.pushState({ ...history.state, orderEditor: true }, '', location.href);
       return;
     }
+    // Settings must not also navigate its section for this same Back event.
+    event.adminMobileHandled = true;
     // Keep the browser on this document and reuse its existing Back actions.
     history.pushState({ ...history.state, adminMobileBack: true }, '', location.href);
-    if (window.__adminSidebarApi?.ownsTouch?.()) return;
+    if (window.__adminSidebarApi?.blocksBrowserBack?.() || backGesture?.source
+      || Date.now() < swipeBackGuardUntil) return;
     goBack();
   });
   loadAccordionState();

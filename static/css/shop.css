@@ -28308,7 +28308,11 @@ body.page-shop .shop-products-grid > .sp-card .sp-cart-total-stack{
 
 .shop-checkout-benefits-list--gift-stack{display:flex;flex-direction:column;gap:12px;overflow:visible;min-width:0}
 .shop-checkout-benefits-list--gift-stack>.shop-checkout-benefit-gift-card{width:100%;flex:none;min-width:0}
-.shop-checkout-benefits-list--gift-stack>.shop-auto-add-gift-card{display:grid;grid-template-columns:100px minmax(0,1fr);gap:8px 12px;align-items:start}
+.shop-checkout-benefits-list--gift-stack>.shop-checkout-benefit-gift-card{display:grid;grid-template-columns:100px minmax(0,1fr);grid-template-rows:auto 1fr auto;gap:8px 12px;align-items:start}
+.shop-checkout-benefits-list--gift-stack>.shop-checkout-benefit-gift-card>.shop-checkout-benefit-gift-media{grid-column:1;grid-row:1 / 4;width:100%;height:100px;aspect-ratio:1;margin:0}
+.shop-checkout-benefits-list--gift-stack>.shop-checkout-benefit-gift-card>.shop-checkout-benefit-gift-title{grid-column:2;grid-row:1;min-width:0;min-height:0;overflow-wrap:anywhere}
+.shop-checkout-benefits-list--gift-stack>.shop-checkout-benefit-gift-card>.shop-auto-add-gift-details{grid-column:2;grid-row:2;min-width:0}
+.shop-checkout-benefits-list--gift-stack>.shop-checkout-benefit-gift-card>.shop-checkout-benefit-gift-action{grid-column:2;grid-row:3;min-width:0;width:100%}
 .shop-auto-add-gift-card>.shop-checkout-benefit-gift-media{grid-column:1;grid-row:1 / 4;width:100%;height:100px;aspect-ratio:1}
 .shop-auto-add-gift-card>.shop-checkout-benefit-gift-title,.shop-auto-add-gift-card>.shop-auto-add-gift-details,.shop-auto-add-gift-card>.shop-checkout-benefit-gift-action{grid-column:2;min-width:0}
 .shop-auto-add-gift-card>.shop-checkout-benefit-gift-title{min-height:0}
@@ -28316,7 +28320,7 @@ body.page-shop .shop-products-grid > .sp-card .sp-cart-total-stack{
 .shop-auto-add-gift-progress-label>span:last-child{white-space:nowrap}
 .shop-auto-add-gift-card>.shop-checkout-benefit-gift-action{width:100%}
 .shop-auto-add-gift-card>.shop-checkout-benefit-gift-action:disabled{background:var(--color-surface-2);color:var(--color-text-muted);box-shadow:none;cursor:default;opacity:1}
-@media(max-width:380px){.shop-checkout-benefits-list--gift-stack>.shop-auto-add-gift-card{grid-template-columns:76px minmax(0,1fr);gap:8px}.shop-auto-add-gift-card>.shop-checkout-benefit-gift-media{height:76px}}
+@media(max-width:380px){.shop-checkout-benefits-list--gift-stack>.shop-checkout-benefit-gift-card{grid-template-columns:76px minmax(0,1fr);gap:8px}.shop-auto-add-gift-card>.shop-checkout-benefit-gift-media,.shop-checkout-benefits-list--gift-stack>.shop-checkout-benefit-gift-card>.shop-checkout-benefit-gift-media{height:76px}}
 
 body.page-shop .shop-packaging-accordion{min-width:0;margin-top:12px}
 body.page-shop .shop-packaging-accordion[hidden]{display:none}

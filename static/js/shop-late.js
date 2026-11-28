@@ -378,10 +378,10 @@ function productPassportHasDetails(productId) {
 }
 
 function hasScopedProductOptionGroups(passport) {
-  return Object.prototype.hasOwnProperty.call(passport?.product || {}, "cost_price") && passport?.dependencies_included === true && passport?.component_assignments_included === true && passport.packaging_assignments_included === true && Array.isArray(passport?.optionGroups) && passport.optionGroups.every(group =>
+  return Object.prototype.hasOwnProperty.call(passport?.product || {}, "cost_price") && passport?.dependencies_included === true && passport?.component_assignments_included === true && passport.packaging_assignments_included === true && passport.preorder_options_included === true && Array.isArray(passport?.optionGroups) && passport.optionGroups.every(group =>
     typeof group.is_packaging === "boolean" && typeof group.is_component_default === "boolean" &&
     (group.is_component === null || typeof group.is_component === "boolean") &&
-    (!group.is_packaging || (typeof group.hide_packaging_price === "boolean" && group.packaging_item_count === group.items?.length)) &&
+    (!group.is_packaging || (typeof group.hide_packaging_price === "boolean" && typeof group.packaging_add_separately === "boolean" && group.packaging_item_count === group.items?.length)) &&
     (group.is_packaging || Number(group.is_component ?? group.is_component_default) === 1 ||
       group.items?.every(item => Array.isArray(item.packaging_groups) && item.packaging_product)) &&
     Array.isArray(group.items) && group.items.every(item => typeof item.is_locked === "boolean")
@@ -422,6 +422,7 @@ function applyProductPassportPayload(productId, payload) {
 
   const patch = { product, packaging_assignments_included: payload.packaging_assignments_included,
     component_assignments_included: payload.component_assignments_included,
+    preorder_options_included: payload.preorder_options_included,
     dependencies_included: payload.dependencies_included, dependency_ids: payload.dependency_ids };
   if (Array.isArray(payload.ingredients)) patch.ingredients = payload.ingredients;
   if (payload.nestedIngredients && typeof payload.nestedIngredients === "object") patch.nestedIngredients = payload.nestedIngredients;
@@ -468,6 +469,7 @@ function applyProductPassportPayload(productId, payload) {
               selection_type: group?.selection_type || "single",
               is_packaging: Number(group?.is_packaging) === 1,
               hide_packaging_price: Number(group?.hide_packaging_price) === 1,
+              packaging_add_separately: Number(group?.packaging_add_separately) === 1,
               is_component_default: Number(group?.is_component_default) === 1,
               min_select: group?.min_select ?? 0,
               max_select: group?.max_select ?? null,
@@ -1339,6 +1341,7 @@ async function resolveProductOptionGroups(productId) {
       title: str(assignment.title || details?.group?.title || ""),
       is_packaging: Number(details?.group?.is_packaging) === 1,
       hide_packaging_price: Number(details?.group?.hide_packaging_price) === 1,
+      packaging_add_separately: Number(details?.group?.packaging_add_separately) === 1,
       is_component_default: Number(details?.group?.is_component_default) === 1,
       is_component: assignment.is_component ?? null,
       selection_type: groupSelectionType,
@@ -1436,6 +1439,8 @@ async function resolveProductDetailsConfig(productId) {
   ) {
     const details = {
       optionGroups: normalizeProductOptionGroups(passport.optionGroups),
+      defaultConfig: passport.defaultConfig,
+      product: passport.product,
       ingredients: passport.ingredients,
       variants: normalizeComboVariantList(passport.variants),
     };
@@ -1460,6 +1465,8 @@ async function resolveProductDetailsConfig(productId) {
   ) {
     const details = {
       optionGroups: normalizeProductOptionGroups(warmedPassport.optionGroups),
+      defaultConfig: warmedPassport.defaultConfig,
+      product: warmedPassport.product,
       ingredients: warmedPassport.ingredients,
       variants: normalizeComboVariantList(warmedPassport.variants),
     };
@@ -1930,10 +1937,9 @@ async function mountProductDetails(options = {}) {
   }
   let initialValue = options.initialValue || options.prefillItem || null;
   const isNewCatalogSelection = !options.cartKey && !initialValue && options.mode !== 'readonly' && options.readOnly !== true;
-  if (isNewCatalogSelection && productId > 0 && typeof window.ensureFreshEffectiveStockConfig === 'function') {
-    initialValue = document.body.matches(".page-shop:not(.page-kso)")
-      ? getProductPassport(productId).defaultConfig
-      : await window.ensureFreshEffectiveStockConfig(productId).catch(() => null);
+  if (isNewCatalogSelection && !document.body.matches(".page-shop:not(.page-kso)")
+      && productId > 0 && typeof window.ensureFreshEffectiveStockConfig === 'function') {
+    initialValue = await window.ensureFreshEffectiveStockConfig(productId).catch(() => null);
     if (initialValue) {
       const details = await resolveProductDetailsConfig(productId);
       const availableIds = new Set((details.optionGroups || []).flatMap(group =>
@@ -1952,6 +1958,8 @@ async function mountProductDetails(options = {}) {
       }
     }
   }
+  // Catalog defaults are not a customer's saved selection. The renderer reads
+  // defaults and option definitions together from resolveProductDetailsConfig.
   if (window.SharedProductDetails && typeof window.SharedProductDetails.mount === 'function') {
     return window.SharedProductDetails.mount({ ...options, initialValue });
   }
@@ -33677,6 +33685,8 @@ function setBottomNavActive(tab) {
       const addProducts = item => {
         const id = Number(item.product_id);
         if (id > 0) productIds.add(id);
+        const product = state.productCache.get(id);
+        for (const rule of getSharedShopProductRuntime().getProductPreorderProducts(product, item)) productIds.add(Number(rule.id));
         for (const option of item.option_items || item.options || []) {
           const target = Number(option.target_product_id || option.product_id);
           if (target > 0 && Number(option.qty ?? option.quantity ?? 1) > 0) productIds.add(target);
@@ -35183,7 +35193,10 @@ function setBottomNavActive(tab) {
     function getCheckoutPreorders(timezone) {
       const ids = new Set();
       const combos = new Map();
+      const inherited = new Map();
       const addOptions = item => {
+        const product = state.productCache.get(Number(item.product_id));
+        for (const rule of getSharedShopProductRuntime().getProductPreorderProducts(product, item)) inherited.set(Number(rule.id), rule);
         for (const option of item.option_items || item.options || []) {
           if (Number(option.qty ?? option.quantity ?? 1) > 0) ids.add(Number(option.target_product_id || option.product_id));
         }
@@ -35204,6 +35217,7 @@ function setBottomNavActive(tab) {
       const today = getTodayDateString(timezone);
       const entities = new Map([...ids].filter(id => id > 0).map(id => [id, state.productCache.get(id)]));
       for (const [id, combo] of combos) entities.set(id, combo);
+      for (const [id, product] of inherited) entities.set(id, product);
       for (const [id, product] of entities) {
         if (!product || !['order','preorder'].includes(product.sale_mode)) {
           result.error = 'Не удалось получить режим продажи товаров. Обновите корзину.';

@@ -1234,7 +1234,8 @@
                     ${(() => {
                       const preorder = item.type === 'combo'
                         ? preorderAvailability?.data?.combos?.find(combo => Number(combo.combo_id) === Number(item.combo_id))
-                        : preorderAvailability?.data?.products.find(product => Number(product.product_id) === Number(item.product_id));
+                        : preorderAvailability?.data?.products.find(product => Number(product.product_id) === Number(item.product_id))
+                          || window.SharedProductDetails.getPreorderInfo(getProductById(item.product_id), item);
                       if (!preorder) return '';
                       const daysHtml = window.SharedProductDetails.getPreorderWeekdaysHtml(preorder.settings?.receipt?.weekdays);
                       return `<span class="new-order-cart-preorder-badge${daysHtml ? ' has-preorder-weekdays' : ''}">\u041f\u043e \u043f\u0440\u0435\u0434\u0437\u0430\u043a\u0430\u0437\u0443${daysHtml ? ` ${daysHtml}` : ''}</span>`;
@@ -25703,13 +25704,7 @@
     unsubscribeCatalogRepository?.();
     closeNewOrderStockSocket();
   }, { once: true });
-  window.addEventListener('beforeunload', event => {
-    writeDurableCreateDraftNow();
-    if (hasEditingOrders() && isNewOrderEditorSurface()) {
-      event.preventDefault();
-      event.returnValue = '';
-    }
-  });
+  window.addEventListener('beforeunload', writeDurableCreateDraftNow);
   document.addEventListener('click', event => {
     if (event.target.closest('.header-city-option') && isNewOrderEditorSurface()) {
       if (hasEditingOrders()) {
@@ -25719,14 +25714,12 @@
       } else void persistEditorWorkspace().catch(reportEditorWorkspaceError);
       return;
     }
-    if (!hasEditingOrders() || !isNewOrderEditorSurface()) return;
+    if (!isNewOrderEditorSurface()) return;
     const link = event.target.closest('a[href]');
     if (!link) return;
     const url = new URL(link.href, location.href);
     if (url.origin === location.origin && url.pathname.startsWith('/dashboard') && url.pathname !== location.pathname) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      showNewOrderAlert('Сначала сохраните заказ или отмените редактирование.');
+      writeDurableCreateDraftNow();
     }
   }, true);
   document.addEventListener('neworder:editor-view', () => {

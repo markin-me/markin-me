@@ -809,6 +809,7 @@
     const productId = normalizeId(passport.product.id ?? passport.product.product_id);
     return Boolean(
       productId
+      && passport.preorder_options_included === true
       && ["order", "preorder"].includes(passport.product.sale_mode)
       && Object.prototype.hasOwnProperty.call(passport.product, "preorder_settings_json")
       && passport.stock && typeof passport.stock === "object"
@@ -820,6 +821,7 @@
       && passport.nestedIngredients && typeof passport.nestedIngredients === "object"
       && Array.isArray(passport.variants)
       && Array.isArray(passport.options)
+      && passport.options.every(group => Number(group.is_packaging) !== 1 || typeof group.packaging_add_separately === "boolean")
       && Array.isArray(passport.optionAssignments)
       && Array.isArray(passport.comboRefs)
       && Object.prototype.hasOwnProperty.call(passport, "defaultConfig")

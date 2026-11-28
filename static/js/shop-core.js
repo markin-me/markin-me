@@ -7198,6 +7198,14 @@
           item = matching[0] || null;
         }
 
+        const configuration = typeof rule.configuration_json === 'string' ? JSON.parse(rule.configuration_json) : rule.configuration_json;
+        if (!item && Number(group.rule_version) === 1 && group.pricing_mode === 'product') {
+          const signature = getSharedShopProductRuntime().getAutoAddConfigurationKey({ ...configuration, product_id: pid });
+          item = state.cart.find(candidate => Number(candidate.product_id) === pid && Number(candidate.qty) > 0
+            && Number(candidate.auto_add) !== 1 && Number(candidate.is_gift_reward) !== 1 && candidate.type !== 'combo'
+            && getSharedShopProductRuntime().getAutoAddConfigurationKey(candidate) === signature) || null;
+        }
+
         const dismissed = isAutoAddDismissed(groupId, pid);
         if (item && dismissed) {
           clearAutoAddDismissed(groupId, pid);
@@ -7267,7 +7275,6 @@
         if (isNewRule) {
           item.auto_add_rule_version = 1;
           item.auto_add_pricing_mode = group.pricing_mode || 'free';
-          const configuration = typeof rule.configuration_json === 'string' ? JSON.parse(rule.configuration_json) : rule.configuration_json;
           if (configuration) {
             if (item.variant_group_id !== configuration.variant_group_id || item.variant_value_index !== configuration.variant_value_index
               || item.variant_label !== (configuration.variant_label || '')
@@ -9105,7 +9112,7 @@
       entry.product = mergedProduct;
       entry.updated_at = mergedProduct.updated_at || mergedProduct.updatedAt || entry.updated_at || null;
     }
-    ["ingredients", "nestedIngredients", "variants", "optionAssignments", "optionGroups", "defaultConfig", "packaging_assignments_included", "component_assignments_included", "dependencies_included", "dependency_ids", "relatedProducts"].forEach((key) => {
+    ["ingredients", "nestedIngredients", "variants", "optionAssignments", "optionGroups", "defaultConfig", "preorder_options_included", "packaging_assignments_included", "component_assignments_included", "dependencies_included", "dependency_ids", "relatedProducts"].forEach((key) => {
       if (Object.prototype.hasOwnProperty.call(patch, key)) {
         entry[key] = clonePassportValue(patch[key]);
       }
@@ -15869,7 +15876,7 @@ async function initAddresses() {
       bottomRow.className = "cart-bottom-row";
       const bottomBadges = document.createElement("div");
       bottomBadges.className = "cart-bottom-row__badges";
-      if (isShopPage() && product.sale_mode === "preorder") {
+      if (isShopPage() && getSharedShopProductRuntime().getProductPreorderInfo(product, item)) {
         const preorderBadge = document.createElement("span");
         preorderBadge.className = "cart-preorder-badge";
         preorderBadge.textContent = 'По предзаказу';
