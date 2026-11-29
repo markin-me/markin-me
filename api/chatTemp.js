@@ -5285,6 +5285,47 @@ function makeChatTempRouter() {
     }
   });
 
+  router.delete("/thread/:clientId/messages", async (req, res) => {
+    if (req.customerChatRequest) return res.status(403).json({ok:false,error:'CHAT_OPERATION_FORBIDDEN'});
+    const tenantId = getTenantId(req);
+    const clientId = normalizeClientId(req.params.clientId);
+    if (!clientId) return res.status(400).json({ok:false,error:'CLIENT_ID_REQUIRED'});
+    let conn;
+    try {
+      await ensureHiddenMessagesTable();
+      conn = await db.getConnection();
+      await conn.beginTransaction();
+      const session = await guestSessions.read(conn, tenantId, clientId, true);
+      if (session?.claimed_at || session?.session_deleted_at) throw Object.assign(new Error('CHAT_IDENTITY_CHANGED'), {status:409});
+      const [[thread]] = await conn.query('SELECT client_id FROM chat_threads WHERE tenant_id=? AND client_id=? FOR UPDATE', [tenantId,clientId]);
+      const updatedAt = new Date();
+      if (thread) {
+        if (req.body?.delete_for_client === false) {
+          await conn.query(`INSERT IGNORE INTO chat_message_hidden (tenant_id,client_id,message_id,actor)
+            SELECT tenant_id,client_id,message_id,'out' FROM chat_messages WHERE tenant_id=? AND client_id=?`, [tenantId,clientId]);
+        } else {
+          const [attachments] = await conn.query('SELECT attachment_json FROM chat_messages WHERE tenant_id=? AND client_id=? AND attachment_json IS NOT NULL', [tenantId,clientId]);
+          const files = [...new Set(attachments.map(row => chatAttachmentFile(parseJsonObject(row.attachment_json)?.url)?.resource).filter(Boolean))].sort();
+          for (const file of files) await conn.query('INSERT IGNORE INTO chat_attachment_gc(tenant_id,path) VALUES (?,?)', [tenantId,file]);
+          await conn.query('DELETE FROM chat_message_hidden WHERE tenant_id=? AND client_id=?', [tenantId,clientId]);
+          await conn.query('DELETE FROM chat_messages WHERE tenant_id=? AND client_id=?', [tenantId,clientId]);
+        }
+        await touchThreadUpdatedAt(conn, tenantId, clientId, updatedAt);
+      }
+      await conn.commit();
+      conn.release();conn = null;
+      if (thread) {
+        notifyThreadChange(tenantId, clientId, updatedAt.toISOString());
+        scheduleTenantUnreadRefresh(tenantId);
+      }
+      return res.json({ok:true,data:{client_id:Number(clientId),updated_at:thread?updatedAt.toISOString():''}});
+    } catch (error) {
+      if (conn) { try { await conn.rollback(); } catch {} conn.release(); }
+      console.error('chat-temp clear thread error:', error.code || error.message);
+      return res.status(error.status === 409 ? 409 : 500).json({ok:false,error:error.status === 409 ? error.message : 'SERVER_ERROR'});
+    }
+  });
+
   router.delete("/thread/:clientId/messages/:messageId", async (req, res) => {
     const tenantId = getTenantId(req);
     let clientId = normalizeClientId(req.params.clientId);

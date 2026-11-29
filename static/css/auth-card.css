@@ -263,3 +263,19 @@
 #appModal .shop-auth--client-layout.shop-auth--code .shop-auth-guest{padding-inline:6px;}
 #appModal .shop-auth--code[data-auth-context="customer"] .shop-auth-guest-hint{font-size:clamp(9px,2.4vw,10px);}
 
+/* Shared OTP screen: provider and code follow the rounded phone field. */
+#appModal.app-modal:has(> .app-modal-body > .shop-auth--client-layout.shop-auth--code){height:auto;min-height:420px;}
+#appModal .shop-auth--client-layout.shop-auth--code{gap:16px;}
+#appModal .shop-auth--client-layout.shop-auth--code .shop-auth-customer-header{gap:12px;}
+#appModal .shop-auth--client-layout.shop-auth--code .shop-auth-field{color:var(--color-text-muted);font-size:14px;gap:10px;}
+#appModal .shop-auth--client-layout.shop-auth--code .shop-auth-customer-header input.control{border:1px solid var(--color-border);border-radius:999px;background:var(--color-surface-2);font-size:19px;font-weight:600;letter-spacing:normal;box-shadow:none;}
+#appModal .shop-auth--client-layout.shop-auth--code .shop-auth-customer-content{gap:12px;}
+#appModal .shop-auth--client-layout.shop-auth--code .shop-auth-form{gap:14px;}
+.shop-auth-code-intro{display:grid;gap:20px;}
+.shop-auth-code-provider{display:flex;align-items:center;justify-content:center;gap:8px;font-size:18px;font-weight:600;line-height:1.3;}
+.shop-auth-code-provider img{width:32px;height:32px;object-fit:contain;flex-shrink:0;}
+.shop-auth-code-instruction{font-size:14px;line-height:1.4;color:var(--color-text-muted);}
+#appModal .shop-auth--client-layout.shop-auth--code .shop-auth-code-wrap{justify-content:center;gap:9px;}
+#appModal .shop-auth--client-layout.shop-auth--code .shop-auth-code-cell{width:48px;height:48px;min-height:48px;border-radius:18px;border:1px solid var(--color-border);font-size:22px;box-shadow:none;}
+#appModal .shop-auth--client-layout.shop-auth--code .shop-auth-code-cell:focus{border-color:var(--color-primary);outline:none;}
+#appModal .shop-auth--client-layout.shop-auth--code .shop-auth-code-meta{font-size:14px;}

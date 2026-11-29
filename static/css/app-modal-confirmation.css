@@ -35,6 +35,9 @@
 .app-modal-confirmation-panel p{display:flex;align-items:center;flex:1;margin:0 0 20px;font-size:16px;line-height:1.4;white-space:pre-line;overflow-wrap:anywhere;}
 .app-modal-confirmation-host>.app-modal-confirmation{position:absolute;border-radius:inherit;}
 .app-modal-confirmation-actions{display:flex;justify-content:flex-end;gap:12px;margin-top:auto;flex-wrap:wrap;}
+.app-modal-confirmation-checks{display:grid;gap:12px;margin:0 0 20px;}
+.app-modal-confirmation-check{display:flex;align-items:center;gap:10px;font:inherit;line-height:1.4;cursor:pointer;}
+.app-modal-confirmation-check input{flex:0 0 18px;width:18px;height:18px;margin:0;accent-color:var(--color-primary,#ff6600);}
 .app-modal-confirmation-actions button{min-height:44px;padding:10px 12px;border:0;border-radius:12px;background:transparent;color:var(--color-text,#111827);font:inherit;font-size:16px;font-weight:600;text-transform:uppercase;cursor:pointer;}
 .app-modal-confirmation-actions button:last-child{color:var(--color-primary,#ff6600);}
 .app-modal-confirmation-actions button:hover{background:var(--color-surface-2,#f3f4f6);}

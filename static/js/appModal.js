@@ -492,6 +492,7 @@
     const accept=document.createElement('button');accept.type='button';accept.textContent=options.saveText||'Подтвердить';
     if(options.showCancel!==false)actions.append(cancel);
     actions.append(accept);panel.append(heading);if(options.message)panel.append(message);panel.append(actions);overlay.append(panel);
+    if (options.content instanceof HTMLElement) panel.insertBefore(options.content, actions);
     const choices=Array.isArray(options.choices)?options.choices:[];
     let choiceBusy=false;
     const choiceButtons=choices.map(choice=>{
@@ -568,7 +569,7 @@
       if(event.key==='Escape'){event.preventDefault();event.stopImmediatePropagation();dismissConfirmation(false);}
       else if(event.key==='Tab'){
         event.preventDefault();event.stopImmediatePropagation();
-        const buttons=Array.from(panel.querySelectorAll('button:not(:disabled):not([hidden])'));
+        const buttons=Array.from(panel.querySelectorAll('button:not(:disabled):not([hidden]), input:not(:disabled):not([type="hidden"])'));
         const index=buttons.indexOf(document.activeElement);
         buttons[(index+(event.shiftKey?-1:1)+buttons.length)%buttons.length]?.focus();
       }else if(!choiceButtons.length&&(event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();event.stopImmediatePropagation();void handleConfirmationSave();}

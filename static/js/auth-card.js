@@ -84,6 +84,12 @@
     const credentialCancel=document.createElement('button');credentialCancel.type='button';credentialCancel.className='auth-link-button hidden';credentialCancel.textContent='ОТМЕНИТЬ';form.append(credentialCancel);
     const codeWrap=document.createElement('div');codeWrap.className='shop-auth-code-wrap hidden';
     const codeMeta=document.createElement('div');codeMeta.className='shop-auth-code-meta hidden';
+    const codeIntro=document.createElement('div');codeIntro.className='shop-auth-code-intro hidden';
+    const codeProviderIcon=document.createElement('img');codeProviderIcon.alt='';
+    const codeProviderLabel=document.createElement('span');
+    const codeProviderRow=document.createElement('div');codeProviderRow.className='shop-auth-code-provider';codeProviderRow.append(codeProviderIcon,codeProviderLabel);
+    const codeInstruction=document.createElement('div');codeInstruction.className='shop-auth-code-instruction';
+    codeIntro.append(codeProviderRow,codeInstruction);
     const codeInputs=[];
     if(!recovery){
       for(let i=0;i<4;i++){
@@ -92,6 +98,7 @@
         codeInputs.push(cell);codeWrap.append(cell);
       }
       form.insertBefore(codeWrap,submit);
+      form.insertBefore(codeIntro,codeWrap);
       form.insertBefore(codeMeta,submit);
     }
     const progress=document.createElement('div');progress.className='shop-auth-text muted';progress.setAttribute('role','status');root.append(progress);
@@ -106,7 +113,7 @@
       const countdown=document.createElement('span');codeMeta.append(countdown);
       const update=()=>{
         const remaining=Math.max(0,Math.ceil((until-Date.now())/1000));
-        countdown.textContent=remaining?` Действует ещё ${String(Math.floor(remaining/60)).padStart(2,'0')}:${String(remaining%60).padStart(2,'0')}`:' Код истёк. Запросите новый.';
+        countdown.textContent=remaining?`Код действует ещё ${String(Math.floor(remaining/60)).padStart(2,'0')}:${String(remaining%60).padStart(2,'0')}`:' Код истёк. Запросите новый.';
         if(!remaining)stopCodeCountdown();
       };
       update();if(until>Date.now())codeExpiryTimer=setInterval(update,1000);
@@ -173,6 +180,7 @@
       if(employee)identity.required=phase==='credentials';
       secret.parentElement.classList.toggle('hidden',phase!=='birthday'&&phase!=='credentials');secret.required=phase==='birthday'||phase==='credentials';
       codeWrap.classList.toggle('hidden',phase!=='code');codeInputs.forEach(cell=>{cell.value='';});lastCode='';
+      codeIntro.classList.toggle('hidden',phase!=='code');
       codeWrap.classList.remove('is-verifying');
       codeMeta.classList.toggle('hidden',phase!=='code');
       secret.value='';secret.maxLength=phase==='code'?4:phase==='credentials'?524:10;secret.autocomplete=phase==='code'?'one-time-code':phase==='credentials'?'current-password':'bday';
@@ -205,7 +213,11 @@
           button.dataset.codeChannel=String(result.channels.includes(button.dataset.provider));
           button.title=button.disabled?'Этот мессенджер не привязан или недоступен для номера':'';
         });
-        codeMeta.textContent=`Код отправлен в ${result.provider==='max'?'MAX':'Telegram'}.`;message.textContent='';codeInputs[0]?.focus();
+        const providerName=result.provider==='max'?'MAX':'Telegram';
+        codeProviderIcon.src='/static/uploads/auth/'+(result.provider==='max'?'max':'telegram')+'-auth.png';
+        codeProviderLabel.textContent=`Код отправлен в ${providerName}`;
+        codeInstruction.textContent=`Откройте ${providerName} и введите код`;
+        codeMeta.textContent='';message.textContent='';codeInputs[0]?.focus();
         startCodeCountdown(result.expires_in);
       }else{customerStep('methods');root.dataset.existingUnverified=String((employee?result.employee_exists:result.customer_exists)===true);resendButton.classList.add('hidden');switchButton.classList.add('hidden');message.textContent=employee?(result.relink_required?'':'Подтвердите номер в мессенджере.'):'Подтвердите номер в мессенджере или продолжите как гость.';}
     };
@@ -315,7 +327,7 @@
       methods.classList.toggle('hidden',previous.phase==='phone');
       if(previous.phase==='code'){
         previous.code.forEach((value,index)=>{if(codeInputs[index])codeInputs[index].value=value;});
-        secret.value=previous.code.join('');codeMeta.textContent=`Код отправлен в ${codeProvider==='max'?'MAX':'Telegram'}.`;startCodeCountdown(Math.max(0,Math.ceil((previous.expiresAt-Date.now())/1000)));codeInputs.find(cell=>!cell.value)?.focus()||codeInputs[0]?.focus();
+        secret.value=previous.code.join('');codeMeta.textContent='';startCodeCountdown(Math.max(0,Math.ceil((previous.expiresAt-Date.now())/1000)));codeInputs.find(cell=>!cell.value)?.focus()||codeInputs[0]?.focus();
       }else if(previous.phase==='methods')methods.querySelector('button:not(.hidden):not([disabled])')?.focus();
       else phoneInput.focus();
     });

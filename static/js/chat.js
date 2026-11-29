@@ -9310,6 +9310,7 @@
       <div class="chat-delete-confirm-card" role="dialog" aria-modal="true" aria-labelledby="chatDeleteConfirmTitle">
         <div class="chat-delete-confirm-title" id="chatDeleteConfirmTitle">Удалить сообщение</div>
         <div class="chat-delete-confirm-text" id="chatDeleteConfirmText">Вы точно хотите удалить это сообщение?</div>
+        <div class="chat-delete-confirm-sessions hidden"></div>
         <label class="chat-delete-confirm-check" for="chatDeleteConfirmForClient">
           <input class="chat-delete-confirm-checkbox" id="chatDeleteConfirmForClient" type="checkbox" checked />
           <span class="chat-delete-confirm-check-text" id="chatDeleteConfirmCheckText">Также удалить для клиента</span>
@@ -9327,6 +9328,7 @@
       card: $(".chat-delete-confirm-card", overlay),
       title: $("#chatDeleteConfirmTitle", overlay),
       text: $("#chatDeleteConfirmText", overlay),
+      sessions: $(".chat-delete-confirm-sessions", overlay),
       checkRow: $(".chat-delete-confirm-check", overlay),
       check: $("#chatDeleteConfirmForClient", overlay),
       checkText: $("#chatDeleteConfirmCheckText", overlay),
@@ -9345,10 +9347,15 @@
       ui.deleteBtn.addEventListener("click", () => {
         const pending = state.pendingDeleteConfirm;
         const deleteForClient = !!ui.check?.checked;
+        const sessionIds = Array.from(ui.sessions.querySelectorAll('input:checked')).map(input => input.value);
         closeDeleteConfirm();
         if (!pending || typeof pending.onConfirm !== "function") return;
-        Promise.resolve(pending.onConfirm({ deleteForClient })).catch(error=>{
+        Promise.resolve(pending.onConfirm({ deleteForClient, sessionIds })).catch(error=>{
           console.error('CHAT_DELETE_FAILED',error);
+          if (pending.clearOperation) {
+            window.AppModal?.alert?.({title:'Не удалось очистить',message:'Не все выбранные диалоги удалось очистить. Обновите список и повторите действие.'});
+            return;
+          }
           window.AppModal?.alert?.({title:'Не удалось удалить',message:'Диалог не удалён. Обновите список и проверьте срок хранения сессии.'});
         });
       });
@@ -9366,6 +9373,11 @@
   }
 
   function closeDeleteConfirm() {
+    if (state.pendingDeleteConfirm?.shared) {
+      state.pendingDeleteConfirm = null;
+      window.AppModal.close('cancel');
+      return;
+    }
     const ui = ensureDeleteConfirmUi();
     state.pendingDeleteConfirm = null;
     if (state.deleteConfirmCloseTimer) {
@@ -9380,6 +9392,37 @@
   }
 
   function openDeleteConfirm(options = {}) {
+    if (options.clearOperation) {
+      if (state.pendingDeleteConfirm) closeDeleteConfirm();
+      const content = document.createElement('div');content.className = 'app-modal-confirmation-checks';
+      const addCheck = (label, value) => {
+        const row = document.createElement('label');row.className = 'app-modal-confirmation-check';
+        const input = document.createElement('input');input.type = 'checkbox';input.checked = true;input.value = String(value);
+        const text = document.createElement('span');text.textContent = label;
+        row.append(input, text);content.append(row);
+        return input;
+      };
+      const sessions = Array.isArray(options.sessions) ? options.sessions : [];
+      const sessionInputs = sessions.map(session => addCheck(session.label, session.id));
+      const forClient = options.allowDeleteForClient === false ? null : addCheck(options.checkText, 'for-client');
+      const pending = { shared: true };
+      state.pendingDeleteConfirm = pending;
+      void window.AppModal.confirm({
+        title: options.title, message: options.text, content,
+        saveText: options.confirmText || 'Очистить', cancelText: 'Отмена',
+        onSave: () => !sessions.length || sessionInputs.some(input => input.checked),
+      }).then(async accepted => {
+        if (state.pendingDeleteConfirm === pending) state.pendingDeleteConfirm = null;
+        if (!accepted || typeof options.onConfirm !== 'function') return;
+        try {
+          await options.onConfirm({deleteForClient:Boolean(forClient?.checked),sessionIds:sessionInputs.filter(input => input.checked).map(input => input.value)});
+        } catch (error) {
+          console.error('CHAT_DELETE_FAILED', error);
+          await window.AppModal.alert({title:'Не удалось очистить',message:'Не все выбранные диалоги удалось очистить. Обновите список и повторите действие.'});
+        }
+      });
+      return;
+    }
     const ui = ensureDeleteConfirmUi();
     if (state.deleteConfirmCloseTimer) {
       clearTimeout(state.deleteConfirmCloseTimer);
@@ -9397,6 +9440,18 @@
     const checkText = String(options.checkText || `Также удалить для ${clientName}`);
     const confirmText = String(options.confirmText || "\u0423\u0414\u0410\u041b\u0418\u0422\u042c");
 
+    const sessions = Array.isArray(options.sessions) ? options.sessions : [];
+    ui.sessions.replaceChildren();
+    ui.sessions.classList.toggle('hidden', !sessions.length);
+    if (ui.deleteBtn) ui.deleteBtn.disabled = false;
+    sessions.forEach(session => {
+      const label = document.createElement('label');label.className = 'chat-delete-confirm-check';
+      const check = document.createElement('input');check.type = 'checkbox';check.className = 'chat-delete-confirm-checkbox';check.value = String(session.id);check.checked = true;
+      const text = document.createElement('span');text.className = 'chat-delete-confirm-check-text';text.textContent = session.label;
+      check.addEventListener('change', () => { ui.deleteBtn.disabled = !ui.sessions.querySelector('input:checked'); });
+      label.append(check,text);ui.sessions.append(label);
+    });
+
     if (ui.title) ui.title.textContent = titleText;
     if (ui.text) ui.text.textContent = bodyText;
     if (ui.checkText) ui.checkText.textContent = checkText;
@@ -9409,6 +9464,7 @@
 
     state.pendingDeleteConfirm = {
       onConfirm: typeof options.onConfirm === "function" ? options.onConfirm : null,
+      clearOperation: options.clearOperation === true,
     };
 
     ui.overlay.classList.remove("hidden");
@@ -10750,7 +10806,8 @@
     const key = normalizeClientIdKey(client?.id);
     const boostedUpdatedAt = key ? String(state.clientSortBoostUpdatedAtByClient[key] || "") : "";
     const fromThread = getLastMessage(client.id)?.createdAt;
-    const src = fromThread || client.last_order_date || client.updated_at || client.created_at;
+    const summary = getRemoteSummaryForClient(client.id);
+    const src = fromThread || (summary ? summary.updated_at : client.updated_at || client.last_order_date || client.created_at);
     const date = src ? new Date(String(src).replace(" ", "T")) : null;
     const baseTimestamp = date && !Number.isNaN(date.getTime()) ? date.getTime() : 0;
     if (!boostedUpdatedAt) return baseTimestamp;
@@ -10759,7 +10816,14 @@
     return Math.max(baseTimestamp, boostedTimestamp);
   }
 
-  function applyClientFilter() {
+  function applyClientFilter({ preserveActivePosition = false } = {}) {
+    const groupKey = client => client.group_key || `dialog:${client.id}`;
+    const activeClient = findClientById(state.activeClientId);
+    const activeGroup = activeClient ? groupKey(activeClient) : null;
+    const previous = state.filteredClients || [];
+    const activeIndex = activeGroup ? previous.findIndex(client => groupKey(client) === activeGroup) : -1;
+    const groupsAboveActive = preserveActivePosition && activeIndex >= 0
+      ? new Set(previous.slice(0, activeIndex).map(groupKey)) : null;
     const q = String(state.q || "").trim().toLowerCase();
     const bySearch = !q ? state.clients.slice() : state.clients.filter((client) => {
       const name = String(client.name || "").toLowerCase();
@@ -10768,7 +10832,7 @@
       return name.includes(q) || (qDigits && phone.includes(qDigits));
     });
     const presenceRanks=new Map();
-    const messageRanks=new Map();
+    const dialogueRanks=new Map();
     const activityRanks=new Map();
     const rank={offline:0,site:1,chat:2};
     for(const client of state.clients){
@@ -10776,8 +10840,9 @@
       const presence=getGroupedPresenceState([client.id,getChatCustomerProfileId(client)]);
       presenceRanks.set(key,Math.max(presenceRanks.get(key)||0,rank[presence]||0));
       const hasMessages=Number(client.message_count)>0 || getVisibleThread(client.id).some(message=>!message.historyReadOnly);
-      if(hasMessages){
-        messageRanks.set(key,1);
+      const hasDialogue=hasMessages || Boolean(getRemoteSummaryForClient(client.id)?.updated_at);
+      if(hasDialogue){
+        dialogueRanks.set(key,1);
         activityRanks.set(key,Math.max(activityRanks.get(key)||0,getClientSortTimestamp(client)));
       }
 
@@ -10786,8 +10851,8 @@
       const presenceDiff=(presenceRanks.get(b.group_key || `dialog:${b.id}`)||0)-(presenceRanks.get(a.group_key || `dialog:${a.id}`)||0);
       if(presenceDiff)return presenceDiff;
       const aKey=a.group_key || `dialog:${a.id}`,bKey=b.group_key || `dialog:${b.id}`;
-      const messagesDiff=(messageRanks.get(bKey)||0)-(messageRanks.get(aKey)||0);
-      if(messagesDiff)return messagesDiff;
+      const dialogueDiff=(dialogueRanks.get(bKey)||0)-(dialogueRanks.get(aKey)||0);
+      if(dialogueDiff)return dialogueDiff;
       const threadDiff=(activityRanks.get(bKey)||0)-(activityRanks.get(aKey)||0);
       if(threadDiff)return threadDiff;
 
@@ -10795,7 +10860,18 @@
       if (activityDiff) return activityDiff;
       return Number(b?.id || 0) - Number(a?.id || 0);
     });
-    state.filteredClients = bySearch;
+    if (groupsAboveActive && bySearch.some(client => groupKey(client) === activeGroup)) {
+      const above = [], active = [], below = [];
+      for (const client of bySearch) {
+        const key = groupKey(client);
+        if (key === activeGroup) active.push(client);
+        else if (groupsAboveActive.has(key)) above.push(client);
+        else below.push(client);
+      }
+      state.filteredClients = above.concat(active, below);
+    } else {
+      state.filteredClients = bySearch;
+    }
     renderClientsList();
     emitUnreadChangedSoon();
   }
@@ -10870,7 +10946,7 @@
         if(row.dataset.clientPresence!==next)changed=true;
         patchClientPresenceRow(row);
       });
-      if(changed)applyClientFilter();
+      if(changed)applyClientFilter({ preserveActivePosition: true });
       const online=window.AdminPresence.getSnapshot?.().clients || [];
       const known=new Set((state.clients || []).map(client=>Number(client.id)));
       if(online.some(client=>!known.has(Number(client.clientId))))void syncRemoteSummariesSnapshot().catch(console.error);
@@ -10941,7 +11017,7 @@
         </span>
       </button>
       <div class="chat-client-row-actions${state.canDeleteChat && !client._groupRow ? "" : " hidden"}" aria-hidden="true">
-        <button type="button" class="chat-client-row-action is-clear${isGuestChatClient(client)?' hidden':''}" data-chat-client-action-inline="clear">Очистить</button>
+        <button type="button" class="chat-client-row-action is-clear" data-chat-client-action-inline="clear">Очистить</button>
         <button type="button" class="chat-client-row-action is-delete${canDeleteGuest ? "" : " hidden"}" data-chat-client-action-inline="delete-guest">Удалить</button>
       </div>
     `;
@@ -11036,7 +11112,7 @@
           hideClientContextMenu();
           return;
         }
-        showClientContextMenu(event.clientX, event.clientY, contextClientId);
+        showClientContextMenu(event.clientX, event.clientY, contextClientId, client._groupRow ? client.group_key : null);
       });
     }
 
@@ -14095,10 +14171,11 @@
       }
       const action = actionBtn.getAttribute("data-chat-client-action");
       const clientId = state.contextClientId;
+      const groupKey = state.contextClientGroupKey;
       hideClientContextMenu();
       if (!clientId) return;
       if (action === "clear") {
-        clearClientChat(clientId);
+        clearClientChat(clientId, { groupKey });
         return;
       }
       if (action === "delete-guest") {
@@ -14113,6 +14190,7 @@
   function hideClientContextMenu() {
     if (state.clientContextMenu) state.clientContextMenu.classList.add("hidden");
     state.contextClientId = null;
+    state.contextClientGroupKey = null;
   }
 
   function findClientById(clientId) {
@@ -14278,79 +14356,55 @@
     return true;
   }
 
-  function clearClientChat(clientId) {
+  function clearClientChat(clientId, { groupKey = null } = {}) {
     if (!state.canDeleteChat) return false;
-    if(isGuestChatClient(findClientById(clientId)))return false;
-    const key = normalizeClientIdKey(clientId);
-    if (!key) return false;
-
-    const client = state.clients.find((row) => Number(row.id) === Number(key));
-    const clientName = String(client?.name || `Клиент #${key}`);
-    const thread = getThread(key);
-    const messageIds = thread.map((msg) => String(msg?.id || "")).filter(Boolean);
-    const count = Math.max(1, messageIds.length);
-
+    const client = findClientById(clientId);
+    if (!client) return false;
+    const members = groupKey
+      ? state.clients.filter(item => (item.group_key || `dialog:${item.id}`) === groupKey)
+      : [client];
+    if (!members.length) return false;
+    const chooseSessions = Boolean(groupKey && members.length > 1);
+    const clientName = String(client.name || 'клиента');
     openDeleteConfirm({
-      count,
       clientName,
-      title: `\u041e\u0447\u0438\u0441\u0442\u0438\u0442\u044c \u0447\u0430\u0442 \u0441 ${clientName}?`,
-      text: "\u0412\u044b \u0442\u043e\u0447\u043d\u043e \u0445\u043e\u0442\u0438\u0442\u0435 \u043e\u0447\u0438\u0441\u0442\u0438\u0442\u044c \u044d\u0442\u043e\u0442 \u0447\u0430\u0442?",
-      checkText: `\u041e\u0447\u0438\u0441\u0442\u0438\u0442\u044c \u0443 ${clientName}`,
-      confirmText: "\u041e\u0427\u0418\u0421\u0422\u0418\u0422\u042c",
+      title: `Очистить чат с ${clientName}?`,
+      text: chooseSessions ? 'Выберите сессии для очистки.' : 'Вы точно хотите очистить этот чат?',
+      checkText: `Очистить у ${clientName}`,
+      confirmText: 'ОЧИСТИТЬ',
       allowDeleteForClient: true,
-      onConfirm: ({ deleteForClient } = {}) => {
-        const removeForBoth = deleteForClient !== false;
-        const hiddenMap = ensureHiddenMessageMap();
-        if (!Array.isArray(state.store.threads[key])) state.store.threads[key] = [];
-        if (!Array.isArray(hiddenMap[key])) hiddenMap[key] = [];
-
-        if (removeForBoth) {
-          state.store.threads[key] = [];
-          hiddenMap[key] = [];
-          syncRemoteSummaryPreviewFromLocalThread(key);
-          saveStore();
-
-          const saveTimer = state.remoteSaveTimers[key];
-          if (saveTimer) {
-            clearTimeout(saveTimer);
-            delete state.remoteSaveTimers[key];
-          }
-          delete state.remoteThreadUpdatedAt[key];
-
-          if (Number(state.activeClientId) === Number(key)) {
-            hideMessageContextMenu();
-            if (state.selectionMode || state.selectedMessageIds.size) {
-              setSelectionMode(false);
-            }
-            cancelEditingMessage();
-            clearComposerReply();
-            if (dom.center.input) {
-              dom.center.input.value = "";
-              syncComposerRichPreview({});
-            }
-            renderMessages();
-          }
-          applyClientFilter();
-          enqueueRemoteMutation(key, () => pushThreadToRemote(key)).catch(console.error);
-          return;
+      sessions: chooseSessions ? members.map(item => ({id:item.id,label:dialogueLabel(item)})) : [],
+      clearOperation: true,
+      onConfirm: async ({deleteForClient,sessionIds} = {}) => {
+        const selected = chooseSessions ? new Set(sessionIds || []) : new Set(members.map(item => String(item.id)));
+        const keys = members.filter(item => selected.has(String(item.id))).map(item => String(item.id));
+        for (const key of keys) {
+          const timer = state.remoteSaveTimers[key];
+          if (timer) { clearTimeout(timer); delete state.remoteSaveTimers[key]; }
+          await state.remoteMutationQueues[key];
+          await apiJson(`${CHAT_TEMP_API_BASE}/thread/${encodeURIComponent(key)}/messages`, {
+            method:'DELETE',body:{delete_for_client:deleteForClient !== false},
+          });
+          if (deleteForClient !== false) ensureHiddenMessageMap()[key] = [];
+          await pullThreadFromRemote(key);
         }
-
-        if (!messageIds.length) return;
-        const changed = hideThreadMessagesLocally(key, messageIds);
-        if (!changed) return;
-        syncHiddenMessagesForActor(key, messageIds);
-        if (Number(state.activeClientId) === Number(key)) {
+        if (keys.includes(String(state.activeClientId))) {
           hideMessageContextMenu();
+          setSelectionMode(false);
+          cancelEditingMessage();
+          clearComposerReply();
           renderMessages();
         }
-        syncRemoteSummaryPreviewFromLocalThread(key);
+        await pullRemoteSummaries(keys);
+        saveStore();
         applyClientFilter();
+        emitUnreadChangedSoon();
       },
     });
     return true;
   }
 
-  function showClientContextMenu(x, y, clientId) {
+  function showClientContextMenu(x, y, clientId, groupKey = null) {
     if (!state.canDeleteChat) return;
     const key = normalizeClientIdKey(clientId);
     if (!key) return;
@@ -14362,7 +14416,7 @@
     const clearBtn = menu.querySelector('[data-chat-client-action="clear"]');
     const guestDeleteBtn = menu.querySelector('[data-chat-client-action="delete-guest"]');
     if (clearBtn) {
-      clearBtn.classList.toggle('hidden',isGuestChatClient(client));
+      clearBtn.classList.remove('hidden');
     }
     if (guestDeleteBtn) {
       guestDeleteBtn.classList.toggle("hidden", !canDeleteGuest);
@@ -14372,6 +14426,7 @@
       return;
     }
     state.contextClientId = key;
+    state.contextClientGroupKey = groupKey;
     positionFloatingBox(menu, x, y, 8);
   }
 

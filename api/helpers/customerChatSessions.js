@@ -123,10 +123,10 @@ async function groupPage(db,tenantId,{limit=50,offset=0,cursor=null,query='',inc
   }
   const key=`COALESCE(CONVERT(v.session_group_key USING utf8mb4) COLLATE utf8mb4_unicode_ci,IF(NULLIF(c.phone,'') IS NOT NULL,CONCAT('phone:',c.phone COLLATE utf8mb4_unicode_ci),
     CONCAT(IF(v.client_id IS NULL,IF(c.id IS NULL,'legacy:','customer:'),'visitor:'),t.client_id)))`;
-  const source=`(SELECT tenant_id,client_id,updated_at,meta_name,meta_phone,
+  const source=`(SELECT tenant_id,client_id,updated_at,meta_name,meta_phone,1 has_thread,
       (SELECT MAX(m.created_at) FROM chat_messages m WHERE m.tenant_id=chat_threads.tenant_id AND m.client_id=chat_threads.client_id) last_message_at
       FROM chat_threads WHERE tenant_id=?
-    UNION ALL SELECT c.tenant_id,c.id,COALESCE(c.updated_at,c.created_at),NULL,NULL,NULL FROM cust_customers c
+    UNION ALL SELECT c.tenant_id,c.id,COALESCE(c.updated_at,c.created_at),NULL,NULL,0,NULL FROM cust_customers c
       WHERE c.tenant_id=? AND c.is_active=1 AND NOT EXISTS (
         SELECT 1 FROM chat_threads existing WHERE existing.tenant_id=c.tenant_id AND existing.client_id=c.id))`;
   const from=`FROM ${source} t LEFT JOIN chat_visitor_identities v ON v.tenant_id=t.tenant_id AND v.client_id=t.client_id
@@ -147,7 +147,7 @@ async function groupPage(db,tenantId,{limit=50,offset=0,cursor=null,query='',inc
   if(rankedCursor)params.push(cursor.hasMessages,cursor.hasMessages);
   if(cursor)params.push(cursor.updatedAt,cursor.updatedAt,cursor.clientId);
   params.push(limit+1,offset);
-  const [groups]=await db.query(`SELECT * FROM (SELECT ${key} group_key,COALESCE(MAX(t.last_message_at),MAX(t.updated_at)) updated_at,MAX(t.client_id) client_id,MAX(t.last_message_at IS NOT NULL) has_messages
+  const [groups]=await db.query(`SELECT * FROM (SELECT ${key} group_key,MAX(COALESCE(t.last_message_at,t.updated_at)) updated_at,MAX(t.client_id) client_id,MAX(t.has_thread) has_messages
     ${from}${searchClause} GROUP BY group_key) grouped ${cursorClause} ORDER BY has_messages DESC,updated_at DESC,client_id DESC LIMIT ? OFFSET ?`,params);
   const page=groups.slice(0,limit);
   const keys=new Set(page.map(group=>group.group_key));
