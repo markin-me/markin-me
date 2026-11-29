@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const multer = require('multer');
 const {restrictedOrder,blurredProfilePhoto} = require('../helpers/customerOrderPrivacy');
+const makeChatTempRouter = require('../chatTemp');
 const { sendNewOrderNotification } = require('../telegramNotifications');
 const { sendNewOrderMaxNotification } = require('../maxNotifications');
 const { sendOrderToPrintBot } = require('../printPush');
@@ -383,7 +384,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       await conn.beginTransaction();
       await conn.query('INSERT INTO payment_order_guards (tenant_id,store_id,order_id) VALUES (?,?,?) ON DUPLICATE KEY UPDATE order_id=VALUES(order_id)',[order.tenant_id,order.store_id,order.id]);
       await conn.query('SELECT order_id FROM payment_order_guards WHERE tenant_id=? AND store_id=? AND order_id=? FOR UPDATE',[order.tenant_id,order.store_id,order.id]);
-      const [rows]=await conn.query("SELECT o.*,s.code AS status_code,p.code AS payment_code FROM order_orders o LEFT JOIN order_statuses s ON s.tenant_id=o.tenant_id AND s.id=o.status_id LEFT JOIN order_payments p ON p.tenant_id=o.tenant_id AND p.id=o.payment_id WHERE o.tenant_id=? AND o.store_id=? AND o.id=? FOR UPDATE",[order.tenant_id,order.store_id,order.id]);
+      const [rows]=await conn.query("SELECT o.*,DATE_FORMAT(DATE_ADD(o.created_at,INTERVAL 10 MINUTE),'%Y-%m-%dT%H:%i:%sZ') AS payment_method_deadline,s.code AS status_code,p.code AS payment_code FROM order_orders o LEFT JOIN order_statuses s ON s.tenant_id=o.tenant_id AND s.id=o.status_id LEFT JOIN order_payments p ON p.tenant_id=o.tenant_id AND p.id=o.payment_id WHERE o.tenant_id=? AND o.store_id=? AND o.id=? FOR UPDATE",[order.tenant_id,order.store_id,order.id]);
       const current=rows[0];
       if (!current) throw paymentError('ORDER_NOT_FOUND',404);
       const wasOnline=Number(current.online_payment_required)===1;
@@ -3742,11 +3743,21 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       if(!guest&&!customer)return res.status(401).json({ok:false,error:'UNAUTHORIZED'});
       const items=req.body?.items;
       if(!Array.isArray(items)||items.length>200||items.some(item=>!item||!Number.isFinite(Number(item.line_total))||Number(item.line_total)<0||Number(item.line_total)>1e8))return res.status(400).json({ok:false,error:'BAD_ITEMS'});
-      if (guest || customer.auth_strength !== 'strong') return res.json({ok:true,data:{amount:null,restricted:true}});
-      const context=await customerBonus.phoneContext(db,tenantId,customer.phone);
+      const checkoutPreview = req.body?.context === 'checkout';
+      if ((guest && !checkoutPreview) || (!guest && customer.auth_strength !== 'strong')) return res.json({ok:true,data:{amount:null,restricted:true}});
+      const context=await customerBonus.phoneContext(db,tenantId,guest ? guest.phone : customer.phone);
       const [[settings]]=await db.query('SELECT bonus_program_enabled FROM mkt_bonus_program_settings WHERE tenant_id=?',[tenantId]);
       const amount=Number(settings?.bonus_program_enabled)===1&&context.status==='active'&&context.levelId
         ?await customerBonus.calculateAccrual(db,{tenantId,customerId:context.customerId,levelId:context.levelId,items}):0;
+      if (guest && checkoutPreview) {
+        const [[level]] = context.levelId ? await db.query(
+          'SELECT redeem_percent FROM mkt_bonus_levels WHERE tenant_id=? AND id=? AND is_active=1',
+          [tenantId, context.levelId]
+        ) : [[]];
+        return res.json({ok:true,data:{amount,restricted:false,balance:context.balance,
+          redeem_percent: Number(settings?.bonus_program_enabled)===1 && context.joined && context.status==='active' ? Number(level?.redeem_percent || 0) : 0,
+          can_redeem:false}});
+      }
       return res.json({ok:true,data:{amount}});
     }catch(error){sendCustomerMessengerError(res,error);}
   });
@@ -6204,6 +6215,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         o.id,
         o.public_id,
         DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_utc,
+        DATE_FORMAT(DATE_ADD(o.created_at, INTERVAL 10 MINUTE), '%Y-%m-%dT%H:%i:%sZ') AS payment_method_deadline,
         o.customer_id,
         o.customer_name,
         o.customer_phone,
@@ -9177,6 +9189,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         `SELECT
            o.id,
            DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_utc,
+           DATE_FORMAT(DATE_ADD(o.created_at, INTERVAL 10 MINUTE), '%Y-%m-%dT%H:%i:%sZ') AS payment_method_deadline,
            o.total_price, o.items, o.public_id, o.address,
            o.is_paid,o.online_payment_required,o.online_payment_status,o.online_payment_total,o.payment_projection,o.manual_paid_at,
            COALESCE(NULLIF(TRIM(s.customer_progress_title), ''), s.title) AS status_title, s.code AS status_code,
@@ -9315,6 +9328,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         `SELECT
            o.id, o.customer_id, o.guest_session_hash,
            DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_utc,
+           DATE_FORMAT(DATE_ADD(o.created_at, INTERVAL 10 MINUTE), '%Y-%m-%dT%H:%i:%sZ') AS payment_method_deadline,
            o.total_price, o.items, o.public_id, o.address,
            o.is_paid,o.online_payment_required,o.online_payment_status,o.online_payment_total,o.payment_projection,o.manual_paid_at,
            DATE_FORMAT(o.scheduled_at, '%Y-%m-%d %H:%i:%s') AS scheduled_at,

@@ -36,7 +36,8 @@
       const passport = getPassport(id);
       return !passport || !Object.prototype.hasOwnProperty.call(passport.product || {}, "cost_price") || !['order', 'preorder'].includes(passport.product?.sale_mode)
         || !Array.isArray(passport.optionGroups || passport.options)
-        || !Array.isArray(passport.ingredients) || !Array.isArray(passport.variants);
+        || !Array.isArray(passport.ingredients) || !Array.isArray(passport.variants)
+        || (nativeRuntime() && (passport.packaging_assignments_included !== true || passport.component_assignments_included !== true));
     });
     const missing = incomplete.filter(id => !passportRequests.has(id));
     if (missing.length) {
@@ -376,7 +377,7 @@
   let overlayGeneration = 0;
   let closeSelectionOverlay = null;
   async function open(options = {}) {
-    closeSelectionOverlay?.();
+    closeSelectionOverlay?.(true);
     const overlay = ensureOverlay();
     const generation = ++overlayGeneration;
     const list = overlay.querySelector('#newOrderProductOverlayList');
@@ -385,9 +386,14 @@
     list.replaceChildren(host);
     overlay.classList.add('is-shared-product');
     overlay.classList.remove('hidden');
+    window.AppModal?.animateOpen(overlay.querySelector('.new-order-product-sheet'), { backdrop: overlay });
     const onKey = event => { if (event.key === 'Escape') close(); };
-    const close = () => {
+    const close = (immediate = false, onClosed = null) => {
       if (generation !== overlayGeneration) return;
+      if (immediate !== true && window.AppModal?.animateClose(overlay.querySelector('.new-order-product-sheet'), {
+        backdrop: overlay,
+        onFinish: () => close(true, onClosed),
+      })) return;
       overlayGeneration += 1;
       document.removeEventListener('keydown', onKey);
       overlay.classList.add('hidden');
@@ -395,6 +401,7 @@
       list.replaceChildren();
       closeSelectionOverlay = null;
       options.onBack?.();
+      onClosed?.();
     };
     closeSelectionOverlay = close;
     overlay.onclick = event => {
@@ -404,7 +411,7 @@
     try {
       await mount({ ...options, container: host, onBack: close,
         isCurrent: () => generation === overlayGeneration && host.isConnected,
-        onSave: value => { if (generation === overlayGeneration) { close(); options.onSave?.(value); } },
+        onSave: value => { if (generation === overlayGeneration) close(false, () => options.onSave?.(value)); },
       });
     } catch (error) { close(); throw error; }
   }
