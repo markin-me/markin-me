@@ -531,6 +531,24 @@
             </div>
           </div>
 
+          <% for (const splash of [
+            { key: 'splash_mobile_url', title: 'Фото загрузки — мобильный', size: '1080×1920, вертикальное' },
+            { key: 'splash_desktop_url', title: 'Фото загрузки — десктоп', size: '1920×1080, горизонтальное' }
+          ]) { %>
+          <div class="settings-logo-tile" data-logo-key="<%= splash.key %>">
+            <div class="settings-logo-title"><%= splash.title %></div>
+            <button class="settings-logo-box" type="button" data-upload-box="<%= splash.key %>">
+              <img class="settings-logo-preview hidden" data-upload-preview="<%= splash.key %>" alt="" />
+              <div class="settings-logo-hint"><%= splash.size %>. Автоматическое сжатие WebP</div>
+            </button>
+            <input class="hidden" type="file" accept="image/jpeg,image/png,image/webp" data-upload-input="<%= splash.key %>" />
+            <input class="hidden" type="text" data-tenant-input="<%= splash.key %>" />
+            <div class="settings-logo-actions">
+              <button class="btn btn-icon btn-sm settings-logo-upload" type="button" title="Загрузить" data-upload-action="<%= splash.key %>"><i class="fas fa-upload"></i></button>
+              <button class="btn btn-icon btn-sm settings-logo-delete" type="button" title="Удалить фото загрузки" data-delete-action="<%= splash.key %>"><i class="fas fa-trash"></i></button>
+            </div>
+          </div>
+          <% } %>
           <div class="settings-logo-tile" data-logo-key="android_icon_url">
             <div class="settings-logo-title">Иконка для Android (PWA)</div>
             <button class="settings-logo-box" type="button" data-upload-box="android_icon_url">

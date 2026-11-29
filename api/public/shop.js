@@ -19911,39 +19911,41 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     await ensureOrderDeliveryTypeColumns();
     await ensureOrderStatusCustomerProgressColumn();
 
-      const [statuses] = await db.query(
+      const [[statuses], [payments], [methods], [timeOptions]] = await Promise.all([
+        db.query(
         `SELECT id, code, COALESCE(NULLIF(TRIM(customer_progress_title), ''), title) AS title, subtitle, icon, color, sort
          FROM order_statuses
          WHERE tenant_id=? AND store_id=? AND is_active=1
          ORDER BY sort ASC, id ASC`,
         [tenantId, storeId]
-      );
+        ),
 
-      const [payments] = await db.query(
+        db.query(
         `SELECT id, code, title, icon, sort
          FROM order_payments
          WHERE tenant_id=? AND is_active=1 AND ((store_id=? AND code<>'online') OR (store_id=1 AND code='online'))
          ORDER BY sort ASC, id ASC`,
         [tenantId, storeId]
-      );
+        ),
 
       // Р СџР вЂўР В Р вЂўР ВР СљР вЂўР СњР С›Р вЂ™Р С’Р СњР С›: order_delivery_types (Р В±РЎвЂ№Р Р†РЎв‚¬Р В°РЎРЏ order_methods)
-      const [methods] = await db.query(
+        db.query(
         `SELECT id, code, title, icon, sort, is_default, require_client_data, show_on_site, show_on_kso
          FROM order_delivery_types
          WHERE tenant_id=? AND store_id=? AND is_active=1 AND ${isKsoConfig ? 'show_on_kso=1' : 'show_on_site=1'}
          ORDER BY is_default DESC, sort ASC, id ASC`,
         [tenantId, storeId]
-      );
+        ),
 
-      const [timeOptions] = await db.query(
+        db.query(
         `SELECT id, code, title, icon, description,
                 has_time_window, starts_at, ends_at, step_minutes, lead_minutes, sort
          FROM order_time_options
          WHERE tenant_id=? AND store_id=? AND is_active=1
          ORDER BY sort ASC, id ASC`,
         [tenantId, storeId]
-      );
+        ),
+      ]);
 
       const [storeRows] = await db.query(
         'SELECT id, timezone FROM ten_stores WHERE tenant_id=? AND id=? LIMIT 1',

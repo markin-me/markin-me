@@ -18503,6 +18503,8 @@ function updateCartBadge() {
   }
 
   let shopBootstrapPromise = null;
+  let unitConversionsLoaded = false;
+  let unitConversionsLoadPromise = null;
 
   function applyShopBootstrapData(data) {
     if (!data || typeof data !== "object") return null;
@@ -18525,6 +18527,7 @@ function updateCartBadge() {
     }
     if (Array.isArray(data.unitConversions)) {
       state.unitConversions = data.unitConversions;
+      unitConversionsLoaded = true;
     }
     if (data.autoAdd) {
       applyAutoAddData(data.autoAdd);
@@ -18533,14 +18536,16 @@ function updateCartBadge() {
     return data;
   }
 
-  async function loadShopBootstrap() {
-    if (shopBootstrapPromise) return shopBootstrapPromise;
-    shopBootstrapPromise = apiJson(document.body?.classList.contains("page-kso") ? "/api/public/shop/bootstrap?kso=1" : "/api/public/shop/bootstrap")
-      .then((json) => applyShopBootstrapData(json?.data || null))
-      .finally(() => {
-        shopBootstrapPromise = null;
-      });
-    return shopBootstrapPromise;
+  async function loadShopBootstrap({ deferApply = false } = {}) {
+    if (!shopBootstrapPromise) {
+      shopBootstrapPromise = apiJson(document.body?.classList.contains("page-kso") ? "/api/public/shop/bootstrap?kso=1" : "/api/public/shop/bootstrap")
+        .then((json) => json?.data || null)
+        .finally(() => {
+          shopBootstrapPromise = null;
+        });
+    }
+    const data = await shopBootstrapPromise;
+    return deferApply ? data : applyShopBootstrapData(data);
   }
 
   function applyAutoAddData(data) {
@@ -20381,14 +20386,19 @@ function updateCartBadge() {
   }
 
   async function loadUnitConversions() {
-    if (Array.isArray(state.unitConversions) && state.unitConversions.length) return;
-    try {
-      const json = await apiJson("/api/public/unit-conversions");
-      state.unitConversions = Array.isArray(json.data) ? json.data : [];
-    } catch (e) {
-      console.error("Failed to load unit conversions", e);
-      state.unitConversions = [];
-    }
+    if (unitConversionsLoaded || (Array.isArray(state.unitConversions) && state.unitConversions.length)) return;
+    if (unitConversionsLoadPromise) return unitConversionsLoadPromise;
+    unitConversionsLoadPromise = (async () => {
+      try {
+        const json = await apiJson("/api/public/unit-conversions");
+        state.unitConversions = Array.isArray(json.data) ? json.data : [];
+        unitConversionsLoaded = true;
+      } catch (e) {
+        console.error("Failed to load unit conversions", e);
+        state.unitConversions = [];
+      }
+    })().finally(() => { unitConversionsLoadPromise = null; });
+    return unitConversionsLoadPromise;
   }
 
   function getConversionFactor(fromUnitId, toUnitId) {
@@ -20797,8 +20807,8 @@ function updateCartBadge() {
 // -----------------------------
 // Init (core)
 // -----------------------------
-const SHOP_SPLASH_MIN_VISIBLE_MS = 1500;
-const SHOP_SPLASH_INTERACTION_READY_MIN_MS = 2500;
+const SHOP_SPLASH_MIN_VISIBLE_MS = document.body.classList.contains('page-kso') ? 1500 : 0;
+const SHOP_SPLASH_INTERACTION_READY_MIN_MS = document.body.classList.contains('page-kso') ? 2500 : 0;
 const SHOP_SPLASH_PRODUCTS_READY_MAX_MS = 4500;
 const SHOP_SPLASH_FADE_OUT_MS = 350;
 const __shopSplashStartedAt = Date.now();
@@ -20825,6 +20835,7 @@ function scheduleHideShopSplash(minVisibleMs = SHOP_SPLASH_MIN_VISIBLE_MS) {
     }
     el.classList.add("is-done");
     setTimeout(() => {
+      el.dispatchEvent(new Event('shop:splash-hidden'));
       try { el.remove(); } catch {}
       __shopSplashHidden = true;
     }, SHOP_SPLASH_FADE_OUT_MS);
@@ -20870,6 +20881,8 @@ async function initCore() {
       document.body.classList.remove("shop-main");
     }
 
+    // Fetch while restoring the snapshot, but apply fresh state after restoration.
+    const startupBootstrapPromise = isKsoCatalogCache ? null : loadShopBootstrap({ deferApply: true }).catch(() => null);
     const hasSnapshotPaint = await restoreCatalogSnapshotForFastPaint();
     if (hasSnapshotPaint) {
       try {
@@ -20881,7 +20894,9 @@ async function initCore() {
       renderProductsSkeleton();
     }
 
-    const shopBootstrapData = await loadShopBootstrap().catch(() => null);
+    const shopBootstrapData = startupBootstrapPromise
+      ? await startupBootstrapPromise.then(applyShopBootstrapData).catch(() => null)
+      : await loadShopBootstrap().catch(() => null);
     if (!shopBootstrapData) {
       await loadCategories();
     }
@@ -20967,9 +20982,6 @@ async function initCore() {
 
     // Убираем loader — контент готов
     scheduleHideShopSplash(SHOP_SPLASH_INTERACTION_READY_MIN_MS);
-
-    // Batch-загрузка ингредиентов для всех товаров одним запросом
-    if (productsReadyForFirstPaint) scheduleAllProductIngredientBatch();
 
     void addressPromise;
 

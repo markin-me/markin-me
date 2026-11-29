@@ -33,6 +33,9 @@ self.addEventListener("fetch", function (event) {
     return;
   }
 
+  // Splash photos have a single owner: the early storefront IndexedDB cache.
+  if (isSameOrigin(requestUrl) && /^\/static\/uploads\/tenants\/\d+\/splash-(?:mobile|desktop)-[^/]+\.webp$/.test(requestUrl.pathname)) return;
+
   if (isCacheableImageRequest(requestUrl, request)) {
     event.respondWith(cacheImageRequest(request));
     return;

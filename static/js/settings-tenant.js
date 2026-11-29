@@ -4859,6 +4859,31 @@
     })[section] || "settings.company";
   }
 
+  async function saveSplashAsset(key, file) {
+    const tile = document.querySelector(`[data-logo-key="${key}"]`);
+    if (!tile || tile.dataset.saving === '1') return;
+    tile.dataset.saving = '1';
+    const controls = Array.from(tile.querySelectorAll('button,input')).map(control => [control, control.disabled]);
+    controls.forEach(([control]) => { control.disabled = true; });
+    try {
+      const result = file ? await uploadTenantAsset(key, file) : await updateTenantFields({ [key]: null });
+      if (!result?.ok || !result.tenant) throw new Error(result?.error || 'SPLASH_SAVE_FAILED');
+      const value = result.tenant[key] || '';
+      const input = tile.querySelector('[data-tenant-input]');
+      if (input) input.value = value;
+      setPreviewFromValue(key, value);
+      updateTenantCache(result.tenant);
+    } catch (error) {
+      console.error('Splash settings save failed:', error);
+      alert('Не удалось ' + (file ? 'загрузить' : 'удалить') + ' фото загрузки. Попробуйте ещё раз.');
+    } finally {
+      delete tile.dataset.saving;
+      controls.forEach(([control, disabled]) => { control.disabled = disabled; });
+      const fileInput = tile.querySelector('[data-upload-input]');
+      if (fileInput) fileInput.value = '';
+    }
+  }
+
   async function uploadTenantAsset(field, file) {
 
 
@@ -47093,6 +47118,10 @@
 
 
         const key = btn.getAttribute("data-delete-action");
+        if (key === 'splash_mobile_url' || key === 'splash_desktop_url') {
+          await saveSplashAsset(key);
+          return;
+        }
 
 
 
@@ -47165,6 +47194,10 @@
 
 
         const key = input.getAttribute("data-upload-input");
+        if (key === 'splash_mobile_url' || key === 'splash_desktop_url') {
+          await saveSplashAsset(key, file);
+          return;
+        }
 
 
 

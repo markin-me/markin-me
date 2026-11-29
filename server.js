@@ -881,6 +881,8 @@ function cacheTenantRecord(tenant) {
   }
 }
 
+app.set('cacheTenantRecord', cacheTenantRecord);
+
 async function findTenantById(id) {
   const tenantId = Number(id);
   if (!Number.isFinite(tenantId) || tenantId <= 0) return null;

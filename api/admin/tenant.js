@@ -168,6 +168,8 @@ module.exports = function makeAdminTenantRouter({ db, helpers, ordersEvents, can
     favicon_dark_url: 'settings.company.update',
     apple_touch_icon_url: 'settings.company.update',
     android_icon_url: 'settings.company.update',
+    splash_mobile_url: 'settings.company.update',
+    splash_desktop_url: 'settings.company.update',
     site_name: 'settings.site.update',
     site_description: 'settings.site.update',
     pwa_qr_badge_text: 'settings.site.update',
@@ -208,6 +210,8 @@ module.exports = function makeAdminTenantRouter({ db, helpers, ordersEvents, can
     important_messages_enabled: 'marketing.broadcasts.update',
   });
   const tenantAssetPermissions = Object.freeze({
+    splash_mobile_url: 'settings.company.update',
+    splash_desktop_url: 'settings.company.update',
     logo_light_url: 'settings.company.update',
     logo_dark_url: 'settings.company.update',
     favicon_light_url: 'settings.company.update',
@@ -2562,7 +2566,7 @@ module.exports = function makeAdminTenantRouter({ db, helpers, ordersEvents, can
     return listConfigs[type] || null;
   }
 
-  async function removeTenantUploadUrl(tenantId, url) {
+  async function removeTenantUploadUrl(tenantId, url, { strict = false } = {}) {
     const raw = helpers.strOrNull(url);
     if (!tenantId || !raw || raw.startsWith('http://') || raw.startsWith('https://')) return;
     const prefix = `/static/uploads/tenants/${tenantId}/`;
@@ -2576,6 +2580,7 @@ module.exports = function makeAdminTenantRouter({ db, helpers, ordersEvents, can
       await fs.promises.unlink(filePath);
     } catch (err) {
       if (!err || err.code !== 'ENOENT') {
+        if (strict) throw err;
         console.warn('Failed to remove tenant upload:', err && err.message ? err.message : err);
       }
     }
@@ -3366,6 +3371,8 @@ async function fetchStoreWithHours(tenantId, storeId) {
       if (!file) return res.status(400).json({ ok: false, error: 'FILE_REQUIRED' });
 
       const allowed = new Set([
+        'splash_mobile_url',
+        'splash_desktop_url',
         'logo_light_url',
         'logo_dark_url',
         'favicon_light_url',
@@ -3393,6 +3400,10 @@ async function fetchStoreWithHours(tenantId, storeId) {
 
       const originalPath = file.path || path.join(__dirname, '..', '..', 'static', 'uploads', 'tenants', String(tenantId), file.filename);
       let conversionOptions;
+      const isSplash = field === 'splash_mobile_url' || field === 'splash_desktop_url';
+      if (isSplash) {
+        conversionOptions = { quality: 100, aggressive: true, width: field === 'splash_mobile_url' ? 1080 : 1920, recompress: true, forceUnique: true };
+      }
       if (field === 'subscription_storefront_image' || field === 'subscription_storefront_button_icon' || field === 'subscription_info_slide_image') {
         const [[imageSettings]] = await db.query(
           'SELECT img_webp_quality, img_thumb_width, img_main_width, img_webp_aggressive FROM ten_tenants WHERE id=? LIMIT 1',
@@ -3422,7 +3433,15 @@ async function fetchStoreWithHours(tenantId, storeId) {
         }
       }
 
-      const url = `/static/uploads/tenants/${tenantId}/${path.basename(convertedPath)}`;
+      let assetPath = convertedPath;
+      if (isSplash) {
+        assetPath = path.join(path.dirname(convertedPath), `splash-${field === 'splash_mobile_url' ? 'mobile' : 'desktop'}-${crypto.randomBytes(8).toString('hex')}.webp`);
+        await fs.promises.rename(convertedPath, assetPath);
+      }
+      const url = `/static/uploads/tenants/${tenantId}/${path.basename(assetPath)}`;
+      const previousSplash = isSplash
+        ? (await db.query(`SELECT ${field} AS url FROM ten_tenants WHERE id=? LIMIT 1`, [tenantId]))[0][0]?.url
+        : null;
 
       if (field === 'site_menu_item_icon' || field === 'bonus_modal_image' || field === 'important_message_image' || field === 'subscription_storefront_image' || field === 'subscription_storefront_button_icon' || field === 'subscription_info_slide_image') {
         const [rows] = await db.query(
@@ -3436,12 +3455,14 @@ async function fetchStoreWithHours(tenantId, storeId) {
         `UPDATE ten_tenants SET ${field}=? WHERE id=?`,
         [url, tenantId]
       );
+      if (previousSplash && previousSplash !== url) await removeTenantUploadUrl(tenantId, previousSplash, { strict: true });
 
       const [rows] = await db.query(
         'SELECT * FROM ten_tenants WHERE id=? LIMIT 1',
         [tenantId]
       );
 
+      if (isSplash) req.app.get('cacheTenantRecord')(rows[0]);
       res.json({ ok: true, url, tenant: serializeTenantForClient(rows[0] || null) });
     } catch (err) {
       console.error('РћС€РёР±РєР° Р·Р°РіСЂСѓР·РєРё tenant Р°СЃСЃРµС‚Р°:', err.code || err.name);
@@ -4032,6 +4053,21 @@ async function fetchStoreWithHours(tenantId, storeId) {
       const requiredPermissions = requestedFields.map((field) => tenantFieldPermissions[field]);
       if (requestedFields.includes('online_receipt_config')) requiredPermissions.push('settings.payments.access');
       if (!await requireTenantPermissions(req, res, requiredPermissions)) return;
+      const splashFields = requestedFields.filter(field => field === 'splash_mobile_url' || field === 'splash_desktop_url');
+      if (splashFields.length) {
+        if (splashFields.length !== requestedFields.length || splashFields.some(field => req.body[field] !== null && req.body[field] !== '')) {
+          return res.status(400).json({ ok: false, error: 'SPLASH_USE_UPLOAD' });
+        }
+        const [[current]] = await db.query('SELECT * FROM ten_tenants WHERE id=? LIMIT 1', [tenantId]);
+        if (!current) return res.status(404).json({ ok: false, error: 'TENANT_NOT_FOUND' });
+        await db.query(`UPDATE ten_tenants SET ${splashFields.map(field => `${field}=NULL`).join(', ')} WHERE id=?`, [tenantId]);
+        for (const field of splashFields) {
+          if (current[field]) await removeTenantUploadUrl(tenantId, current[field], { strict: true });
+          current[field] = null;
+        }
+        req.app.get('cacheTenantRecord')(current);
+        return res.json({ ok: true, tenant: await buildTenantResponse(current, req) });
+      }
       if(Object.prototype.hasOwnProperty.call(req.body,'online_receipt_config')) {
         if(Object.keys(req.body).length!==1)return res.status(400).json({ok:false,error:'INVALID_RECEIPT_CONFIG'});
         const cfg=req.body.online_receipt_config;
