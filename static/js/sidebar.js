@@ -51,6 +51,7 @@
     open: openMobileSidebar,
     close: closeMobileSidebar,
     ownsTouch: (identifier) => Boolean(sidebarGesture && (identifier == null || sidebarGesture.id === identifier)),
+    blocksBrowserBack: () => Boolean(sidebarGesture || Date.now() < sidebarBackGuardUntil),
   };
 
   function closeMobileSidebar() {
@@ -110,6 +111,7 @@
 
   let sidebarGesture = null;
   let sidebarFrame = null;
+  let sidebarBackGuardUntil = 0;
   function resetSidebarGesture() {
     if (sidebarFrame !== null) cancelAnimationFrame(sidebarFrame);
     sidebarFrame = null;
@@ -126,17 +128,24 @@
   }
   function finishSidebarGesture(opened) {
     if (sidebarFrame !== null) { cancelAnimationFrame(sidebarFrame); sidebarFrame = null; }
-    if (sidebarGesture?.dragging) paintSidebarGesture(sidebarGesture);
+    if (sidebarGesture?.dragging) {
+      paintSidebarGesture(sidebarGesture);
+      // Native edge navigation can finish after touchend and the paint frame.
+      sidebarBackGuardUntil = Date.now() + 400;
+    }
     if (opened) openMobileSidebar();
     else closeMobileSidebar();
   }
   document.addEventListener('touchstart', (event) => {
     resetSidebarGesture();
+    sidebarBackGuardUntil = 0;
     if (!isMobile() || event.touches.length !== 1) return;
     if (document.body.classList.contains('modal-open') || document.body.classList.contains('sheet-open')) return;
     const touch = event.touches[0];
     const opened = sidebar.classList.contains('is-open');
-    if (!opened && touch.clientX > 28) return;
+    if (!opened && (touch.clientX > 28 || !window.__adminMobilePages
+      || window.__adminMobilePages.canGoBack()
+      || !document.getElementById('adminMobileMenuBtn')?.getClientRects().length)) return;
     if (opened && !sidebar.contains(event.target)) return;
     if (event.target.closest('input, textarea, select, [contenteditable="true"]')) return;
     sidebarGesture = { x: touch.clientX, y: touch.clientY, id: touch.identifier, opened, time: event.timeStamp };

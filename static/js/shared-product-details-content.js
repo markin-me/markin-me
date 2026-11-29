@@ -26,6 +26,7 @@ function buildProductDetailsContent(
     guardDraftMutation = null,
     getQuantity = () => 1,
     groupPackaging = false,
+    getPreorderConfiguration = () => null,
   } = {}
 ) {
   const wrap = document.createElement("div");
@@ -586,13 +587,9 @@ function buildProductDetailsContent(
   });
   img.style.objectFit = "cover";
   media.appendChild(img);
-  const preorderInfo = runtime.getProductPreorderInfo(product);
-  if (preorderInfo) {
-    const preorderBadge = document.createElement("span");
-    preorderBadge.className = "sp-media-pill is-preorder";
-    preorderBadge.textContent = preorderInfo.label;
-    media.appendChild(preorderBadge);
-  }
+  const preorderBadge = document.createElement("span");
+  preorderBadge.className = "sp-media-pill is-preorder hidden";
+  media.appendChild(preorderBadge);
   const bogoBadge = typeof runtime.createCatalogBuyXGetYBadge === "function"
     ? runtime.createCatalogBuyXGetYBadge(product)
     : null;
@@ -848,17 +845,27 @@ function buildProductDetailsContent(
 
   meta.appendChild(title);
   if (shortDescText && canShowProductBlock("description") && canShowProductField("show_description_short")) meta.appendChild(shortDesc);
-  const preorderLines = runtime.getProductPreorderDescription(product);
-  if (preorderLines.length) {
-    const conditions = document.createElement('div');
-    conditions.className = 'shop-pd-preorder';
-    for (const text of preorderLines) {
+  const preorderConditions = document.createElement('div');
+  preorderConditions.className = 'shop-pd-preorder hidden';
+  meta.appendChild(preorderConditions);
+  let preorderSignature = null;
+  function refreshPreorder() {
+    const configuration = getPreorderConfiguration();
+    const info = runtime.getProductPreorderInfo(product, configuration);
+    const lines = runtime.getProductPreorderDescription(product, configuration);
+    const signature = JSON.stringify([info?.label, lines]);
+    if (signature === preorderSignature) return;
+    preorderSignature = signature;
+    preorderBadge.textContent = info?.label || '';
+    preorderBadge.classList.toggle('hidden', !info);
+    preorderConditions.replaceChildren(...lines.map(text => {
       const line = document.createElement('div');
       line.textContent = text;
-      conditions.appendChild(line);
-    }
-    meta.appendChild(conditions);
+      return line;
+    }));
+    preorderConditions.classList.toggle('hidden', !lines.length);
   }
+  refreshPreorder();
 
   scroll.appendChild(meta);
 
@@ -3430,7 +3437,7 @@ function buildProductDetailsContent(
   footer.appendChild(actionBtn);
   wrap.appendChild(footer);
 
-  return { wrap, actionBtn, qtyWrap, basePriceEl: null, refreshVariantAvailability, refreshNutritionCard, refreshPackaging, heroMedia: media };
+  return { wrap, actionBtn, qtyWrap, basePriceEl: null, refreshVariantAvailability, refreshNutritionCard, refreshPackaging, refreshPreorder, heroMedia: media };
 }
 
   return { buildProductDetailsContent };

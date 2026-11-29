@@ -2,7 +2,7 @@
 const { checkStockAvailabilityForOrderItems } = require('./orderStock');
 
 const lockedOptionItemsSql = `
-  SELECT g.id AS group_id, oi.id AS option_item_id, g.is_packaging,
+  SELECT g.id AS group_id, oi.id AS option_item_id, g.is_packaging, g.packaging_add_separately,
          oi.qty_min, oi.default_variant_group_id, oi.default_variant_value_index
   FROM prod_option_assignments a
   JOIN prod_option_groups g ON g.tenant_id=a.tenant_id AND g.id=a.group_id AND g.is_active=1
@@ -109,8 +109,8 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
       }
     }
     const savedBasePrice = price;
-    let packagingCost = 0, chargedPackagingCost = 0, chargedPackagingPrice = 0, originalPackagingPrice = 0, hasPackaging = false;
-    let extraOptionPrice = 0, extraOptionOriginalPrice = 0;
+    let packagingCost = 0, chargedPackagingCost = 0, chargedPackagingPrice = 0, originalPackagingPrice = 0, hasPackaging = false, packagingAddSeparately = false;
+    let extraOptionPrice = 0, extraOptionOriginalPrice = 0, componentPrice = 0, componentCost = 0;
     const optionSelections=Array.isArray(selection.option_items)?selection.option_items:[];
     const options=new Map();for(const value of optionSelections){const key=Number(value.id);if(options.has(key))fail();options.set(key,value);}
     for(const id of selection.option_item_ids || [])if(!options.has(Number(id)))options.set(Number(id),{id:Number(id)});
@@ -127,12 +127,14 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
         variant_value_index: row.default_variant_value_index,
       });
     }
+    const packagingSeparate = usesProductPriceSource(p, "options")
+      && lockedRows.some(row => Number(row.is_packaging) === 1 && Number(row.packaging_add_separately) === 1);
     const lockedIds = new Set(effectiveLockedRows.map(row => Number(row.option_item_id)));
     const lockedGroupIds = new Set(effectiveLockedRows.map(row => Number(row.group_id)));
     if (effectiveLockedRows.some(row => !options.has(Number(row.option_item_id)))) fail();
     const groupCounts=new Map();
     for(const [optionId,value] of options){
-      const [rows]=await db.query(`SELECT oi.*, og.is_packaging, COALESCE(oa.is_component, og.is_component_default) AS is_component_default,
+      const [rows]=await db.query(`SELECT oi.*, og.is_packaging, og.packaging_add_separately, COALESCE(oa.is_component, og.is_component_default) AS is_component_default,
         CASE WHEN og.is_packaging=1 THEN oi.configuration_json ELSE COALESCE(s.configuration_json, oi.configuration_json) END AS configuration_json FROM prod_option_items oi
         JOIN prod_option_groups og ON og.tenant_id=oi.tenant_id AND og.id=oi.group_id AND og.is_active=1
         JOIN prod_option_assignments oa ON oa.tenant_id=og.tenant_id AND oa.group_id=og.id AND oa.is_active=1
@@ -158,16 +160,18 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
         const target=await product(targetId, Number(option.is_packaging) === 1);
         if (Number(option.is_packaging) === 1) {
           hasPackaging = true;
+          packagingAddSeparately = Number(option.packaging_add_separately) === 1;
           packagingCost += Number(target.cost_price || 0) * optionQty;
         }
         const configuration = typeof option.configuration_json === 'string' ? JSON.parse(option.configuration_json) : option.configuration_json;
-        const selectedPricing=await configuredPrice(target.id, configuration ? { ...value,
+        const selectedConfiguration = configuration ? { ...value,
           variant_group_id: value.variant_group_id ?? configuration.variant_group_id,
           variant_value_index: value.variant_value_index ?? configuration.variant_value_index,
           ingredients: configuration.ingredients, ingredients_display: configuration.ingredients,
           ingredient_price_diff: Number(configuration.ingredient_price_diff || 0),
           option_items: configuration.option_items || value.option_items,
-          option_item_ids: configuration.option_item_ids || value.option_item_ids } : value, depth+1,
+          option_item_ids: configuration.option_item_ids || value.option_item_ids } : value;
+        const selectedPricing=await configuredPrice(target.id, selectedConfiguration, depth+1,
           Number(option.is_packaging) !== 1 && Number(option.is_component_default) !== 1, Number(option.is_packaging) === 1, costing, false, Boolean(configuration));
         const selectedPrice=selectedPricing.price;
         if(costing)optionPrice=selectedPrice;
@@ -175,6 +179,13 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
         else if(option.price_mode==='delta')optionPrice=selectedPrice+Number(option.price_value || 0);
         else if(option.price_mode==='fixed')optionPrice+=selectedPrice-Number(target.price || 0);
         else fail();
+        if (!costing && packagingSeparate && config?.mode === 'auto' && config.target_margin != null
+            && Number(option.is_packaging) !== 1 && Number(option.is_component_default) === 1) {
+          const costPricing = await configuredPrice(target.id, selectedConfiguration,
+            depth+1, false, false, true, false, Boolean(configuration));
+          componentCost += costPricing.price * optionQty;
+          componentPrice += optionPrice * optionQty;
+        }
         originalOptionPrice=option.price_mode==='fixed'?Math.max(optionPrice,Number(option.price_value || 0)):selectedPricing.originalPrice+(option.price_mode==='delta'?Number(option.price_value || 0):0);
       } else if(option.price_mode!=='fixed')fail();
       else if(costing)optionPrice=0;
@@ -202,11 +213,11 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
         if(count<minimum || (group.selection_type==='single' && count>1) || (group.maximum!=null && count>Number(group.maximum)))fail();}
     }
     if(costing) {
-      if (hasPackaging && config?.saved_packaging && (!respectSources || usesProductPriceSource(p, "options"))) price += config.saved_packaging.cost - chargedPackagingCost;
+      if (hasPackaging && !packagingAddSeparately && config?.saved_packaging && (!respectSources || usesProductPriceSource(p, "options"))) price += config.saved_packaging.cost - chargedPackagingCost;
       if(!Number.isFinite(price) || price < 0)fail();
       return {price,originalPrice:price};
     }
-    if (hasPackaging && config?.saved_packaging && usesProductPriceSource(p, "options") && config.target_margin == null) {
+    if (hasPackaging && !packagingAddSeparately && config?.saved_packaging && usesProductPriceSource(p, "options") && config.target_margin == null) {
       price += config.saved_packaging.price - chargedPackagingPrice;
       originalPrice += config.saved_packaging.price - originalPackagingPrice;
     }
@@ -214,8 +225,8 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
       const margin = Number(config.target_margin);
       if(!Number.isFinite(margin) || margin >= 100)fail();
       const packagingPrice = hasPackaging && usesProductPriceSource(p, "options")
-        ? (config.saved_packaging?.price ?? packagingCost / (1 - margin / 100)) * variantAdjustment : 0;
-      price = savedBasePrice + packagingPrice + extraOptionPrice;
+        ? (packagingAddSeparately ? chargedPackagingPrice : (config.saved_packaging?.price ?? packagingCost / (1 - margin / 100)) * variantAdjustment) : 0;
+      price = savedBasePrice + packagingPrice + extraOptionPrice - componentPrice + componentCost / (1 - margin / 100) * variantAdjustment;
       originalPrice = price - extraOptionPrice + extraOptionOriginalPrice;
     }
     if(!Number.isFinite(price)||price<0||!Number.isFinite(originalPrice))fail();return {price:applyProductPromoPricing(p,price,config?.mode === 'auto' && config.target_margin != null ? price : originalPrice,roundPrice),originalPrice:roundPrice(Math.max(price,originalPrice))};

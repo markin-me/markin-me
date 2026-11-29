@@ -88,8 +88,17 @@
     return Boolean(pwaPresence.hasRecentPresence());
   }
 
-  function toggleSheet(visible) {
+  function toggleSheet(visible, immediate = false) {
+    if (!visible && !immediate && window.AppModal?.animateClose(sheetEl.querySelector(".shop-install-sheet__dialog"), {
+      backdrop: backdropEl,
+      onFinish: () => toggleSheet(false, true),
+    })) return;
+    if (visible) window.AppModal?.cancelCloseAnimation(sheetEl.querySelector(".shop-install-sheet__dialog"));
+    const wasHidden = sheetEl.classList.contains("hidden");
     sheetEl.classList.toggle("hidden", !visible);
+    if (visible && wasHidden) {
+      window.AppModal?.animateOpen(sheetEl.querySelector(".shop-install-sheet__dialog"), { backdrop: backdropEl });
+    }
     sheetEl.setAttribute("aria-hidden", visible ? "false" : "true");
     document.body.classList.toggle("shop-install-open", visible);
   }

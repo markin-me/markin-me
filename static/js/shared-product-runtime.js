@@ -340,6 +340,7 @@ function buildProductOptionGroupsFromBatch(productId, assignments, optionGroupsB
       title: runtime.str(assignment.title || details?.group?.title || ""),
       is_packaging: Number(details?.group?.is_packaging) === 1,
       hide_packaging_price: Number(details?.group?.hide_packaging_price) === 1,
+      packaging_add_separately: Number(details?.group?.packaging_add_separately) === 1,
       is_component_default: Number(details?.group?.is_component_default) === 1,
       is_component: assignment.is_component ?? null,
       selection_type: groupSelectionType,

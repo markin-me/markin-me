@@ -22,6 +22,166 @@
   let closeSeq = 0;
   let dismissConfirmation = null;
 
+  const openingAnimations = new WeakMap();
+  const closingAnimations = new WeakMap();
+  let pendingClose = null;
+  let dismissHighlight = null;
+
+  function canAnimate(target) {
+    return target && document.body.matches(".page-shop:not(.page-kso)")
+      && !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      && !target.classList.contains("shop-profile-instant-return");
+  }
+
+  function getMotionOptions() {
+    const styles = getComputedStyle(document.documentElement);
+    const value = styles.getPropertyValue("--dur-med").trim() || "340ms";
+    return {
+      duration: parseFloat(value) * (value.endsWith("ms") ? 1 : 1000),
+      easing: styles.getPropertyValue("--ease-smooth").trim() || "cubic-bezier(.2,.8,.2,1)",
+    };
+  }
+
+  function cancelCloseAnimation(target) {
+    closingAnimations.get(target)?.cancel();
+  }
+
+  function animateClose(target, { backdrop: overlayBackdrop = null, scale: zoomPanel = true, onFinish, onCancel } = {}) {
+    if (!canAnimate(target) || !target.isConnected || !target.getClientRects().length) return false;
+    if (closingAnimations.has(target)) return true;
+    const elements = overlayBackdrop ? [overlayBackdrop, target] : [target];
+    const frames = elements.map(element => {
+      const style = getComputedStyle(element);
+      return { opacity: style.opacity, scale: style.scale === "none" ? "1" : style.scale };
+    });
+    elements.forEach(cancelOpenAnimation);
+    const wasInert = target.inert;
+    target.inert = true;
+    elements.forEach(element => element.classList.add("shop-modal-closing"));
+    const motionOptions = { ...getMotionOptions(), fill: "forwards" };
+    const animations = elements.map((element, index) => element.animate(
+      element === target && zoomPanel ? [frames[index], { opacity: 0, scale: "1.15" }]
+        : [{ opacity: frames[index].opacity }, { opacity: 0 }],
+      motionOptions
+    ));
+    const finish = completed => {
+      if (closingAnimations.get(target) !== record) return;
+      closingAnimations.delete(target);
+      animations.forEach(animation => animation.cancel());
+      elements.forEach(element => element.classList.remove("shop-modal-closing"));
+      target.inert = wasInert;
+      if (completed) onFinish?.();
+      else onCancel?.();
+    };
+    const record = { cancel: () => finish(false) };
+    closingAnimations.set(target, record);
+    animations[animations.length - 1].onfinish = () => finish(true);
+    return true;
+  }
+
+  function cancelOpenAnimation(target) {
+    const animation = openingAnimations.get(target);
+    if (!animation) return;
+    openingAnimations.delete(target);
+    animation.cancel();
+    target.classList.remove("shop-modal-opening");
+  }
+
+  function animateOpen(target, { backdrop: overlayBackdrop = null, scale: zoomPanel = true } = {}) {
+    cancelCloseAnimation(target);
+    if (!canAnimate(target)) return;
+    // Keep positioning transforms independent from the shared scale animation.
+    const { duration, easing } = getMotionOptions();
+    const start = (element, zoom) => {
+      cancelOpenAnimation(element);
+      element.classList.add("shop-modal-opening");
+      const animation = element.animate(
+        zoom ? [{ opacity: 0, scale: "1.15" }, { opacity: 1, scale: "1" }]
+          : [{ opacity: 0 }, { opacity: 1 }],
+        { duration, easing }
+      );
+      openingAnimations.set(element, animation);
+      const cleanup = () => {
+        if (openingAnimations.get(element) !== animation) return;
+        openingAnimations.delete(element);
+        element.classList.remove("shop-modal-opening");
+      };
+      animation.onfinish = cleanup;
+      animation.oncancel = cleanup;
+    };
+    if (overlayBackdrop) start(overlayBackdrop, false);
+    start(target, zoomPanel);
+  }
+
+  function highlightElement(target, { lastElement = target, duration = 4200, radius = 30, padding = 12, onDismiss } = {}) {
+    dismissHighlight?.({ immediate: true });
+    if (!target?.isConnected || !target.getClientRects().length) return null;
+    const overlay = document.createElement("div");
+    overlay.className = "modal-backdrop shop-modal-spotlight is-active";
+    overlay.setAttribute("aria-hidden", "true");
+    const layers = [modal, backdrop, target.closest("#shopCartPage, #shopCartPanel"), document.querySelector(".shop-mobile-bottom-container")];
+    overlay.style.zIndex = String(Math.max(...layers.filter(Boolean).map(element => Number(getComputedStyle(element).zIndex) || 0)) + 1);
+    let removed = false;
+    let closing = false;
+    let frame = 0;
+    let timer = 0;
+    const update = () => {
+      frame = 0;
+      if (!target.isConnected || !target.getClientRects().length) { dismiss(); return; }
+      const rect = target.getBoundingClientRect();
+      const end = lastElement.getBoundingClientRect();
+      const width = document.documentElement.clientWidth;
+      const height = window.innerHeight;
+      const left = Math.max(0, rect.left - padding);
+      const top = Math.max(0, rect.top - padding);
+      const right = Math.min(width, rect.right + padding);
+      const bottom = Math.min(height, end.bottom + padding);
+      if (right <= left || bottom <= top) { dismiss(); return; }
+      const r = Math.max(0, Math.min(radius, (right - left) / 2, (bottom - top) / 2));
+      const outer = `M0 0H${width}V${height}H0Z`;
+      const hole = `M${left+r} ${top}H${right-r}Q${right} ${top} ${right} ${top+r}V${bottom-r}Q${right} ${bottom} ${right-r} ${bottom}H${left+r}Q${left} ${bottom} ${left} ${bottom-r}V${top+r}Q${left} ${top} ${left+r} ${top}Z`;
+      overlay.style.clipPath = `path(evenodd, "${outer} ${hole}")`;
+    };
+    const queueUpdate = () => { if (!closing && !frame) frame = requestAnimationFrame(update); };
+    const observer = new ResizeObserver(queueUpdate);
+    const detach = () => {
+      clearTimeout(timer);
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      document.removeEventListener("scroll", queueUpdate, true);
+      window.removeEventListener("resize", queueUpdate);
+      document.removeEventListener("keydown", onKey, true);
+    };
+    const remove = () => {
+      if (removed) return;
+      removed = true;
+      detach();
+      cancelOpenAnimation(overlay);
+      overlay.remove();
+      if (dismissHighlight === dismiss) dismissHighlight = null;
+    };
+    const dismiss = ({ immediate = false } = {}) => {
+      if (removed) return;
+      if (!closing) { closing = true; detach(); onDismiss?.(); }
+      else if (!immediate) return;
+      if (immediate) { cancelCloseAnimation(overlay); remove(); }
+      else if (!animateClose(overlay, { scale: false, onFinish: remove })) remove();
+    };
+    const onKey = event => { if (event.key === "Escape") { event.preventDefault(); event.stopImmediatePropagation(); dismiss(); } };
+    overlay.addEventListener("click", () => dismiss());
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("scroll", queueUpdate, true);
+    window.addEventListener("resize", queueUpdate, { passive: true });
+    observer.observe(target);
+    if (lastElement !== target) observer.observe(lastElement);
+    dismissHighlight = dismiss;
+    document.body.appendChild(overlay);
+    update();
+    animateOpen(overlay, { scale: false });
+    timer = setTimeout(dismiss, duration);
+    return dismiss;
+  }
+
   let lastActiveEl = null;
 
   let currentOptions = {
@@ -128,6 +288,8 @@
 
   function open(opts) {
     const options = opts || {};
+    dismissHighlight?.({ immediate: true });
+    cancelCloseAnimation(modal);
 
     // запомним, откуда открыли
     lastActiveEl = document.activeElement;
@@ -152,8 +314,11 @@
     setButtons(options);
     setBusy(false);
 
+    backdrop.classList.remove("hidden");
+    modal.classList.remove("hidden");
     backdrop.classList.add("is-active");
     modal.classList.add("is-open");
+    animateOpen(modal, { backdrop });
     backdrop.setAttribute("aria-hidden", "false");
     modal.setAttribute("aria-hidden", "false");
 
@@ -161,15 +326,38 @@
     setTimeout(focusFirstControl, 0);
   }
 
-  function close(reason) {
+  function close(reason, { immediate = false } = {}) {
     if(dismissConfirmation){dismissConfirmation(false);return;}
     if (!isOpen()) return;
+    if (immediate) cancelCloseAnimation(modal);
+    if (!immediate) {
+      if (pendingClose) return pendingClose;
+      let resolveClose;
+      const completion = new Promise(resolve => { resolveClose = resolve; });
+      if (animateClose(modal, {
+        backdrop,
+        onFinish: () => {
+          pendingClose = null;
+          modal.classList.add("hidden");
+          backdrop.classList.add("hidden");
+          close(reason, { immediate: true });
+          resolveClose(true);
+        },
+        onCancel: () => { pendingClose = null; resolveClose(false); },
+      })) {
+        pendingClose = completion;
+        return completion;
+      }
+      resolveClose(false);
+    }
 
     const closeToken = ++closeSeq;
     setBusy(false);
 
     backdrop.classList.remove("is-active");
     modal.classList.remove("is-open");
+    cancelOpenAnimation(modal);
+    cancelOpenAnimation(backdrop);
     backdrop.setAttribute("aria-hidden", "true");
     modal.setAttribute("aria-hidden", "true");
 
@@ -278,6 +466,7 @@
 
   let pendingConfirmation = null;
   function confirm(options = {}) {
+    dismissHighlight?.({ immediate: true });
     if (pendingConfirmation) return pendingConfirmation;
     const profileSettings=Array.from(document.querySelectorAll('.shop-profile-settings-redesign')).find(element=>element.getClientRects().length);
     const activeEl=document.activeElement;
@@ -290,6 +479,7 @@
       ?(isOpen()&&modal.contains(profileSettings)?Array.from(modal.children):[profileHost])
       :Array.from(document.body.children)).map(element=>({element,inert:element.inert}));
     const overlay=document.createElement('div');overlay.className='app-modal-confirmation';
+    if(options.appearance)overlay.dataset.appearance=String(options.appearance);
     const panel=document.createElement('section');panel.className='app-modal-confirmation-panel';
     panel.setAttribute('role','alertdialog');panel.setAttribute('aria-modal','true');
     panel.setAttribute('aria-labelledby','appModalConfirmationTitle');
@@ -357,10 +547,11 @@
       panel.insertBefore(providers,actions);accept.remove();
     }
     underlying.forEach(({element})=>{element.inert=true;});
-    overlay.style.zIndex=String(Math.max(Number(getComputedStyle(modal).zIndex)||0,Number(getComputedStyle(backdrop).zIndex)||0,Number(getComputedStyle(profileHost).zIndex)||0)+1);
+    overlay.style.zIndex=String(Math.max(Number(options.zIndex)||0,Math.max(Number(getComputedStyle(modal).zIndex)||0,Number(getComputedStyle(backdrop).zIndex)||0,Number(getComputedStyle(profileHost).zIndex)||0)+1));
     if(host)host.classList.add('app-modal-confirmation-host');
     if(hostNeedsPosition)host.style.position='relative';
     (host || document.body).append(overlay);
+    animateOpen(panel, { backdrop: overlay });
     async function handleConfirmationSave(){
       if(choiceBusy)return;
       if(typeof options.onSave!=='function'){dismissConfirmation(true);return;}
@@ -383,8 +574,10 @@
       }else if(!choiceButtons.length&&(event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();event.stopImmediatePropagation();void handleConfirmationSave();}
     };
     pendingConfirmation=new Promise(resolve=>{
-      dismissConfirmation=accepted=>{
+      dismissConfirmation=(accepted, immediate=false, onDismiss=null)=>{
         if(choiceBusy)return;
+        if(!immediate && animateClose(panel,{backdrop:overlay,onFinish:()=>dismissConfirmation(accepted,true,onDismiss)}))return;
+        onDismiss?.();
         document.removeEventListener('keydown',onKey,true);
         overlay.remove();
         if(host && !hostHadClass)host.classList.remove('app-modal-confirmation-host');
@@ -394,12 +587,12 @@
         activeEl?.focus?.({preventScroll:true});
         resolve(accepted);
       };
-      cancel.onclick=event=>{event.stopPropagation();if(choiceBusy)return;options.onCancel?.();dismissConfirmation(options.cancelValue ?? false);};
+      cancel.onclick=event=>{event.stopPropagation();if(choiceBusy)return;dismissConfirmation(options.cancelValue ?? false,false,options.onCancel);};
       accept.onclick=event=>{event.stopPropagation();void handleConfirmationSave();};
       overlay.onclick=event=>{event.stopPropagation();if(event.target===overlay)dismissConfirmation(false);};
     });
     document.addEventListener('keydown',onKey,true);
-    (choiceButtons.find(button=>!button.disabled)||(options.showCancel===false?accept:cancel)).focus();
+    (choiceButtons.find(button=>!button.disabled)||(options.showCancel===false||options.initialFocus==='save'?accept:cancel)).focus();
     return pendingConfirmation;
   }
 
@@ -421,6 +614,11 @@
   }
 
   window.AppModal = {
+    animateOpen,
+    animateClose,
+    highlightElement,
+    cancelCloseAnimation,
+    cancelOpenAnimation,
     alert: showAlert,
     confirm,
     open,

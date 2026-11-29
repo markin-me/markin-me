@@ -4450,6 +4450,7 @@ function getOptionGroupUiValues(group, items = []) {
     is_required: Number(group.is_packaging) === 1 || (group.selection_type === "single" && group.is_required) ? 1 : 0,
     is_component_default: Number(group.is_component_default) === 1 ? 1 : 0,
     hide_packaging_price: Number(group.hide_packaging_price) === 1 ? 1 : 0,
+    packaging_add_separately: Number(group.packaging_add_separately) === 1 ? 1 : 0,
     allow_variants: group.allow_variants ? 1 : 0,
     out_of_stock_action: group.out_of_stock_action == null ? 1 : Number(group.out_of_stock_action),
     sort_order: group.sort_order ?? 0,
@@ -9384,6 +9385,7 @@ function getOptionGroupFormValues() {
     is_required: isRequired,
     is_component_default: selectionUi !== "packaging" && $("#optionGroupComponentDefault")?.checked ? 1 : 0,
     hide_packaging_price: selectionUi === "packaging" && $("#optionGroupHidePackagingPrice")?.checked ? 1 : 0,
+    packaging_add_separately: selectionUi === "packaging" && $("#optionGroupPackagingAddSeparately")?.checked ? 1 : 0,
     allow_variants: allowVariants,
     out_of_stock_action: outOfStockAction,
     sort_order: optionGroupSortInput?.value === "" ? 0 : Number(optionGroupSortInput?.value),
@@ -9465,6 +9467,7 @@ function fillOptionGroupForm(group, items = []) {
   if (componentDefault) componentDefault.checked = Number(group.is_component_default) === 1;
   const hidePackagingPrice = $("#optionGroupHidePackagingPrice");
   if (hidePackagingPrice) hidePackagingPrice.checked = Number(group.hide_packaging_price) === 1;
+  $("#optionGroupPackagingAddSeparately").checked = Number(group.packaging_add_separately) === 1;
 
   // ✅ свич "Активна"
   const activeEl = document.getElementById("optionGroupIsActive");
@@ -9497,6 +9500,7 @@ function updateOptionGroupSelectionUi() {
   const packaging = selectionType === "packaging";
   $("#optionGroupComponentDefaultWrap")?.classList.toggle("hidden", packaging);
   $("#optionGroupHidePackagingPriceWrap")?.classList.toggle("hidden", !packaging);
+  $("#optionGroupPackagingAddSeparatelyWrap")?.classList.toggle("hidden", !packaging);
 
   if (optionGroupLimitsRow) {
     optionGroupLimitsRow.classList.toggle("hidden", selectionType !== "multiple_group");
@@ -15713,7 +15717,7 @@ const isViewMode = state.comboPanel.mode === "view";
       if (valuesReady && config?.mode === 'auto') {
         const packaging = config.sources?.includes('options')
           ? window.SharedProductDetails.getSelectionPackagingTotals(item.product_id) : { cost: 0, price: 0 };
-        totals.saved_packaging = { cost: packaging.cost, price: config.target_margin != null
+        totals.saved_packaging = { cost: packaging.cost, price: config.target_margin != null && !packaging.addSeparately
           ? calcPriceFromMargin(packaging.cost, config.target_margin) : packaging.price };
       }
       return totals;
@@ -16870,7 +16874,7 @@ const isViewMode = state.comboPanel.mode === "view";
               ui.normPriceInput?.focus();
               return false;
             }
-            const packagingPrice = getCompositionPackagingTotals().price;
+            const packagingPrice = isPackagingAddedSeparately() ? getCompositionComponentTotals().price : getCompositionPackagingTotals().price;
             if (draft.pricingConfig.target_margin == null && normPrice < packagingPrice) {
               showToast("\u0426\u0435\u043d\u0430 \u0437\u0430 \u043d\u043e\u0440\u043c\u0443 \u043d\u0435 \u043c\u043e\u0436\u0435\u0442 \u0431\u044b\u0442\u044c \u043c\u0435\u043d\u044c\u0448\u0435 \u0446\u0435\u043d\u044b \u0443\u043f\u0430\u043a\u043e\u0432\u043a\u0438");
               return false;
@@ -16888,7 +16892,7 @@ const isViewMode = state.comboPanel.mode === "view";
             const packaging = getCompositionPackagingTotals();
             draft.pricingConfig = { ...draft.pricingConfig, saved_packaging: {
               cost: packaging.cost,
-              price: effectiveMargin != null ? calcPriceFromMargin(packaging.cost, effectiveMargin) : packaging.price,
+              price: effectiveMargin != null && !isPackagingAddedSeparately() ? calcPriceFromMargin(packaging.cost, effectiveMargin) : packaging.price,
             } };
           }
           const marginPercentValue = parseNumberFromInput(form.margin_percent?.value);
@@ -18088,7 +18092,7 @@ const isViewMode = state.comboPanel.mode === "view";
             ? draft.optionComponentOverrides.get(Number(groupId))
             : draft.initialOptionComponentOverrides.get(Number(groupId));
           const component = !packaging && (override ?? Number(group.is_component_default) === 1);
-          yield { item, targetId, choice, qty, packaging, component };
+          yield { item, targetId, choice, qty, packaging, component, group };
         }
       }
     }
@@ -18129,24 +18133,40 @@ const isViewMode = state.comboPanel.mode === "view";
         .filter(selection => selection.packaging).map(getOptionSelectionAmounts));
     }
 
+    function getCompositionComponentTotals() {
+      if (!isPackagingAddedSeparately()) return { cost: 0, price: 0, oldPrice: 0 };
+      return getDefaultOptionTotals(Array.from(getDefaultOptionSelections())
+        .filter(selection => selection.component).map(getOptionSelectionAmounts));
+    }
+
+    function isPackagingAddedSeparately() {
+      return optionCompositionReady && getSelectedPriceSources().includes("options")
+        && Array.from(getDefaultOptionSelections()).some(selection => selection.packaging
+          && Number(selection.group.packaging_add_separately) === 1);
+    }
+
     function getEffectiveTargetMargin() {
       if (draft.pricingConfig?.target_margin != null) return Number(draft.pricingConfig.target_margin);
       if (!isCompositionPriceMode() || !optionPricingReady || !getSelectedPriceSources().includes("composition")) return null;
       const packaging = getCompositionPackagingTotals();
       const recipeCost = calcTotalCostFromIngredientsGlobal();
-      const price = getCompositionNormPrice() + packaging.price;
-      if (recipeCost == null || !(price > 0)) return null;
-      const margin = (1 - (recipeCost + packaging.cost) / price) * 100;
+      const separate = isPackagingAddedSeparately();
+      const components = getCompositionComponentTotals();
+      const price = getCompositionNormPrice() + components.price + (separate ? 0 : packaging.price);
+      if ((recipeCost == null && !(components.cost > 0)) || !(price > 0)) return null;
+      const margin = (1 - ((recipeCost ?? 0) + components.cost + (separate ? 0 : packaging.cost)) / price) * 100;
       return Number.isFinite(margin) && margin < 100 ? margin : null;
     }
 
     function getCompositionNormTotals() {
       const packaging = getCompositionPackagingTotals();
       const recipeCost = calcTotalCostFromIngredientsGlobal();
-      const cost = recipeCost == null ? null : recipeCost + packaging.cost;
+      const separate = isPackagingAddedSeparately();
+      const components = getCompositionComponentTotals();
+      const cost = recipeCost == null && !(components.cost > 0) ? null : (recipeCost ?? 0) + components.cost + (separate ? 0 : packaging.cost);
       const target = getEffectiveTargetMargin();
       const price = target != null && cost != null ? calcPriceFromMargin(cost, target)
-        : getCompositionNormPrice() + packaging.price;
+        : getCompositionNormPrice() + components.price + (separate ? 0 : packaging.price);
       return { cost, price, packaging };
     }
 
@@ -18154,7 +18174,9 @@ const isViewMode = state.comboPanel.mode === "view";
       if (ui.marginPercentInput) ui.marginPercentInput.readOnly = isView || (isCompositionPriceMode() && !optionPricingReady);
     }
 
+    let compositionPriceContext = null;
     function applyCompositionPriceValues({ refreshNutrition = true } = {}) {
+      compositionPriceContext = null;
       syncMarginInputAvailability();
       if (!optionPricingReady) return;
       if (ui.normPriceInput) {
@@ -18207,9 +18229,14 @@ const isViewMode = state.comboPanel.mode === "view";
       const targetMargin = getEffectiveTargetMargin();
       const variantFactor = window.SharedProductDetails.getVariantPriceFactor({ ...base, pricing_config_json: draft.pricingConfig }, pricedVariant, index);
       const packaging = getCompositionPackagingTotals();
-      const marginBasePrice = (scale(compositionCost, false) + packaging.cost) / (1 - Number(targetMargin) / 100) * variantFactor;
-      const current = targetMargin != null ? marginBasePrice + options.price - packaging.price : scale(compositionPrice) + options.price;
-      const original = targetMargin != null ? marginBasePrice + options.oldPrice - packaging.oldPrice : scale(compositionOldPriceBase) + options.oldPrice;
+      const separate = isPackagingAddedSeparately();
+      const components = getCompositionComponentTotals();
+      const marginCost = (scale(compositionCost, false) + (separate ? components.cost : packaging.cost)) * variantFactor;
+      compositionPriceContext = { cost, marginCost, extrasPrice: options.price - components.price,
+        promoFactor: isProductPromoEnabled() ? 1 - Number(getProductPromoDiscountPercent() || 0) / 100 : 1 };
+      const marginBasePrice = marginCost / (1 - Number(targetMargin) / 100);
+      const current = targetMargin != null ? marginBasePrice + options.price - components.price - (separate ? 0 : packaging.price) : scale(compositionPrice) + options.price;
+      const original = targetMargin != null ? marginBasePrice + options.oldPrice - components.oldPrice - (separate ? 0 : packaging.oldPrice) : scale(compositionOldPriceBase) + options.oldPrice;
       const price = window.SharedProductDetails.applyProductPromoPricing({
         promo_enabled: isProductPromoEnabled() ? 1 : 0, promo_discount_percent: getProductPromoDiscountPercent(),
       }, current, original);
@@ -18357,7 +18384,18 @@ const isViewMode = state.comboPanel.mode === "view";
           const valid = margin != null && Number.isFinite(margin) && margin < 100;
           ui.marginPercentInput.setCustomValidity(valid ? "" : "Маржа должна быть меньше 100%");
           if (!valid) return;
-          draft.pricingConfig = { mode: "auto", sources: getSelectedPriceSources(), ...draft.pricingConfig, target_margin: margin };
+          let compositionMargin = margin;
+          if (isPackagingAddedSeparately()) {
+            const context = compositionPriceContext;
+            const totalPrice = context?.cost == null ? null : calcPriceFromMargin(context.cost, margin);
+            const recipePrice = totalPrice == null || !(context.promoFactor > 0) ? null : totalPrice / context.promoFactor - context.extrasPrice;
+            const marginCost = context?.marginCost;
+            const validPrice = recipePrice != null && recipePrice > 0 && marginCost > 0;
+            ui.marginPercentInput.setCustomValidity(validPrice ? "" : "Цена состава должна быть больше нуля после добавления упаковки и опций");
+            if (!validPrice) return;
+            compositionMargin = (1 - marginCost / recipePrice) * 100;
+          }
+          draft.pricingConfig = { mode: "auto", sources: getSelectedPriceSources(), ...draft.pricingConfig, target_margin: compositionMargin };
           pricingConfigEdited = true;
           syncPriceSourceMode({ applyValues: true, refreshNutrition: false });
           return;
@@ -22650,7 +22688,9 @@ const isViewMode = state.comboPanel.mode === "view";
 
     function syncCompositionMoneyTotal(cell, recipeValue, key) {
       if (!cell) return;
-      const value = (recipeValue ?? 0) + optionIngredientRows.reduce((total, row) => total + row[key], 0);
+      const separate = isPackagingAddedSeparately();
+      const value = (recipeValue ?? 0) + optionIngredientRows.reduce((total, row) =>
+        total + (separate && row.packaging ? 0 : row[key]), 0);
       cell.textContent = value > 0 ? formatMoney(value) : "0 ₽";
     }
 
@@ -24064,8 +24104,9 @@ const isViewMode = state.comboPanel.mode === "view";
       const value = parseNumberFromInput(ui.normPriceInput.value);
       if (value == null || !Number.isFinite(value) || value < 0) return;
       const packaging = getCompositionPackagingTotals();
-      if (value < packaging.price) return;
-      setManualCompositionNormPrice(value - packaging.price);
+      const includedOptionsPrice = isPackagingAddedSeparately() ? getCompositionComponentTotals().price : packaging.price;
+      if (value < includedOptionsPrice) return;
+      setManualCompositionNormPrice(value - includedOptionsPrice);
     });
     ui.normMarginInput?.addEventListener("input", () => {
       if (isView) return;

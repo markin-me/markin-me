@@ -36,7 +36,8 @@
       const passport = getPassport(id);
       return !passport || !Object.prototype.hasOwnProperty.call(passport.product || {}, "cost_price") || !['order', 'preorder'].includes(passport.product?.sale_mode)
         || !Array.isArray(passport.optionGroups || passport.options)
-        || !Array.isArray(passport.ingredients) || !Array.isArray(passport.variants);
+        || !Array.isArray(passport.ingredients) || !Array.isArray(passport.variants)
+        || (nativeRuntime() && (passport.packaging_assignments_included !== true || passport.component_assignments_included !== true));
     });
     const missing = incomplete.filter(id => !passportRequests.has(id));
     if (missing.length) {
@@ -376,7 +377,7 @@
   let overlayGeneration = 0;
   let closeSelectionOverlay = null;
   async function open(options = {}) {
-    closeSelectionOverlay?.();
+    closeSelectionOverlay?.(true);
     const overlay = ensureOverlay();
     const generation = ++overlayGeneration;
     const list = overlay.querySelector('#newOrderProductOverlayList');
@@ -385,9 +386,14 @@
     list.replaceChildren(host);
     overlay.classList.add('is-shared-product');
     overlay.classList.remove('hidden');
+    window.AppModal?.animateOpen(overlay.querySelector('.new-order-product-sheet'), { backdrop: overlay });
     const onKey = event => { if (event.key === 'Escape') close(); };
-    const close = () => {
+    const close = (immediate = false, onClosed = null) => {
       if (generation !== overlayGeneration) return;
+      if (immediate !== true && window.AppModal?.animateClose(overlay.querySelector('.new-order-product-sheet'), {
+        backdrop: overlay,
+        onFinish: () => close(true, onClosed),
+      })) return;
       overlayGeneration += 1;
       document.removeEventListener('keydown', onKey);
       overlay.classList.add('hidden');
@@ -395,6 +401,7 @@
       list.replaceChildren();
       closeSelectionOverlay = null;
       options.onBack?.();
+      onClosed?.();
     };
     closeSelectionOverlay = close;
     overlay.onclick = event => {
@@ -404,7 +411,7 @@
     try {
       await mount({ ...options, container: host, onBack: close,
         isCurrent: () => generation === overlayGeneration && host.isConnected,
-        onSave: value => { if (generation === overlayGeneration) { close(); options.onSave?.(value); } },
+        onSave: value => { if (generation === overlayGeneration) close(false, () => options.onSave?.(value)); },
       });
     } catch (error) { close(); throw error; }
   }
@@ -601,7 +608,7 @@
     for (const option of respectSources && !ui.usesProductPriceSource(product, "options") ? [] : chosen.option_items || []) {
       const optionGroup = (passport.optionGroups || passport.options || []).find(group => group.items?.some(item => Number(item.id) === Number(option.id)));
       const definition = optionGroup?.items?.find(item => Number(item.id) === Number(option.id));
-      if (Number(optionGroup?.is_packaging) === 1 && savedCostConfig?.saved_packaging) {
+      if (Number(optionGroup?.is_packaging) === 1 && Number(optionGroup.packaging_add_separately) !== 1 && savedCostConfig?.saved_packaging) {
         if (!savedPackagingApplied) cost += savedCostConfig.saved_packaging.cost;
         savedPackagingApplied = true;
         continue;
@@ -621,10 +628,13 @@
     const passport = getPassport(Number(id));
     if (!passport?.product) throw new Error('PRODUCT_PASSPORT_UNAVAILABLE:' + id);
     const chosen = { ...(passport.defaultConfig || {}), ...(configuration || {}) };
-    const totals = { price: 0, cost: 0 };
+    const totals = { price: 0, cost: 0, addSeparately: false };
     for (const option of getConfiguredSelectionOptions(id, chosen).filter(option => isPackagingOption(id, option))) {
       const targetId = Number(option.target_product_id || option.product_id);
       const qty = Number(option.qty ?? option.quantity ?? 1);
+      const group = (passport.optionGroups || passport.options || []).find(group => Number(group.is_packaging) === 1
+        && group.items?.some(item => Number(item.id) === Number(option.id)));
+      totals.addSeparately ||= Number(group?.packaging_add_separately) === 1;
       const pricing = getRuntime().getOptionItemDisplayPricing(option, option);
       totals.price += Number(pricing.currentPrice) * qty;
       totals.cost += getSelectionCost(targetId, option, new Set(), false) * qty;
@@ -655,10 +665,17 @@
       if (!target) throw new Error('PRODUCT_PASSPORT_UNAVAILABLE:' + option.target_product_id);
       return sum + Number(target.cost_price || 0) * Number(option.qty ?? option.quantity ?? 1);
     }, 0);
-    const packagingPrice = packaging.length ? config.saved_packaging?.price ?? packagingCost / (1 - margin / 100) : 0;
+    const separate = (passport.optionGroups || passport.options || []).some(group => Number(group.is_packaging) === 1
+      && Number(group.packaging_add_separately) === 1);
+    const components = separate ? extras.filter(option => Number(option.is_component) === 1) : [];
+    const componentCost = components.reduce((sum, option) => sum + getSelectionCost(option.target_product_id || option.product_id,
+      option, new Set([Number(id)]), false) * Number(option.qty ?? option.quantity ?? 1), 0);
+    const extraPricing = separate ? extras.filter(option => Number(option.is_component) !== 1) : extras;
+    const packagingPrice = separate ? ui.getSelectedOptionItemsPricingTotals(packaging, product).currentTotal
+      : packaging.length ? config.saved_packaging?.price ?? packagingCost / (1 - margin / 100) : 0;
     const ingredientState = new Map((chosen.ingredients || []).map(row => [Number(row.ingredient_id), { quantity: row.quantity ?? row.qty }]));
     const ingredientPricing = ui.calculateIngredientPricing(ui.usesProductPriceSource(product, "composition") ? passport.ingredients || [] : [], ingredientState);
-    return ownPrice + packagingPrice * factor + ui.getSelectedOptionItemsPricingTotals(extras, product).currentTotal + ingredientPricing.currentDiff;
+    return ownPrice + componentCost / (1 - margin / 100) * factor + packagingPrice * (separate ? 1 : factor) + ui.getSelectedOptionItemsPricingTotals(extraPricing, product).currentTotal + ingredientPricing.currentDiff;
   }
 
   function getConfiguredSelectionOptions(id, chosen) {
@@ -693,7 +710,7 @@
     const ingredientPricing = ui.calculateIngredientPricing(ui.usesProductPriceSource(product, "composition") ? details.ingredients || [] : [], ingredientState);
     const rawConfig = product.pricing_config_json;
     const config = typeof rawConfig === 'string' ? JSON.parse(rawConfig) : rawConfig;
-    if (config?.saved_packaging && config.target_margin == null && ui.usesProductPriceSource(product, "options")) {
+    if (config?.saved_packaging && config.target_margin == null && !(selection.passport.optionGroups || selection.passport.options || []).some(group => Number(group.is_packaging) === 1 && Number(group.packaging_add_separately) === 1) && ui.usesProductPriceSource(product, "options")) {
       const packaging = options.filter(option => isPackagingOption(id, option));
       if (packaging.length) {
         const current = ui.getSelectedOptionItemsPricingTotals(packaging, product);
@@ -834,7 +851,8 @@
     getConfiguredBasePrice: (product, group, index) => getRuntime().getVariantUnitPrice({ ...product, pricing_config_json: null }, group ? [group] : [], { selectedIndex: index }),
     getPassport: async id => { await fetchPassports([id]); return getPassport(id); },
     getPreorderDescription: product => getRuntime().getProductPreorderDescription(product),
-    getPreorderInfo: product => getRuntime().getProductPreorderInfo(product),
+    getPreorderInfo: (product, configuration) => getRuntime().getProductPreorderInfo(product, configuration),
+    getPreorderProducts: (product, configuration) => getRuntime().getProductPreorderProducts(product, configuration),
     getPreorderWeekdaysHtml: weekdays => getRuntime().getPreorderWeekdaysHtml(weekdays),
     createCatalogSurface: host => createSurface(host, "shared-product-catalog"),
     createCard: (product, context) => getRuntime().createCatalogProductCard(product, context),

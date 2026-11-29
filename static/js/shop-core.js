@@ -1186,6 +1186,10 @@
         </div>
       </div>
     `;
+    const closeBonusModal = (onClosed) => {
+      const finish = () => { overlay.remove(); onClosed?.(); };
+      if (!window.AppModal?.animateClose(overlay.querySelector(".shop-bonus-program-modal"), { backdrop: overlay, onFinish: finish })) finish();
+    };
     const confirmBtn = overlay.querySelector(".shop-bonus-program-modal-confirm");
     const cancelBtn = overlay.querySelector(".shop-bonus-program-modal-cancel");
     const detailsToggle = overlay.querySelector("[data-bonus-modal-details-toggle]");
@@ -1203,16 +1207,16 @@
           const shouldClose = await options.onConfirm(overlay);
           if (shouldClose === false) return;
         }
-        overlay.remove();
+        closeBonusModal();
       } finally {
         if (document.body.contains(overlay)) confirmBtn.disabled = false;
       }
     });
     cancelBtn?.addEventListener("click", () => {
-      overlay.remove();
-      if (typeof options.onCancel === "function") options.onCancel();
+      closeBonusModal(options.onCancel);
     });
     document.body.appendChild(overlay);
+    window.AppModal?.animateOpen(overlay.querySelector(".shop-bonus-program-modal"), { backdrop: overlay });
     return overlay;
   }
 
@@ -1416,52 +1420,49 @@
     return section;
   }
 
-  function buildCartBonusRedeemSection({ emptyCart = false } = {}) {
-    if(document.body?.classList.contains('page-kso'))return null;
+  function buildCartBonusRedeemSection() {
+    if (document.body?.classList.contains('page-kso')) return null;
     const level = getCartBonusAccountLevel();
     if (!level) return buildCartBonusJoinSection();
-    const balance = Math.max(0, Number(state.homeBonusConfig?.account?.balance || 0));
-    const restricted=state.homeBonusConfig?.account?.is_guest===true;
-    const maskedAmount='<span class="shop-private-value">••••</span> '+getShopBonusCoinIconHtml();
-    const canRedeem = balance > 0 && state.homeBonusConfig?.account?.can_redeem !== false;
-    const allowRedeemAndAccrue = Number(state.homeBonusConfig?.settings?.allow_redeem_and_accrue || 0) === 1;
-    const redeemLabel = allowRedeemAndAccrue ? "Списать и начислить" : "Списать";
-    if (!canRedeem && state.cartBonusRedeemEnabled) {
-      state.cartBonusRedeemEnabled = false;
-    }
+    const account = state.homeBonusConfig?.account;
+    const restricted = account?.is_guest === true || getCustomerToken().startsWith('g_');
+    const rawBalance = restricted ? account?.checkout_preview?.balance : account?.balance;
+    const balance = rawBalance == null ? null : Math.max(0, Number(rawBalance));
+    const balanceHtml = balance == null ? "\u2014" : formatShopBonusMoney(balance);
+    const settings = state.homeBonusConfig?.settings || {};
+    const course = `${formatShopBonusNumber(settings.bonus_point_amount || 1)} ${getShopBonusCoinIconHtml()} = ${formatShopBonusNumber(settings.bonus_ruble_amount || settings.bonus_point_rate || 1)} \u20bd`;
+    const canRedeem = !restricted && balance > 0 && account?.can_redeem !== false;
+    if (!canRedeem) state.cartBonusRedeemEnabled = false;
     const section = document.createElement("section");
-    section.className = `shop-cart-bonus-redeem-section${emptyCart ? " shop-cart-bonus-redeem-section--empty-cart" : ""}`;
-    const coinName = state.homeBonusConfig?.settings?.bonus_coin_name || "Бонусы";
+    section.className = "shop-cart-bonus-redeem-section shop-checkout-bonus-section";
     section.innerHTML = `
       <div class="shop-bonus-level-balance-card shop-cart-bonus-redeem-card">
-        <div class="shop-cart-bonus-redeem-head">
-          <div class="shop-bonus-level-balance-main">
-            <div class="shop-bonus-level-balance-label">${escapeHtml(coinName)}</div>
-            <div class="shop-bonus-level-balance-value">${restricted ? maskedAmount : formatShopBonusMoney(balance)}</div>
-          </div>
-          <div class="shop-cart-bonus-redeem-available">
-            <div class="shop-cart-bonus-redeem-available-label">Можно списать</div>
-            <div class="shop-cart-bonus-redeem-available-value" data-cart-bonus-redeem-available>${restricted ? maskedAmount : formatShopBonusMoney(0)}</div>
-          </div>
+        <div class="shop-checkout-bonus-heading">
+          <strong>\u0421\u043f\u0438\u0441\u0430\u0442\u044c \u0431\u043e\u043d\u0443\u0441\u044b</strong>
+          <span class="shop-checkout-bonus-course">\u041a\u0443\u0440\u0441: ${course}</span>
+          <label class="shop-cart-bonus-redeem-switch${canRedeem ? "" : " is-disabled"}">
+            <input type="checkbox" role="switch" aria-label="\u0421\u043f\u0438\u0441\u0430\u0442\u044c \u0431\u043e\u043d\u0443\u0441\u044b" data-cart-bonus-redeem-toggle ${state.cartBonusRedeemEnabled && canRedeem ? "checked" : ""} ${canRedeem ? "" : "disabled"} />
+            <span class="shop-cart-bonus-redeem-slider" aria-hidden="true"></span>
+          </label>
         </div>
-        <div class="shop-cart-bonus-redeem-actions">
-          ${state.homeBonusConfig?.account?.is_guest?`<div class="shop-cart-bonus-join-text">${escapeHtml(state.homeBonusConfig.account.notice)}</div>`:''}
-          <button class="shop-cart-bonus-action-pill shop-cart-bonus-action-pill--accrual${!emptyCart && state.cartBonusRedeemEnabled && canRedeem ? "" : " is-active"}${emptyCart ? " is-disabled" : ""}" type="button" data-cart-bonus-accrual-button ${emptyCart ? "disabled" : ""}>
-            <span class="shop-cart-bonus-action-pill__label">Начислить</span>
-            ${emptyCart ? "" : `<span class="shop-cart-bonus-action-pill__amount" data-cart-bonus-accrual-amount>${restricted ? maskedAmount : '+'+formatShopBonusMoney(0)}</span>`}
-          </button>
-          <button class="shop-cart-bonus-action-pill shop-cart-bonus-action-pill--redeem${!emptyCart && state.cartBonusRedeemEnabled && canRedeem ? " is-active" : ""}${canRedeem && !emptyCart ? "" : " is-disabled"}" type="button" data-cart-bonus-redeem-button ${canRedeem && !emptyCart ? "" : "disabled"}>
-            <span class="shop-cart-bonus-action-pill__label" data-cart-bonus-redeem-label>${escapeHtml(redeemLabel)}</span>
-            ${emptyCart ? "" : `<span class="shop-cart-bonus-action-pill__amount" data-cart-bonus-redeem-button-amount>${restricted ? maskedAmount : '-'+formatShopBonusMoney(0)}</span>`}
-          </button>
-          <input class="shop-cart-bonus-redeem-input" type="checkbox" data-cart-bonus-redeem-toggle ${!emptyCart && state.cartBonusRedeemEnabled && canRedeem ? "checked" : ""} ${canRedeem && !emptyCart ? "" : "disabled"} />
+        <div class="shop-checkout-bonus-totals">
+          <span class="shop-checkout-bonus-meta">\u0411\u0430\u043b\u0430\u043d\u0441: <span class="shop-bonus-level-balance-value">${balanceHtml}</span></span>
+          <span class="shop-checkout-bonus-meta">\u0414\u043e\u0441\u0442\u0443\u043f\u043d\u043e \u0441\u043f\u0438\u0441\u0430\u0442\u044c: <span data-cart-bonus-redeem-available>\u2014</span></span>
         </div>
+        <div class="shop-checkout-bonus-notice hidden" data-cart-bonus-redeem-notice></div>
       </div>
     `;
     return section;
   }
 
-  function bindCartBonusRedeemSection(rootEl) {
+  function buildCartPricingSummarySection() {
+    const section = document.createElement("section");
+    section.className = "shop-cart-pricing-summary-section hidden";
+    section.innerHTML = '<div class="shop-cart-pricing-summary-card"><div class="shop-cart-pricing-summary-content"></div></div>';
+    return section;
+  }
+
+  function bindCartBonusRedeemSection(rootEl, { onGuestRedeem = null } = {}) {
     if (!rootEl || !rootEl.querySelectorAll) return;
     rootEl.querySelectorAll(".shop-cart-bonus-redeem-section").forEach((section) => {
       if (section.dataset.cartBonusRedeemEventsBound === "1") return;
@@ -1476,13 +1477,38 @@
     rootEl.querySelectorAll("[data-cart-bonus-redeem-toggle]").forEach((input) => {
       if (input.dataset.cartBonusRedeemBound === "1") return;
       input.dataset.cartBonusRedeemBound = "1";
+      const switchEl = input.closest(".shop-cart-bonus-redeem-switch");
+      const isGuest = () => state.homeBonusConfig?.account?.is_guest === true || getCustomerToken().startsWith('g_');
+      if (switchEl && typeof onGuestRedeem === "function") {
+        if (isGuest()) {
+          switchEl.setAttribute("role", "button");
+          switchEl.tabIndex = 0;
+          switchEl.classList.add("is-guest");
+          switchEl.setAttribute("aria-label", "\u0412\u043e\u0439\u0434\u0438\u0442\u0435, \u0447\u0442\u043e\u0431\u044b \u0441\u043f\u0438\u0441\u0430\u0442\u044c \u0431\u043e\u043d\u0443\u0441\u044b");
+        }
+        switchEl.addEventListener("click", event => {
+          if (!isGuest()) return;
+          event.preventDefault();
+          event.stopPropagation();
+          input.checked = false;
+          void onGuestRedeem();
+        });
+        switchEl.addEventListener("keydown", event => {
+          if (!isGuest() || !["Enter", " "].includes(event.key)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          switchEl.click();
+        });
+      }
       input.addEventListener("click", (event) => {
         event.stopPropagation();
       });
       input.addEventListener("change", (event) => {
         event.stopPropagation();
-        const balance = Math.max(0, Number(state.homeBonusConfig?.account?.balance || 0));
-        const nextEnabled = balance > 0 && !!input.checked;
+        const account = state.homeBonusConfig?.account;
+        const canRedeem = !input.disabled && !account?.is_guest && !getCustomerToken().startsWith('g_')
+          && account?.can_redeem !== false && Number(state.cartBonusRedeemAvailableAmount || 0) > 0;
+        const nextEnabled = canRedeem && !!input.checked;
         state.cartBonusRedeemChoiceVersion = Number(state.cartBonusRedeemChoiceVersion || 0) + 1;
         state.cartBonusRedeemEnabled = nextEnabled;
         input.checked = state.cartBonusRedeemEnabled;
@@ -3744,7 +3770,7 @@
       window.AppModal?.isOpen?.()
       && window.AppModal?.body?.classList.contains("shop-profile-sheet-body")
     ) {
-      window.AppModal.close("navigate");
+      window.AppModal.close("navigate", { immediate: true });
     }
   }
 
@@ -4434,7 +4460,18 @@
     state._homeBonusLoading = null;
   }
 
-  function refreshKsoCheckoutBonusSection() {
+  function refreshCheckoutBonusSection(root = document) {
+    root.querySelectorAll(".shop-checkout-bonus-host").forEach(host => {
+      const config = state.homeBonusConfig;
+      const token = getCustomerToken();
+      if (host._shopBonusConfig === config && host._shopBonusToken === token) return;
+      host._shopBonusConfig = config;
+      host._shopBonusToken = token;
+      const section = buildCartBonusRedeemSection();
+      host.replaceChildren(...(section ? [section] : []));
+      host.classList.toggle("hidden", !section);
+      bindCartBonusRedeemSection(host, { onGuestRedeem: host.onGuestRedeem });
+    });
     const currentSection = openCartSheetCtx?.checkoutEl?.querySelector?.(".shop-checkout-kso-bonus-section");
     if (!currentSection) return;
     const nextSection = buildCartBonusRedeemSection();
@@ -4453,7 +4490,10 @@
   async function refreshHomeBonusConfigUi(options = {}) {
     invalidateHomeBonusConfig();
     const config = await loadHomeBonusConfig(options);
-    refreshKsoCheckoutBonusSection();
+    refreshCheckoutBonusSection();
+    if (!document.body.classList.contains("page-kso") && typeof window.refreshShopCartBonusRedeemUi === "function") {
+      window.refreshShopCartBonusRedeemUi();
+    }
     const sheet = document.querySelector(".shop-bonus-cards-sheet");
     if (sheet) renderBonusCardsSheetContent(sheet);
     syncMobileUiState("bonus-config-refresh");
@@ -4468,9 +4508,9 @@
       if (typeof openProfileSheet === "function") {
         const reopenBonusSheet = sheetNavigationState.type === "bonus-cards";
         openProfileSheet({
-          onLoginSuccess: () => {
+          onLoginSuccess: async () => {
             if (window.AppModal?.isOpen?.() && sheetNavigationState.type === "profile") {
-              window.AppModal.close("sheet");
+              await window.AppModal.close("sheet");
             }
             void joinHomeBonusProgram({ reopenBonusSheet, confirmed: true, showJoinModalAfterSuccess: true });
           },
@@ -4534,9 +4574,9 @@
         if (typeof openProfileSheet === "function") {
           const reopenBonusSheet = sheetNavigationState.type === "bonus-cards";
           openProfileSheet({
-            onLoginSuccess: () => {
+            onLoginSuccess: async () => {
               if (window.AppModal?.isOpen?.() && sheetNavigationState.type === "profile") {
-                window.AppModal.close("sheet");
+                await window.AppModal.close("sheet");
               }
               void joinHomeBonusProgram({ reopenBonusSheet, confirmed: true, showJoinModalAfterSuccess: true });
             },
@@ -7198,6 +7238,14 @@
           item = matching[0] || null;
         }
 
+        const configuration = typeof rule.configuration_json === 'string' ? JSON.parse(rule.configuration_json) : rule.configuration_json;
+        if (!item && Number(group.rule_version) === 1 && group.pricing_mode === 'product') {
+          const signature = getSharedShopProductRuntime().getAutoAddConfigurationKey({ ...configuration, product_id: pid });
+          item = state.cart.find(candidate => Number(candidate.product_id) === pid && Number(candidate.qty) > 0
+            && Number(candidate.auto_add) !== 1 && Number(candidate.is_gift_reward) !== 1 && candidate.type !== 'combo'
+            && getSharedShopProductRuntime().getAutoAddConfigurationKey(candidate) === signature) || null;
+        }
+
         const dismissed = isAutoAddDismissed(groupId, pid);
         if (item && dismissed) {
           clearAutoAddDismissed(groupId, pid);
@@ -7267,7 +7315,6 @@
         if (isNewRule) {
           item.auto_add_rule_version = 1;
           item.auto_add_pricing_mode = group.pricing_mode || 'free';
-          const configuration = typeof rule.configuration_json === 'string' ? JSON.parse(rule.configuration_json) : rule.configuration_json;
           if (configuration) {
             if (item.variant_group_id !== configuration.variant_group_id || item.variant_value_index !== configuration.variant_value_index
               || item.variant_label !== (configuration.variant_label || '')
@@ -8474,7 +8521,7 @@
     item.auto_add_customer_qty = item.qty;
     applyAutoAddRules();
     saveCart();
-    renderCart();
+    refreshCartUiAfterMutation({ reason: "auto-add.claim", changedCartKeys: [key] });
     void window.syncShopCartPricingSummaryUi?.({ reason: 'auto-add.claim' });
     return true;
   }
@@ -8570,12 +8617,12 @@
           }
         }
         
-        // Для auto_add товаров учитываем только платные позиции.
-        // Важно: 0 (полностью бесплатные позиции) должен оставаться 0, без fallback на qty.
+        // The undiscounted sum includes free auto-add units; payable totals stay unchanged.
         const paidQty = Number.isFinite(Number(pricing.paidQty))
           ? Math.max(0, Number(pricing.paidQty))
           : qty;
-        totalBeforeDiscount += roundPrice(originalUnit * paidQty);
+        totalBeforeDiscount += roundPrice(originalUnit * qty);
+        totalDiscount += roundPrice(originalUnit * Math.max(0, qty - paidQty));
         
         // Если old_price > текущей цены и нет API-скидки, добавляем эту разницу к totalDiscount
         if (!pricing.discountAmount && originalUnit > pricing.unitPrice) {
@@ -8982,7 +9029,8 @@
     const packaged = state.cart.filter(item => item.option_items?.length && !item.combo_id);
     try {
       if (missing.length) await refreshProductsByIds(missing);
-      if (!packaged.length || typeof window.preloadProductPassportsBatch !== "function") return;
+      if (!packaged.length) return;
+      if (typeof window.preloadProductPassportsBatch !== "function") await ensureShopLateLoaded();
       const ids = [...new Set(packaged.map(item => Number(item.product_id)).filter(id => id > 0))];
       await window.preloadProductPassportsBatch(ids, { details: true });
       const outdatedIds = ids.filter(id => {
@@ -8996,6 +9044,7 @@
         await window.preloadProductPassportsBatch(outdatedIds, { details: true, force: true });
       }
       const standalone = [];
+      const componentTargets = new Set();
       let changed = false;
       for (const item of packaged) {
         const groupsByOptionId = getCartOptionGroupsByItemId(item.product_id);
@@ -9004,6 +9053,11 @@
           if (!group || typeof group.is_component_default !== "boolean" ||
               (group.is_component !== null && typeof group.is_component !== "boolean")) continue;
           if (usesParentPackaging(group)) {
+            if (Number(group.is_packaging) !== 1) {
+              const definition = group.items.find(item => Number(item.id) === Number(option.id));
+              const targetId = Number(definition?.target_product_id || definition?.product_id || 0);
+              if (targetId > 0) componentTargets.add(targetId);
+            }
             if (!option.packaging_items?.length) continue;
             delete option.packaging_items;
             changed = true;
@@ -9013,6 +9067,7 @@
           }
         }
       }
+      if (componentTargets.size) await window.SharedProductDetails.prepareSelections([...componentTargets], { pricingOnly: true });
       const targetIds = [...new Set(standalone.map(({ id }) => id))];
       if (targetIds.length) await window.preloadProductPassportsBatch(targetIds, { details: true });
       const incompleteTargets = targetIds.filter(id => getProductPassport(id)?.packaging_assignments_included !== true);
@@ -9105,7 +9160,7 @@
       entry.product = mergedProduct;
       entry.updated_at = mergedProduct.updated_at || mergedProduct.updatedAt || entry.updated_at || null;
     }
-    ["ingredients", "nestedIngredients", "variants", "optionAssignments", "optionGroups", "defaultConfig", "packaging_assignments_included", "component_assignments_included", "dependencies_included", "dependency_ids", "relatedProducts"].forEach((key) => {
+    ["ingredients", "nestedIngredients", "variants", "optionAssignments", "optionGroups", "defaultConfig", "preorder_options_included", "packaging_assignments_included", "component_assignments_included", "dependencies_included", "dependency_ids", "relatedProducts"].forEach((key) => {
       if (Object.prototype.hasOwnProperty.call(patch, key)) {
         entry[key] = clonePassportValue(patch[key]);
       }
@@ -9344,6 +9399,10 @@
 
       carryForward("benefits_promo_input_value");
       carryForward("benefits_applied_snapshot");
+      carryForward("time_selection_confirmed");
+      carryForward("time_option_code");
+      carryForward("scheduled_at");
+      carryForward("scheduled_date");
     }
 
     try {
@@ -10944,6 +11003,10 @@
     const scope = root && typeof root.querySelectorAll === "function" ? root : document;
     const isKsoPage = Boolean(document.body && document.body.classList.contains("page-kso"));
     const mode = window._deliveryMode === "pickup" ? "pickup" : "delivery";
+    const hasCartItems = (state.cart || []).some(item => Number(item?.qty) > 0);
+    document.querySelectorAll("[data-cart-clear]").forEach(button => {
+      button.disabled = !hasCartItems;
+    });
     const line = str(getCartHeaderAddressLine() || "").trim();
     const text = line || getCartModeHeaderPlaceholder(mode);
     const iconClass = mode === "pickup" ? "fa-store" : "fa-location-dot";
@@ -10975,6 +11038,15 @@
       const addressBtn = headerEl.querySelector(".shop-cart-mode-header__address");
       const iconEl = headerEl.querySelector(".shop-cart-mode-header__address-icon");
       const textEl = headerEl.querySelector(".shop-cart-mode-header__address-text");
+      const modeSwitch = headerEl.querySelector(".shop-cart-mode-switch");
+      if (modeSwitch) {
+        modeSwitch.classList.toggle("is-pickup", mode === "pickup");
+        modeSwitch.setAttribute("aria-checked", String(mode === "pickup"));
+        modeSwitch.title = mode === "pickup" ? "\u0421\u0430\u043c\u043e\u0432\u044b\u0432\u043e\u0437" : "\u0414\u043e\u0441\u0442\u0430\u0432\u043a\u0430";
+        modeSwitch.querySelectorAll(".shop-cart-mode-switch__icon").forEach(icon => {
+          icon.classList.toggle("is-active", icon.dataset.mode === mode);
+        });
+      }
       const deliveryBtn = headerEl.querySelector('.shop-delivery-toggle-btn[data-mode="delivery"]');
       const pickupBtn = headerEl.querySelector('.shop-delivery-toggle-btn[data-mode="pickup"]');
       const etaValueEl = headerEl.querySelector('[data-cart-meta="eta"] .shop-cart-mode-header__meta-value');
@@ -11012,6 +11084,7 @@
       }
     });
     updateCatalogDeliveryWidgetUi();
+    if (typeof window.syncShopCartOrderTimeUi === "function") window.syncShopCartOrderTimeUi();
   }
 
   async function openCartModeAddressSelector(triggerEl) {
@@ -11085,73 +11158,29 @@
       section.setAttribute("aria-hidden", "true");
     }
 
-    const toggleWrap = document.createElement("div");
-    toggleWrap.className = "shop-cart-mode-header__toggle-wrap";
-
-    const toggle = document.createElement("div");
-    toggle.className = "shop-delivery-toggle";
-
-    const deliveryBtn = document.createElement("button");
-    deliveryBtn.type = "button";
-    deliveryBtn.className = "shop-delivery-toggle-btn";
-    deliveryBtn.dataset.mode = "delivery";
-    deliveryBtn.textContent = "Доставка";
-
-    const pickupBtn = document.createElement("button");
-    pickupBtn.type = "button";
-    pickupBtn.className = "shop-delivery-toggle-btn";
-    pickupBtn.dataset.mode = "pickup";
-    pickupBtn.textContent = "Самовывоз";
-
-    toggle.appendChild(deliveryBtn);
-    toggle.appendChild(pickupBtn);
-    toggleWrap.appendChild(toggle);
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "shop-cart-mode-switch";
+    toggle.setAttribute("role", "switch");
+    toggle.setAttribute("aria-label", "\u0421\u0430\u043c\u043e\u0432\u044b\u0432\u043e\u0437");
+    toggle.innerHTML = '<span class="shop-cart-mode-switch__thumb" aria-hidden="true"></span><span class="shop-cart-mode-switch__icon" data-mode="delivery"><i class="fas fa-truck" aria-hidden="true"></i></span><span class="shop-cart-mode-switch__icon" data-mode="pickup"><i class="fas fa-store" aria-hidden="true"></i></span>';
 
     const addressBtn = document.createElement("button");
     addressBtn.type = "button";
     addressBtn.className = "shop-cart-mode-header__address";
     addressBtn.innerHTML = `
-      <i class="fas fa-location-dot shop-cart-mode-header__address-icon" aria-hidden="true"></i>
-      <span class="shop-cart-mode-header__address-text"></span>
+      <span class="shop-cart-mode-header__details">
+        <span class="shop-cart-mode-header__address-text"></span>
+        <span class="shop-cart-mode-header__hours hidden" data-cart-meta="hours">
+          <span class="shop-cart-mode-header__meta-value"></span>
+        </span>
+      </span>
       <i class="fas fa-chevron-right shop-cart-mode-header__address-arrow" aria-hidden="true"></i>
     `;
-
-    const meta = document.createElement("div");
-    meta.className = "shop-cart-mode-header__meta";
-    meta.innerHTML = `
-      <div class="shop-cart-mode-header__meta-row">
-        <div class="shop-cart-mode-header__meta-item" data-cart-meta="eta">
-          <i class="fas fa-truck shop-cart-mode-header__meta-icon" aria-hidden="true"></i>
-          <span class="shop-cart-mode-header__meta-value">${DEFAULT_CART_MODE_ETA_LABEL}</span>
-        </div>
-        <div class="shop-cart-mode-header__meta-item shop-cart-mode-header__meta-item--plain hidden" data-cart-meta="delivery">
-          <span class="shop-cart-mode-header__meta-value"></span>
-        </div>
-      </div>
-      <div class="shop-cart-mode-header__meta-row">
-        <div class="shop-cart-mode-header__meta-item hidden" data-cart-meta="hours">
-          <i class="fas fa-clock shop-cart-mode-header__meta-icon" aria-hidden="true"></i>
-          <span class="shop-cart-mode-header__meta-value"></span>
-        </div>
-      </div>
-    `;
-
-    const progress = document.createElement("div");
-    progress.className = "shop-cart-mode-header__progress hidden";
-    progress.dataset.cartMeta = "delivery-progress";
-    progress.innerHTML = `
-        <div class="shop-cart-mode-header__progress-surface">
-          <div class="shop-cart-mode-header__progress-bar" role="progressbar" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100">
-            <div class="shop-cart-mode-header__progress-fill"></div>
-          </div>
-          <div class="shop-cart-mode-header__progress-label"></div>
-        </div>
-    `;
-
-    section.appendChild(toggleWrap);
-    section.appendChild(addressBtn);
-    section.appendChild(meta);
-    section.appendChild(progress);
+    const timing = document.createElement("section");
+    timing.className = "shop-cart-time hidden";
+    timing.innerHTML = '<div class="shop-cart-time__heading"><i class="far fa-calendar-check" aria-hidden="true"></i><span data-cart-time-title></span></div><div class="shop-cart-time__options" role="group"></div><p class="shop-cart-time__error hidden" role="status"></p>';
+    section.append(toggle, addressBtn, timing);
     updateCartModeHeaderUi(section);
     return section;
   }
@@ -11310,7 +11339,7 @@
   function bindCartModeHeaderSticky(rootEl) {
     if (!rootEl || !rootEl.querySelector) return;
     const headerEl = rootEl.querySelector(".shop-cart-mode-header:not(.shop-cart-mode-header--sticky-proxy)");
-    if (!headerEl) return;
+    if (!headerEl || headerEl.querySelector(".shop-cart-mode-switch")) return;
 
     const container = resolveCartModeHeaderScrollContainer(rootEl, headerEl);
     if (!container) return;
@@ -11435,6 +11464,7 @@ function setCartHeader({
   title,
   showAddressChip = true,
   showProfileActions = false,
+  showClear = false,
   showBack = false,
   onBack = null,
   showFav = false,
@@ -11450,7 +11480,10 @@ function setCartHeader({
   hideHeaderShell = false,
   useSheetHeaderShell = false,
 } = {}) {
+  if (!showClear && typeof closeCartOrderTimeSelection === "function") closeCartOrderTimeSelection();
   const headerEl = document.querySelector(".shop-cart-header");
+  if (headerEl) headerEl.classList.toggle("is-cart-view", showClear);
+  document.getElementById("shopCartHeaderClearBtn")?.classList.toggle("hidden", !showClear);
 
   // --- ensure close button (creates once) ---
   let closeBtn = document.querySelector("#shopCartCloseBtn");
@@ -11640,7 +11673,7 @@ function setSheetHeaderMode(
   function setCartFooterMode(mode) {
     if (!elCartFooter) return;
     const isHidden = mode === "hidden";
-    elCartFooter.classList.toggle("hidden", isHidden);
+    elCartFooter.classList.toggle("hidden", isHidden || (!document.body.classList.contains("page-kso") && mode === "cart" && elCartFooterActions?.parentElement !== elCartFooter));
     if (elCartFooterActions) elCartFooterActions.classList.toggle("hidden", mode !== "cart");
     if (elCheckoutFooterActions) elCheckoutFooterActions.classList.toggle("hidden", mode !== "checkout");
     if (elOrderDetailsFooterActions) elOrderDetailsFooterActions.classList.toggle("hidden", mode !== "order-details");
@@ -11673,7 +11706,9 @@ function setSheetHeaderMode(
     const parent = elCheckoutContent.parentElement;
     if (!parent) return null;
     const host = document.createElement("div");
+    const pageView = !document.body.classList.contains("page-kso");
     host.className = "shop-checkout-overlay-host shop-checkout-overlay-host--desktop hidden";
+    host.classList.toggle("shop-checkout-overlay-host--page", pageView);
     const backdrop = document.createElement("button");
     backdrop.type = "button";
     backdrop.className = "shop-checkout-overlay-backdrop";
@@ -11685,27 +11720,41 @@ function setSheetHeaderMode(
     panel.setAttribute("aria-label", "Оформление заказа");
     const header = document.createElement("div");
     header.className = "shop-checkout-overlay-header";
+    header.classList.toggle("shop-checkout-page-header", pageView);
     const title = document.createElement("div");
     title.className = "shop-checkout-overlay-title";
     title.textContent = "Оформление заказа";
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "shop-checkout-overlay-close";
-    closeBtn.setAttribute("aria-label", "Закрыть оформление");
-    closeBtn.innerHTML = '<i class="fas fa-times"></i>';
+    closeBtn.setAttribute("aria-label", pageView ? "\u041d\u0430\u0437\u0430\u0434 \u0432 \u043a\u043e\u0440\u0437\u0438\u043d\u0443" : "\u0417\u0430\u043a\u0440\u044b\u0442\u044c \u043e\u0444\u043e\u0440\u043c\u043b\u0435\u043d\u0438\u0435");
+    closeBtn.innerHTML = pageView ? '<i class="fas fa-arrow-left" aria-hidden="true"></i>' : '<i class="fas fa-times"></i>';
     const footerHost = document.createElement("div");
     footerHost.className = "shop-checkout-overlay-footer";
-    header.appendChild(title);
-    header.appendChild(closeBtn);
+    if (pageView) {
+      const spacer = document.createElement("span");
+      spacer.className = "shop-checkout-page-header-spacer";
+      header.append(closeBtn, title, spacer);
+      panel.setAttribute("role", "region");
+      panel.removeAttribute("aria-modal");
+    } else {
+      header.append(title, closeBtn);
+    }
     panel.appendChild(header);
     host.appendChild(backdrop);
     host.appendChild(panel);
     parent.insertBefore(host, elCheckoutContent);
+    if (pageView) document.getElementById("shopCartPanel").appendChild(host);
     panel.appendChild(elCheckoutContent);
     panel.appendChild(footerHost);
     host.__footerHost = footerHost;
+    host.__cartHost = parent.closest(".shop-cart");
     host.__actionsOriginParent = elCheckoutFooterActions ? elCheckoutFooterActions.parentElement : null;
-    const handleClose = () => {
+    const handleClose = (immediate = false) => {
+      if (immediate !== true && window.AppModal?.animateClose(panel, {
+        onFinish: () => { if (host.classList.contains("is-active")) handleClose(true); },
+      })) return;
+      if (pageView) cleanupCheckoutViewSubscriptions();
       showCartView();
     };
     backdrop.addEventListener("click", handleClose);
@@ -11717,9 +11766,13 @@ function setSheetHeaderMode(
     const nextActive = !!active;
     const overlayHost = getDesktopCheckoutOverlayHost(nextActive);
     if (overlayHost) {
+      const wasActive = overlayHost.classList.contains("is-active");
       overlayHost.classList.toggle("hidden", !nextActive);
       overlayHost.classList.toggle("is-active", nextActive);
-      overlayHost.closest(".shop-cart")?.classList.toggle("shop-cart--checkout-overlay-active", nextActive);
+      if (nextActive && !wasActive) {
+        window.AppModal?.animateOpen(overlayHost.querySelector(".shop-checkout-overlay-panel"));
+      }
+      overlayHost.__cartHost?.classList.toggle("shop-cart--checkout-overlay-active", nextActive);
       const footerHost = overlayHost.__footerHost;
       const actionsOriginParent = overlayHost.__actionsOriginParent;
       if (elCheckoutFooterActions && footerHost) {
@@ -11848,21 +11901,23 @@ function setSheetHeaderMode(
   const line = getCartHeaderAddressLine();
   const t = line || "Укажите адрес";
 
+  const isKsoCart = document.body.classList.contains("page-kso");
   setCartHeader({
-    title: t,
+    title: isKsoCart ? t : "\u041a\u043e\u0440\u0437\u0438\u043d\u0430",
     hideTitle: false,
     showAddressChip: false,
     showProfileActions: false,
-    showBack: true,
+    showBack: isKsoCart,
     onBack: () => backAfterAddressSelection(),
     showFav: false,
-    addressAsTitle: true,
+    addressAsTitle: isKsoCart,
     showClose: false,
-    hideHeaderShell: true,
+    hideHeaderShell: isKsoCart,
+    showClear: !isKsoCart,
   });
 
   if (elCartHeaderTitle) {
-    elCartHeaderTitle.classList.toggle("is-empty-address", !line);
+    elCartHeaderTitle.classList.toggle("is-empty-address", isKsoCart && !line);
   }
 
   setCartFooterMode("cart");
@@ -12089,7 +12144,11 @@ function showPickupListView(backMode = "checkout") {
     if (elProductContent) elProductContent.classList.add("hidden");
     const isMobileProfile = window.matchMedia?.("(max-width: 768px)").matches === true;
     if (elProfileContent) elProfileContent.classList.toggle("hidden", isMobileProfile);
-    if (elProfilePage) elProfilePage.classList.toggle("hidden", !isMobileProfile);
+    if (elProfilePage) {
+      const wasHidden = elProfilePage.classList.contains("hidden");
+      elProfilePage.classList.toggle("hidden", !isMobileProfile);
+      if (isMobileProfile && wasHidden) window.AppModal?.animateOpen(elProfilePage);
+    }
     hideDesktopBenefitsPanels({ clearDetail: true });
     setCartHeader({ title: "Профиль", showAddressChip: false, showProfileActions: true, showBack: false });
     setCartFooterMode("hidden");
@@ -12132,7 +12191,10 @@ function showProductView() {
   if (elAddressContent) elAddressContent.classList.add("hidden");
   if (elCheckoutContent) elCheckoutContent.classList.add("hidden");
   if (elProfileContent) elProfileContent.classList.add("hidden");
-  if (elProductContent) elProductContent.classList.remove("hidden");
+  if (elProductContent) {
+    elProductContent.classList.remove("hidden");
+    window.AppModal?.animateOpen(elProductContent);
+  }
   hideDesktopBenefitsPanels({ clearDetail: true });
 
   // Product mode (desktop header): ? ?????, ? ??????, title+chip ??????
@@ -14147,6 +14209,8 @@ async function initAddresses() {
     };
 
     // Core renders cart immediately; late bundle wires complex flows (checkout, clear with confirm, etc.).
+    bindCartItemsSectionControls(document);
+    document.querySelectorAll("[data-cart-benefits-open]").forEach(bindClickLazy);
     bindClickLazy(elCheckoutBtn);
     bindClickLazy(elCartClearBtn);
     bindClickLazy(elHeaderProfileBtn);
@@ -14938,6 +15002,36 @@ async function initAddresses() {
     };
   }
 
+  function applyCompactShopCartRowLayout({ row, title, titleText, badges, center, qtyLabel, priceGroup, priceHost, qty }) {
+    if (!isShopPage() || document.body.classList.contains("page-kso")) return;
+    row.classList.add("cart-row--compact");
+    const heading = document.createElement("div");
+    heading.className = "cart-heading";
+    title.before(heading);
+    title.textContent = titleText;
+    heading.append(title, badges);
+    const mid = heading.parentElement;
+    const content = [...mid.children].filter(node => node !== heading && !node.hidden && node.style.display !== "none");
+    if (content.length) {
+      const composition = document.createElement("details");
+      composition.className = "cart-composition";
+      const summary = document.createElement("summary");
+      const chevron = document.createElement("i");
+      chevron.className = "fas fa-chevron-down cart-composition-chevron";
+      chevron.setAttribute("aria-hidden", "true");
+      summary.append(heading, chevron);
+      composition.append(summary, ...content);
+      composition.addEventListener("click", event => event.stopPropagation());
+      const packaging = composition.querySelector(".cart-packaging-accordion");
+      if (packaging) packaging.open = true;
+      mid.prepend(composition);
+    }
+    const qtyCenter = row.querySelector(".qty-pill__center") || center;
+    qtyCenter.replaceChildren(qtyLabel);
+    qtyLabel.textContent = String(qty);
+    priceHost.appendChild(priceGroup);
+  }
+
   function syncCartRowMinusButton(btnMinus, qty) {
     if (!btnMinus) return;
     const shouldRemove = Number(qty || 0) <= 1;
@@ -14957,6 +15051,39 @@ async function initAddresses() {
 
   function bindCartItemsSectionControls(rootEl) {
     if (!rootEl || !rootEl.querySelectorAll) return;
+    rootEl.querySelectorAll("[data-cart-clear]").forEach((btn) => {
+      if (btn.dataset.cartClearBound === "1") return;
+      btn.addEventListener("click", async () => {
+        const choice = await window.AppModal.confirm({
+          appearance: "cart-clear",
+          zIndex: Math.max(0, ...[document.getElementById("shopCartPage"), document.querySelector(".shop-mobile-bottom-container")]
+            .filter(Boolean).map(element => Number(getComputedStyle(element).zIndex) || 0)) + 1,
+          title: "\u041e\u0447\u0438\u0441\u0442\u0438\u0442\u044c \u043a\u043e\u0440\u0437\u0438\u043d\u0443?",
+          message: "\u0423\u0442\u043e\u0447\u043d\u044f\u0435\u043c, \u0447\u0442\u043e\u0431\u044b \u0432\u044b \u0441\u043b\u0443\u0447\u0430\u0439\u043d\u043e \u043d\u0435 \u0443\u0434\u0430\u043b\u0438 \u0432\u0430\u0436\u043d\u043e\u0435",
+          saveText: "\u041e\u0441\u0442\u0430\u0432\u0438\u0442\u044c",
+          cancelText: "\u041e\u0447\u0438\u0441\u0442\u0438\u0442\u044c",
+          cancelValue: "clear",
+          initialFocus: "save",
+        });
+        if (choice === "clear") await clearCartAll();
+      });
+      btn.dataset.cartClearBound = "1";
+    });
+    rootEl.querySelectorAll(".shop-cart-mode-switch").forEach((btn) => {
+      if (btn.dataset.cartModeToggleBound === "1") return;
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try {
+          await setCartModeHeaderMode(window._deliveryMode === "pickup" ? "delivery" : "pickup");
+        } catch (error) {
+          console.error("Cart mode switch failed:", error);
+          showToast("\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043f\u0435\u0440\u0435\u043a\u043b\u044e\u0447\u0438\u0442\u044c \u0441\u043f\u043e\u0441\u043e\u0431 \u043f\u043e\u043b\u0443\u0447\u0435\u043d\u0438\u044f");
+        } finally {
+          btn.disabled = false;
+        }
+      });
+      btn.dataset.cartModeToggleBound = "1";
+    });
     rootEl.querySelectorAll(".shop-cart-items-section__clear").forEach((btn) => {
       if (!btn || btn.dataset.twostepClearBound === "1") return;
       attachTwoStepClear(btn, () => clearCartAll(), {
@@ -15114,9 +15241,6 @@ async function initAddresses() {
       if (emptyPlaceholderEl) emptyPlaceholderEl.classList.add("hidden");
       if (listEl) {
         renderCartEmptyStateIntoList(listEl, cartModeHeader);
-        const bonusRedeemSection = buildCartBonusRedeemSection({ emptyCart: true });
-        if (bonusRedeemSection) listEl.appendChild(bonusRedeemSection);
-        else refreshCartBonusSectionAfterConfigLoad(listEl, totalEl);
       }
       if (totalEl) totalEl.textContent = money(0);
       if (listEl && bindInteractive) {
@@ -15147,18 +15271,19 @@ async function initAddresses() {
 
       const titleEl = document.createElement("div");
       titleEl.className = "shop-cart-items-section__title";
-      titleEl.textContent = "Товары";
+      titleEl.textContent = document.body.classList.contains("page-kso") ? "\u0422\u043e\u0432\u0430\u0440\u044b" : "\u0412\u0430\u0448 \u0437\u0430\u043a\u0430\u0437";
       titleWrap.appendChild(titleEl);
 
-      const clearBtn = document.createElement("button");
-      clearBtn.type = "button";
-      clearBtn.className = "shop-cart-items-section__clear";
-      clearBtn.innerHTML = CART_SECTION_CLEAR_ICON_HTML;
-      clearBtn.title = "Очистить корзину";
-      clearBtn.setAttribute("aria-label", "Очистить корзину");
-
       sectionHeader.appendChild(titleWrap);
-      sectionHeader.appendChild(clearBtn);
+      if (document.body.classList.contains("page-kso")) {
+        const clearBtn = document.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "shop-cart-items-section__clear";
+        clearBtn.innerHTML = CART_SECTION_CLEAR_ICON_HTML;
+        clearBtn.title = "Очистить корзину";
+        clearBtn.setAttribute("aria-label", "Очистить корзину");
+        sectionHeader.appendChild(clearBtn);
+      }
 
       itemsSectionBody = document.createElement("div");
       itemsSectionBody.className = "shop-cart-items-section__body";
@@ -15343,8 +15468,8 @@ async function initAddresses() {
         const updateComboQty = () => {
           const cartItem = state.cart.find((x) => x.key === key);
           const newQty = Math.max(1, Number(cartItem?.qty || 0));
-          comboQtyLabel.textContent = `${newQty} \u0448\u0442`;
-          t.textContent = `${newQty} x ${comboTitleText}`;
+          comboQtyLabel.textContent = row.classList.contains("cart-row--compact") ? String(newQty) : `${newQty} \u0448\u0442`;
+          t.textContent = row.classList.contains("cart-row--compact") ? comboTitleText : `${newQty} x ${comboTitleText}`;
           syncCartRowMinusButton(btnMinus, newQty);
           // Минус не блокируем на qty = 1 — он должен работать как удаление
           btnMinus.classList.toggle("is-disabled", newQty <= 0);
@@ -15424,8 +15549,10 @@ async function initAddresses() {
         bottomRow.appendChild(bottomControls);
         row.appendChild(mid);
         row.appendChild(bottomRow);
+        applyCompactShopCartRowLayout({ row, title: t, titleText: comboTitleText, badges: bottomBadges,
+          center, qtyLabel: comboQtyLabel, priceGroup: comboPriceState.wrap, priceHost: bottomMain, qty });
 
-        if (useLegacyCartRowActions) initSwipeGesture(swipeContainer, row, null, key);
+        if (isShopPage() && !isKsoPage()) initSwipeGesture(swipeContainer, row, deleteBtn, swipeActions);
         swipeContainer.appendChild(row);
         appendCartNode(swipeContainer);
         return;
@@ -15682,8 +15809,8 @@ async function initAddresses() {
         const cartItem = getCartItemByKey(key);
         const newQty = Math.max(0, Number(cartItem?.qty || 0));
 
-        regularQtyLabel.textContent = `${newQty} \u0448\u0442`;
-        t.textContent = `${newQty} x ${titleText}`;
+        regularQtyLabel.textContent = row.classList.contains("cart-row--compact") ? String(newQty) : `${newQty} \u0448\u0442`;
+        t.textContent = row.classList.contains("cart-row--compact") ? titleText : `${newQty} x ${titleText}`;
         storefrontPackaging?.update(newQty);
 
         syncCartRowMinusButton(btnMinus, newQty);
@@ -15869,7 +15996,7 @@ async function initAddresses() {
       bottomRow.className = "cart-bottom-row";
       const bottomBadges = document.createElement("div");
       bottomBadges.className = "cart-bottom-row__badges";
-      if (isShopPage() && product.sale_mode === "preorder") {
+      if (isShopPage() && getSharedShopProductRuntime().getProductPreorderInfo(product, item)) {
         const preorderBadge = document.createElement("span");
         preorderBadge.className = "cart-preorder-badge";
         preorderBadge.textContent = 'По предзаказу';
@@ -15897,10 +16024,12 @@ async function initAddresses() {
       bottomRow.appendChild(bottomControls);
       row.appendChild(mid);
       row.appendChild(bottomRow);
+      applyCompactShopCartRowLayout({ row, title: t, titleText, badges: bottomBadges,
+        center, qtyLabel: regularQtyLabel, priceGroup: priceState.wrap, priceHost: bottomMain, qty });
       swipeContainer.appendChild(row);
 
       // ????????????? ?????-??????
-      if (useLegacyCartRowActions) initSwipeGesture(swipeContainer, row, product.id, key);
+      if (isShopPage() && !isKsoPage() && allowRemove) initSwipeGesture(swipeContainer, row, deleteBtn, swipeActions);
 
       appendCartNode(swipeContainer);
     });
@@ -16017,7 +16146,8 @@ async function initAddresses() {
               restored.auto_add = 1;
               restored.auto_add_group_id = groupId;
             }
-            ghostQtyLabel.textContent = `${getCartItemByKey(targetKey)?.qty || restored?.qty || 0} \u0448\u0442`;
+            const restoredQty = getCartItemByKey(targetKey)?.qty || restored?.qty || 0;
+            ghostQtyLabel.textContent = row.classList.contains("cart-row--compact") ? String(restoredQty) : `${restoredQty} \u0448\u0442`;
           });
 
           q.appendChild(pill);
@@ -16036,6 +16166,8 @@ async function initAddresses() {
           bottomRow.appendChild(bottomControls);
           row.appendChild(mid);
           row.appendChild(bottomRow);
+          applyCompactShopCartRowLayout({ row, title: t, titleText: str(product.name), badges: bottomBadges,
+            center, qtyLabel: ghostQtyLabel, priceGroup: ghostPriceState.wrap, priceHost: bottomMain, qty: 0 });
 
           appendCartNode(row);
         });
@@ -16043,21 +16175,10 @@ async function initAddresses() {
     }
 
     if (listEl) {
-      listEl.appendChild(buildCartBenefitsServiceSection());
-      const bonusRedeemSection = buildCartBonusRedeemSection();
-      if (bonusRedeemSection) listEl.appendChild(bonusRedeemSection);
-      else refreshCartBonusSectionAfterConfigLoad(listEl, totalEl);
-
-      const pricingSummarySection = document.createElement("section");
-      pricingSummarySection.className = "shop-cart-pricing-summary-section hidden";
-      pricingSummarySection.innerHTML = `
-        <div class="shop-cart-pricing-summary-card">
-          <div class="shop-cart-pricing-summary-content">
-            <div class="shop-cart-pricing-summary-loading">Пересчитываем суммы...</div>
-          </div>
-        </div>
-      `;
-      listEl.appendChild(pricingSummarySection);
+      if (document.body.classList.contains("page-kso")) {
+        listEl.appendChild(buildCartBenefitsServiceSection());
+      }
+      listEl.appendChild(buildCartPricingSummarySection());
     }
 
     if (totalEl) totalEl.textContent = money(total);
@@ -16075,8 +16196,7 @@ async function initAddresses() {
   // ========== ?????-?????????? ??? ??????? ==========
   let currentSwipedContainer = null;
   const SWIPE_THRESHOLD = 10; // px ??? ?????? ??????
-  const SWIPE_ACTIONS_WIDTH = 120; // ?????? ???? ??????
-  const DELETE_THRESHOLD = 0.6; // 60% ?????? ??? ????????
+  const SWIPE_ACTIONS_WIDTH = 74; // ?????? ???? ??????
 
   function showToast(message) {
     // ??????? ?????????? toast ???? ????
@@ -16104,22 +16224,13 @@ async function initAddresses() {
     if (!container) return;
     const content = container.querySelector(".cart-swipe-content");
     if (!content) return;
-
-    if (animate) {
-      content.style.transition = "transform 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94)";
-    }
+    container._cancelCartSwipe?.();
+    content.style.transition = animate ? "" : "none";
     content.style.transform = "translateX(0)";
-    container.classList.remove("is-swiped");
-
-    if (currentSwipedContainer === container) {
-      currentSwipedContainer = null;
-    }
-
-    if (animate) {
-      setTimeout(() => {
-        content.style.transition = "";
-      }, 300);
-    }
+    container.classList.remove("is-swiped", "is-dragging");
+    const button = container.querySelector(".cart-swipe-delete");
+    if (button) button.tabIndex = -1;
+    if (currentSwipedContainer === container) currentSwipedContainer = null;
   }
 
   function resetAllSwipes() {
@@ -16273,6 +16384,8 @@ async function initAddresses() {
       }
     }
 
+    container._cancelCartSwipe?.();
+    if (currentSwipedContainer === container) currentSwipedContainer = null;
     const content = container.querySelector(".cart-swipe-content");
     if (content) {
       content.style.transition = "transform 0.3s ease-out";
@@ -16429,106 +16542,105 @@ function removeFromCartByKey(cartKey, productId) {
     return true;
   }
 
-  function initSwipeGesture(container, content, productId, cartKey) {
+  function initSwipeGesture(container, content, deleteBtn, actions) {
+    container.classList.add("has-swipe-delete");
+    container.style.setProperty("--cart-swipe-actions-width", `${SWIPE_ACTIONS_WIDTH}px`);
+    deleteBtn.replaceChildren(document.querySelector("[data-cart-clear] i").cloneNode(true));
+    deleteBtn.setAttribute("aria-label", "\u0423\u0434\u0430\u043b\u0438\u0442\u044c \u0442\u043e\u0432\u0430\u0440");
+    deleteBtn.title = deleteBtn.getAttribute("aria-label");
+    deleteBtn.tabIndex = -1;
+    actions.replaceChildren(deleteBtn);
+    container.prepend(actions);
+    let pointerId = null;
     let startX = 0;
     let startY = 0;
-    let currentX = 0;
-    let isDragging = false;
-    let isHorizontal = null;
-    const containerWidth = () => container.offsetWidth || 300;
-
-    function onTouchStart(e) {
-      if (e.touches.length !== 1) return;
-      
-      // ???????? ?????? ??????
-      if (currentSwipedContainer && currentSwipedContainer !== container) {
-        resetSwipe(currentSwipedContainer);
-      }
-
-      const touch = e.touches[0];
-      startX = touch.clientX;
-      startY = touch.clientY;
-      currentX = container.classList.contains("is-swiped") ? -SWIPE_ACTIONS_WIDTH : 0;
-      isDragging = false;
-      isHorizontal = null;
+    let startOffset = 0;
+    let offset = 0;
+    let horizontal = null;
+    let dragging = false;
+    let suppressClick = false;
+    const interactive = "button, input, textarea, select, a, [contenteditable]";
+    const stopPointer = () => {
+      const id = pointerId;
+      pointerId = null;
+      dragging = false;
+      horizontal = null;
+      container.classList.remove("is-dragging");
       content.style.transition = "";
-    }
-
-    function onTouchMove(e) {
-      if (e.touches.length !== 1) return;
-
-      const touch = e.touches[0];
-      const deltaX = touch.clientX - startX;
-      const deltaY = touch.clientY - startY;
-
-      // ?????????? ??????????? ??? ?????? ????????
-      if (isHorizontal === null && (Math.abs(deltaX) > SWIPE_THRESHOLD || Math.abs(deltaY) > SWIPE_THRESHOLD)) {
-        isHorizontal = Math.abs(deltaX) > Math.abs(deltaY);
+      window.removeEventListener("blur", cancelGesture);
+      if (id !== null && content.hasPointerCapture(id)) content.releasePointerCapture(id);
+    };
+    container._cancelCartSwipe = stopPointer;
+    const cancelGesture = () => resetSwipe(container);
+    const setOpen = open => {
+      content.style.transform = `translateX(${open ? -SWIPE_ACTIONS_WIDTH : 0}px)`;
+      container.classList.toggle("is-swiped", open);
+      deleteBtn.tabIndex = open ? 0 : -1;
+      if (open) currentSwipedContainer = container;
+      else if (currentSwipedContainer === container) currentSwipedContainer = null;
+    };
+    content.addEventListener("pointerdown", event => {
+      suppressClick = false;
+      if (!event.isPrimary || pointerId !== null || event.button !== 0 || container.dataset.removing === "1") return;
+      if (currentSwipedContainer && currentSwipedContainer !== container) resetSwipe(currentSwipedContainer);
+      if (event.target.closest(interactive)) return;
+      pointerId = event.pointerId;
+      startX = event.clientX;
+      startY = event.clientY;
+      startOffset = container.classList.contains("is-swiped") ? -SWIPE_ACTIONS_WIDTH : 0;
+      offset = startOffset;
+      horizontal = null;
+      dragging = false;
+    });
+    content.addEventListener("pointermove", event => {
+      if (event.pointerId !== pointerId) return;
+      if (event.pointerType === "mouse" && !(event.buttons & 1)) { finishPointer(event, true); return; }
+      const dx = event.clientX - startX;
+      const dy = event.clientY - startY;
+      if (horizontal === null) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < SWIPE_THRESHOLD) return;
+        horizontal = Math.abs(dx) > Math.abs(dy) && (startOffset < 0 || dx < 0);
       }
-
-      // ???? ???????????? ???????? - ?? ?????????????
-      if (isHorizontal === false) return;
-
-      // ???? ?????????????? - ????????
-      if (isHorizontal === true) {
-        isDragging = true;
-        
-        let newX = currentX + deltaX;
-        
-        // ???????????: ?? ?????? ?????? ??? 0, ?? ?????? ????? ??? 60% ??????
-        const maxLeft = -containerWidth() * DELETE_THRESHOLD;
-        newX = Math.max(maxLeft, Math.min(20, newX)); // ????????? bounce ??????
-        
-        content.style.transform = `translateX(${newX}px)`;
-
-        // Haptic ??? ?????????? ?????? ????????
-        if (newX <= maxLeft + 5 && newX > maxLeft - 5) {
-          if (navigator.vibrate) navigator.vibrate(10);
-        }
-      }
-    }
-
-    function onTouchEnd(e) {
-      if (!isDragging) return;
-
-      const touch = e.changedTouches[0];
-      const deltaX = touch.clientX - startX;
-      let finalX = currentX + deltaX;
-
-      const width = containerWidth();
-      const deleteThreshold = -width * DELETE_THRESHOLD;
-
-      content.style.transition = "transform 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94)";
-
-      if (finalX <= deleteThreshold) {
-        // ???????
-        if (navigator.vibrate) navigator.vibrate(20);
-        deleteCartItemWithAnimation(container, productId, cartKey);
-      } else if (finalX < -SWIPE_ACTIONS_WIDTH / 2) {
-        // ????????? ?? ???????
-        content.style.transform = `translateX(-${SWIPE_ACTIONS_WIDTH}px)`;
-        container.classList.add("is-swiped");
+      if (!horizontal) return;
+      if (!dragging) {
+        dragging = true;
+        container.classList.add("is-dragging");
+        content.style.transition = "none";
+        content.setPointerCapture(event.pointerId);
+        window.addEventListener("blur", cancelGesture);
         currentSwipedContainer = container;
-      } else {
-        // ?????????? ?????
-        content.style.transform = "translateX(0)";
-        container.classList.remove("is-swiped");
-        if (currentSwipedContainer === container) {
-          currentSwipedContainer = null;
-        }
       }
-
-      setTimeout(() => {
-        content.style.transition = "";
-      }, 300);
-
-      isDragging = false;
-      isHorizontal = null;
-    }
-
-    content.addEventListener("touchstart", onTouchStart, { passive: true });
-    content.addEventListener("touchmove", onTouchMove, { passive: true });
-    content.addEventListener("touchend", onTouchEnd, { passive: true });
+      event.preventDefault();
+      offset = Math.max(-SWIPE_ACTIONS_WIDTH, Math.min(0, startOffset + dx));
+      content.style.transform = `translateX(${offset}px)`;
+    }, { passive: false });
+    const finishPointer = (event, cancelled = false) => {
+      if (event.pointerId !== pointerId) return;
+      const moved = dragging;
+      const open = cancelled ? startOffset < 0 : offset < -SWIPE_ACTIONS_WIDTH / 2;
+      stopPointer();
+      if (!moved) return;
+      suppressClick = !cancelled;
+      setOpen(open);
+    };
+    content.addEventListener("pointerup", event => finishPointer(event));
+    content.addEventListener("pointercancel", event => finishPointer(event, true));
+    content.addEventListener("lostpointercapture", event => {
+      // A touch can transfer implicit capture from a child to this row.
+      if (event.target === content) finishPointer(event, true);
+    });
+    content.addEventListener("dragstart", event => event.preventDefault());
+    content.addEventListener("click", event => {
+      if (suppressClick) {
+        suppressClick = false;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      } else if (container.classList.contains("is-swiped") && !event.target.closest(interactive)) {
+        resetSwipe(container);
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }, true);
   }
 
   // ????? ?????? ??? ????? ??? ????????
@@ -16536,7 +16648,7 @@ function removeFromCartByKey(cartKey, productId) {
     if (currentSwipedContainer && !currentSwipedContainer.contains(e.target)) {
       resetSwipe(currentSwipedContainer);
     }
-  });
+  }, true);
 
   function syncCartFooterVisibilityForCartMode(itemsCount) {
     if (!elCartFooter || cartViewMode !== "cart") return;
@@ -17013,6 +17125,11 @@ function updateCartBadge() {
       }
 
       state.cart = [];
+      if (!document.body.classList.contains("page-kso")) {
+        saveCheckoutDraft({ ...loadCheckoutDraft(), time_option_code: "", scheduled_at: "",
+          scheduled_date: null, time_selection_confirmed: false });
+        window.dispatchEvent(new CustomEvent("shop:auto-add-date", { detail: { date: null } }));
+      }
       if(document.body?.classList.contains('page-kso'))window.clearKsoBonusRecipient?.();
       clearAllAutoAddDismissed();
       applyAutoAddRules();
@@ -17374,41 +17491,58 @@ function updateCartBadge() {
       ? skipReuseKeys
       : new Set(Array.isArray(skipReuseKeys) ? skipReuseKeys.map((entry) => String(entry || "").trim()).filter(Boolean) : []);
 
-    const nextNodes = Array.from(tempList.children);
-    const fragment = document.createDocumentFragment();
-    nextNodes.forEach((nextNode) => {
-      const key = extractRenderedCartNodeKey(nextNode);
-      const canReuse = key && !skipReuseSet.has(key);
-      const reusedNode = canReuse ? reusable.get(key) : null;
-      if (reusedNode) {
-        reusable.delete(key);
-        fragment.appendChild(reusedNode);
-      } else {
-        fragment.appendChild(nextNode);
-      }
-    });
-
-    const keepUpsellInPlace =
-      reuseUpsellNode &&
-      reuseUpsellNode.nodeType === 1 &&
-      reuseUpsellNode.parentNode === listEl;
-    if (keepUpsellInPlace) {
-      const currentChildren = Array.from(listEl.children);
-      currentChildren.forEach((child) => {
-        if (child === reuseUpsellNode) return;
-        child.remove();
+    let focusTarget = null;
+    const activeControl = document.activeElement;
+    const reuseRow = nextRow => {
+      const key = extractRenderedCartNodeKey(nextRow);
+      const previous = key ? reusable.get(key) : null;
+      if (!previous) return nextRow;
+      if (!skipReuseSet.has(key)) return previous;
+      // Preserve composition height and focus when this quantity row is replaced.
+      const previousDetails = previous.querySelectorAll("details");
+      nextRow.querySelectorAll("details").forEach((details, index) => {
+        if (previousDetails[index]) details.open = previousDetails[index].open;
       });
-      listEl.insertBefore(fragment, reuseUpsellNode);
-      if (reuseUpsellNode !== listEl.lastElementChild) {
-        listEl.appendChild(reuseUpsellNode);
+      if (previous.contains(activeControl)) {
+        const selector = activeControl.matches(".qty-pill__btn--plus") ? ".qty-pill__btn--plus"
+          : activeControl.matches(".qty-pill__btn--minus") ? ".qty-pill__btn--minus" : null;
+        if (selector) focusTarget = nextRow.querySelector(selector);
       }
-    } else {
-      listEl.innerHTML = "";
-      listEl.appendChild(fragment);
-      if (reuseUpsellNode && reuseUpsellNode.nodeType === 1) {
-        listEl.appendChild(reuseUpsellNode);
+      return nextRow;
+    };
+    const updateChildren = (host, nextChildren) => {
+      const wanted = new Set(nextChildren);
+      nextChildren.forEach((node, index) => {
+        const current = host.children[index];
+        if (current === node) return;
+        if (current && !wanted.has(current)) current.replaceWith(node);
+        else host.insertBefore(node, current || null);
+      });
+      while (host.children.length > nextChildren.length) host.lastElementChild.remove();
+    };
+    const currentRoots = Array.from(listEl.children);
+    const nextNodes = Array.from(tempList.children).map(nextNode => {
+      if (extractRenderedCartNodeKey(nextNode)) return reuseRow(nextNode);
+      const baseClass = nextNode.classList[0];
+      const current = currentRoots.find(node => node.classList.contains(baseClass));
+      if (!current) return nextNode;
+      if (nextNode.classList.contains("shop-cart-items-section")) {
+        if (nextNode.classList.contains("shop-cart-items-section--empty") !== current.classList.contains("shop-cart-items-section--empty")) return nextNode;
+        const nextBody = nextNode.querySelector(".shop-cart-items-section__body");
+        const currentBody = current.querySelector(".shop-cart-items-section__body");
+        updateChildren(currentBody, Array.from(nextBody.children).map(reuseRow));
+        return current;
       }
+      // Keep the mode/time header and live totals rather than replacing them with empty templates.
+      if (nextNode.matches(".shop-cart-mode-header, .shop-cart-benefits-service-section, .shop-cart-pricing-summary-section")) return current;
+      return nextNode;
+    });
+    if (reuseUpsellNode && !nextNodes.some(node => node === reuseUpsellNode || node.contains(reuseUpsellNode))) {
+      nextNodes.push(reuseUpsellNode);
     }
+    updateChildren(listEl, nextNodes);
+    if (focusTarget && !focusTarget.disabled) focusTarget.focus({ preventScroll: true });
+    updateCartModeHeaderUi(listEl);
 
     if (totalEl) totalEl.textContent = money(rendered.total);
     if (emptyPlaceholderEl) emptyPlaceholderEl.classList.toggle("hidden", rendered.items.length > 0);
@@ -17463,7 +17597,7 @@ function updateCartBadge() {
       : new Set(Array.isArray(changedCartKeys) ? changedCartKeys.map((entry) => String(entry || "").trim()).filter(Boolean) : []);
     // Free quantities and paid remainders can change when another cart row changes.
     state.cart.forEach(item => {
-      if (Number(item.auto_add_rule_version) === 1 && item.key) skipReuseSet.add(String(item.key));
+      if ((Number(item.auto_add) === 1 || Number(item.auto_add_rule_version) === 1) && item.key) skipReuseSet.add(String(item.key));
     });
 
     const mainUpsellBlockBefore = elCartList.querySelector(".shop-cart-upsell") || null;
@@ -17658,7 +17792,7 @@ function updateCartBadge() {
 
     if (optionalCartNumEl) animateNumber(optionalCartNumEl, nextQty || 0, qtyDelta > 0 ? "inc" : "dec");
 
-    const shouldFullRerender = !skipCartRerender || autoChanged;
+    const shouldFullRerender = !skipCartRerender;
     if (shouldFullRerender) {
       renderCart();
     } else {
@@ -18129,7 +18263,7 @@ function updateCartBadge() {
     }
   }
 
-  function applyCatalogSnapshot(snapshot) {
+  async function applyCatalogSnapshot(snapshot) {
     const categories = Array.isArray(snapshot?.categories) ? snapshot.categories : [];
     if (!categories.length && (!isKsoCatalogCache || snapshot?.revision == null)) return false;
 
@@ -18205,6 +18339,7 @@ function updateCartBadge() {
       state.combosByCategory.set(cid, Array.isArray(combosByCategory[rawKey]) ? combosByCategory[rawKey] : []);
     });
 
+    if (!isKsoCatalogCache && state.cart.some(item => item.option_items?.length)) await warmupCartProducts();
     const visible = getVisibleCategories();
     const wantedId = Number(snapshot?.activeCategoryId || 0);
     const active = visible.find((c) => Number(c.id) === wantedId) || visible[0] || null;
@@ -18319,7 +18454,7 @@ function updateCartBadge() {
     }else snapshot=loadCatalogSnapshotFromStorage();
     if (!snapshot) return false;
     catalogCacheRestoring=true;
-    try{return applyCatalogSnapshot(snapshot);}finally{
+    try{return await applyCatalogSnapshot(snapshot);}finally{
       catalogCacheRestoring=false;
       if(catalogCacheMigrating){for(const id of state.productsByCategory.keys())catalogDirtyCategories.add(id);for(const id of state.productPassports.keys())catalogDirtyPassports.add(id);scheduleCatalogSnapshotSave();}
     }
@@ -20713,6 +20848,7 @@ async function initCore() {
     if (!shopBootstrapData) {
       await loadCategories();
     }
+    if (!hasSnapshotPaint && !isKsoCatalogCache && state.cart.some(item => item.option_items?.length)) await warmupCartProducts();
     const orderConfigBootstrapPromise = shopBootstrapData?.orderConfig
       ? Promise.resolve(shopBootstrapData.orderConfig)
       : ensureOrderConfigForHeader().catch(() => null);

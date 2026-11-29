@@ -8,6 +8,9 @@
     <div class="panel-title" id="shopCartHeaderTitle">Укажите адрес</div>
 
     <div class="shop-cart-header-right">
+      <button class="btn btn-icon shop-cart-header-clear hidden" id="shopCartHeaderClearBtn" data-cart-clear type="button" aria-label="Очистить корзину" title="Очистить корзину">
+        <i class="fas fa-trash-can" aria-hidden="true"></i>
+      </button>
       <button class="btn btn-icon shop-cart-fav hidden" id="shopCartFavBtn" type="button" aria-label="Избранное">
         <i class="far fa-heart"></i>
       </button>
@@ -76,6 +79,10 @@
       <div class="shop-cart-footer hidden" id="shopCartFooter">
         <div class="shop-cart-footer-actions" id="shopCartFooterActions">
           <button class="shop-cart-clear" id="shopCartClearBtn" type="button" title="Очистить корзину" aria-label="Очистить корзину">×</button>
+          <button class="shop-cart-benefits-button" data-cart-benefits-open type="button" aria-label="Выгоды">
+            <i class="fas fa-percent" aria-hidden="true"></i>
+            <span class="shop-cart-benefits-count hidden" data-cart-benefits-count>0</span>
+          </button>
           <button class="shop-checkout-btn" id="shopCheckoutBtn" type="button">
             Оформить · <span class="shop-checkout-total" id="shopCartTotal">0 ₽</span>
           </button>

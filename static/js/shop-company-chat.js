@@ -7455,7 +7455,7 @@
   function closeOpenAppModalBeforeChat() {
     if (!window.AppModal || typeof window.AppModal.isOpen !== "function" || typeof window.AppModal.close !== "function") return;
     if (window.AppModal.isOpen()) {
-      window.AppModal.close("sheet");
+      window.AppModal.close("sheet", { immediate: true });
     }
   }
 
@@ -8378,6 +8378,7 @@
     overlay.hidden = false;
     void overlay.offsetWidth;
     overlay.classList.add("is-open");
+    window.AppModal?.animateOpen(modal, { backdrop: overlay });
     overlay.setAttribute("aria-hidden", "false");
     document.body.classList.add("shop-company-chat-open");
     lockBackgroundPageScrollForChat();
@@ -8641,6 +8642,7 @@
     overlay.hidden = false;
     void overlay.offsetWidth;
     overlay.classList.add("is-open");
+    window.AppModal?.animateOpen(modal, { backdrop: overlay });
     overlay.setAttribute("aria-hidden", "false");
     syncOpenButtonActiveState();
     document.body.classList.add("shop-company-chat-open");
@@ -8746,6 +8748,12 @@
       window.history.back();
       return;
     }
+    if (!closeOptions.afterAnimation && window.AppModal?.animateClose(modal, {
+      backdrop: overlay,
+      onFinish: () => closeCompanyChat({ ...closeOptions, afterAnimation: true }),
+    })) return;
+    window.AppModal?.cancelOpenAnimation(modal);
+    window.AppModal?.cancelOpenAnimation(overlay);
     const closeAsMobilePage = isCompanyChatPageMode()
       && document.body.classList.contains("shop-company-chat-page-active");
     if (!isSupportChatOpen()) {
@@ -8754,7 +8762,7 @@
       cancelMessageCenterChatPreload();
       overlay.classList.remove("is-open", "is-messages-home", "is-important-message-details");
       overlay.setAttribute("aria-hidden", "true");
-      if (closeAsMobilePage) {
+      if (closeAsMobilePage || closeOptions.afterAnimation) {
         overlay.hidden = true;
       } else {
         window.setTimeout(function () {
@@ -8778,20 +8786,20 @@
     stopLocalTypingSession({ flush: true });
     saveFeedScrollPosition({ persist: true });
     syncVisibleChatReadState({ force: true, flushRemote: true, preserveViewport: true });
-    closeAttachPreview({ focusComposer: false, clearPersistedDraft: false });
+    closeAttachPreview({ focusComposer: false, clearPersistedDraft: false, afterAnimation: true });
     hideContextMenu();
     hideReactionBar();
     hideEmojiPopover();
     hideChatOrderDetailsView();
     if (selectedMessageIds.size > 0) clearSelectionMode();
-    if (pendingDeleteConfirm) closeDeleteConfirm();
+    if (pendingDeleteConfirm) closeDeleteConfirm(true);
     cancelEditingMessage();
     resetFeedImageDrop();
     releaseFeedEdgeSpring({ immediate: true });
     overlay.classList.remove("is-open");
     overlay.setAttribute("aria-hidden", "true");
     syncOpenButtonActiveState();
-    if (closeAsMobilePage) {
+    if (closeAsMobilePage || closeOptions.afterAnimation) {
       overlay.hidden = true;
     } else {
       window.setTimeout(function () {
@@ -9771,14 +9779,24 @@
     return ui;
   }
 
-  function closeDeleteConfirm() {
+  function closeDeleteConfirm(immediate = false) {
     const ui = ensureDeleteConfirmUi();
+    if (immediate !== true && window.AppModal?.animateClose(ui.overlay.querySelector(".chat-delete-confirm-card"), {
+      backdrop: ui.overlay,
+      onFinish: () => closeDeleteConfirm(true),
+    })) return;
     pendingDeleteConfirm = null;
     if (deleteConfirmCloseTimer) {
       clearTimeout(deleteConfirmCloseTimer);
       deleteConfirmCloseTimer = 0;
     }
     ui.overlay.classList.remove("is-open");
+    window.AppModal?.cancelOpenAnimation(ui.overlay.querySelector(".chat-delete-confirm-card"));
+    window.AppModal?.cancelOpenAnimation(ui.overlay);
+    if (immediate === true) {
+      ui.overlay.classList.add("hidden");
+      return;
+    }
     deleteConfirmCloseTimer = window.setTimeout(function () {
       ui.overlay.classList.add("hidden");
       deleteConfirmCloseTimer = 0;
@@ -9900,6 +9918,7 @@
     ui.overlay.classList.remove("hidden");
     requestAnimationFrame(function () {
       ui.overlay.classList.add("is-open");
+      window.AppModal?.animateOpen(ui.overlay.querySelector(".chat-delete-confirm-card"), { backdrop: ui.overlay });
       if (ui.deleteBtn) ui.deleteBtn.focus();
     });
   }
@@ -14054,6 +14073,10 @@
 
   function closeAttachPreview(options) {
     const opts = options || {};
+    if (!opts.afterAnimation && window.AppModal?.animateClose(attachPreviewOverlay.querySelector(".chat-attach-preview-card"), {
+      backdrop: attachPreviewOverlay,
+      onFinish: () => closeAttachPreview({ ...opts, afterAnimation: true }),
+    })) return;
     const clearItems = opts.clearItems !== false;
     const focusComposer = opts.focusComposer !== false;
     const clearCaption = opts.clearCaption !== false;
@@ -14140,7 +14163,11 @@
     imageViewerOverlay.style.setProperty("--chat-image-viewer-target-height", targetHeight + "px");
   }
 
-  function closeMessageImageViewer() {
+  function closeMessageImageViewer(immediate = false) {
+    if (immediate !== true && window.AppModal?.animateClose(imageViewerCard, {
+      backdrop: imageViewerOverlay,
+      onFinish: () => closeMessageImageViewer(true),
+    })) return;
     imageViewerOverlay.classList.add("hidden");
     imageViewerOverlay.setAttribute("aria-hidden", "true");
     imageViewerImage.removeAttribute("src");
@@ -14156,6 +14183,7 @@
     imageViewerImage.alt = String(imageAlt || "Image preview");
     imageViewerOverlay.classList.remove("hidden");
     imageViewerOverlay.setAttribute("aria-hidden", "false");
+    window.AppModal?.animateOpen(imageViewerCard, { backdrop: imageViewerOverlay });
     syncMessageImageViewerViewportMode();
     if (imageViewerImage.complete) {
       updateMessageImageViewerLayout();
@@ -14240,6 +14268,7 @@
     renderAttachPreview();
     attachPreviewOverlay.classList.remove("hidden");
     attachPreviewOverlay.setAttribute("aria-hidden", "false");
+    window.AppModal?.animateOpen(attachPreviewOverlay.querySelector(".chat-attach-preview-card"), { backdrop: attachPreviewOverlay });
     const shouldFocusCaption = (
       opts.focusCaption === true
       || (opts.focusCaption !== false && !shouldUseNativeMobileEmojiKeyboard())

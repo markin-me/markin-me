@@ -29,12 +29,12 @@ function createOrderOnlinePayment({db,client}) {
   }
   async function methodChangeWindow(order,executor=db) {
     const [rows]=await executor.query(`SELECT
-      DATE_FORMAT(DATE_ADD(MIN(e.created_at),INTERVAL 10 MINUTE),'%Y-%m-%dT%H:%i:%sZ') AS deadline,
-      MIN(e.created_at)<=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 10 MINUTE) AS expired
-      FROM payment_events e JOIN payment_payments p ON p.tenant_id=e.tenant_id AND p.id=e.payment_id
-      WHERE p.tenant_id=? AND p.store_id=? AND p.order_id=? AND p.provider='yookassa' AND e.new_status='cancelled'`,
+      DATE_FORMAT(DATE_ADD(o.created_at,INTERVAL 10 MINUTE),'%Y-%m-%dT%H:%i:%sZ') AS deadline,
+      o.created_at<=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 10 MINUTE) AS expired
+      FROM order_orders o WHERE o.tenant_id=? AND o.store_id=? AND o.id=?`,
       [order.tenant_id,order.store_id,order.id]);
-    return {deadline:rows[0]?.deadline || null,expired:Boolean(rows[0]?.expired)};
+    if (!rows.length) throw paymentError('ORDER_NOT_FOUND',404);
+    return {deadline:rows[0].deadline,expired:Boolean(rows[0].expired)};
   }
   async function dispatchRefund(id,tenantId,storeId) {
     const token=randomUUID();

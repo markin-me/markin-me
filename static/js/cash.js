@@ -4026,18 +4026,23 @@
     }
 
     journalListEl.addEventListener('touchstart', function (event) {
+      expenseDocumentSwipeStart = null;
+      if (event.touches.length !== 1 || window.__adminSidebarApi?.ownsTouch?.(event.touches[0].identifier)) return;
       var row = event.target && event.target.closest('.cash-expense-document-row');
       var touch = event.touches && event.touches[0];
       if (!row || !touch) return;
       expenseDocumentSwipeStart = { row: row, x: touch.clientX, y: touch.clientY };
     }, { passive: true });
 
+    journalListEl.addEventListener('touchcancel', function () { expenseDocumentSwipeStart = null; }, { passive: true });
+
     journalListEl.addEventListener('touchend', function (event) {
       if (!expenseDocumentSwipeStart) return;
       var touch = event.changedTouches && event.changedTouches[0];
       var swipe = expenseDocumentSwipeStart;
       expenseDocumentSwipeStart = null;
-      if (!touch || !swipe.row.isConnected) return;
+      if (!touch || !swipe.row.isConnected || event.defaultPrevented
+        || window.__adminSidebarApi?.ownsTouch?.(touch.identifier)) return;
       var horizontalDistance = touch.clientX - swipe.x;
       var verticalDistance = touch.clientY - swipe.y;
       if (Math.abs(horizontalDistance) < 40 || Math.abs(horizontalDistance) <= Math.abs(verticalDistance)) return;

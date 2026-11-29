@@ -257,7 +257,43 @@ function getCatalogMediaPillLabel(product, availableForAdd = true, qty = 0) {
     return hasVariants ? "Выбрать вариант" : "Изменить состав";
   }
 
-function getProductPreorderInfo(product) {
+function getProductPreorderProducts(product, configuration = null, parents = new Set()) {
+    const id = Number(product?.id || 0);
+    if (id > 0 && parents.has(id)) return [];
+    const nextParents = new Set(parents);
+    if (id > 0) nextParents.add(id);
+    const result = product?.sale_mode === 'preorder' ? [product] : [];
+    const passport = runtime.getProductPassport?.(id);
+    const chosen = configuration ?? passport?.defaultConfig;
+    if (!chosen) return result;
+    const definitions = (passport?.optionGroups || passport?.options || []).flatMap(group => group.items || []);
+    const selections = new Map((chosen.option_items || chosen.options || []).map(option => [Number(option.id ?? option.option_item_id), option]));
+    for (const optionId of chosen.option_item_ids || []) if (!selections.has(Number(optionId))) selections.set(Number(optionId), { id: Number(optionId) });
+    for (const [optionId, selection] of selections) {
+      if (!(Number(selection.qty ?? selection.quantity ?? 1) > 0)) continue;
+      const definition = definitions.find(item => Number(item.id) === optionId);
+      const targetId = Number(definition?.target_product_id || selection.target_product_id || selection.product_id);
+      const target = runtime.getProductPassport?.(targetId)?.product || runtime.state.productCache.get(targetId)
+        || (definition ? { id: targetId, name: definition.title, sale_mode: definition.product_sale_mode,
+          preorder_settings_json: definition.product_preorder_settings_json } : null);
+      if (!target) continue;
+      const stored = definition?.configuration_json;
+      const configured = typeof stored === 'string' ? JSON.parse(stored) : stored;
+      result.push(...getProductPreorderProducts(target, configured ? { ...selection, ...configured } : selection, nextParents));
+    }
+    return [...new Map(result.map(row => [Number(row.id), row])).values()];
+  }
+
+function getProductPreorderInfo(product, configuration = null) {
+    if (runtime.showPreorderMediaLabel !== true) return null;
+    const products = getProductPreorderProducts(product, configuration);
+    const rules = products.map(getOwnProductPreorderInfo).filter(Boolean);
+    if (!rules.length) return null;
+    const blocked = rules.find(rule => rule.isOpen === false);
+    return { ...(blocked || rules[0]), products, rules, isOpen: !blocked };
+  }
+
+function getOwnProductPreorderInfo(product) {
     if (runtime.showPreorderMediaLabel !== true || product?.sale_mode !== 'preorder') return null;
     let settings = product.preorder_settings_json;
     try { if (typeof settings === 'string') settings = JSON.parse(settings); }
@@ -277,8 +313,11 @@ function getProductPreorderInfo(product) {
     return { settings, status:'open', isOpen:true, label:'По предзаказу' };
   }
 
-function getProductPreorderDescription(product) {
-    const info = runtime.getProductPreorderInfo(product);
+function getProductPreorderDescription(product, configuration = null) {
+    const info = runtime.getProductPreorderInfo(product, configuration);
+    if (info?.products?.length && (info.products.length > 1 || product.sale_mode !== 'preorder')) {
+      return [...new Set(info.products.flatMap(row => getProductPreorderDescription(row, { option_items: [] })))];
+    }
     if (!info?.settings?.receipt) return [];
     const settings = info.settings, receipt = settings.receipt;
     const today = runtime.getPreorderToday?.();
@@ -862,5 +901,5 @@ function getCatalogProductTitle(product) {
     return [variantLabel, name].filter(Boolean).join(" ") || name;
   }
 
-  return { getPreorderWeekdaysHtml, startComboGridRotation, createComboGridImageNode, applyCardState, createCatalogMediaPill, getCatalogMediaPillLabel, getProductPreorderInfo, getProductPreorderDescription, isCatalogProductConfigurable, syncCatalogUnitPriceLabel, catalogMoneyNoKopeks, catalogCenterHtml, syncCatalogProductDiscountBadge, getCatalogProductDiscountBadge, formatCatalogDiscountBadgeAmount, animateNumber, createCatalogComboCard, getCatalogComboDiscountBadge, createCatalogProductCard, getCatalogProductDefaultLines, getCatalogProductTitle };
+  return { getPreorderWeekdaysHtml, startComboGridRotation, createComboGridImageNode, applyCardState, createCatalogMediaPill, getCatalogMediaPillLabel, getProductPreorderInfo, getProductPreorderProducts, getProductPreorderDescription, isCatalogProductConfigurable, syncCatalogUnitPriceLabel, catalogMoneyNoKopeks, catalogCenterHtml, syncCatalogProductDiscountBadge, getCatalogProductDiscountBadge, formatCatalogDiscountBadgeAmount, animateNumber, createCatalogComboCard, getCatalogComboDiscountBadge, createCatalogProductCard, getCatalogProductDefaultLines, getCatalogProductTitle };
 });

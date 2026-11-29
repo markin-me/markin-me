@@ -61901,7 +61901,11 @@
         if (!settingsNavigationFromHistory && window.location.hash !== `#${section}`) {
           const url = new URL(window.location.href);
           url.hash = section;
-          window.history.pushState({ settingsSection: section }, "", url);
+          if (window.__adminMobilePages && window.matchMedia("(max-width: 768px)").matches) {
+            window.history.replaceState({ ...window.history.state, settingsSection: section }, "", url);
+          } else {
+            window.history.pushState({ settingsSection: section }, "", url);
+          }
         }
         void ensureSettingsSection(section);
       });
@@ -61914,7 +61918,14 @@
       void ensureSettingsSection(section, { retry: true });
     });
 
-    window.addEventListener("popstate", () => {
+    window.addEventListener("popstate", (event) => {
+      if (event.adminMobileHandled) {
+        const section = document.body.getAttribute("data-settings-section") || initialSettingsSection;
+        const url = new URL(window.location.href);
+        url.hash = section;
+        window.history.replaceState({ ...window.history.state, settingsSection: section }, "", url);
+        return;
+      }
       const section = getSettingsSectionFromLocation();
       const button = document.querySelector(`[data-settings-section="${section}"]`);
       if (!button) return;

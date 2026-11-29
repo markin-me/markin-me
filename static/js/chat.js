@@ -1179,7 +1179,7 @@
     main.addEventListener("touchstart", (event) => {
       if (!state.canDeleteChat) return;
       if (!isChatMobileViewport()) return;
-      if (event.touches.length !== 1) return;
+      if (event.touches.length !== 1 || window.__adminSidebarApi?.ownsTouch?.(event.touches[0].identifier)) return;
       const touch = event.touches[0];
       const swipeWidth = getClientSwipeWidth(row);
       if (swipeWidth <= 0) return;
@@ -1194,6 +1194,10 @@
 
     main.addEventListener("touchmove", (event) => {
       if (!gestureActive) return;
+      if (event.defaultPrevented || window.__adminSidebarApi?.ownsTouch?.(touchId)) {
+        finishSwipeGesture(true);
+        return;
+      }
       const touch = Array.from(event.touches || []).find((item) => item.identifier === touchId) || event.touches[0];
       if (!touch) return;
       const dx = touch.clientX - startX;
@@ -1222,8 +1226,8 @@
       main.style.transform = `translateX(${currentOffset}px)`;
     }, { passive: false });
 
-    main.addEventListener("touchend", () => {
-      finishSwipeGesture(false);
+    main.addEventListener("touchend", (event) => {
+      finishSwipeGesture(event.defaultPrevented || window.__adminSidebarApi?.ownsTouch?.(touchId));
     }, { passive: true });
 
     main.addEventListener("touchcancel", () => {

@@ -378,10 +378,10 @@ function productPassportHasDetails(productId) {
 }
 
 function hasScopedProductOptionGroups(passport) {
-  return Object.prototype.hasOwnProperty.call(passport?.product || {}, "cost_price") && passport?.dependencies_included === true && passport?.component_assignments_included === true && passport.packaging_assignments_included === true && Array.isArray(passport?.optionGroups) && passport.optionGroups.every(group =>
+  return Object.prototype.hasOwnProperty.call(passport?.product || {}, "cost_price") && passport?.dependencies_included === true && passport?.component_assignments_included === true && passport.packaging_assignments_included === true && passport.preorder_options_included === true && Array.isArray(passport?.optionGroups) && passport.optionGroups.every(group =>
     typeof group.is_packaging === "boolean" && typeof group.is_component_default === "boolean" &&
     (group.is_component === null || typeof group.is_component === "boolean") &&
-    (!group.is_packaging || (typeof group.hide_packaging_price === "boolean" && group.packaging_item_count === group.items?.length)) &&
+    (!group.is_packaging || (typeof group.hide_packaging_price === "boolean" && typeof group.packaging_add_separately === "boolean" && group.packaging_item_count === group.items?.length)) &&
     (group.is_packaging || Number(group.is_component ?? group.is_component_default) === 1 ||
       group.items?.every(item => Array.isArray(item.packaging_groups) && item.packaging_product)) &&
     Array.isArray(group.items) && group.items.every(item => typeof item.is_locked === "boolean")
@@ -422,6 +422,7 @@ function applyProductPassportPayload(productId, payload) {
 
   const patch = { product, packaging_assignments_included: payload.packaging_assignments_included,
     component_assignments_included: payload.component_assignments_included,
+    preorder_options_included: payload.preorder_options_included,
     dependencies_included: payload.dependencies_included, dependency_ids: payload.dependency_ids };
   if (Array.isArray(payload.ingredients)) patch.ingredients = payload.ingredients;
   if (payload.nestedIngredients && typeof payload.nestedIngredients === "object") patch.nestedIngredients = payload.nestedIngredients;
@@ -468,6 +469,7 @@ function applyProductPassportPayload(productId, payload) {
               selection_type: group?.selection_type || "single",
               is_packaging: Number(group?.is_packaging) === 1,
               hide_packaging_price: Number(group?.hide_packaging_price) === 1,
+              packaging_add_separately: Number(group?.packaging_add_separately) === 1,
               is_component_default: Number(group?.is_component_default) === 1,
               min_select: group?.min_select ?? 0,
               max_select: group?.max_select ?? null,
@@ -1339,6 +1341,7 @@ async function resolveProductOptionGroups(productId) {
       title: str(assignment.title || details?.group?.title || ""),
       is_packaging: Number(details?.group?.is_packaging) === 1,
       hide_packaging_price: Number(details?.group?.hide_packaging_price) === 1,
+      packaging_add_separately: Number(details?.group?.packaging_add_separately) === 1,
       is_component_default: Number(details?.group?.is_component_default) === 1,
       is_component: assignment.is_component ?? null,
       selection_type: groupSelectionType,
@@ -1436,6 +1439,8 @@ async function resolveProductDetailsConfig(productId) {
   ) {
     const details = {
       optionGroups: normalizeProductOptionGroups(passport.optionGroups),
+      defaultConfig: passport.defaultConfig,
+      product: passport.product,
       ingredients: passport.ingredients,
       variants: normalizeComboVariantList(passport.variants),
     };
@@ -1460,6 +1465,8 @@ async function resolveProductDetailsConfig(productId) {
   ) {
     const details = {
       optionGroups: normalizeProductOptionGroups(warmedPassport.optionGroups),
+      defaultConfig: warmedPassport.defaultConfig,
+      product: warmedPassport.product,
       ingredients: warmedPassport.ingredients,
       variants: normalizeComboVariantList(warmedPassport.variants),
     };
@@ -1930,10 +1937,9 @@ async function mountProductDetails(options = {}) {
   }
   let initialValue = options.initialValue || options.prefillItem || null;
   const isNewCatalogSelection = !options.cartKey && !initialValue && options.mode !== 'readonly' && options.readOnly !== true;
-  if (isNewCatalogSelection && productId > 0 && typeof window.ensureFreshEffectiveStockConfig === 'function') {
-    initialValue = document.body.matches(".page-shop:not(.page-kso)")
-      ? getProductPassport(productId).defaultConfig
-      : await window.ensureFreshEffectiveStockConfig(productId).catch(() => null);
+  if (isNewCatalogSelection && !document.body.matches(".page-shop:not(.page-kso)")
+      && productId > 0 && typeof window.ensureFreshEffectiveStockConfig === 'function') {
+    initialValue = await window.ensureFreshEffectiveStockConfig(productId).catch(() => null);
     if (initialValue) {
       const details = await resolveProductDetailsConfig(productId);
       const availableIds = new Set((details.optionGroups || []).flatMap(group =>
@@ -1952,6 +1958,8 @@ async function mountProductDetails(options = {}) {
       }
     }
   }
+  // Catalog defaults are not a customer's saved selection. The renderer reads
+  // defaults and option definitions together from resolveProductDetailsConfig.
   if (window.SharedProductDetails && typeof window.SharedProductDetails.mount === 'function') {
     return window.SharedProductDetails.mount({ ...options, initialValue });
   }
@@ -1986,7 +1994,12 @@ async function mountProductDetails(options = {}) {
     return freshButton;
   }
 
-  function finishStandaloneDetailsClose({ restore = true } = {}) {
+  function finishStandaloneDetailsClose({ restore = true, immediate = false } = {}) {
+    if (restore && !immediate && window.AppModal?.animateClose(standaloneDetailsPage, {
+      onFinish: () => {
+        if (document.body.classList.contains("shop-details-page-active")) finishStandaloneDetailsClose({ restore, immediate: true });
+      },
+    })) return;
     standaloneComboLoadSeq += 1;
     standaloneComboLoadingId = null;
     const backHandler = standaloneDetailsBackHandler;
@@ -2022,6 +2035,7 @@ async function mountProductDetails(options = {}) {
     if (standaloneDetailsTitle) standaloneDetailsTitle.textContent = String(title || "");
     document.body?.classList.add("shop-details-page-active");
     standaloneDetailsPage.classList.remove("hidden");
+    window.AppModal?.animateOpen(standaloneDetailsPage);
     standaloneDetailsContent.scrollTop = 0;
     window.history.pushState(
       { ...(window.history.state || {}), shopDetailsPage: true },
@@ -5219,8 +5233,9 @@ async function mountProductDetails(options = {}) {
   }
 
   function closeShopSheetIfOpen(options = {}) {
+    closeCartOrderTimeSelection();
     if (options.checkoutCompleted === true) {
-      openCartSheetCtx?.showSheetCart?.();
+      openCartSheetCtx?.showSheetCart?.({ immediate: true });
       setDesktopCheckoutOverlayActive(false);
       document.getElementById("shopCartPage")?.classList.add("hidden");
       document.body.classList.remove("shop-cart-page-active", "shop-checkout-overlay-open", "shop-address-page-active", "shop-address-form-page-active", "shop-address-sheet-active");
@@ -7246,14 +7261,14 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     if (typeof showToast === "function") {
       showToast("Чтобы применить промокод, войдите в профиль.");
     }
-    const handleLoginSuccess = (me) => {
+    const handleLoginSuccess = async (me) => {
       const runResume = () => {
         void resumeCheckoutPromoAuthHandoff({ me }).catch((err) => {
           console.warn("resumeCheckoutPromoAuthHandoff failed:", err);
         });
       };
       if (window.AppModal?.isOpen?.()) {
-        window.AppModal.close("sheet");
+        await window.AppModal.close("sheet");
         setTimeout(runResume, 0);
         return;
       }
@@ -7549,9 +7564,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       const product = item?.product || {};
       const parts = pricing.parts || {};
       const productId = Number(product?.id || item?.product_id || 0) || null;
-      const qtyForBase = Number.isFinite(Number(pricing?.paidQty))
-        ? Math.max(0, Number(pricing.paidQty))
-        : qty;
+      const qtyForBase = qty;
       const variantGroupId = Number(item?.variant_group_id || 0);
       const variantValueIndex = Number(item?.variant_value_index);
       const normalizedOptionItems = (Array.isArray(item?.option_items) ? item.option_items : [])
@@ -8298,9 +8311,10 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
   function captureCartBenefitsReturnState(previewRequest = null) {
     const snapshot = getBenefitsStoreSnapshot(previewRequest);
     cartBenefitsReturnState.source = "cart-benefits-service";
-    cartBenefitsReturnState.mobileScrollTop = openCartSheetCtx?.listEl
-      ? Math.max(0, Number(openCartSheetCtx.listEl.scrollTop || 0))
-      : null;
+    const mobileScrollEl = document.body.classList.contains("shop-cart-page-active")
+      ? document.getElementById("shopCartPageContent") : openCartSheetCtx?.listEl;
+    cartBenefitsReturnState.mobileScrollTop = mobileScrollEl
+      ? Math.max(0, Number(mobileScrollEl.scrollTop || 0)) : null;
     const desktopScrollEl = getDesktopCartScrollElement();
     cartBenefitsReturnState.desktopScrollTop = desktopScrollEl
       ? Math.max(0, Number(desktopScrollEl.scrollTop || 0))
@@ -8323,9 +8337,10 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       return null;
     }
     clearCartBenefitsReturnState();
-    const targetEl = scrollEl && typeof scrollEl.scrollTop === "number"
-      ? scrollEl
-      : (isMobilePlatform ? openCartSheetCtx?.listEl : getDesktopCartScrollElement());
+    const mobilePageScroll = isMobilePlatform && document.body.classList.contains("shop-cart-page-active")
+      ? document.getElementById("shopCartPageContent") : null;
+    const targetEl = mobilePageScroll || (scrollEl && typeof scrollEl.scrollTop === "number"
+      ? scrollEl : (isMobilePlatform ? openCartSheetCtx?.listEl : getDesktopCartScrollElement()));
     if (!targetEl) return resolvedValue;
     targetEl.scrollTop = resolvedValue;
     window.requestAnimationFrame(() => {
@@ -8535,9 +8550,9 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     }
   }
 
-  async function openCartBenefitsInitialSection(initialSection) {
+  async function openCartBenefitsInitialSection(initialSection = null) {
     const normalizedSection = normalizeCheckoutBenefitsInitialSection(initialSection);
-    if (!normalizedSection) return false;
+    if (initialSection && !normalizedSection) return false;
     captureCartBenefitsReturnState(buildCheckoutBenefitsCurrentPreviewRequest());
     return openUnifiedBenefitsSheet({
       sourceScreen: "cart-service",
@@ -8766,9 +8781,27 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     const root = scope && typeof scope.querySelectorAll === "function" ? scope : document;
     const sections = Array.from(root.querySelectorAll(".shop-cart-benefits-service-section"))
       .filter((node) => node && node.isConnected);
-    if (!sections.length) return;
+    const buttons = document.body.classList.contains("page-kso")
+      ? []
+      : Array.from(document.querySelectorAll("[data-cart-benefits-open]"));
+    if (!sections.length && !buttons.length) return;
 
     const snapshot = buildCartBenefitsServiceSnapshot();
+    const availableCount = snapshot.discountAvailableCount + snapshot.giftAvailableCount + snapshot.promoAvailableCount;
+    buttons.forEach((button) => {
+      const badge = button.querySelector("[data-cart-benefits-count]");
+      if (badge) {
+        const countText = String(availableCount);
+        if (badge.textContent !== countText) badge.textContent = countText;
+        badge.classList.toggle("hidden", availableCount <= 0);
+      }
+      if (button.dataset.benefitsBound !== "1") {
+        button.addEventListener("click", () => {
+          void openCartBenefitsInitialSection();
+        });
+        button.dataset.benefitsBound = "1";
+      }
+    });
 
     sections.forEach((sectionEl) => {
       sectionEl.classList.toggle("hidden", snapshot.visible === false);
@@ -8916,6 +8949,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
   }
 
   function handleShopBenefitsOrderStateChange(reason = "") {
+    queueCartOrderTimeUi();
     const normalizedReason = str(reason || "").trim().toLowerCase();
     if (shouldQueueCheckoutPrewarmForOrderChange(normalizedReason)) {
       const prewarmDelayMs = (
@@ -11587,13 +11621,16 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     return level;
   }
 
-  function calculateCartBonusRedeemAmount(itemsTotal, level) {
+  function calculateCartBonusRedeemAmount(itemsTotal, level, { previewOnly = false } = {}) {
     const account = state.homeBonusConfig?.account && typeof state.homeBonusConfig.account === "object"
       ? state.homeBonusConfig.account
       : null;
-    const balance = Math.floor(Math.max(0, Number(account?.balance || 0)));
-    if(account?.can_redeem===false||getCustomerToken().startsWith('g_'))return 0;
-    const redeemPercent = Math.max(0, Number(level?.redeem_percent || 0));
+    const guest = account?.is_guest === true || getCustomerToken().startsWith('g_');
+    const preview = previewOnly && guest ? account?.checkout_preview : null;
+    if (previewOnly && guest && (preview?.balance == null || preview?.redeem_percent == null)) return null;
+    const balance = Math.floor(Math.max(0, Number(preview ? preview.balance : account?.balance || 0)));
+    if (!preview && (account?.can_redeem === false || guest)) return 0;
+    const redeemPercent = Math.max(0, Number(preview ? preview.redeem_percent : level?.redeem_percent || 0));
     if (!(balance > 0) || !(redeemPercent > 0)) return 0;
     const limit = Math.floor(Math.max(0, Number(itemsTotal || 0)) * redeemPercent / 100);
     return Math.max(0, Math.min(balance, limit));
@@ -11624,9 +11661,11 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
   }
 
   function createCartBonusAccrualSummaryRow(summaryState) {
+    const storefront = !document.body.classList.contains("page-kso");
     const row = document.createElement("div");
     row.className = "shop-order-summary-row shop-checkout-bonus-row";
-    if (summaryState?.bonusAccrualBlockedByRedeem) {
+    if (storefront) row.classList.add("shop-checkout-bonus-accrual");
+    if (!storefront && summaryState?.bonusAccrualBlockedByRedeem) {
       row.classList.add("is-blocked");
     }
 
@@ -11635,15 +11674,16 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
 
     const label = document.createElement("span");
     label.className = "shop-order-summary-label";
-    label.textContent = "\u0411\u043e\u043d\u0443\u0441\u044b";
+    label.textContent = storefront ? "\u041d\u0430\u0447\u0438\u0441\u043b\u0438\u043c \u0431\u043e\u043d\u0443\u0441\u043e\u0432" : "\u0411\u043e\u043d\u0443\u0441\u044b";
     labelWrap.appendChild(label);
 
     const details = document.createElement("div");
     details.className = "shop-order-summary-discount-breakdown shop-order-summary-bonus-note";
-    details.setAttribute("aria-hidden", "true");
+    if (storefront) details.classList.add("is-open");
+    details.setAttribute("aria-hidden", String(!storefront));
     details.textContent = "\u041d\u0430 \u0432\u0430\u0448\u0435\u043c \u0443\u0440\u043e\u0432\u043d\u0435 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e \u043e\u0434\u043d\u043e\u0432\u0440\u0435\u043c\u0435\u043d\u043d\u043e \u0441\u043f\u0438\u0441\u044b\u0432\u0430\u0442\u044c \u0438 \u043d\u0430\u0447\u0438\u0441\u043b\u044f\u0442\u044c";
 
-    if (summaryState?.bonusAccrualBlockedByRedeem) {
+    if (!storefront && summaryState?.bonusAccrualBlockedByRedeem) {
       const infoBtn = document.createElement("button");
       infoBtn.type = "button";
       infoBtn.className = "shop-order-summary-discount-info-btn";
@@ -11662,7 +11702,13 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
 
     const value = document.createElement("span");
     value.className = "shop-order-summary-value";
-    value.textContent = `+${money(summaryState?.bonusAccrualAmount || 0)}`;
+    if (storefront) {
+      const restricted = summaryState?.bonusAccrualRestricted === true || summaryState?.bonusAccrualAmount == null;
+      value.innerHTML = restricted ? "\u2014"
+        : `+${formatShopBonusMoney(summaryState?.bonusAccrualBlockedByRedeem ? 0 : summaryState?.bonusAccrualAmount || 0)}`;
+    } else {
+      value.textContent = `+${money(summaryState?.bonusAccrualAmount || 0)}`;
+    }
 
     row.appendChild(labelWrap);
     row.appendChild(value);
@@ -11675,56 +11721,110 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     return fragment;
   }
 
-  function mountCartPageCheckoutActionInSummary(sectionEl) {
+  function mountCartPageCheckoutActionInSummary(sectionEl, summaryState) {
     if (document.body?.classList.contains("page-kso")) return;
-    if (!document.body?.classList.contains("shop-cart-page-active")) return;
-    if (!sectionEl || sectionEl.closest(".shop-cart-list") !== openCartSheetCtx?.listEl) return;
+    if (!sectionEl) return;
+    const isSheet = sectionEl.closest(".shop-cart-list") === openCartSheetCtx?.listEl;
+    const isDesktop = elCartList?.contains(sectionEl);
+    if (!isSheet && !isDesktop) return;
     const card = sectionEl.querySelector(".shop-cart-pricing-summary-card");
-    const actions = openCartSheetCtx?.cartActionsEl;
+    const actions = isSheet ? openCartSheetCtx.cartActionsEl : elCartFooterActions;
     if (!card || !actions) return;
-    card.appendChild(actions);
+    if (actions.parentElement !== card) card.appendChild(actions);
+    syncCartSummaryDeliveryProgress(card, actions, summaryState);
+    if (isDesktop && cartViewMode === "cart") elCartFooter?.classList.add("hidden");
+    document.getElementById("shopCartPageFloatingCheckout")?.classList.add("hidden");
+  }
 
-    const floatingHost = document.getElementById("shopCartPageFloatingCheckout");
-    const floatingButton = document.getElementById("shopCartPageFloatingCheckoutButton");
-    const checkoutButton = actions.querySelector(".shop-checkout-btn");
-    const cartPageContent = document.getElementById("shopCartPageContent");
-    if (!floatingHost || !floatingButton || !checkoutButton || !cartPageContent) return;
-
-    const syncFloatingCheckout = () => {
-      const hasItems = cartItemsResolved().length > 0;
-      floatingButton.innerHTML = checkoutButton.innerHTML;
-      floatingButton.disabled = checkoutButton.disabled || !hasItems;
-      floatingHost.classList.toggle("hidden", !hasItems);
-      if (!hasItems) return;
-
-      const inlineRect = checkoutButton.getBoundingClientRect();
-      const mobileNav = document.querySelector(".shop-mobile-bottom-container:not(.hidden)");
-      const navTop = mobileNav?.getBoundingClientRect().top || window.innerHeight;
-      const inlineButtonIsFullyVisible = inlineRect.top >= 0 && inlineRect.bottom <= navTop;
-      floatingHost.classList.toggle("is-inline-visible", inlineButtonIsFullyVisible);
-    };
-    floatingButton._shopCartCheckoutButton = checkoutButton;
-    cartPageContent._shopFloatingCheckoutSync = syncFloatingCheckout;
-
-    if (floatingButton.dataset.cartCheckoutBound !== "1") {
-      floatingButton.addEventListener("click", () => {
-        floatingHost.classList.add("hidden");
-        floatingButton._shopCartCheckoutButton?.click();
-      });
-      floatingButton.dataset.cartCheckoutBound = "1";
+  function syncCartSummaryDeliveryProgress(card, actions, snapshot) {
+    const hasSettings = snapshot?.deliveryQuote?.has_settings || snapshot?.defaultDeliverySettings?.has_settings;
+    let progress = card.querySelector(".shop-cart-summary-delivery");
+    if (!snapshot?.isDelivery || !hasSettings) {
+      progress?.remove();
+      return;
     }
-    if (cartPageContent.dataset.floatingCheckoutBound !== "1") {
-      let frameId = 0;
-      cartPageContent.addEventListener("scroll", () => {
-        if (frameId) return;
-        frameId = requestAnimationFrame(() => {
-          frameId = 0;
-          cartPageContent._shopFloatingCheckoutSync?.();
-        });
-      }, { passive: true });
-      cartPageContent.dataset.floatingCheckoutBound = "1";
+    if (!progress) {
+      progress = document.createElement("button");
+      progress.type = "button";
+      progress.className = "shop-cart-summary-delivery";
+      progress.innerHTML = '<span class="shop-cart-summary-delivery__heading"><i class="fas fa-truck" aria-hidden="true"></i><span data-delivery-progress-label></span><i class="fas fa-chevron-right" aria-hidden="true"></i></span><span class="shop-cart-summary-delivery__track" role="progressbar" aria-valuemin="0" aria-valuemax="100"><span></span></span>';
+      progress.addEventListener("click", openCartDeliveryConditions);
+      card.insertBefore(progress, actions);
     }
-    requestAnimationFrame(syncFloatingCheckout);
+    const delivery = resolveCartPricingDeliveryState(snapshot.itemsTotal, snapshot.methodCode, snapshot.deliveryQuote, snapshot.defaultDeliverySettings);
+    const free = delivery.cost === 0;
+    const left = delivery.freeFrom == null ? null : Math.max(0, roundPrice(delivery.freeFrom - snapshot.itemsTotal));
+    const label = free ? "\u0414\u043e\u0441\u0442\u0430\u0432\u043a\u0430 \u0431\u0435\u0441\u043f\u043b\u0430\u0442\u043d\u043e"
+      : left != null ? `\u0414\u043e \u0431\u0435\u0441\u043f\u043b\u0430\u0442\u043d\u043e\u0439 \u0434\u043e\u0441\u0442\u0430\u0432\u043a\u0438 \u0435\u0449\u0451 ${money(left)}`
+      : `\u0421\u0442\u043e\u0438\u043c\u043e\u0441\u0442\u044c \u0434\u043e\u0441\u0442\u0430\u0432\u043a\u0438 ${money(delivery.cost)}`;
+    const labelEl = progress.querySelector("[data-delivery-progress-label]");
+    if (labelEl.textContent !== label) labelEl.textContent = label;
+    progress.classList.toggle("is-free", free);
+    const track = progress.querySelector('[role="progressbar"]');
+    track.hidden = !free && delivery.freeFrom == null;
+    const value = free ? 100 : delivery.freeFrom > 0 ? Math.max(0, Math.min(100, snapshot.itemsTotal / delivery.freeFrom * 100)) : 0;
+    track.setAttribute("aria-valuenow", String(Math.round(value)));
+    track.setAttribute("aria-label", label);
+    track.firstElementChild.style.width = `${value}%`;
+  }
+
+  async function openCartDeliveryConditions(event) {
+    const container = event?.currentTarget?.closest("#shopCartPage, #shopCartPanel, .shop-cart-sheet");
+    if (!container) return;
+    await getOrderConfig();
+    if (!container.isConnected || container.closest(".hidden")) return;
+    const snapshot = buildCartPricingSnapshot();
+    if (!snapshot?.isDelivery) return;
+    closeCartOrderTimeSelection();
+    if (getComputedStyle(container).position === "static") container.style.position = "relative";
+    const sheet = createCheckoutSelectionSheet({
+      container, bottomSheet: true,
+      hostClass: "shop-cart-delivery-conditions-host", destroyOnClose: true,
+      historyState: { shopCheckoutSelection: true },
+      onOpenState: isOpen => {
+        document.body.classList.toggle("shop-cart-delivery-conditions-open", isOpen);
+        if (!isOpen) cartOrderTimeSheet = null;
+      },
+    });
+    cartOrderTimeSheet = sheet;
+    sheet.open({
+      title: "\u0423\u0441\u043b\u043e\u0432\u0438\u044f \u0434\u043e\u0441\u0442\u0430\u0432\u043a\u0438", showApply: false,
+      bodyBuilder: body => {
+        const timing = createCartOrderTiming();
+        const selection = timing.readSelection();
+        if (selection.code) {
+          const selected = document.createElement("p");
+          selected.className = "shop-checkout-note";
+          selected.textContent = [timing.getTitle(selection.code), selection.code === "on_date" ? getDateString(selection.date) : "", selection.time].filter(Boolean).join(" \u00b7 ");
+          body.appendChild(selected);
+        }
+        const tiers = getQuoteDeliveryPriceTiers(snapshot.deliveryQuote, snapshot.defaultDeliverySettings);
+        const matched = resolveDeliveryTierSummaryForTotal(snapshot.itemsTotal, snapshot.deliveryQuote, snapshot.defaultDeliverySettings)?.matched_tier;
+        for (const tier of tiers) {
+          const row = document.createElement("div");
+          row.className = "shop-cart-delivery-tier";
+          row.classList.toggle("is-current", tier.min_order_amount === matched?.min_order_amount && snapshot.itemsTotal >= tier.min_order_amount);
+          const amount = document.createElement("span");
+          amount.textContent = `\u041e\u0442 ${money(tier.min_order_amount)}`;
+          const cost = document.createElement("strong");
+          cost.textContent = tier.delivery_cost === 0 ? "\u0411\u0435\u0441\u043f\u043b\u0430\u0442\u043d\u043e" : money(tier.delivery_cost);
+          row.append(amount, cost);
+          if (snapshot.itemsTotal < tier.min_order_amount) {
+            const remaining = document.createElement("small");
+            remaining.textContent = `\u0415\u0449\u0451 ${money(roundPrice(tier.min_order_amount - snapshot.itemsTotal))}`;
+            row.appendChild(remaining);
+          }
+          body.appendChild(row);
+        }
+        if (snapshot.deliveryMinNote) {
+          const note = document.createElement("p");
+          note.className = "shop-checkout-note";
+          note.textContent = snapshot.deliveryMinNote;
+          body.appendChild(note);
+        }
+      },
+    });
+    cartOrderTimeSheet = sheet;
   }
 
   function applyCartPricingLineStatesToList(listEl, lineStates) {
@@ -11969,7 +12069,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     summary.appendChild(totalRow);
 
     content.appendChild(summary);
-    mountCartPageCheckoutActionInSummary(sectionEl);
+    mountCartPageCheckoutActionInSummary(sectionEl, summaryState);
   }
 
   async function buildCartPricingSummaryState() {
@@ -12325,9 +12425,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
         }
       }
 
-      const originalQty = Number.isFinite(Number(pricing.paidQty))
-        ? Math.max(0, Number(pricing.paidQty))
-        : qty;
+      const originalQty = qty;
       const originalLineTotal = roundPrice(originalUnit * originalQty);
       const lineTotal = roundPrice(Number(pricing.lineTotal || 0));
       const lineDiscount = roundPrice(Math.max(0, originalLineTotal - lineTotal));
@@ -12553,17 +12651,15 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       const pricing = computeItemPricing(item, pricingTotals);
       const parts = pricing.parts || {};
       const product = item?.product || {};
-      const paidQty = Number.isFinite(Number(pricing?.paidQty))
-        ? Math.max(0, Number(pricing.paidQty))
-        : qty;
+      const originalQty = qty;
       const storedOriginalLineTotal = Number(item?.discount?.original_line_total || 0);
       const storedOriginalUnitPrice = Number(item?.unit_price_before_discount || 0);
 
       let originalUnit = roundPrice(Number(pricing?.unitPrice || 0));
       if (storedOriginalUnitPrice > 0) {
         originalUnit = roundPrice(storedOriginalUnitPrice);
-      } else if (storedOriginalLineTotal > 0 && paidQty > 0) {
-        originalUnit = roundPrice(storedOriginalLineTotal / paidQty);
+      } else if (storedOriginalLineTotal > 0 && originalQty > 0) {
+        originalUnit = roundPrice(storedOriginalLineTotal / originalQty);
       } else if (Number(product?.original_price || 0) > 0) {
         originalUnit = roundPrice(
           Number(product.original_price || 0)
@@ -12685,17 +12781,34 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     if (!summaryState || summaryState.visible === false) {
       content.innerHTML = "";
       delete content.dataset.ready;
+      delete content._shopPricingRenderKey;
       sectionEl.classList.add("hidden");
       document.getElementById("shopCartPageFloatingCheckout")?.classList.add("hidden");
       return;
     }
 
+    const storefront = !document.body.classList.contains("page-kso");
+    const renderKey = JSON.stringify([
+      summaryState.isDelivery, summaryState.deliveryCost, summaryState.deliveryFreeNote, summaryState.deliveryMinNote,
+      summaryState.paymentTitle, summaryState.changeFrom, summaryState.changeAmount, summaryState.subtotalBeforeDiscount,
+      summaryState.discountAmount, summaryState.discountDetailItems, summaryState.discountDetailNote, summaryState.total,
+      summaryState.bonusAccrualAmount, summaryState.bonusAccrualRestricted, summaryState.bonusAccrualBlockedByRedeem,
+      state.homeBonusConfig?.account?.is_guest, getCustomerToken().startsWith('g_'), getCartBonusAccountLevel()?.id,
+      state.homeBonusConfig?.settings?.bonus_coin_name, state.homeBonusConfig?.settings?.bonus_coin_logo,
+    ]);
+    if (content._shopPricingRenderKey === renderKey) {
+      mountCartPageCheckoutActionInSummary(sectionEl, summaryState);
+      return;
+    }
+    content._shopPricingRenderKey = renderKey;
+    const detailsOpen = content.querySelector(".shop-order-summary-discount-breakdown:not(.shop-order-summary-bonus-note)")?.classList.contains("is-open") === true;
     content.innerHTML = "";
     content.dataset.ready = "1";
     sectionEl.classList.remove("hidden");
 
     const summary = document.createElement("div");
     summary.className = "shop-order-summary";
+    if (storefront) summary.appendChild(createCartPricingSummaryRow("\u0421\u0443\u043c\u043c\u0430 \u0442\u043e\u0432\u0430\u0440\u043e\u0432", money(summaryState.subtotalBeforeDiscount || 0)));
 
     if (summaryState.isDelivery) {
       summary.appendChild(createCartPricingSummaryRow("Стоимость доставки", money(summaryState.deliveryCost || 0)));
@@ -12727,18 +12840,19 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       summary.appendChild(createCartPricingSummaryRow("Сдача", money(summaryState.changeAmount)));
     }
 
-    summary.appendChild(createCartPricingSummaryRow("Сумма товаров", money(summaryState.subtotalBeforeDiscount || 0)));
+    if (!storefront) summary.appendChild(createCartPricingSummaryRow("Сумма товаров", money(summaryState.subtotalBeforeDiscount || 0)));
 
     if (Number(summaryState.discountAmount || 0) > 0) {
       const discountRow = document.createElement("div");
       discountRow.className = "shop-order-summary-row shop-checkout-discount-row";
+      if (storefront) discountRow.classList.add("shop-order-summary-savings-row");
 
       const labelWrap = document.createElement("span");
       labelWrap.className = "shop-order-summary-discount-label-wrap";
 
       const label = document.createElement("span");
       label.className = "shop-order-summary-label";
-      label.textContent = "Скидка";
+      label.textContent = storefront ? "\u0412\u0430\u0448\u0430 \u0432\u044b\u0433\u043e\u0434\u0430" : "\u0421\u043a\u0438\u0434\u043a\u0430";
       labelWrap.appendChild(label);
 
       const detailItems = Array.isArray(summaryState.discountDetailItems)
@@ -12746,7 +12860,9 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
         : [];
       const details = document.createElement("div");
       details.className = "shop-order-summary-discount-breakdown";
-      details.setAttribute("aria-hidden", "true");
+      details.classList.toggle("is-open", detailsOpen);
+      details.setAttribute("aria-hidden", String(!detailsOpen));
+      if (storefront) details.classList.add("shop-order-summary-savings-breakdown");
 
       detailItems.forEach((entry) => {
         const detailRow = document.createElement("div");
@@ -12776,17 +12892,19 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
         const infoBtn = document.createElement("button");
         infoBtn.type = "button";
         infoBtn.className = "shop-order-summary-discount-info-btn";
-        infoBtn.setAttribute("aria-label", "Показать расшифровку скидки");
-        infoBtn.setAttribute("aria-expanded", "false");
-        infoBtn.innerHTML = `<i class="fas fa-info"></i>`;
+        infoBtn.setAttribute("aria-label", storefront ? "\u041f\u043e\u043a\u0430\u0437\u0430\u0442\u044c \u0440\u0430\u0441\u0448\u0438\u0444\u0440\u043e\u0432\u043a\u0443 \u0432\u044b\u0433\u043e\u0434\u044b" : "\u041f\u043e\u043a\u0430\u0437\u0430\u0442\u044c \u0440\u0430\u0441\u0448\u0438\u0444\u0440\u043e\u0432\u043a\u0443 \u0441\u043a\u0438\u0434\u043a\u0438");
+        infoBtn.setAttribute("aria-expanded", String(detailsOpen));
+        infoBtn.innerHTML = storefront ? '<i class="fas fa-chevron-down" aria-hidden="true"></i>' : '<i class="fas fa-info"></i>';
         infoBtn.addEventListener("click", (event) => {
           event.preventDefault();
+          event.stopPropagation();
           const willOpen = !details.classList.contains("is-open");
           details.classList.toggle("is-open", willOpen);
           details.setAttribute("aria-hidden", willOpen ? "false" : "true");
           infoBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
         });
         labelWrap.appendChild(infoBtn);
+        if (storefront) discountRow.addEventListener("click", () => infoBtn.click());
       }
 
       const discountValue = document.createElement("span");
@@ -12802,7 +12920,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       }
     }
 
-    if (Number(summaryState.bonusAccrualAmount || 0) > 0) {
+    if (!storefront && Number(summaryState.bonusAccrualAmount || 0) > 0) {
       summary.appendChild(createCartBonusAccrualSummaryRow(summaryState));
     }
 
@@ -12824,9 +12942,12 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     totalRow.appendChild(totalLabel);
     totalRow.appendChild(totalValue);
     summary.appendChild(totalRow);
+    if (storefront && (getCartBonusAccountLevel() || Number(summaryState.bonusAccrualAmount || 0) > 0 || summaryState.bonusAccrualRestricted)) {
+      summary.appendChild(createCartBonusAccrualSummaryRow(summaryState));
+    }
 
     content.appendChild(summary);
-    mountCartPageCheckoutActionInSummary(sectionEl);
+    mountCartPageCheckoutActionInSummary(sectionEl, summaryState);
   }
 
   let cartPricingSnapshotCacheKey = "";
@@ -12936,9 +13057,12 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       + (deliveryState.isDelivery ? Number(deliveryState.cost || 0) : 0)
     );
     const changeState = resolveCartPricingChangeState(draft, total, paymentState.code);
-    const bonusAccrualAmount = bonusLevel
-      ? calculateCartBonusPreview(cartItems, lineStates, itemsTotal, bonusLevel)
-      : 0;
+    const guestPreview = getCustomerToken().startsWith('g_') ? state.homeBonusConfig?.account?.checkout_preview : null;
+    const guestAccrualReady = guestPreview?.accrual_key === buildCartPricingLiveKey(cartItems, draft);
+    const bonusAccrualRestricted = getCustomerToken().startsWith('g_') && (!guestAccrualReady || guestPreview?.accrual_restricted === true);
+    const bonusAccrualAmount = getCustomerToken().startsWith('g_')
+      ? (guestAccrualReady ? guestPreview.accrual_amount : null)
+      : bonusLevel ? calculateCartBonusPreview(cartItems, lineStates, itemsTotal, bonusLevel) : 0;
     const allowRedeemAndAccrue = Number(state.homeBonusConfig?.settings?.allow_redeem_and_accrue || 0) === 1;
     const bonusAccrualBlockedByRedeem = bonusRedeemEnabled && !allowRedeemAndAccrue && bonusAccrualAmount > 0;
 
@@ -12961,6 +13085,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       discountDetailItems,
       discountDetailNote: discountDetails.note,
       bonusAccrualAmount,
+      bonusAccrualRestricted,
       bonusRedeemEnabled,
       bonusRedeemAvailableAmount,
       bonusRedeemAmount,
@@ -13065,7 +13190,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     }
     const bonusLevel = await ensureCartBonusPreviewLevel();
     if (bonusLevel) {
-      summaryState.bonusAccrualAmount = calculateCartBonusPreview(
+      if (!token.startsWith('g_')) summaryState.bonusAccrualAmount = calculateCartBonusPreview(
         cartItems,
         summaryState.lineStates,
         summaryState.itemsTotal,
@@ -13108,14 +13233,26 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       );
     }
     if(token.startsWith('g_')&&bonusLevel){
+      const guestConfig = state.homeBonusConfig;
+      const accrualKey = buildCartPricingLiveKey(cartItems, draft);
       const lineTotals=new Map(summaryState.lineStates.map(line=>[str(line.key),Number(line.currentTotal)||0]));
-      const preview=await apiJson('/api/public/bonus/preview',{method:'POST',body:{customer_phone:draft.customer_phone||undefined,items:cartItems.map(item=>({
+      const preview=await apiJson('/api/public/bonus/preview',{method:'POST',body:{context:'checkout',items:cartItems.map(item=>({
         product_id:item.product_id||item.product?.id,combo_id:item.combo_id,category_id:item.category_id||item.product?.category_id,
         category_ids:item.product?.category_ids,combo_category_id:item.combo_category_id,
         line_total:lineTotals.get(str(item.key))||0,is_gift_reward:item.is_gift_reward,
       }))}});
-      summaryState.bonusAccrualRestricted=preview.data.restricted === true;
-      summaryState.bonusAccrualAmount=Number(preview.data.amount);
+      summaryState.bonusAccrualRestricted = preview.data.restricted === true || preview.data.amount == null;
+      summaryState.bonusAccrualAmount = preview.data.amount == null ? null : Number(preview.data.amount);
+      if (getCustomerToken() === token && state.homeBonusConfig === guestConfig && guestConfig?.account) {
+        const readOnly = { ...guestConfig.account.checkout_preview,
+          accrual_key: accrualKey, accrual_amount: summaryState.bonusAccrualAmount,
+          accrual_restricted: summaryState.bonusAccrualRestricted };
+        if (preview.data.balance != null && preview.data.redeem_percent != null) {
+          readOnly.balance = Number(preview.data.balance);
+          readOnly.redeem_percent = Number(preview.data.redeem_percent);
+        }
+        guestConfig.account.checkout_preview = readOnly;
+      }
     }
     if (str(methodCode || "").trim() !== "delivery") {
       return summaryState;
@@ -13205,28 +13342,28 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
 
   function updateCartBonusRedeemSections(summaryState = null) {
     const safeState = summaryState && typeof summaryState === "object" ? summaryState : buildCartPricingSnapshot();
-    const restricted=state.homeBonusConfig?.account?.is_guest===true;
+    const restricted = state.homeBonusConfig?.account?.is_guest === true || getCustomerToken().startsWith('g_');
     const maskedAmount='<span class="shop-private-value">••••</span> '+getShopBonusCoinIconHtml();
     let amount = Math.floor(Math.max(0, Number(safeState?.bonusRedeemAvailableAmount || 0)));
-    if (amount > 0) {
-      state.cartBonusRedeemAvailableAmount = amount;
-    }
+    state.cartBonusRedeemAvailableAmount = amount;
     document.querySelectorAll(".shop-cart-bonus-redeem-section").forEach((section) => {
       const accrualAmount = Math.floor(Math.max(0, Number(safeState?.bonusAccrualAmount || 0)));
       const allowRedeemAndAccrue = Number(state.homeBonusConfig?.settings?.allow_redeem_and_accrue || 0) === 1;
-      const balance = Math.max(0, Number(state.homeBonusConfig?.account?.balance || 0));
+      const account = state.homeBonusConfig?.account;
+      const rawBalance = restricted ? account?.checkout_preview?.balance : account?.balance;
+      const balance = rawBalance == null ? null : Math.max(0, Number(rawBalance));
+      const displayAmount = restricted ? calculateCartBonusRedeemAmount(safeState.itemsTotal, getCartBonusActiveLevel(), { previewOnly: true }) : amount;
       const hasBalance = balance > 0;
-      const canRedeemAmount = amount > 0;
-      if (!hasBalance && state.cartBonusRedeemEnabled) {
+      const canRedeemAmount = amount > 0 && !restricted && state.homeBonusConfig?.account?.can_redeem !== false;
+      if ((!hasBalance || !canRedeemAmount) && state.cartBonusRedeemEnabled) {
         state.cartBonusRedeemEnabled = false;
       }
       const redeemActive = !!state.cartBonusRedeemEnabled && hasBalance && canRedeemAmount;
       const balanceNode=section.querySelector('.shop-bonus-level-balance-value');
-      const balanceHtml=restricted ? maskedAmount : formatShopBonusMoney(balance);
+      const balanceHtml = balance == null ? '\u2014' : formatShopBonusMoney(balance);
       if(balanceNode && balanceNode.innerHTML!==balanceHtml)balanceNode.innerHTML=balanceHtml;
       section.querySelectorAll("[data-cart-bonus-redeem-available]").forEach((node) => {
-        if(restricted)node.innerHTML=maskedAmount;
-        else node.textContent = money(amount);
+        node.innerHTML = displayAmount == null ? "\u2014" : formatShopBonusMoney(displayAmount);
       });
       section.querySelectorAll("[data-cart-bonus-accrual-amount]").forEach((node) => {
         node.innerHTML = restricted || safeState?.bonusAccrualRestricted ? maskedAmount : `+${formatShopBonusMoney(accrualAmount)}`;
@@ -13242,11 +13379,20 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
         node.textContent = allowRedeemAndAccrue ? "Списать и начислить" : "Списать";
       });
       section.querySelectorAll("[data-cart-bonus-redeem-toggle]").forEach((input) => {
-        const disabled = !hasBalance;
+        const disabled = !hasBalance || !canRedeemAmount;
         input.disabled = disabled;
         input.checked = redeemActive;
         input.closest(".shop-cart-bonus-redeem-switch")?.classList.toggle("is-disabled", disabled);
       });
+      const notice = section.querySelector("[data-cart-bonus-redeem-notice]");
+      if (notice) {
+        const text = restricted ? "\u0412 \u0433\u043e\u0441\u0442\u0435\u0432\u043e\u0439 \u0441\u0435\u0441\u0441\u0438\u0438 \u0441\u043f\u0438\u0441\u0430\u043d\u0438\u0435 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e. \u0412\u043e\u0439\u0434\u0438\u0442\u0435 \u0432 \u0430\u043a\u043a\u0430\u0443\u043d\u0442."
+          : state.homeBonusConfig?.account?.can_redeem === false ? (state.homeBonusConfig.account.notice || "\u0421\u043f\u0438\u0441\u0430\u043d\u0438\u0435 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e \u0434\u043b\u044f \u0432\u0430\u0448\u0435\u0433\u043e \u0430\u043a\u043a\u0430\u0443\u043d\u0442\u0430.")
+          : !hasBalance ? "\u041d\u0435\u0442 \u0431\u043e\u043d\u0443\u0441\u043e\u0432 \u0434\u043b\u044f \u0441\u043f\u0438\u0441\u0430\u043d\u0438\u044f."
+          : !canRedeemAmount ? "\u0421\u043f\u0438\u0441\u0430\u043d\u0438\u0435 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e \u0434\u043b\u044f \u044d\u0442\u043e\u0433\u043e \u0437\u0430\u043a\u0430\u0437\u0430." : "";
+        notice.textContent = text;
+        notice.classList.toggle("hidden", !text);
+      }
       section.querySelectorAll("[data-cart-bonus-redeem-button]").forEach((button) => {
         const disabled = !hasBalance || !canRedeemAmount;
         button.disabled = disabled;
@@ -13272,6 +13418,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
 
     document.querySelectorAll(".shop-cart-bonus-redeem-section").forEach((section) => {
       addContainer(section.closest(".shop-cart-list"));
+      addContainer(section.closest(".shop-checkout-content"));
       addContainer(section.closest(".shop-cart-sheet"));
       addContainer(section.closest(".app-modal-body"));
     });
@@ -13332,10 +13479,12 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       ? summaryState
       : buildCartPricingSnapshot();
     applyCartPricingCheckoutTotals(effectiveSummaryState);
+    if (!document.body.classList.contains("page-kso")) refreshCheckoutBonusSection();
     syncCartBenefitsServiceBlocksUi();
     applyCartPricingStateToSummarySections(effectiveSummaryState);
     applyCartPricingLineStatesToConnectedRows(effectiveSummaryState);
     updateCartBonusRedeemSections(effectiveSummaryState);
+    if (!document.body.classList.contains("page-kso") && typeof window.refreshOpenShopCheckoutPricingUi === "function") window.refreshOpenShopCheckoutPricingUi(effectiveSummaryState);
     if(document.body?.classList.contains('page-kso'))refreshKsoBonusRecipient(effectiveSummaryState);
     return effectiveSummaryState;
   }
@@ -13372,13 +13521,16 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     const snapshot = summaryState && typeof summaryState === "object" ? summaryState : buildCartPricingSnapshot();
     if (!snapshot || snapshot.visible === false) return snapshot;
 
-    const updateRowByLabel = (root, labelText, valueText, display = "") => {
+    const updateRowByLabel = (root, labelText, valueText, display = "", html = false) => {
       if (!root) return;
       const rows = Array.from(root.querySelectorAll(".shop-order-summary-row"));
       const row = rows.find((entry) => str(entry.querySelector(".shop-order-summary-label")?.textContent || "").trim() === labelText);
       if (!row) return;
       const value = row.querySelector(".shop-order-summary-value");
-      if (value) value.textContent = valueText;
+      if (value) {
+        if (html) value.innerHTML = valueText;
+        else value.textContent = valueText;
+      }
       row.style.display = display;
     };
 
@@ -13388,7 +13540,11 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       section.classList.remove("hidden");
       updateRowByLabel(summary, "Стоимость доставки", money(snapshot.deliveryCost || 0), snapshot.isDelivery ? "" : "none");
       updateRowByLabel(summary, "Сумма товаров", money(snapshot.subtotalBeforeDiscount || 0));
-      updateRowByLabel(summary, "Скидка", `-${money(snapshot.discountAmount || 0)}`, Number(snapshot.discountAmount || 0) > 0 ? "" : "none");
+      updateRowByLabel(summary, document.body.classList.contains("page-kso") ? "\u0421\u043a\u0438\u0434\u043a\u0430" : "\u0412\u0430\u0448\u0430 \u0432\u044b\u0433\u043e\u0434\u0430", `-${money(snapshot.discountAmount || 0)}`, Number(snapshot.discountAmount || 0) > 0 ? "" : "none");
+      const restricted = snapshot.bonusAccrualRestricted === true || snapshot.bonusAccrualAmount == null;
+      const accrualValue = restricted ? "\u2014"
+        : `+${formatShopBonusMoney(snapshot.bonusAccrualBlockedByRedeem ? 0 : snapshot.bonusAccrualAmount || 0)}`;
+      updateRowByLabel(summary, "\u041d\u0430\u0447\u0438\u0441\u043b\u0438\u043c \u0431\u043e\u043d\u0443\u0441\u043e\u0432", accrualValue, "", true);
       const coinName = state.homeBonusConfig?.settings?.bonus_coin_name || "Бонусы";
       updateRowByLabel(summary, coinName, `+${formatShopBonusNumber(snapshot.bonusAccrualAmount || 0)} ${getShopBonusCoinIconHtml('1em', '2px')}`, Number(snapshot.bonusAccrualAmount || 0) > 0 ? "" : "none");
       const totalValue = summary.querySelector(".shop-order-summary-total-value");
@@ -13885,6 +14041,27 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     authBtn.className = "btn";
     authBtn.textContent = "Войти";
     authBtn.addEventListener("click", () => {
+      if (document.body.classList.contains("shop-benefits-page-active") && hasLiveCartSheetContext()) {
+        const benefitsContext = openCartSheetCtx;
+        const returnSourceScreen = normalizeCheckoutBenefitsSourceScreen(sourceScreen, getActiveCheckoutBenefitsSourceScreen("checkout"));
+        const returnToBenefits = async () => {
+          if (openCartSheetCtx !== benefitsContext || !document.body.classList.contains("shop-cart-page-active")) return;
+          await reopenCheckoutBenefitsHost({ sourceScreen: returnSourceScreen });
+        };
+        setShopModalCloseBehavior("default");
+        resetShopModalHeaderUi();
+        openLoginSheet({
+          skipSheetHistory: true,
+          onSuccess: async () => {
+            await window.AppModal.close("auth-success");
+            await returnToBenefits();
+          },
+          onCancel: () => {
+            queueMicrotask(() => { void returnToBenefits(); });
+          },
+        });
+        return;
+      }
       if (isDesktopBenefitsHostActive() && typeof openProfilePanel === "function") {
         void openProfilePanel(null, {
           forceOpen: true,
@@ -19215,6 +19392,7 @@ function openCartSheet() {
   }
 
   function setCartSheetScreenMode(mode) {
+    if (mode !== "cart") closeCartOrderTimeSelection();
     const body = window.AppModal?.body;
     if (body) {
       body.classList.toggle("shop-cart-sheet-screen-cart", mode === "cart");
@@ -19253,6 +19431,7 @@ function openCartSheet() {
 
   function mountCartPageModeHeader() {
     if (!useCartPage || !cartPageHeaderContent || !list) return;
+    if (!document.body.classList.contains("page-kso")) return;
     const nextHeader = list.querySelector(".shop-cart-mode-header:not(.shop-cart-mode-header--sticky-proxy)");
     const currentHeader = cartPageHeaderContent.querySelector(".shop-cart-mode-header");
     if (nextHeader && nextHeader !== currentHeader) {
@@ -19371,12 +19550,7 @@ function openCartSheet() {
     const modalEl = document.getElementById("appModal") || document.querySelector(".app-modal");
     if (!modalEl) return;
     modalEl.classList.remove("shop-address-shell-closing");
-    modalEl.classList.add("shop-address-shell-entering");
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        modalEl.classList.remove("shop-address-shell-entering");
-      });
-    });
+    window.AppModal?.animateOpen(modalEl);
   }
 
   function closeAddressDesktopPanelModal() {
@@ -19388,14 +19562,7 @@ function openCartSheet() {
       closeShopSheetIfOpen();
       return;
     }
-    if (modalEl.dataset.shopAddressClosing === "1") return;
-    modalEl.dataset.shopAddressClosing = "1";
-    modalEl.classList.add("shop-address-shell-closing");
-    setTimeout(() => {
-      delete modalEl.dataset.shopAddressClosing;
-      modalEl.classList.remove("shop-address-shell-closing");
-      closeShopSheetIfOpen();
-    }, 260);
+    closeShopSheetIfOpen();
   }
 
   function invalidateAddressSheetUiState() {
@@ -19411,8 +19578,10 @@ function openCartSheet() {
       clearTimeout(postModalCloseUiSyncTimer);
       postModalCloseUiSyncTimer = null;
     }
+    const closedContext = openCartSheetCtx;
     postModalCloseUiSyncTimer = setTimeout(() => {
       postModalCloseUiSyncTimer = null;
+      if (openCartSheetCtx !== closedContext) return;
       if (window.AppModal && typeof window.AppModal.isOpen === "function" && window.AppModal.isOpen()) {
         return;
       }
@@ -19435,6 +19604,20 @@ function openCartSheet() {
     if (openCartSheetCtx.footerEl) openCartSheetCtx.footerEl.classList.toggle("hidden", rendered.items.length === 0);
     if (openCartSheetCtx.checkoutBtn) openCartSheetCtx.checkoutBtn.disabled = rendered.items.length === 0;
     openCartSheetCtx.lastRenderSignature = renderSignature;
+  }
+
+  if (openCartSheetCtx && openCartSheetCtx.useCartPage !== useCartPage) {
+    const previousContext = openCartSheetCtx;
+    if (window.AppModal.isOpen() && window.AppModal.body?.contains(previousContext.wrapEl)) {
+      window.AppModal.close("cart-layout-change", { immediate: true });
+    }
+    previousContext.releaseView();
+    cleanupCheckoutViewSubscriptions();
+    clearBenefitsInnerOverlayHost();
+    previousContext.wrapEl.remove();
+    openCartSheetCtx = null;
+    cartPage?.classList.add("hidden");
+    document.body.classList.remove("shop-cart-page-active", "shop-benefits-page-active", "shop-address-page-active", "shop-address-form-page-active", "shop-checkout-overlay-open");
   }
 
   if (openCartSheetCtx && openCartSheetCtx.wrapEl) {
@@ -19509,6 +19692,8 @@ function openCartSheet() {
 
   const checkoutOverlayHost = document.createElement("div");
   checkoutOverlayHost.className = "shop-checkout-overlay-host hidden";
+  const checkoutPageView = !document.body.classList.contains("page-kso");
+  checkoutOverlayHost.classList.toggle("shop-checkout-overlay-host--page", checkoutPageView);
   wrap.appendChild(checkoutOverlayHost);
 
   const checkoutOverlayBackdrop = document.createElement("button");
@@ -19525,7 +19710,7 @@ function openCartSheet() {
   checkoutOverlayHost.appendChild(checkoutOverlayPanel);
 
   const checkoutOverlayHeader = document.createElement("div");
-  checkoutOverlayHeader.className = useCartPage
+  checkoutOverlayHeader.className = (useCartPage || checkoutPageView)
     ? "shop-checkout-overlay-header shop-page-header shop-checkout-page-header"
     : "shop-checkout-overlay-header";
   const checkoutOverlayTitle = document.createElement("div");
@@ -19533,14 +19718,14 @@ function openCartSheet() {
   checkoutOverlayTitle.textContent = "Оформление заказа";
   const checkoutOverlayCloseBtn = document.createElement("button");
   checkoutOverlayCloseBtn.type = "button";
-  checkoutOverlayCloseBtn.className = useCartPage
+  checkoutOverlayCloseBtn.className = (useCartPage || checkoutPageView)
     ? "shop-checkout-overlay-close shop-page-header-btn shop-checkout-page-back"
     : "shop-checkout-overlay-close";
-  checkoutOverlayCloseBtn.setAttribute("aria-label", useCartPage ? "Назад в корзину" : "Закрыть оформление");
-  checkoutOverlayCloseBtn.innerHTML = useCartPage
+  checkoutOverlayCloseBtn.setAttribute("aria-label", (useCartPage || checkoutPageView) ? "\u041d\u0430\u0437\u0430\u0434 \u0432 \u043a\u043e\u0440\u0437\u0438\u043d\u0443" : "\u0417\u0430\u043a\u0440\u044b\u0442\u044c \u043e\u0444\u043e\u0440\u043c\u043b\u0435\u043d\u0438\u0435");
+  checkoutOverlayCloseBtn.innerHTML = (useCartPage || checkoutPageView)
     ? '<i class="fas fa-arrow-left" aria-hidden="true"></i>'
     : '<i class="fas fa-times"></i>';
-  if (useCartPage) {
+  if (useCartPage || checkoutPageView) {
     const checkoutOverlayHeaderSpacer = document.createElement("span");
     checkoutOverlayHeaderSpacer.className = "shop-checkout-page-header-spacer";
     checkoutOverlayHeader.appendChild(checkoutOverlayCloseBtn);
@@ -19582,10 +19767,12 @@ function openCartSheet() {
 
   function setSheetCheckoutOverlayActive(active) {
     const nextActive = !!active;
+    const wasActive = checkoutOverlayHost.classList.contains("is-active");
     wrap.classList.toggle("shop-cart-sheet--checkout-overlay-active", nextActive);
     document.body.classList.toggle("shop-checkout-overlay-open", nextActive);
     checkoutOverlayHost.classList.toggle("hidden", !nextActive);
     checkoutOverlayHost.classList.toggle("is-active", nextActive);
+    if (nextActive && !wasActive) window.AppModal?.animateOpen(checkoutOverlayPanel);
     checkoutWrap.classList.toggle("shop-checkout-content--overlay", nextActive);
     if (nextActive) {
       const checkoutUpsell = checkoutOverlayFooterHost.querySelector(".shop-cart-upsell");
@@ -19621,6 +19808,7 @@ function openCartSheet() {
   }
   window.__shopCartCheckoutPopstateHandler = (event) => {
     if (!useCartPage || !document.body?.classList.contains("shop-checkout-overlay-open")) return;
+    if (window.AppModal?.isOpen?.() && window.AppModal.body?.querySelector(".shop-auth")) return;
     if (checkoutOverlayPanel.querySelector(".shop-checkout-benefits-overlay-host.is-active")) return;
     event.stopImmediatePropagation();
     showSheetCart();
@@ -20304,6 +20492,15 @@ function openCartSheet() {
   btn.innerHTML = `Оформить · <span class="shop-sheet-checkout-total">0 ₽</span>`;
 
   cartActions.appendChild(clearBtn);
+  if (!document.body.classList.contains("page-kso")) {
+    const benefitsBtn = document.createElement("button");
+    benefitsBtn.type = "button";
+    benefitsBtn.className = "shop-cart-benefits-button";
+    benefitsBtn.dataset.cartBenefitsOpen = "";
+    benefitsBtn.setAttribute("aria-label", "\u0412\u044b\u0433\u043e\u0434\u044b");
+    benefitsBtn.innerHTML = '<i class="fas fa-percent" aria-hidden="true"></i><span class="shop-cart-benefits-count hidden" data-cart-benefits-count>0</span>';
+    cartActions.appendChild(benefitsBtn);
+  }
   cartActions.appendChild(btn);
   footer.appendChild(cartActions);
   if(document.body.classList.contains('page-kso')){
@@ -20508,6 +20705,19 @@ function applySheetAddressTitle(backMode = "cart") {
   }
 
   openCartSheetCtx = {
+    useCartPage,
+    releaseView() {
+      invalidateAddressSheetUiState();
+      closeCartOrderTimeSelection();
+      if (postModalCloseUiSyncTimer) {
+        clearTimeout(postModalCloseUiSyncTimer);
+        postModalCloseUiSyncTimer = null;
+      }
+      if (typeof this.benefitsPagePopHandler === "function") {
+        window.removeEventListener("popstate", this.benefitsPagePopHandler, true);
+        this.benefitsPagePopHandler = null;
+      }
+    },
     wrapEl: wrap,
     listEl: list,
     totalEl: totalSpan,
@@ -20544,6 +20754,7 @@ function applySheetAddressTitle(backMode = "cart") {
     benefitsPromoInputValue: "",
     benefitsPromoDirty: false,
   };
+  if (!document.body.classList.contains("page-kso")) syncCartBenefitsServiceBlocksUi();
   moveCartPageUpsellToCheckoutFooter();
   if (typeof window.syncKsoFloatingCartButton === "function") {
     window.syncKsoFloatingCartButton();
@@ -20582,6 +20793,7 @@ function applySheetAddressTitle(backMode = "cart") {
   }
 
   async function showSheetCheckout() {
+    closeCartOrderTimeSelection();
     if(document.body.classList.contains('page-kso')){
       invalidateAddressSheetUiState();
       cleanupCheckoutViewSubscriptions();
@@ -20692,7 +20904,35 @@ function applySheetAddressTitle(backMode = "cart") {
     });
   }
 
+  function buildBenefitsPageHeader(title, onBack) {
+    const benefitsPageHeader = document.createElement("header");
+    benefitsPageHeader.className = "shop-page-header shop-benefits-page-header hidden";
+    const benefitsPageBackBtn = document.createElement("button");
+    benefitsPageBackBtn.type = "button";
+    benefitsPageBackBtn.className = "shop-page-header-btn";
+    benefitsPageBackBtn.setAttribute("aria-label", "Назад");
+    benefitsPageBackBtn.innerHTML = '<i class="fas fa-arrow-left" aria-hidden="true"></i>';
+    const benefitsPageTitle = document.createElement("div");
+    benefitsPageTitle.className = "shop-benefits-page-title";
+    benefitsPageTitle.textContent = title;
+    const benefitsPageHeaderSpacer = document.createElement("div");
+    benefitsPageHeaderSpacer.className = "shop-benefits-page-header-spacer";
+    benefitsPageHeader.appendChild(benefitsPageBackBtn);
+    benefitsPageHeader.appendChild(benefitsPageTitle);
+    benefitsPageHeader.appendChild(benefitsPageHeaderSpacer);
+    benefitsPageBackBtn.onclick = onBack;
+    return benefitsPageHeader;
+  }
+
   async function showSheetBenefits(previewRequest = null, options = {}) {
+    if (useCartPage && window.history.state?.shopBenefitDetail === true) {
+      window.history.back();
+      return;
+    }
+    if (typeof openCartSheetCtx?.benefitsPagePopHandler === "function") {
+      window.removeEventListener("popstate", openCartSheetCtx.benefitsPagePopHandler, true);
+      openCartSheetCtx.benefitsPagePopHandler = null;
+    }
     invalidateAddressSheetUiState();
     cleanupCheckoutViewSubscriptions();
     clearBenefitsInnerOverlayHost();
@@ -20771,21 +21011,9 @@ function applySheetAddressTitle(backMode = "cart") {
 
     const benefitsModalShell = document.createElement("div");
     benefitsModalShell.className = "shop-checkout-benefits-modal-shell";
-    const benefitsPageHeader = document.createElement("header");
-    benefitsPageHeader.className = "shop-page-header shop-benefits-page-header hidden";
-    const benefitsPageBackBtn = document.createElement("button");
-    benefitsPageBackBtn.type = "button";
-    benefitsPageBackBtn.className = "shop-page-header-btn";
-    benefitsPageBackBtn.setAttribute("aria-label", "Назад");
-    benefitsPageBackBtn.innerHTML = '<i class="fas fa-arrow-left" aria-hidden="true"></i>';
-    const benefitsPageTitle = document.createElement("div");
-    benefitsPageTitle.className = "shop-benefits-page-title";
-    benefitsPageTitle.textContent = benefitsSheetTitle;
-    const benefitsPageHeaderSpacer = document.createElement("div");
-    benefitsPageHeaderSpacer.className = "shop-benefits-page-header-spacer";
-    benefitsPageHeader.appendChild(benefitsPageBackBtn);
-    benefitsPageHeader.appendChild(benefitsPageTitle);
-    benefitsPageHeader.appendChild(benefitsPageHeaderSpacer);
+    const benefitsPageHeader = buildBenefitsPageHeader(benefitsSheetTitle, () => {
+      void closeBenefitsModal();
+    });
     const benefitsScrollEl = document.createElement("div");
     benefitsScrollEl.className = "shop-checkout-benefits-modal-scroll";
     const benefitsFooterEl = document.createElement("div");
@@ -20844,10 +21072,13 @@ function applySheetAddressTitle(backMode = "cart") {
       document.body.classList.remove("shop-benefits-page-active");
       if (benefitsPagePopHandler) {
         window.removeEventListener("popstate", benefitsPagePopHandler, true);
+        if (openCartSheetCtx?.benefitsPagePopHandler === benefitsPagePopHandler) {
+          openCartSheetCtx.benefitsPagePopHandler = null;
+        }
         benefitsPagePopHandler = null;
       }
     };
-    const closeBenefitsWithSave = async ({ fromHistory = false } = {}) => {
+    const closeBenefitsWithSave = async ({ fromHistory = false, immediate = false } = {}) => {
       if (
         useCartPage
         && document.body.classList.contains("shop-benefits-page-active")
@@ -20857,6 +21088,13 @@ function applySheetAddressTitle(backMode = "cart") {
         window.history.back();
         return;
       }
+      if (isMobile && useCartPage && !immediate && window.AppModal?.animateClose(benefitsModalShell, {
+        onFinish: () => {
+          if (benefitsModalShell.isConnected && !benefitsWrap.classList.contains("hidden")) {
+            void closeBenefitsWithSave({ fromHistory: true, immediate: true });
+          }
+        },
+      })) return;
       deactivateBenefitsPage();
       clearCheckoutBenefitsDetailReturnState();
       persistBenefitsState();
@@ -20913,6 +21151,9 @@ function applySheetAddressTitle(backMode = "cart") {
       closeShopSheetIfOpen();
     };
     if (useCartPage && isMobile) {
+      cartPageContent.scrollTop = 0;
+      benefitsWrap.scrollTop = 0;
+      benefitsScrollEl.scrollTop = 0;
       document.body.classList.add("shop-benefits-page-active");
       benefitsPageHeader.classList.remove("hidden");
       if (window.history.state?.shopBenefitsPage !== true) {
@@ -20927,26 +21168,29 @@ function applySheetAddressTitle(backMode = "cart") {
         );
       }
       benefitsPagePopHandler = (event) => {
+        if (openCartSheetCtx?.benefitsPagePopHandler !== benefitsPagePopHandler) return;
         if (!document.body.classList.contains("shop-benefits-page-active")) return;
+        if (window.AppModal?.isOpen?.() && window.AppModal.body?.querySelector(".shop-auth")) {
+          event.stopImmediatePropagation();
+          window.AppModal.close("auth-back");
+          return;
+        }
+        if (sheetNavigationState.screen === "benefitDetail") {
+          event.stopImmediatePropagation();
+          void sheetNavigationState.data?.customBackHandler?.({ fromHistory: true });
+          return;
+        }
         if (event.state?.shopBenefitsPage === true) return;
         event.stopImmediatePropagation();
         void closeBenefitsWithSave({ fromHistory: true });
       };
+      openCartSheetCtx.benefitsPagePopHandler = benefitsPagePopHandler;
       window.addEventListener("popstate", benefitsPagePopHandler, true);
-      benefitsPageBackBtn.addEventListener("click", () => {
-        void closeBenefitsModal();
-      });
     }
     const animateBenefitsModalEnter = () => {
-      if (isMobile || previousSheetScreen === "benefits") return;
-      const modalEl = document.getElementById("appModal") || document.querySelector(".app-modal");
-      if (!modalEl) return;
-      modalEl.classList.add("shop-benefits-shell-entering");
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          modalEl.classList.remove("shop-benefits-shell-entering");
-        });
-      });
+      if (previousSheetScreen === "benefits") return;
+      const modalEl = document.getElementById("appModal");
+      window.AppModal?.animateOpen(isMobile ? benefitsModalShell : modalEl);
     };
     const applyManualBenefitsPromoInput = async (rawValue) => {
       const normalizedValue = normalizeCheckoutBenefitsPromoInputValue(rawValue || "", { trim: true });
@@ -21144,12 +21388,13 @@ function applySheetAddressTitle(backMode = "cart") {
       || detailMode === "gift-action"
       || detailMode === "benefit-apply"
     ) && !isMobileDetail;
-    const hideMobileHeaderBack = (
-      detailMode === "gift-claim"
-      || detailMode === "gift-action"
-      || detailMode === "benefit-apply"
-    ) && isMobileDetail;
-    const returnFromDetail = async () => {
+    const usesBenefitsPageHistory = useCartPage && isMobileDetail
+      && typeof openCartSheetCtx?.benefitsPagePopHandler === "function";
+    const returnFromDetail = async ({ fromHistory = false } = {}) => {
+      if (usesBenefitsPageHistory && window.history.state?.shopBenefitDetail === true && !fromHistory) {
+        window.history.back();
+        return;
+      }
       if (typeof onBack === "function") {
         await onBack();
         return;
@@ -21181,6 +21426,7 @@ function applySheetAddressTitle(backMode = "cart") {
       if (elProfileContent) elProfileContent.classList.add("hidden");
       elCheckoutBenefitsContent.classList.add("hidden");
       elCheckoutBenefitDetailContent.classList.remove("hidden");
+      window.AppModal?.animateOpen(elCheckoutBenefitDetailContent);
       elCheckoutBenefitDetailContent.classList.remove("shop-checkout-benefit-detail-content--with-footer");
       elCheckoutBenefitDetailContent.innerHTML = "";
       elCheckoutBenefitDetailContent.scrollTop = 0;
@@ -21188,7 +21434,10 @@ function applySheetAddressTitle(backMode = "cart") {
         title: getCheckoutBenefitsSectionTitle(detailReturnSectionFilter),
         showAddressChip: false,
         showProfileActions: false,
-        showBack: false,
+        showBack: true,
+        onBack: () => {
+          void returnFromDetail();
+        },
         showFav: false,
         hideTitle: false,
         addressAsTitle: false,
@@ -21208,15 +21457,6 @@ function applySheetAddressTitle(backMode = "cart") {
 
       const desktopShell = document.createElement("div");
       desktopShell.className = "shop-checkout-benefit-detail-screen";
-
-      const desktopBackBtn = document.createElement("button");
-      desktopBackBtn.type = "button";
-      desktopBackBtn.className = "shop-checkout-benefits-back";
-      desktopBackBtn.innerHTML = '<i class="fas fa-arrow-left"></i><span>Назад</span>';
-      desktopBackBtn.addEventListener("click", async () => {
-        await returnFromDetail();
-      });
-      desktopShell.appendChild(desktopBackBtn);
 
       if (showContentTitle && title) {
         const titleEl = document.createElement("div");
@@ -21256,6 +21496,7 @@ function applySheetAddressTitle(backMode = "cart") {
     benefitsWrap.classList.add("hidden");
     benefitsWrap.classList.remove("shop-checkout-benefits-content--modal-layout");
     benefitDetailWrap.classList.remove("hidden");
+    window.AppModal?.animateOpen(benefitDetailWrap);
     list.classList.add("hidden");
     addressWrap.classList.add("hidden");
     productWrap.classList.add("hidden");
@@ -21265,7 +21506,7 @@ function applySheetAddressTitle(backMode = "cart") {
     resetMobileCheckoutCommentUi();
     resetMobileBenefitsPromoUi();
     resetMobileBenefitGiftClaimUi();
-    benefitDetailWrap.classList.remove("shop-checkout-benefit-detail-content--with-footer");
+    benefitDetailWrap.classList.remove("shop-checkout-benefit-detail-content--with-footer", "shop-checkout-benefits-content--modal-layout");
     benefitDetailWrap.innerHTML = "";
     benefitDetailWrap.scrollTop = 0;
 
@@ -21286,7 +21527,21 @@ function applySheetAddressTitle(backMode = "cart") {
       shell.appendChild(descriptionEl);
     }
 
-    if (useFooterActionLayout) {
+    if (useCartPage && isMobileDetail) {
+      benefitDetailWrap.classList.add("shop-checkout-benefits-content--modal-layout");
+      document.body.classList.add("shop-benefits-page-active");
+      const pageShell = document.createElement("div");
+      pageShell.className = "shop-checkout-benefits-modal-shell";
+      const pageHeader = buildBenefitsPageHeader(sheetTitle || "\u0414\u0435\u0442\u0430\u043b\u0438 \u0430\u043a\u0446\u0438\u0438", () => {
+        void returnFromDetail();
+      });
+      pageHeader.classList.remove("hidden");
+      const scrollHost = document.createElement("div");
+      scrollHost.className = "shop-checkout-benefits-modal-scroll";
+      scrollHost.appendChild(shell);
+      pageShell.append(pageHeader, scrollHost);
+      benefitDetailWrap.appendChild(pageShell);
+    } else if (useFooterActionLayout) {
       benefitDetailWrap.classList.add("shop-checkout-benefit-detail-content--with-footer");
       const scrollHost = document.createElement("div");
       scrollHost.className = "shop-checkout-benefit-detail-scroll";
@@ -21307,7 +21562,7 @@ function applySheetAddressTitle(backMode = "cart") {
       onBack: () => {
         void returnFromDetail();
       },
-      showBackInHeader: !hideMobileHeaderBack,
+      showBackInHeader: true,
     });
     setShopModalCloseBehavior("default");
     setShopModalHeaderShellMode(true);
@@ -21338,6 +21593,12 @@ function applySheetAddressTitle(backMode = "cart") {
       returnContext: detailReturnContext,
       customBackHandler: returnFromDetail,
     };
+    if (usesBenefitsPageHistory && window.history.state?.shopBenefitDetail !== true) {
+      window.history.pushState({
+        ...(window.history.state || {}),
+        shopBenefitDetail: true,
+      }, "", window.location.href);
+    }
     if (typeof queueMobileUiStateSync === "function") {
       queueMobileUiStateSync("openCheckoutBenefitDetailScreen");
     } else if (typeof window.queueShopMobileUiStateSync === "function") {
@@ -21347,8 +21608,13 @@ function applySheetAddressTitle(backMode = "cart") {
     return shell;
   };
 
-  function showSheetCart() {
+  function showSheetCart({ immediate = false } = {}) {
     cancelPendingCheckoutFlow();
+    if (!immediate && checkoutOverlayHost.classList.contains("is-active") && window.AppModal?.animateClose(checkoutOverlayPanel, {
+      onFinish: () => {
+        if (checkoutOverlayHost.classList.contains("is-active")) showSheetCart({ immediate: true });
+      },
+    })) return;
     if(document.body.classList.contains('page-kso'))refreshKsoBonusRecipient();
     clearCheckoutRouteHistoryState();
     document.body.classList.remove("shop-address-page-active", "shop-address-form-page-active");
@@ -21366,6 +21632,9 @@ function applySheetAddressTitle(backMode = "cart") {
     hideCheckoutBenefitDetailView({ clearContent: true });
     list.classList.remove("hidden");
     addressWrap.classList.add("hidden");
+    addressFormView.classList.add("hidden");
+    addressListView.classList.add("hidden");
+    addressFormPageTitle.classList.add("hidden");
     productWrap.classList.add("hidden");
     pickupSheetWrap.classList.add("hidden");
 
@@ -21375,7 +21644,7 @@ function applySheetAddressTitle(backMode = "cart") {
       appendUpsellToList(openCartSheetCtx.listEl);
       mountCartPageModeHeader();
       if (typeof updateCartModeHeaderUi === "function") {
-        updateCartModeHeaderUi(useCartPage ? cartPageHeaderContent : openCartSheetCtx.listEl);
+        updateCartModeHeaderUi(useCartPage ? cartPage : wrap);
       }
       if (openCartSheetCtx.checkoutBtn) {
         const tspan = $(".shop-sheet-checkout-total", openCartSheetCtx.checkoutBtn);
@@ -21470,6 +21739,8 @@ function applySheetAddressTitle(backMode = "cart") {
 
   function closeMobileAddressFormPage() {
     cancelPendingCheckoutFlow();
+    invalidateAddressSheetUiState();
+    addressFormView.classList.add("hidden");
     const returnScreen = str(openCartSheetCtx?.addressFormReturnScreen || "").trim();
     document.body.classList.remove("shop-address-form-page-active");
     addressFormPageTitle.classList.add("hidden");
@@ -21493,7 +21764,7 @@ function applySheetAddressTitle(backMode = "cart") {
       returnToProfileFromSheet();
       return;
     }
-    if (returnScreen === "header") {
+    if (returnScreen === "header" || returnScreen === "cart") {
       closeMobileAddressPage();
       return;
     }
@@ -21502,6 +21773,9 @@ function applySheetAddressTitle(backMode = "cart") {
 
   function closeMobileAddressPage() {
     cancelPendingCheckoutFlow();
+    invalidateAddressSheetUiState();
+    addressFormView.classList.add("hidden");
+    addressListView.classList.add("hidden");
     document.body.classList.remove("shop-address-form-page-active");
     document.body.classList.remove("shop-address-page-active");
     addressWrap.classList.add("hidden");
@@ -21519,28 +21793,7 @@ function applySheetAddressTitle(backMode = "cart") {
       document.body.classList.remove("shop-cart-page-active");
       if (typeof setActiveNav === "function") setActiveNav("menu");
     } else if (returnMode === "cart") {
-      setSheetCheckoutOverlayActive(false);
-      checkoutWrap.classList.add("hidden");
-      benefitsWrap.classList.add("hidden");
-      productWrap.classList.add("hidden");
-      pickupSheetWrap.classList.add("hidden");
-      list.classList.remove("hidden");
-      setCartSheetFooterMode(openCartSheetCtx, cartItemsResolved().length ? "cart" : "hidden");
-      setCartSheetScreenMode("cart");
-      sheetNavigationState.type = "cart";
-      sheetNavigationState.screen = "cart";
-      sheetNavigationState.data = null;
-      mountCartPageModeHeader();
-      const restoreCartCheckoutAction = () => {
-        const pricingSummarySection = list.querySelector(".shop-cart-pricing-summary-section:not(.hidden)");
-        if (pricingSummarySection) mountCartPageCheckoutActionInSummary(pricingSummarySection);
-        cartActions.classList.remove("hidden");
-      };
-      restoreCartCheckoutAction();
-      requestAnimationFrame(restoreCartCheckoutAction);
-      if (typeof updateCartModeHeaderUi === "function") {
-        updateCartModeHeaderUi(cartPageHeaderContent);
-      }
+      showSheetCart();
       if (typeof setActiveNav === "function") setActiveNav("cart");
     } else {
       const backHandler = resolveSheetBackHandler(returnMode);
@@ -21572,7 +21825,11 @@ function applySheetAddressTitle(backMode = "cart") {
   }
 
   addressPageBackBtn.addEventListener("click", requestMobileAddressPageBack);
-  window.addEventListener("popstate", (event) => {
+  if (typeof window.__shopCartAddressPopstateHandler === "function") {
+    window.removeEventListener("popstate", window.__shopCartAddressPopstateHandler, true);
+  }
+  window.__shopCartAddressPopstateHandler = (event) => {
+    if (openCartSheetCtx?.wrapEl !== wrap) return;
     if (!useCartPage || !document.body.classList.contains("shop-address-page-active")) return;
     if (document.body.classList.contains("shop-address-form-page-active")) {
       if (event.state?.shopAddressFormPage === true) return;
@@ -21583,7 +21840,8 @@ function applySheetAddressTitle(backMode = "cart") {
     if (event.state?.shopAddressPage === true) return;
     event.stopImmediatePropagation();
     closeMobileAddressPage();
-  }, true);
+  };
+  window.addEventListener("popstate", window.__shopCartAddressPopstateHandler, true);
 
   function showSheetAddressList(backMode) {
     document.body.classList.remove("shop-address-form-page-active");
@@ -21970,6 +22228,11 @@ function applySheetAddressTitle(backMode = "cart") {
   }
 
   async function showSheetAddressForm(prefill, editingId, backMode) {
+    if (openCartSheetCtx?.wrapEl !== wrap) return;
+    if (useCartPage && !document.body.classList.contains("shop-address-page-active")) {
+      addressPageReturnCartScrollTop = Number(cartPageContent?.scrollTop || 0);
+      addressPageReturnCheckoutScrollTop = Number(checkoutOverlayPanel?.scrollTop || 0);
+    }
     invalidateAddressSheetUiState();
     cleanupCheckoutViewSubscriptions();
     const formAsyncToken = addressSheetAsyncToken;
@@ -22010,8 +22273,9 @@ function applySheetAddressTitle(backMode = "cart") {
     // ensure stores loaded then populate city
     await ensureStoresLoaded();
     const addressSurfaceAvailable = useCartPage
-      || (window.AppModal && typeof window.AppModal.isOpen === "function" && window.AppModal.isOpen());
-    if (formAsyncToken !== addressSheetAsyncToken || !addressSurfaceAvailable) {
+      ? document.body.classList.contains("shop-cart-page-active") && cartPage.contains(wrap)
+      : (window.AppModal && typeof window.AppModal.isOpen === "function" && window.AppModal.isOpen());
+    if (formAsyncToken !== addressSheetAsyncToken || openCartSheetCtx?.wrapEl !== wrap || !addressSurfaceAvailable) {
       return;
     }
     populateCitySelect(get("city"), prefill?.city);
@@ -22288,7 +22552,7 @@ function applySheetAddressTitle(backMode = "cart") {
     saveCheckoutDraft(draft);
     updateAddressChip();
     if (typeof updateCartModeHeaderUi === "function") {
-      updateCartModeHeaderUi(cartPageHeaderContent || openCartSheetCtx?.listEl);
+      updateCartModeHeaderUi(useCartPage ? cartPage : wrap);
     }
     if (typeof window.invalidateShopCartPricingSnapshotCache === "function") {
       window.invalidateShopCartPricingSnapshotCache();
@@ -22306,7 +22570,7 @@ function applySheetAddressTitle(backMode = "cart") {
       }
       await Promise.allSettled(tasks);
       if (typeof updateCartModeHeaderUi === "function") {
-        updateCartModeHeaderUi(cartPageHeaderContent || openCartSheetCtx?.listEl);
+        updateCartModeHeaderUi(useCartPage ? cartPage : wrap);
       }
       cartPageContent?._shopCartHeaderSync?.();
     };
@@ -22900,6 +23164,8 @@ function renderSheetAddressList() {
   // events
   btn.addEventListener("click", async () => {
     if(document.body.classList.contains('page-kso')){state.cartBonusRedeemEnabled=false;await showSheetCheckout();return;}
+    await getOrderConfig();
+    if (!requireCartOrderTimeSelection()) return;
     const authorized = await requireAuthForCheckout({ isSheet: true });
     if (!authorized) return;
     await startCheckoutFlow({ isSheet: true, forceAddressRefresh: false });
@@ -23416,8 +23682,13 @@ function renderSheetAddressList() {
     });
   }
 
-  function openLoginSheet({ onSuccess, fromCheckout = false, onCancel = null, phone } = {}) {
+  function openLoginSheet({ onSuccess, fromCheckout = false, onCancel = null, phone, skipSheetHistory = false, overCheckout = false } = {}) {
     if (!window.AppModal) return;
+    const previousNavigation = overCheckout ? { ...sheetNavigationState } : null;
+    if (overCheckout) {
+      setShopModalCloseBehavior("default");
+      resetShopModalHeaderUi();
+    }
     let completedSuccessfully = false;
     const wrappedOnSuccess = (...args) => {
       completedSuccessfully = true;
@@ -23475,6 +23746,7 @@ function renderSheetAddressList() {
     window.AppModal.open({
       title: "Вход",
       content: wrap,
+      skipSheetHistory,
       onClose: () => {
         wrap.dispose();
         if (fromCheckout && openCartSheetCtx) {
@@ -23494,6 +23766,7 @@ function renderSheetAddressList() {
         sheetNavigationState.type = null;
         sheetNavigationState.screen = null;
         sheetNavigationState.data = null;
+        if (previousNavigation) Object.assign(sheetNavigationState, previousNavigation);
       },
     });
   }
@@ -23549,7 +23822,30 @@ function renderSheetAddressList() {
   }
 
   function getEffectiveOrderStoredDiscountBreakdown(order) {
-    return buildOrderStoredDiscountBreakdown(order);
+    const entries = buildOrderStoredDiscountBreakdown(order);
+    const entriesTotal = roundPrice(entries.reduce((sum, entry) => sum + entry.amount, 0));
+    const unallocatedDiscount = roundPrice(Math.max(0, Number(order?.discount_amount || 0) - entriesTotal));
+    const recordedAutoDiscount = roundPrice(entries.reduce((sum, entry) =>
+      sum + (["auto_add", "auto_add_discount"].includes(entry.key) ? entry.amount : 0), 0));
+    const autoDiscount = roundPrice((Array.isArray(order?.items) ? order.items : []).reduce((sum, item) => {
+      if (Number(item?.auto_add) !== 1 || Number(item?.auto_add_rule_version) !== 1 || Number(item?.is_gift_reward) === 1) return sum;
+      if (item.price == null || !Number.isFinite(Number(item.price))) return sum;
+      const qty = Math.max(0, Number(item.qty || 0));
+      const freeQty = Math.min(qty, Math.max(0, Number(item.auto_add_free_qty || 0)));
+      const originalTotal = Math.max(
+        Number(item.old_line_total || 0), Number(item.discount?.original_line_total || 0),
+        Number(item.old_price || 0) * qty, Number(item.unit_price_before_discount || 0) * qty
+      );
+      // Use saved unit prices before order-level benefits, not the discounted line_total.
+      return sum + roundPrice(Math.max(0, originalTotal - Number(item.price || 0) * (qty - freeQty)));
+    }, 0));
+    const missingAutoDiscount = roundPrice(Math.max(0, autoDiscount - recordedAutoDiscount - unallocatedDiscount));
+    if (!(missingAutoDiscount > 0)) return entries;
+    const breakdown = appendOrderOtherDiscountEntryIfNeeded(entries, Number(order?.discount_amount || 0));
+    const autoEntry = breakdown.find(entry => ["auto_add", "auto_add_discount"].includes(entry.key));
+    if (autoEntry) autoEntry.amount = roundPrice(autoEntry.amount + missingAutoDiscount);
+    else breakdown.push({ key: "auto_add", title: "Автодобавление", amount: missingAutoDiscount, sourceKind: null, promoCode: null });
+    return breakdown;
   }
 
 
@@ -23613,6 +23909,9 @@ function renderSheetAddressList() {
       subtotalBeforeDiscounts,
       discountAmount,
       changeFrom: Number(order?.change_from || 0),
+      bonusAccrualAmount: order?.benefits_meta?.bonus_accrual_amount ?? (order?.benefits_meta?.bonus_level_id || order?.benefits_meta?.bonus_accrual_blocked_by_redeem ? 0 : null),
+      bonusAccrualBlockedByRedeem: order?.benefits_meta?.bonus_accrual_blocked_by_redeem === true,
+      promoCode: str(order?.promo_code || "").trim(),
       paymentTitle: str(order?.payment_title || "").trim(),
       breakdown,
       orderDiscountTitles: [],
@@ -23636,9 +23935,13 @@ function renderSheetAddressList() {
   let shopOrderScopeGeneration = 0;
   const shopOrderRequestScopeKey = () => `${shopOrderScopeKey()}:${shopOrderScopeGeneration}`;
 
+  function getShopOrderTimeOptionTitle(code, title) {
+    return code === "on_date" ? "\u041f\u0440\u0435\u0434\u0437\u0430\u043a\u0430\u0437" : String(title || "");
+  }
+
   function getShopOrderTiming(order) {
     const timeCode = String(order?.time_option_code || "").toLowerCase();
-    const timeLabel = ({ asap: "Быстрее", urgent: "Быстрее", at_time: "Ко времени", on_date: "На дату" })[timeCode] || String(order?.time_option_title || "");
+    const timeLabel = getShopOrderTimeOptionTitle(timeCode, order?.time_option_title);
     // scheduled_at is already a store-local wall time, never convert it via the device timezone.
     const scheduled = String(order?.scheduled_at || "");
     const date = scheduled.match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -23684,7 +23987,14 @@ function renderSheetAddressList() {
     if (Number(order?.cutlery_qty) > 0) deliveryRows.push(["Приборы", `${Number(order.cutlery_qty)} шт.`]);
     const customer = { name: String(order?.customer_name || ""), phone: String(order?.customer_phone || ""), photo: String(order?.customer_photo || "") };
     const items = sortRepeatOrderItemsForDisplay(Array.isArray(order?.items) ? order.items : []);
-    const paymentRows = [["Способ оплаты", payment], ["Сумма товаров", money(summary.subtotalBeforeDiscounts)], ["Скидка", money(summary.discountAmount)], ["Доставка", money(summary.deliveryCost)]];
+    const paymentRows = [["Способ оплаты", payment], ["Сумма товаров", money(summary.subtotalBeforeDiscounts)], ["Ваша выгода", money(summary.discountAmount)], ["Доставка", money(summary.deliveryCost)]];
+    if (paymentCode === "cash") {
+      const change = resolveCartPricingChangeState(order, summary.orderTotal, paymentCode);
+      paymentRows.splice(1, 0, ...(change.changeFrom != null
+        ? [["Сдача с", money(change.changeFrom)], ["Сдача", money(change.changeAmount)]]
+        : [["Сдача", "Без сдачи"]]));
+    }
+    if (summary.promoCode) paymentRows.push(["Промокод", summary.promoCode]);
     return {
       id: Number(order?.id), number: String(order?.order_number || order?.public_number || order?.id || ""),
       method, timing, steps, stage, isFinal, isCancelled,
@@ -23694,7 +24004,7 @@ function renderSheetAddressList() {
       deliveryRows, deliverySignature: JSON.stringify(deliveryRows),
       customer, customerSignature: JSON.stringify(customer), payment, paymentRows, paymentPresentation,
       paymentSummary:order.paymentSummary,publicId:order.public_id,
-      paymentSignature: JSON.stringify([paymentRows, summary.orderTotal, summary.breakdown, summary.orderDiscountTitles,order.paymentSummary]),
+      paymentSignature: JSON.stringify([paymentRows, summary, order.paymentSummary]),
       summary, totalsSignature: JSON.stringify(summary),
     };
   }
@@ -23713,20 +24023,20 @@ function renderSheetAddressList() {
   function renderOrderDiscountDetails(summary, rowClass = "shop-order-summary-row", labelClass = "shop-order-summary-label", valueClass = "shop-order-summary-value") {
     let html = "";
       const hasBreakdown = summary.breakdown.length > 0 || summary.orderDiscountTitles.length > 0;
-      html += `<div class="${rowClass} shop-order-summary-discount">`;
+      html += `<div class="${rowClass} shop-order-summary-discount shop-order-summary-savings-row">`;
       if (hasBreakdown) {
         html += `<span class="shop-order-summary-discount-label-wrap">`;
-        html += `<span class="${labelClass}">Скидка</span>`;
-        html += `<button type="button" class="shop-order-summary-discount-info-btn" data-order-discount-toggle aria-label="Показать расшифровку скидки" aria-expanded="false"><i class="fas fa-info"></i></button>`;
+        html += `<span class="${labelClass}">Ваша выгода</span>`;
+        html += `<button type="button" class="shop-order-summary-discount-info-btn" data-order-discount-toggle aria-label="Показать расшифровку выгоды" aria-expanded="false"><i class="fas fa-chevron-down"></i></button>`;
         html += `</span>`;
       } else {
-        html += `<span class="${labelClass}">Скидка</span>`;
+        html += `<span class="${labelClass}">Ваша выгода</span>`;
       }
       html += `<span class="${valueClass} shop-checkout-discount-value">-${money(summary.discountAmount)}</span>`;
       html += `</div>`;
 
       if (hasBreakdown) {
-        html += `<div class="shop-order-summary-discount-breakdown" data-order-discount-breakdown aria-hidden="true">`;
+        html += `<div class="shop-order-summary-discount-breakdown shop-order-summary-savings-breakdown" data-order-discount-breakdown aria-hidden="true">`;
         summary.breakdown.forEach((entry) => {
           html += `<div class="shop-order-summary-discount-breakdown-row">`;
           html += `<span class="shop-order-summary-discount-breakdown-label">${escapeHtml(formatOrderDiscountBreakdownTitle(entry))}</span>`;
@@ -23779,14 +24089,23 @@ function renderSheetAddressList() {
     updateShopOrderPaymentFooter(order);
   }
 
+  function canChangeShopOrderPayment(payment) {
+    return payment?.canChangeMethod === true && Date.parse(payment.methodChangeDeadline) > Date.now();
+  }
+
   function renderShopOrderPayment(view) {
     const payment=view.paymentSummary;
+    const bonusSummary = document.createElement("div");
+    if (view.summary.bonusAccrualAmount != null) {
+      bonusSummary.appendChild(createCartBonusAccrualSummaryRow(view.summary));
+      bonusSummary.querySelector(".shop-order-summary-label").textContent = "Бонусы за заказ";
+    }
     const refunds=(payment?.refunds || []).map(refund=>`<p role="status">${escapeHtml(refund.attentionRequired?'Возврат требует проверки':({created:'Возврат ожидает отправки',pending:'Возврат обрабатывается',succeeded:'Деньги возвращены',failed:'Возврат не выполнен',cancelled:'Возврат отменён'})[refund.state] || 'Статус возврата уточняется')}: ${money(refund.amount)}${refund.receiptRegistration==='pending'?' · Чек формируется':refund.receiptRegistration==='succeeded'?' · Чек зарегистрирован':refund.receiptRegistration==='canceled'?' · Требуется проверка чека':''}</p>`).join('');
     const status=view.paymentPresentation;
     const actions=payment && !payment.paymentSatisfied && !view.isCancelled
-      ? '<div class="shop-order-payment-actions">'+(shopOrderOnlineAvailable?'<button type="button" class="control shop-payment-button shop-payment-button--primary" data-shop-order-payment="'+escapeHtml(view.publicId)+'">'+(payment.canPay || !payment.required?(payment.required?'Повторить онлайн-оплату':'Оплатить онлайн'):'Проверить оплату')+'</button>':'')+(!payment.paidAmount && payment.canChangeMethod!==false?'<button type="button" class="control shop-payment-button shop-payment-button--secondary" data-shop-order-change-payment="'+escapeHtml(view.publicId)+'">Сменить оплату</button>':'')+'</div>':'';
+      ? '<div class="shop-order-payment-actions">'+(shopOrderOnlineAvailable?'<button type="button" class="control shop-payment-button shop-payment-button--primary" data-shop-order-payment="'+escapeHtml(view.publicId)+'">'+(payment.canPay || !payment.required?(payment.required?'Повторить онлайн-оплату':'Оплатить онлайн'):'Проверить оплату')+'</button>':'')+(!payment.paidAmount && canChangeShopOrderPayment(payment)?'<button type="button" class="control shop-payment-button shop-payment-button--secondary" data-shop-order-change-payment="'+escapeHtml(view.publicId)+'" data-shop-order-change-payment-deadline="'+escapeHtml(payment.methodChangeDeadline)+'">Сменить оплату</button>':'')+'</div>':'';
     const badges='<div class="shop-order-info-row shop-order-payment-badges"><span>Способ оплаты</span><strong class="shop-order-payment-method">'+escapeHtml(status.method)+'</strong></div>';
-    return actions+badges+(payment?.paidAmount?renderShopOrderPairs([['Оплачено',money(payment.paidAmount/100)]]):'')+(payment?.refundedAmount?renderShopOrderPairs([['Возвращено',money(payment.refundedAmount/100)],['Осталось после возврата',money(Math.max(0,payment.paidAmount-payment.refundedAmount)/100)]]):'')+(view.isCancelled && payment?.paidAmount>payment?.refundedAmount?'<p>Возврат оплаты не завершён</p>':'')+refunds+view.paymentRows.filter(row=>row[0]!=='Способ оплаты').map(row=>row[0]==='Скидка' && view.summary.discountAmount>0?renderOrderDiscountDetails(view.summary,'shop-order-info-row','shop-order-info-label','shop-order-info-value'):renderShopOrderPairs([row])).join('')+'<div class="shop-order-payment__total"><strong>ИТОГО</strong><strong data-order-total>'+money(view.summary.orderTotal)+'</strong></div>';
+    return actions+badges+(payment?.paidAmount?renderShopOrderPairs([['Оплачено',money(payment.paidAmount/100)]]):'')+(payment?.refundedAmount?renderShopOrderPairs([['Возвращено',money(payment.refundedAmount/100)],['Осталось после возврата',money(Math.max(0,payment.paidAmount-payment.refundedAmount)/100)]]):'')+(view.isCancelled && payment?.paidAmount>payment?.refundedAmount?'<p>Возврат оплаты не завершён</p>':'')+refunds+view.paymentRows.filter(row=>row[0]!=='Способ оплаты').map(row=>row[0]==='Ваша выгода' && view.summary.discountAmount>0?renderOrderDiscountDetails(view.summary,'shop-order-info-row','shop-order-info-label','shop-order-info-value'):renderShopOrderPairs([row])).join('')+'<div class="shop-order-payment__total"><strong>ИТОГО</strong><strong data-order-total>'+money(view.summary.orderTotal)+'</strong></div>'+bonusSummary.innerHTML;
   }
   function renderShopOrderStep(step, index) {
     return `<div class="shop-order-progress__step is-${step.state}" data-order-progress-step="${index}" ${step.state === "current" ? 'aria-current="step"' : ""}><span class="shop-order-progress__node"><i class="fas ${step.state === "completed" ? "fa-check" : step.icon}" aria-hidden="true"></i></span><span data-order-step-label>${escapeHtml(step.title)}</span></div>`;
@@ -23802,7 +24121,7 @@ function renderSheetAddressList() {
     shopOrderSnapshots.set(view.id, order);
     shopOrderDetailsLoaded.add(view.id);
     renderShopOrderAccordion.orderId = `${view.id}-${++renderShopOrderDetails.sequence}`;
-    return `<div class="shop-order-details shop-order-details--variant-a${order?.privacy_restricted ? " is-restricted-order" : ""}" data-order-details-id="${view.id}"><section class="shop-order-progress" data-order-progress><div class="shop-order-progress__head"><strong data-order-method>${escapeHtml(view.method)}</strong><span data-order-timing>${escapeHtml(view.timing)}</span></div><div class="shop-order-progress__route">${view.steps.map(renderShopOrderStep).join("")}</div><span class="shop-order-progress__announcement" role="status" data-order-status-announcement>${escapeHtml(view.statusLabel)}</span></section>${view.comment ? `<section class="shop-order-comment" data-order-comment>${renderShopOrderComment(view.comment)}</section>` : ""}${renderShopOrderAccordion("products", "Товары", "fa-bag-shopping", `${view.items.length} позиций`, money(view.summary.subtotalBeforeDiscounts - view.summary.discountAmount), `<div class="shop-cart-items">${renderSharedReadonlyOrderItemsHtml(view.items, order)}</div>`, true)}${renderShopOrderAccordion("delivery", "Детали получения", "fa-location-dot", view.method, "", renderShopOrderPairs(view.deliveryRows))}<section class="shop-order-customer" data-order-customer>${renderShopOrderCustomer(view)}</section>${renderShopOrderAccordion("payment", view.paymentPresentation.title, "fa-wallet", view.payment, money(view.summary.orderTotal), renderShopOrderPayment(view), false, view.paymentPresentation.tone)}</div>`;
+    return `<div class="shop-order-details shop-order-details--variant-a${order?.privacy_restricted ? " is-restricted-order" : ""}" data-order-details-id="${view.id}"><section class="shop-order-progress" data-order-progress><div class="shop-order-progress__head"><strong data-order-method>${escapeHtml(view.method)}</strong><span data-order-timing>${escapeHtml(view.timing)}</span></div><div class="shop-order-progress__route">${view.steps.map(renderShopOrderStep).join("")}</div><span class="shop-order-progress__announcement" role="status" data-order-status-announcement>${escapeHtml(view.statusLabel)}</span></section>${view.comment ? `<section class="shop-order-comment" data-order-comment>${renderShopOrderComment(view.comment)}</section>` : ""}${renderShopOrderAccordion("products", "Товары", "fa-bag-shopping", `${view.items.length} позиций`, money(view.summary.subtotalBeforeDiscounts - view.summary.discountAmount), `<div class="shop-cart-items">${renderSharedReadonlyOrderItemsHtml(view.items, order)}</div>`, true)}${renderShopOrderAccordion("delivery", "Детали получения", "fa-location-dot", view.method, "", renderShopOrderPairs(view.deliveryRows))}<section class="shop-order-customer" data-order-customer>${renderShopOrderCustomer(view)}</section>${renderShopOrderAccordion("payment", view.paymentPresentation.title, "fa-wallet", view.payment, money(view.summary.orderTotal), renderShopOrderPayment(view), true, view.paymentPresentation.tone)}${!order?.privacy_restricted && view.items.length ? `<button type="button" class="control shop-payment-button shop-payment-button--secondary" data-shop-order-repeat><i class="fas fa-rotate-right" aria-hidden="true"></i> \u041f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u044c \u0437\u0430\u043a\u0430\u0437</button>` : ""}</div>`;
   }
   renderShopOrderDetails.sequence = 0;
 
@@ -23810,6 +24129,23 @@ function renderSheetAddressList() {
     bindShopOrderPaymentActions(root);
     void refreshShopOrderPaymentAvailability(root);
     bindOrderSummaryDiscountToggles(root);
+    root.querySelectorAll("[data-shop-order-repeat]").forEach(button => {
+      button.onclick = async () => {
+        if (button.disabled) return;
+        const details = button.closest("[data-order-details-id]");
+        const order = shopOrderSnapshots.get(Number(details?.dataset.orderDetailsId));
+        if (!order || order.privacy_restricted) return;
+        button.disabled = true;
+        try {
+          await repeatOrderItemsToCart(order.items);
+        } catch (error) {
+          console.error("Repeat order failed", error);
+          showToast("\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u044c \u0437\u0430\u043a\u0430\u0437");
+        } finally {
+          button.disabled = false;
+        }
+      };
+    });
     root.closest(".app-modal")?.classList.add("shop-order-modal");
     root.querySelectorAll(".shop-order-accordion__button").forEach((button) => {
       button.onclick = () => {
@@ -23825,7 +24161,15 @@ function renderSheetAddressList() {
       button.onclick=()=>showShopPaymentReturn(button.dataset.shopOrderPayment,true);
     });
     root.querySelectorAll('[data-shop-order-change-payment]').forEach(button=>{
-      button.onclick=()=>showShopOrderChangePayment(button.dataset.shopOrderChangePayment);
+      clearTimeout(button.__shopPaymentDeadlineTimer);
+      const deadline = Date.parse(button.dataset.shopOrderChangePaymentDeadline);
+      const remaining = deadline - Date.now();
+      if (!(remaining > 0)) { button.remove(); return; }
+      button.__shopPaymentDeadlineTimer = setTimeout(() => button.remove(), remaining);
+      button.onclick = () => {
+        if (Date.now() >= deadline) { button.remove(); return; }
+        showShopOrderChangePayment(button.dataset.shopOrderChangePayment);
+      };
     });
   }
 
@@ -24041,7 +24385,7 @@ function renderSheetAddressList() {
     let order=null,methods=[],selected=null,changeFrom=null,busy=false,transition=false,stage='methods';
     const headers={},token=localStorage.getItem(`shop-payment:${buildDeliveryCacheScope().tenant_id}:${publicId}`);
     if(token)headers['x-order-payment-token']=token;
-    if(window.AppModal.isOpen())window.AppModal.close('payment-choice-transition');
+    if(window.AppModal.isOpen())await window.AppModal.close('payment-choice-transition');
     if (warning) {
       let details;
       try {
@@ -24079,7 +24423,7 @@ function renderSheetAddressList() {
           saveText: 'Повторить онлайн-оплату',
           cancelText: 'Сменить способ оплаты',
           cancelValue: 'change-payment',
-          showCancel: details.data.paymentSummary.canChangeMethod !== false,
+          showCancel: canChangeShopOrderPayment(details.data.paymentSummary),
         });
       } finally { waiting = false; clearTimeout(refreshTimer); }
       if (scope !== shopOrderRequestScopeKey()) return;
@@ -24096,8 +24440,8 @@ function renderSheetAddressList() {
       document.body.classList.remove('shop-payment-choice-open');
     };
     const current=()=>!transition && window.AppModal.isOpen() && content.isConnected && scope===shopOrderRequestScopeKey();
-    const openDetails=(initialOrder=null)=>{
-      transition=true;clearStyle();window.AppModal.close('payment-choice');
+    const openDetails=async(initialOrder=null)=>{
+      transition=true;await window.AppModal.close('payment-choice');clearStyle();
       void showShopPaymentReturn(publicId,false,null,false,initialOrder?.id?initialOrder:null);
     };
     window.AppModal.open({title:'Способ оплаты',content,hideFooter:true,onClose:()=>{
@@ -24125,7 +24469,7 @@ function renderSheetAddressList() {
       modal.classList.remove('shop-payment-cash-modal');
       content.replaceChildren(message);
       window.AppModal.setTitle('Способ оплаты');
-      const expired=order.paymentSummary?.canChangeMethod===false;
+      const expired=!canChangeShopOrderPayment(order.paymentSummary);
       const locked=Boolean(expired || order.paymentSummary?.attentionRequired || order.paymentSummary?.paidAmount);
       const deadline=order.paymentSummary?.methodChangeDeadline;
       message.textContent=expired?'Время смены способа оплаты истекло. Оплатить онлайн по-прежнему можно в заказе.'
@@ -24145,6 +24489,7 @@ function renderSheetAddressList() {
       });
       const confirm=button('Подтвердить смену оплаты',async()=>{
         if(busy || locked || shopPaymentMethodChanges.has(publicId))return;
+        if (!canChangeShopOrderPayment(order.paymentSummary)) { render(); return; }
         if(!selected) {
           cards.classList.add('is-invalid');
           setTimeout(()=>cards.classList.remove('is-invalid'),2600);
@@ -24522,15 +24867,10 @@ function renderSheetAddressList() {
   function hasLiveCartSheetContext() {
     if (!openCartSheetCtx || typeof openCartSheetCtx !== "object") return false;
     const listEl = openCartSheetCtx.listEl;
-    if (!listEl || !listEl.isConnected) return false;
+    if (!listEl || !listEl.isConnected || openCartSheetCtx.wrapEl?.closest(".hidden")) return false;
     const cartPage = document.getElementById("shopCartPage");
-    if (
-      document.body?.classList.contains("shop-cart-page-active")
-      && cartPage?.contains(listEl)
-    ) {
-      return true;
-    }
-    if (window.AppModal?.body && !window.AppModal.body.contains(listEl)) return false;
+    if (document.body?.classList.contains("shop-cart-page-active")) return !!cartPage?.contains(listEl);
+    if (!window.AppModal?.isOpen?.() || !window.AppModal.body?.contains(listEl)) return false;
     return true;
   }
 
@@ -24772,6 +25112,11 @@ function renderSheetAddressList() {
       await refreshAddressState({ force: !!forceAddressRefresh });
     }
     if (runId !== checkoutFlowRunId) return false;
+    if (!document.body.classList.contains("page-kso")) {
+      await getOrderConfig();
+      if (runId !== checkoutFlowRunId) return false;
+      if (!requireCartOrderTimeSelection()) return false;
+    }
 
     const isPickupMode = window._deliveryMode === "pickup";
     const hasPickupStore = Number(window._selectedPickupStoreId || 0) > 0;
@@ -27132,7 +27477,7 @@ function renderSheetAddressList() {
       if (addBtn) addBtn.textContent = "Добавить адрес";
     }
 
-    function openProfileAddressFormFromProfile(address) {
+    async function openProfileAddressFormFromProfile(address) {
       const openForm = () => {
         openCartSheet();
         if (openCartSheetCtx?.showSheetAddressForm) {
@@ -27140,7 +27485,7 @@ function renderSheetAddressList() {
         }
       };
       if (window.AppModal?.isOpen?.()) {
-        window.AppModal.close("sheet");
+        await window.AppModal.close("sheet");
         setTimeout(openForm, 0);
       } else {
         openForm();
@@ -30080,7 +30425,7 @@ function renderSheetAddressList() {
     try { await apiJson("/api/public/auth/logout", { method: "POST", body: {} }); } catch {}
     clearCustomer({ fullReset: true });
     syncHeaderProfilePhoto(null);
-    if (closeModal && window.AppModal?.isOpen?.()) window.AppModal.close('logout');
+    if (closeModal && window.AppModal?.isOpen?.()) await window.AppModal.close('logout');
     await refreshAddressState();
     return true;
   }
@@ -30570,6 +30915,7 @@ function renderSheetAddressList() {
     sheetNavigationState.data = { sourceScreen, returnToProfile };
     document.body.classList.add("shop-orders-page-active");
     page.classList.remove("hidden");
+    window.AppModal?.animateOpen(page);
     setActiveNav(returnToProfile || sourceScreen === "profile" ? "profile" : "orders");
     content.scrollTop = 0;
 
@@ -30858,7 +31204,7 @@ function renderSheetAddressList() {
           await openSheetCheckoutFlow();
           return;
         }
-        if(window.AppModal?.isOpen?.())window.AppModal.close("sheet");
+        if(window.AppModal?.isOpen?.())await window.AppModal.close("sheet");
         setTimeout(()=>{
           if(checkoutAuthResumeId!==checkoutFlowRunId)return;
           void startCheckoutFlow({isSheet:!!isSheet || useMobileCartPage,forceAddressRefresh:true});
@@ -31893,6 +32239,8 @@ function setBottomNavActive(tab) {
     try {
       return JSON.stringify({
         items: normalizedItems,
+        scope: buildDeliveryCacheScopeKey(),
+        catalog_revision: storefrontCatalogRevision,
         method_code: resolveCartPricingMethodCode(safeDraft),
         promo_code: normalizeCheckoutBenefitsPromoInputValue(safeDraft?.promo_code || "", { trim: true }),
         selected_discount_id: normalizeCheckoutSelectedDiscountId(safeDraft?.selected_discount_id),
@@ -31905,6 +32253,82 @@ function setBottomNavActive(tab) {
     } catch {
       return "";
     }
+  }
+
+  let checkoutProductConditionsCache = null;
+
+  function ensureCheckoutProductConditions() {
+    if (document.body.classList.contains("page-kso")) return Promise.resolve();
+    const productIds = new Set();
+    const comboIds = new Set();
+    const addProducts = item => {
+      const id = Number(item.product_id);
+      if (id > 0) productIds.add(id);
+      const product = state.productCache.get(id);
+      for (const rule of getSharedShopProductRuntime().getProductPreorderProducts(product, item)) productIds.add(Number(rule.id));
+      for (const option of item.option_items || item.options || []) {
+        const target = Number(option.target_product_id || option.product_id);
+        if (target > 0 && Number(option.qty ?? option.quantity ?? 1) > 0) productIds.add(target);
+      }
+    };
+    for (const item of state.cart || []) {
+      if (!(Number(item.qty) > 0)) continue;
+      if (item.type === 'combo') {
+        comboIds.add(Number(item.combo_id));
+        for (const selection of item.selections || []) addProducts(selection);
+      } else addProducts(item);
+    }
+
+    const ids = [...productIds].sort((a, b) => a - b);
+    const combos = [...comboIds].sort((a, b) => a - b);
+    const scopeKey = buildDeliveryCacheScopeKey();
+    const revision = storefrontCatalogRevision;
+    const generations = ids.map(id => [id, getStockConfigGeneration(id)]);
+    const key = JSON.stringify([
+      scopeKey,
+      revision,
+      generations,
+      combos,
+    ]);
+    const cached = checkoutProductConditionsCache;
+    if (cached?.key === key) {
+      if (cached.promise) return cached.promise;
+      if (cached.expiresAt > Date.now()
+        && ids.every(id => ['order', 'preorder'].includes(state.productCache.get(id)?.sale_mode))
+        && combos.every(id => comboDetailsCache.get(id)?.data && comboDetailsCache.get(id).expiresAt > Date.now())) {
+        return Promise.resolve();
+      }
+    }
+
+    const entry = { key, expiresAt: 0, promise: null };
+    checkoutProductConditionsCache = entry;
+    entry.promise = (async () => {
+      const [response] = await Promise.all([
+        productIds.size ? apiJson('/api/public/products/batch/by-ids', { method:'POST', body:{ ids:[...productIds] } }) : Promise.resolve({data:{}}),
+        ...[...comboIds].map(id => resolveComboDetails(id, {force:true})),
+      ]);
+      if (checkoutProductConditionsCache !== entry
+        || scopeKey !== buildDeliveryCacheScopeKey()
+        || revision !== storefrontCatalogRevision
+        || generations.some(([id, generation]) => getStockConfigGeneration(id) !== generation)) {
+        throw new Error("CHECKOUT_PRODUCT_CONDITIONS_CHANGED");
+      }
+      for (const id of productIds) {
+        const product = response?.data?.[id];
+        if (!product || !['order','preorder'].includes(product.sale_mode)) throw new Error('Не удалось обновить условия товаров корзины.');
+        const updated = { ...state.productCache.get(id), ...product };
+        state.productCache.set(id,updated);
+        mergeProductPassport(id,{product:updated});
+      }
+      entry.expiresAt = Date.now() + COMBO_DETAILS_CACHE_TTL_MS;
+      queueCartOrderTimeUi();
+    })().catch(error => {
+      if (checkoutProductConditionsCache === entry) checkoutProductConditionsCache = null;
+      throw error;
+    }).finally(() => {
+      entry.promise = null;
+    });
+    return entry.promise;
   }
 
   async function runCheckoutOpenPrewarm(reason = "checkout", explicitKey = "", explicitItems = null, explicitDraft = null) {
@@ -31933,6 +32357,10 @@ function setBottomNavActive(tab) {
     });
 
     const prewarmPromise = Promise.all([
+      Promise.resolve(ensureCheckoutProductConditions()).catch(error => {
+        console.warn("Checkout product conditions prewarm failed", error);
+        return null;
+      }),
       Promise.resolve(getOrderConfig()).catch(() => null),
       Promise.resolve(warmCheckoutDeliveryConditions(`${reason}:delivery`)).catch(() => null),
       token
@@ -33645,6 +34073,932 @@ function setBottomNavActive(tab) {
       setShopPaymentLoading(false,loadingSequence);
     }
   }
+  function createShopOrderTiming({ getConfig, getMethodCode, getPickupStoreId, getQuote }) {
+    function getOptions() {
+      const cfg = getConfig();
+      const timeOptions = (cfg.timeOptions || []).map(x => ({ code: x.code, title: x.title, icon: x.icon }));
+      for(const [code,title] of [['asap','\u0411\u044b\u0441\u0442\u0440\u0435\u0435'],['at_time','\u041a\u043e \u0432\u0440\u0435\u043c\u0435\u043d\u0438'],['on_date','\u041d\u0430 \u0434\u0430\u0442\u0443']]) {
+        if(!timeOptions.some(option=>option.code===code))timeOptions.push({code,title});
+      }
+      return timeOptions;
+    }
+    function getOptionsMap() {
+      return Object.fromEntries((getConfig().timeOptions || []).map(option => [option.code, option]));
+    }
+    function getTitle(code) {
+      return getShopOrderTimeOptionTitle(code, getOptions().find(option => option.code === code)?.title);
+    }
+    function getCheckoutTimeScheduleContext() {
+      const cfg = getConfig();
+      const deliveryQuote = getQuote();
+      const selectedPickupStoreId = getPickupStoreId();
+      const methodCode = getMethodCode();
+      const storeId=methodCode==='delivery' ? (deliveryQuote?.delivery_store_id || state.selectedAddress?.delivery_store_id || cfg.deliverySettings?.default_store_id || cfg.settingsStoreId) : (selectedPickupStoreId || cfg.settingsStoreId);
+      const store=(cfg.checkoutStores || []).find(row=>Number(row.id)===Number(storeId));
+      const pointHours=store?.storeHours || (Number(storeId)===Number(cfg.settingsStoreId)?cfg.storeHours:[]);
+      const deliveryHours=store?.delivery_hours || cfg.storeDeliveryHours || [];
+      const sets=[pointHours || []];
+      if(methodCode==='delivery' && Number(store?.use_delivery_hours ?? 1)===1)sets.push(deliveryHours);
+      const timezone=String(store?.timezone || cfg.storeTimezone || '+0');
+      const now=getStoreDateNow(timezone);
+      const schedule={hours:pointHours || [],sets,timezone};
+      schedule.isOpen=window.ShopCheckoutSchedule.allows(schedule,now,now.getUTCHours()*60+now.getUTCMinutes());
+      schedule.preorder = getCheckoutPreorders(schedule.timezone);
+      return schedule;
+    }
+
+    function getCheckoutTimeTimezone() {
+      return getCheckoutTimeScheduleContext().timezone || getConfig().storeTimezone || "+0";
+    }
+
+    function getCheckoutPreorders(timezone) {
+      const ids = new Set();
+      const combos = new Map();
+      const inherited = new Map();
+      const addOptions = item => {
+        const product = state.productCache.get(Number(item.product_id));
+        for (const rule of getSharedShopProductRuntime().getProductPreorderProducts(product, item)) inherited.set(Number(rule.id), rule);
+        for (const option of item.option_items || item.options || []) {
+          if (Number(option.qty ?? option.quantity ?? 1) > 0) ids.add(Number(option.target_product_id || option.product_id));
+        }
+      };
+      for (const item of state.cart || []) {
+        if (!(Number(item.qty) > 0)) continue;
+        if (item.type === 'combo') {
+          const comboId = Number(item.combo_id);
+          const combo = comboDetailsCache.get(comboId)?.data
+            || [...state.combosByCategory.values()].flat().find(row => Number(row.id) === comboId);
+          combos.set(`combo:${comboId}`, combo);
+          for (const row of item.selections || []) { ids.add(Number(row.product_id)); addOptions(row); }
+        }
+        else ids.add(Number(item.product_id));
+        addOptions(item);
+      }
+      const result = { products: [], error: '' };
+      const today = getTodayDateString(timezone);
+      const entities = new Map([...ids].filter(id => id > 0).map(id => [id, state.productCache.get(id)]));
+      for (const [id, combo] of combos) entities.set(id, combo);
+      for (const [id, product] of inherited) entities.set(id, product);
+      for (const [id, product] of entities) {
+        if (!product || !['order','preorder'].includes(product.sale_mode)) {
+          result.error = 'Не удалось получить режим продажи товаров. Обновите корзину.';
+          continue;
+        }
+        if (product.sale_mode !== 'preorder') continue;
+        let settings = product.preorder_settings_json;
+        try { if (typeof settings === 'string') settings = JSON.parse(settings); }
+        catch (error) { result.error = 'Не удалось прочитать условия предзаказа.'; }
+        if (!settings || !Number.isSafeInteger(settings.lead_hours) || settings.lead_hours <= 0
+          || !['any','period'].includes(settings.acceptance?.mode)
+          || !['any','period','dates'].includes(settings.receipt?.mode)
+          || !Array.isArray(settings.receipt.weekdays) || !Array.isArray(settings.receipt.dates)) {
+          result.error = 'Некорректные условия предзаказа. Обновите корзину.';
+          continue;
+        }
+        result.products.push({ product_id: id, settings });
+        if (settings.acceptance.mode === 'period' && (today < settings.acceptance.start || today > settings.acceptance.end)) {
+          result.error = `Сейчас предзаказ товара «${product.name}» не принимается.`;
+        }
+      }
+      return result;
+    }
+
+    function getCheckoutAvailableTimeState() {
+      const cfg = getConfig();
+      const timeOptions = getOptions();
+      const timeOptionByCodeInitial = getOptionsMap();
+      const selectedMethod = getMethodCode();
+      if(!(cfg.methods || []).some(method=>method.code===selectedMethod))return {availableOptions:[],fallbackCode:''};
+      const schedule = getCheckoutTimeScheduleContext();
+      if (schedule.preorder.error) return { availableOptions: [], fallbackCode: '', error: schedule.preorder.error };
+      const hasPreorder = schedule.preorder.products.length > 0;
+      const atTimeOption=timeOptionByCodeInitial.at_time;
+      const todaySlots=atTimeOption?buildTimeSlots(atTimeOption,null,schedule.timezone,schedule):[];
+      const onDateOption=timeOptionByCodeInitial.on_date;
+      const futureSlots=onDateOption && getCheckoutSelectableDates(hasPreorder ? 1 : 7).some(date=>buildTimeSlots(onDateOption,date,schedule.timezone,schedule).length>0);
+      const configured=new Set((cfg.timeOptions || []).map(option=>option.code));
+      const availableOptions=timeOptions.filter(option=>configured.has(option.code) && (!hasPreorder || option.code==='on_date') && (option.code==='asap'?schedule.isOpen:option.code==='at_time'?todaySlots.length>0:option.code==='on_date' && futureSlots));
+      const defaultFallback=schedule.isOpen?'asap':todaySlots.length?'at_time':'on_date';
+      const fallbackCode = availableOptions.some(opt => opt.code === defaultFallback)
+        ? defaultFallback
+        : (availableOptions[0]?.code || '');
+      return { availableOptions, fallbackCode };
+    }
+
+    function getCheckoutStoreTodayDate() {
+      const now = getStoreDateNow(getCheckoutTimeTimezone());
+      return new Date(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    }
+
+    function getCheckoutSelectableDates(limit = 30) {
+      const timeOptionByCodeInitial = getOptionsMap();
+      const dates = [];
+      const startDate = getCheckoutStoreTodayDate();
+      const schedule = getCheckoutTimeScheduleContext();
+      const preorder = schedule.preorder;
+      if (preorder.error) return dates;
+      if (preorder.products.length) {
+        const tomorrow = new Date(startDate);
+        tomorrow.setDate(tomorrow.getDate() + 1);
+        let start = getDateString(tomorrow);
+        let end = '9999-12-31';
+        let explicitDates = null;
+        for (const { settings } of preorder.products) {
+          const leadDate = new Date(Date.now() + settings.lead_hours * 3600000 + Number(schedule.timezone || 0) * 3600000);
+          if (!Number.isFinite(leadDate.getTime())) return dates;
+          start = [start, leadDate.toISOString().slice(0,10)].sort().pop();
+          const receipt = settings.receipt;
+          if (receipt.mode === 'period') {
+            start = [start, receipt.start].sort().pop();
+            end = [end, receipt.end].sort()[0];
+          }
+          if (receipt.mode === 'dates') explicitDates = explicitDates === null ? receipt.dates.slice() : explicitDates.filter(date => receipt.dates.includes(date));
+        }
+        const option = timeOptionByCodeInitial.on_date;
+        if (!option || start > end) return dates;
+        const addDate = (key) => {
+          const date = parseShopDateKey(key);
+          if (date && key >= start && key <= end && buildTimeSlots(option,date,schedule.timezone,schedule).length) dates.push(date);
+        };
+        if (explicitDates !== null) {
+          for (const key of [...new Set(explicitDates)].sort()) { addDate(key); if (dates.length >= limit) break; }
+        } else {
+          const cursor = parseShopDateKey(start);
+          // Weekly store schedules and weekday intersections repeat every seven days.
+          // One extra week covers the partial first day caused by lead_hours.
+          const maxDays = limit * 7 + 7;
+          for (let index = 0; index < maxDays && dates.length < limit; index++) {
+            const key = getDateString(cursor);
+            if (key > end) break;
+            addDate(key);
+            cursor.setDate(cursor.getDate() + 1);
+          }
+        }
+        return dates;
+      }
+      for (let index = 1; index <= limit; index += 1) {
+        const nextDate = new Date(startDate);
+        nextDate.setDate(startDate.getDate() + index);
+        dates.push(nextDate);
+      }
+      return dates;
+    }
+
+
+    function readSelection(draft = loadCheckoutDraft()) {
+      const available = getCheckoutAvailableTimeState();
+      const isKso = document.body.classList.contains("page-kso");
+      const confirmed = isKso || draft.time_selection_confirmed === true;
+      let code = confirmed && available.availableOptions.some(option => option.code === draft.time_option_code)
+        ? draft.time_option_code : (isKso ? available.fallbackCode : "");
+      const schedule = getCheckoutTimeScheduleContext();
+      let date = parseShopDateKey(str(draft.scheduled_date || ""));
+      if (code === "on_date" && (!date || getDateString(date) <= getTodayDateString(schedule.timezone)
+        || !buildTimeSlots(getOptionsMap().on_date, date, schedule.timezone, schedule).length)) {
+        if (isKso) date = getCheckoutSelectableDates(schedule.preorder.products.length ? 1 : 7).find(day =>
+          buildTimeSlots(getOptionsMap().on_date, day, schedule.timezone, schedule).length) || null;
+        else code = "";
+      }
+      if (!date) date = getCheckoutStoreTodayDate();
+      const slots = code && code !== "asap"
+        ? buildTimeSlots(getOptionsMap()[code], code === "on_date" ? date : null, schedule.timezone, schedule) : [];
+      const savedTime = extractTimeValue(draft.scheduled_at);
+      const time = slots.includes(savedTime) ? savedTime : (isKso ? slots[0] || "" : "");
+      if (code && code !== "asap" && !time) code = "";
+      return { code, time: code === "asap" ? "" : time, date, available };
+    }
+    return {
+      getOptions, getOptionsMap, getTitle, readSelection,
+      getSchedule: getCheckoutTimeScheduleContext,
+      getTimezone: getCheckoutTimeTimezone,
+      getAvailable: getCheckoutAvailableTimeState,
+      getDates: getCheckoutSelectableDates,
+      getToday: getCheckoutStoreTodayDate,
+    };
+  }
+
+  function saveShopOrderTimeSelection(selection, { confirmed = false } = {}) {
+    const draft = loadCheckoutDraft();
+    const code = selection.code || "";
+    const time = code === "asap" ? "" : (selection.time || "");
+    const date = code === "on_date" ? getDateString(selection.date) : null;
+    const timeConfirmed = !!code && (confirmed || draft.time_selection_confirmed === true);
+    const changed = draft.time_option_code !== code || extractTimeValue(draft.scheduled_at) !== time
+      || (draft.scheduled_date || null) !== date || draft.time_selection_confirmed !== timeConfirmed;
+    if (changed) saveCheckoutDraft({ ...draft, time_option_code: code, scheduled_at: time, scheduled_date: date, time_selection_confirmed: timeConfirmed });
+    if ((state.autoAdd?.scheduledAt || null) !== date) {
+      window.dispatchEvent(new CustomEvent("shop:auto-add-date", { detail: { date } }));
+    }
+    if (changed && typeof window.syncShopCartOrderTimeUi === "function") window.syncShopCartOrderTimeUi();
+  }
+
+  function bindCheckoutHorizontalWheelScroll(node) {
+    if (!node || node.dataset.shopWheelBound === "1") return;
+    node.dataset.shopWheelBound = "1";
+    node.addEventListener("wheel", (event) => {
+      if (!event) return;
+      if (node.scrollWidth <= node.clientWidth + 1) return;
+      const deltaX = Number(event.deltaX || 0);
+      const deltaY = Number(event.deltaY || 0);
+      const rawDelta = Math.abs(deltaX) > Math.abs(deltaY) ? deltaX : deltaY;
+      if (!Number.isFinite(rawDelta) || Math.abs(rawDelta) < 0.5) return;
+      event.preventDefault();
+      node.scrollLeft += rawDelta;
+    }, { passive: false });
+  }
+  function createCheckoutSelectionSheet({ container, registerCleanup, onOpenState, nativePage = false, pageView = false, bottomSheet = false, hostClass = "", destroyOnClose = false, backLabel = "\u041d\u0430\u0437\u0430\u0434 \u043a \u043e\u0444\u043e\u0440\u043c\u043b\u0435\u043d\u0438\u044e", historyState = { shopCartCheckout: true, shopCheckoutSelection: true } }) {
+    const cleanups = [];
+    const registerCheckoutCleanup = callback => {
+      cleanups.push(callback);
+      if (registerCleanup) registerCleanup(callback);
+    };
+    const syncMobileNestedCheckoutSheetState = onOpenState;
+    let destroyed = false;
+    const destroy = () => {
+      if (destroyed) return;
+      destroyed = true;
+      closeCheckoutSelectionSheet({ fromHistory: true });
+      cleanups.splice(0).forEach(callback => callback());
+    };
+    registerCheckoutCleanup(() => {
+      document.body.classList.remove("shop-checkout-selection-sheet-open");
+    });
+
+    if (!nativePage && !bottomSheet) container.style.position = "relative";
+    const checkoutSelectionOverlayContainer = container.closest(".shop-checkout-overlay-panel") || container;
+    const usesCheckoutPageHistory = bottomSheet || nativePage || Boolean(
+      document.body?.classList.contains("shop-cart-page-active")
+      && checkoutSelectionOverlayContainer.classList?.contains("shop-checkout-overlay-panel")
+    );
+    const usesPageHeader = !bottomSheet && (pageView || usesCheckoutPageHistory);
+    const checkoutSelectionOverlayHost = document.createElement("div");
+    checkoutSelectionOverlayHost.className = "shop-checkout-benefits-overlay-host";
+    checkoutSelectionOverlayHost.classList.toggle("shop-checkout-benefits-overlay-host--page", pageView);
+    if (nativePage || checkoutSelectionOverlayContainer !== container) {
+      checkoutSelectionOverlayHost.classList.add("shop-checkout-benefits-overlay-host--checkout-panel");
+    }
+    if (hostClass) checkoutSelectionOverlayHost.classList.add(hostClass);
+    checkoutSelectionOverlayContainer.appendChild(checkoutSelectionOverlayHost);
+    registerCheckoutCleanup(() => {
+      if (checkoutSelectionOverlayHost.parentNode) {
+        checkoutSelectionOverlayHost.parentNode.removeChild(checkoutSelectionOverlayHost);
+      }
+    });
+
+    function closeCheckoutSelectionSheet({ fromHistory = false, immediate = false } = {}) {
+      if (
+        usesCheckoutPageHistory
+        && !fromHistory
+        && checkoutSelectionOverlayHost.classList.contains("is-active")
+        && window.history.state?.shopCheckoutSelection === true
+      ) {
+        window.history.back();
+        return;
+      }
+      const panel = checkoutSelectionOverlayHost.querySelector(".shop-checkout-benefits-overlay-panel");
+      if (immediate || destroyed) window.AppModal?.cancelCloseAnimation(panel);
+      else if (window.AppModal?.animateClose(panel, {
+        backdrop: panel?.parentElement,
+        onFinish: () => closeCheckoutSelectionSheet({ fromHistory: true, immediate: true }),
+      })) return;
+      const wasActive = checkoutSelectionOverlayHost.classList.contains("is-active");
+      checkoutSelectionOverlayHost.classList.remove("is-active");
+      checkoutSelectionOverlayHost.innerHTML = "";
+      if (!bottomSheet && checkoutSelectionOverlayContainer && checkoutSelectionOverlayContainer.classList) {
+        checkoutSelectionOverlayContainer.classList.remove("shop-checkout-overlay-panel--nested-sheet-open");
+        checkoutSelectionOverlayContainer.style.removeProperty("--shop-checkout-nested-panel-height");
+      }
+      syncMobileNestedCheckoutSheetState(false);
+      if (wasActive && destroyOnClose) destroy();
+    }
+
+    const handleCheckoutSelectionPopState = (event) => {
+      if (!usesCheckoutPageHistory || !checkoutSelectionOverlayHost.classList.contains("is-active")) return;
+      event.stopImmediatePropagation();
+      closeCheckoutSelectionSheet({ fromHistory: true });
+    };
+    window.addEventListener("popstate", handleCheckoutSelectionPopState, true);
+    registerCheckoutCleanup(() => {
+      window.removeEventListener("popstate", handleCheckoutSelectionPopState, true);
+    });
+
+    function openCheckoutSelectionSheet({
+      title = "",
+      description = "",
+      onDescriptionClick = null,
+      bodyBuilder = null,
+      onApply = null,
+      applyLabel = "Выбрать",
+      showApply = true,
+      bodyClass = "",
+    } = {}) {
+      closeCheckoutSelectionSheet({ fromHistory: true, immediate: true });
+      const overlay = document.createElement("div");
+      overlay.className = "shop-checkout-benefits-overlay is-sheet";
+      const panel = document.createElement("div");
+      panel.className = "shop-checkout-benefits-overlay-panel is-sheet";
+      const header = document.createElement("div");
+      header.className = usesPageHeader
+        ? "shop-checkout-benefits-overlay-header shop-page-header shop-checkout-selection-page-header"
+        : "shop-checkout-benefits-overlay-header";
+      const titleWrap = document.createElement("div");
+      titleWrap.className = "shop-checkout-benefits-overlay-title-wrap";
+      const titleEl = document.createElement("div");
+      titleEl.className = "shop-checkout-benefits-overlay-title";
+      titleEl.textContent = title || "";
+      titleWrap.appendChild(titleEl);
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = usesPageHeader
+        ? "shop-checkout-benefits-overlay-close shop-page-header-btn"
+        : "shop-checkout-benefits-overlay-close";
+      closeBtn.setAttribute("aria-label", usesPageHeader ? backLabel : "Закрыть");
+      closeBtn.innerHTML = usesPageHeader
+        ? '<i class="fas fa-arrow-left" aria-hidden="true"></i>'
+        : '<i class="fas fa-times"></i>';
+      closeBtn.addEventListener("click", () => closeCheckoutSelectionSheet());
+      if (usesPageHeader) {
+        const headerSpacer = document.createElement("span");
+        headerSpacer.className = "shop-checkout-selection-page-header-spacer";
+        header.appendChild(closeBtn);
+        header.appendChild(titleWrap);
+        header.appendChild(headerSpacer);
+      } else {
+        header.appendChild(titleWrap);
+        header.appendChild(closeBtn);
+      }
+      const body = document.createElement("div");
+      body.className = "shop-checkout-benefits-overlay-body shop-checkout-selection-sheet";
+      if (bodyClass) {
+        String(bodyClass).split(/\s+/).filter(Boolean).forEach((className) => body.classList.add(className));
+      }
+      if (description) {
+        const descriptionEl = document.createElement(typeof onDescriptionClick === "function" ? "button" : "div");
+        descriptionEl.className = "shop-checkout-selection-sheet__description";
+        descriptionEl.textContent = description;
+        if (typeof onDescriptionClick === "function") {
+          descriptionEl.type = "button";
+          descriptionEl.classList.add("shop-checkout-selection-sheet__description--action");
+          descriptionEl.addEventListener("click", onDescriptionClick);
+        }
+        body.appendChild(descriptionEl);
+      }
+      const actions = document.createElement("div");
+      actions.className = "shop-checkout-selection-sheet__actions";
+      const applyBtn = document.createElement("button");
+      applyBtn.type = "button";
+      applyBtn.className = "shop-checkout-selection-sheet__apply";
+      applyBtn.textContent = applyLabel;
+      applyBtn.addEventListener("click", () => {
+        if (typeof onApply === "function") onApply();
+        closeCheckoutSelectionSheet();
+      });
+      actions.appendChild(applyBtn);
+      if (typeof bodyBuilder === "function") {
+        bodyBuilder(body, {
+          setApplyDisabled: (disabled) => {
+            applyBtn.disabled = !!disabled;
+          },
+          close: () => closeCheckoutSelectionSheet(),
+        });
+      }
+      if (showApply) body.appendChild(actions);
+      panel.appendChild(header);
+      panel.appendChild(body);
+      overlay.appendChild(panel);
+      overlay.addEventListener("click", (event) => {
+        if (event.target === overlay) closeCheckoutSelectionSheet();
+      });
+      panel.addEventListener("click", (event) => event.stopPropagation());
+      checkoutSelectionOverlayHost.appendChild(overlay);
+      checkoutSelectionOverlayHost.classList.add("is-active");
+      window.AppModal?.animateOpen(panel, { backdrop: overlay });
+      if (usesCheckoutPageHistory && window.history.state?.shopCheckoutSelection !== true) {
+        window.history.pushState(
+          { ...(window.history.state || {}), ...historyState },
+          "",
+          window.location.href
+        );
+      }
+      if (!bottomSheet && checkoutSelectionOverlayContainer && checkoutSelectionOverlayContainer.classList) {
+        const containerRect = checkoutSelectionOverlayContainer.getBoundingClientRect();
+        if (containerRect && containerRect.height > 0) {
+          checkoutSelectionOverlayContainer.style.setProperty("--shop-checkout-nested-panel-height", `${Math.ceil(containerRect.height)}px`);
+        }
+        checkoutSelectionOverlayContainer.classList.add("shop-checkout-overlay-panel--nested-sheet-open");
+      }
+      syncMobileNestedCheckoutSheetState(true);
+    }
+
+    return { open: openCheckoutSelectionSheet, close: closeCheckoutSelectionSheet, destroy };
+  }
+
+  function openShopOrderTimeSelection(code, { timing, selection, openSheet, onSelect, title = timing.getTitle(code) }) {
+    const currentAvailableTimeCodes = new Set(timing.getAvailable().availableOptions.map(option => option.code));
+    const timeOptionByCode = timing.getOptionsMap();
+    const getCheckoutTimeTimezone = timing.getTimezone;
+    const getCheckoutTimeScheduleContext = timing.getSchedule;
+    const getCheckoutSelectableDates = timing.getDates;
+    const getCheckoutStoreTodayDate = timing.getToday;
+    const openCheckoutSelectionSheet = openSheet;
+    let selectedDate = selection.date;
+    let selectedTime = selection.time;
+    function formatCheckoutSelectionDateTitle(date) {
+      if (!(date instanceof Date) || Number.isNaN(date.getTime())) return "";
+      return date.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+    }
+
+    function formatCheckoutSelectionDateMeta(date) {
+      if (!(date instanceof Date) || Number.isNaN(date.getTime())) return "";
+      const today = getCheckoutStoreTodayDate();
+      const tomorrowDate = new Date(today);
+      tomorrowDate.setDate(today.getDate() + 1);
+      const dateKey = toShopDateKey(date);
+      if (dateKey === toShopDateKey(tomorrowDate)) return "Завтра";
+      return date.toLocaleDateString("ru-RU", { weekday: "long" });
+    }
+
+    function openAtTimeSelectionSheet() {
+      if (!currentAvailableTimeCodes.has("at_time")) return;
+      const config = timeOptionByCode.at_time;
+      const initialSlots = buildTimeSlots(config, null, getCheckoutTimeTimezone(), getCheckoutTimeScheduleContext());
+      let selectedSlot = initialSlots.includes(selectedTime)
+        ? selectedTime
+        : (initialSlots[0] || "");
+
+      openCheckoutSelectionSheet({
+        title,
+        description: "Выберите удобный интервал получения",
+        applyLabel: "Выбрать время",
+        showApply: false,
+        bodyClass: "shop-checkout-selection-sheet--time",
+        bodyBuilder: (body, controls) => {
+          const section = document.createElement("div");
+          section.className = "shop-checkout-selection-sheet__section shop-checkout-selection-sheet__section--fixed";
+          const sectionTitle = document.createElement("div");
+          sectionTitle.className = "shop-checkout-selection-sheet__section-title";
+          sectionTitle.textContent = "Сегодня";
+          section.appendChild(sectionTitle);
+          body.appendChild(section);
+          const scroll = document.createElement("div");
+          scroll.className = "shop-checkout-selection-sheet__scroll";
+          const slotsGrid = document.createElement("div");
+          slotsGrid.className = "shop-checkout-selection-sheet__grid shop-checkout-selection-sheet__grid--single";
+          scroll.appendChild(slotsGrid);
+          body.appendChild(scroll);
+
+          const renderSlots = () => {
+            const slots = buildTimeSlots(config, null, getCheckoutTimeTimezone(), getCheckoutTimeScheduleContext());
+            slotsGrid.innerHTML = "";
+            if (!slots.length) {
+              const empty = document.createElement("div");
+              empty.className = "shop-checkout-selection-sheet__empty";
+              empty.textContent = "Сейчас доступных интервалов нет";
+              slotsGrid.appendChild(empty);
+              selectedSlot = "";
+              return;
+            }
+            if (!slots.includes(selectedSlot)) {
+              selectedSlot = slots.includes(selectedTime) ? selectedTime : (slots[0] || "");
+            }
+            slots.forEach((slot) => {
+              slotsGrid.appendChild(buildCheckoutSelectionSlotButton(slot, slot === selectedSlot, () => {
+                selectedSlot = slot;
+                selectedTime = selectedSlot || "";
+                if (onSelect({ code: "at_time", time: selectedTime, date: selectedDate }) !== false) controls.close();
+              }));
+            });
+          };
+
+          renderSlots();
+        },
+      });
+    }
+
+    function openOnDateSelectionSheet() {
+      if (!currentAvailableTimeCodes.has("on_date")) return;
+      const config = timeOptionByCode.on_date;
+      const selectableDates = getCheckoutSelectableDates();
+      const selectedDateKey = toShopDateKey(selectedDate);
+      if (selectedDateKey > toShopDateKey(getCheckoutStoreTodayDate()) && !selectableDates.some((date) => toShopDateKey(date) === selectedDateKey)
+        && buildTimeSlots(config,selectedDate,getCheckoutTimeTimezone(),getCheckoutTimeScheduleContext()).length) {
+        selectableDates.unshift(new Date(selectedDate));
+      }
+      let sheetDate = selectableDates.find((date) => toShopDateKey(date) === selectedDateKey) || selectableDates[0] || new Date(selectedDate);
+      let selectedSlot = "";
+
+      openCheckoutSelectionSheet({
+        title,
+        description: "Сначала выберите дату, затем время получения",
+        applyLabel: "Выбрать дату и время",
+        showApply: false,
+        bodyClass: "shop-checkout-selection-sheet--date",
+        bodyBuilder: (body, controls) => {
+          const dateSection = document.createElement("div");
+          dateSection.className = "shop-checkout-selection-sheet__section shop-checkout-selection-sheet__section--fixed";
+          const dateTitle = document.createElement("div");
+          dateTitle.className = "shop-checkout-selection-sheet__section-title";
+          dateTitle.textContent = "Дата";
+          const dateChips = document.createElement("div");
+          dateChips.className = "shop-checkout-selection-sheet__chips";
+          bindCheckoutHorizontalWheelScroll(dateChips);
+          dateSection.appendChild(dateTitle);
+          dateSection.appendChild(dateChips);
+          body.appendChild(dateSection);
+
+          const timeSection = document.createElement("div");
+          timeSection.className = "shop-checkout-selection-sheet__section shop-checkout-selection-sheet__section--fixed";
+          const timeTitle = document.createElement("div");
+          timeTitle.className = "shop-checkout-selection-sheet__section-title";
+          timeTitle.textContent = "Время";
+          timeSection.appendChild(timeTitle);
+          body.appendChild(timeSection);
+          const scroll = document.createElement("div");
+          scroll.className = "shop-checkout-selection-sheet__scroll";
+          const slotsGrid = document.createElement("div");
+          slotsGrid.className = "shop-checkout-selection-sheet__grid shop-checkout-selection-sheet__grid--single";
+          scroll.appendChild(slotsGrid);
+          body.appendChild(scroll);
+
+          const renderDates = () => {
+            dateChips.innerHTML = "";
+            const calendarBtn = document.createElement("button");
+            calendarBtn.type = "button";
+            calendarBtn.className = "shop-checkout-selection-sheet__chip shop-checkout-selection-sheet__chip--calendar";
+            calendarBtn.style.display = "none";
+            calendarBtn.innerHTML = '<span class="shop-checkout-selection-sheet__chip-icon"><i class="fas fa-calendar-alt"></i></span><span class="shop-checkout-selection-sheet__chip-title">Календарь</span>';
+            dateChips.appendChild(calendarBtn);
+            selectableDates.forEach((date) => {
+              const dateKey = toShopDateKey(date);
+              const button = document.createElement("button");
+              button.type = "button";
+              button.className = `shop-checkout-selection-sheet__chip shop-checkout-selection-sheet__chip--date${dateKey === toShopDateKey(sheetDate) ? " is-active" : ""}`;
+              const titleEl = document.createElement("span");
+              titleEl.className = "shop-checkout-selection-sheet__chip-title";
+              titleEl.textContent = formatCheckoutSelectionDateTitle(date);
+              const metaEl = document.createElement("span");
+              metaEl.className = "shop-checkout-selection-sheet__chip-meta";
+              metaEl.textContent = formatCheckoutSelectionDateMeta(date);
+              button.appendChild(titleEl);
+              button.appendChild(metaEl);
+              button.addEventListener("click", () => {
+                sheetDate = new Date(date);
+                renderDates();
+                renderSlots();
+              });
+              dateChips.appendChild(button);
+            });
+          };
+
+          const renderSlots = () => {
+            const slots = buildTimeSlots(config, sheetDate, getCheckoutTimeTimezone(), getCheckoutTimeScheduleContext());
+            slotsGrid.innerHTML = "";
+            if (!slots.length) {
+              const empty = document.createElement("div");
+              empty.className = "shop-checkout-selection-sheet__empty";
+              empty.textContent = "Для этой даты интервалов пока нет";
+              slotsGrid.appendChild(empty);
+              selectedSlot = "";
+              return;
+            }
+            const isCurrentDate = toShopDateKey(sheetDate) === toShopDateKey(selectedDate);
+            const preferredSlot = isCurrentDate ? selectedTime : "";
+            if (!slots.includes(selectedSlot)) {
+              selectedSlot = slots.includes(preferredSlot) ? preferredSlot : (slots[0] || "");
+            }
+            slots.forEach((slot) => {
+              slotsGrid.appendChild(buildCheckoutSelectionSlotButton(slot, slot === selectedSlot, () => {
+                selectedSlot = slot;
+                selectedDate = new Date(sheetDate);
+                selectedTime = selectedSlot || "";
+                if (onSelect({ code: "on_date", time: selectedTime, date: selectedDate }) !== false) controls.close();
+              }));
+            });
+          };
+
+          renderDates();
+          renderSlots();
+        },
+      });
+    }
+
+    if (code === "at_time") openAtTimeSelectionSheet();
+    else if (code === "on_date") openOnDateSelectionSheet();
+  }
+
+  let cartOrderTimeQueued = false;
+  let cartOrderTimeConfigPromise = null;
+  let cartOrderTimeTimer = 0;
+  let cartOrderTimeSheet = null;
+  let dismissCartTimeAttention = null;
+
+  function getCartOrderTimeConfig() {
+    return window.getShopOrderConfigSnapshot?.() || orderConfigCache;
+  }
+
+  function createCartOrderTiming() {
+    const cfg = getCartOrderTimeConfig();
+    const draft = loadCheckoutDraft();
+    const code = resolveCartPricingMethodCode(draft);
+    const methodCode = window._deliveryMode !== "pickup" ? "delivery"
+      : (cfg.methods || []).find(method => method.code !== "delivery" && method.code === code)?.code
+        || (cfg.methods || []).find(method => method.code !== "delivery")?.code || "takeaway";
+    const pickupStoreId = window._selectedPickupStoreId || draft.pickup_store_id;
+    const snapshot = buildCartPricingSnapshot();
+    const quote = snapshot?.deliveryQuote || getCartPricingCachedDeliveryQuote(snapshot?.itemsTotal);
+    return createShopOrderTiming({
+      getConfig: getCartOrderTimeConfig,
+      getMethodCode: () => methodCode,
+      getPickupStoreId: () => pickupStoreId,
+      getQuote: () => quote,
+    });
+  }
+
+  function closeCartOrderTimeSelection() {
+    if (!cartOrderTimeSheet) return;
+    cartOrderTimeSheet.destroy();
+    cartOrderTimeSheet = null;
+    if (window.history.state?.shopCheckoutSelection === true && !window.history.state?.shopCartCheckout) {
+      const nextState = { ...window.history.state };
+      delete nextState.shopCheckoutSelection;
+      window.history.replaceState(nextState, "", window.location.href);
+    }
+  }
+
+  function selectCartOrderTime(code, button) {
+    dismissCartTimeAttention?.();
+    const timing = createCartOrderTiming();
+    const selection = timing.readSelection();
+    if (!selection.available.availableOptions.some(option => option.code === code)) {
+      queueCartOrderTimeUi();
+      return;
+    }
+    if (code === "asap") {
+      saveShopOrderTimeSelection({ code, time: "", date: selection.date }, { confirmed: true });
+      return;
+    }
+    const container = button.closest("#shopCartPage")
+      || button.closest("#shopCartPanel")
+      || button.closest(".shop-cart-sheet");
+    if (!container) return;
+    closeCartOrderTimeSelection();
+    const sheet = createCheckoutSelectionSheet({
+      container,
+      nativePage: container.id === "shopCartPage",
+      pageView: true,
+      hostClass: "shop-cart-time-selection-host",
+      destroyOnClose: true,
+      backLabel: "\u041d\u0430\u0437\u0430\u0434 \u0432 \u043a\u043e\u0440\u0437\u0438\u043d\u0443",
+      historyState: { shopCheckoutSelection: true },
+      onOpenState: isOpen => {
+        document.body.classList.toggle("shop-cart-time-selection-open", isOpen);
+        if (!isOpen) cartOrderTimeSheet = null;
+      },
+    });
+    cartOrderTimeSheet = sheet;
+    openShopOrderTimeSelection(code, {
+      timing, selection, openSheet: sheet.open,
+      title: timing.getTitle(code),
+      onSelect: next => {
+        const currentTiming = createCartOrderTiming();
+        const available = currentTiming.getAvailable();
+        const schedule = currentTiming.getSchedule();
+        const option = currentTiming.getOptionsMap()[next.code];
+        if (!available.availableOptions.some(row => row.code === next.code)
+          || !buildTimeSlots(option, next.code === "on_date" ? next.date : null, schedule.timezone, schedule).includes(next.time)) {
+          showToast(available.error || "\u0412\u0440\u0435\u043c\u044f \u0443\u0436\u0435 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e. \u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0434\u0440\u0443\u0433\u043e\u0439 \u0438\u043d\u0442\u0435\u0440\u0432\u0430\u043b.");
+          queueCartOrderTimeUi();
+          return false;
+        }
+        saveShopOrderTimeSelection(next, { confirmed: true });
+      },
+    });
+    // Opening first clears the previous panel through the shared component.
+    cartOrderTimeSheet = sheet;
+  }
+
+  function getVisibleCartTimeSection() {
+    const page = document.getElementById("shopCartPage");
+    const root = document.body.classList.contains("shop-cart-page-active") ? page : document.getElementById("shopCartPanel");
+    const findSection = scope => [...scope.querySelectorAll(".shop-cart-time")].find(node =>
+      !node.closest(".hidden, .shop-cart-mode-header--sticky-proxy") && node.getClientRects().length);
+    return (root && findSection(root)) || findSection(document);
+  }
+
+  function highlightRequiredShopSelection(section, { scrollEl, lastElement = section, scrollTop = null, isCurrent = () => true, onShow, onDismiss }) {
+    let frame = 0;
+    let dismissOverlay = null;
+    let stopped = false;
+    const detach = () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("pointerdown", interruptScroll, true);
+      document.removeEventListener("wheel", interruptScroll, true);
+      document.removeEventListener("keydown", interruptScroll, true);
+    };
+    const finish = () => {
+      if (stopped) return;
+      stopped = true;
+      detach();
+      onDismiss?.();
+    };
+    const stop = ({ immediate = false } = {}) => {
+      const dismiss = dismissOverlay;
+      dismissOverlay = null;
+      finish();
+      dismiss?.({ immediate });
+    };
+    const interruptScroll = () => { if (!dismissOverlay) stop(); };
+    const getBounds = () => {
+      const rect = section.getBoundingClientRect();
+      const end = lastElement.getBoundingClientRect();
+      const scrollRect = scrollEl.getBoundingClientRect();
+      const header = section.closest("#shopCartPage, #shopCartPanel")?.querySelector(".shop-cart-page-header, .shop-cart-header");
+      const top = Math.max(0, scrollRect.top + scrollEl.clientTop,
+        header && !header.contains(section) ? header.getBoundingClientRect().bottom : 0);
+      const bottom = Math.min(window.innerHeight, scrollRect.top + scrollEl.clientTop + scrollEl.clientHeight);
+      return { rect, end, top, bottom };
+    };
+    let targetTop = scrollTop;
+    if (targetTop === null) {
+      const { rect, end, top, bottom } = getBounds();
+      targetTop = scrollEl.scrollTop;
+      if (rect.top < top + 12) targetTop += rect.top - top - 12;
+      else if (end.bottom > bottom - 12) targetTop += end.bottom - bottom + 12;
+    }
+    targetTop = Math.max(0, Math.min(targetTop, scrollEl.scrollHeight - scrollEl.clientHeight));
+    const showAttention = () => {
+      if (stopped) return;
+      if (!isCurrent() || !section.isConnected || section.closest(".hidden") || document.hidden
+        || (window.AppModal.isOpen() && !window.AppModal.body.contains(section))) { stop({ immediate: true }); return; }
+      if (Math.abs(scrollEl.scrollTop - targetTop) > 1) {
+        frame = requestAnimationFrame(showAttention);
+        return;
+      }
+      const { rect, end, top, bottom } = getBounds();
+      if (rect.top < top - 1 || end.bottom > bottom + 1) { stop({ immediate: true }); return; }
+      detach();
+      dismissOverlay = window.AppModal.highlightElement(section, {
+        lastElement,
+        duration: 4200,
+        radius: 30,
+        onDismiss: finish,
+      });
+      if (dismissOverlay) onShow?.();
+      else stop();
+    };
+    document.addEventListener("pointerdown", interruptScroll, true);
+    document.addEventListener("wheel", interruptScroll, { capture: true, passive: true });
+    document.addEventListener("keydown", interruptScroll, true);
+    scrollEl.scrollTo({ top: targetTop, behavior: "smooth" });
+    frame = requestAnimationFrame(showAttention);
+    return stop;
+  }
+
+  function requireCartOrderTimeSelection() {
+    const selection = createCartOrderTiming().readSelection();
+    if (selection.code && !selection.available.error) return true;
+    syncCartOrderTimeUi();
+    const section = getVisibleCartTimeSection();
+    if (section) {
+      dismissCartTimeAttention?.({ immediate: true });
+      dismissCartTimeAttention = highlightRequiredShopSelection(section, {
+        scrollEl: section.closest(".shop-cart-content, .shop-cart-page-content") || getShopPullRefreshScrollTarget(section),
+        lastElement: section.querySelector(".shop-cart-time__options"),
+        scrollTop: 0,
+        onShow: () => section.classList.add("is-attention"),
+        onDismiss: () => {
+          section.classList.remove("is-attention");
+          dismissCartTimeAttention = null;
+        },
+      });
+    }
+    return false;
+  }
+
+  function highlightCartPreorders(section) {
+    const root = section.closest("#shopCartPage, #shopCartPanel, .shop-cart-sheet");
+    if (!root) return;
+    const preorderIds = new Set(createCartOrderTiming().getSchedule().preorder.products.map(row => String(row.product_id)));
+    const keys = new Set((state.cart || []).filter(item => {
+      const selections = item.type === "combo" ? item.selections || [] : [item];
+      return preorderIds.has(`combo:${item.combo_id}`) || selections.some(row =>
+        preorderIds.has(String(row.product_id))
+        || getSharedShopProductRuntime().getProductPreorderInfo(state.productCache.get(Number(row.product_id)), row)
+        || (row.option_items || []).some(option =>
+          preorderIds.has(String(option.target_product_id || option.product_id))));
+    }).map(item => String(item.key)));
+    const rows = [...root.querySelectorAll(".shop-cart-item-row")].filter(row =>
+      keys.has(row.dataset.cartKey) || row.querySelector(".cart-preorder-badge"));
+    rows[0]?.scrollIntoView({ block: "center", behavior: "smooth" });
+    rows.forEach(row => {
+      row.classList.remove("is-preorder-highlight");
+      requestAnimationFrame(() => row.classList.add("is-preorder-highlight"));
+      clearTimeout(row._preorderHighlightTimer);
+      row._preorderHighlightTimer = setTimeout(() => row.classList.remove("is-preorder-highlight"), 2000);
+    });
+  }
+
+  function syncCartOrderTimeUi() {
+    clearTimeout(cartOrderTimeTimer);
+    if (document.body.classList.contains("page-kso") || document.hidden
+      || document.body.classList.contains("shop-checkout-overlay-open")) return;
+    const sections = [...document.querySelectorAll(".shop-cart-time")];
+    if (!sections.length) return;
+    const cfg = getCartOrderTimeConfig();
+    if (!cfg) {
+      if (!cartOrderTimeConfigPromise) {
+        cartOrderTimeConfigPromise = getOrderConfig().then(() => queueCartOrderTimeUi()).catch(error => {
+          console.error("Cart time settings load failed", error);
+        }).finally(() => { cartOrderTimeConfigPromise = null; });
+      }
+      return;
+    }
+    const timing = createCartOrderTiming();
+    const selection = timing.readSelection();
+    const options = timing.getOptions();
+    const availableCodes = new Set(selection.available.availableOptions.map(option => option.code));
+    const isPickup = window._deliveryMode === "pickup";
+    const title = selection.code
+      ? (isPickup ? "\u0412\u0440\u0435\u043c\u044f \u043f\u043e\u043b\u0443\u0447\u0435\u043d\u0438\u044f" : "\u0412\u0440\u0435\u043c\u044f \u0434\u043e\u0441\u0442\u0430\u0432\u043a\u0438")
+      : (isPickup ? "\u041a\u043e\u0433\u0434\u0430 \u0437\u0430\u0431\u0440\u0430\u0442\u044c?" : "\u041a\u043e\u0433\u0434\u0430 \u0434\u043e\u0441\u0442\u0430\u0432\u0438\u0442\u044c?");
+    const snapshot = buildCartPricingSnapshot();
+    const quote = isPickup ? null : (snapshot?.deliveryQuote || getCartPricingCachedDeliveryQuote(snapshot?.itemsTotal));
+    const deliverySettings = snapshot?.defaultDeliverySettings || getCartPricingCachedDeliverySettings() || cfg.deliverySettings;
+    const deliveryState = !isPickup && (quote?.has_settings || deliverySettings?.has_settings)
+      ? resolveCartPricingDeliveryState(Number(snapshot?.itemsTotal || 0), "delivery", quote, deliverySettings) : null;
+    const deliveryCostLabel = deliveryState ? money(deliveryState.cost) : "";
+    const eta = quote?.eta_minutes ?? cfg.deliverySettings?.eta_minutes;
+    const etaLabel = eta != null && Number.isFinite(Number(eta))
+      ? `${Number(eta)} \u043c\u0438\u043d` : "\u0411\u043b\u0438\u0436\u0430\u0439\u0448\u0435\u0435 \u0432\u0440\u0435\u043c\u044f";
+    const error = selection.available.error || (!availableCodes.size ? "\u041d\u0435\u0442 \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e\u0433\u043e \u0432\u0440\u0435\u043c\u0435\u043d\u0438" : "");
+    const optionsKey = JSON.stringify(options.map(option => option.code));
+    const preorder = timing.getSchedule().preorder;
+    const renderKey = JSON.stringify([title, options, [...availableCodes], selection.code, selection.time, getDateString(selection.date), etaLabel, deliveryCostLabel, error, preorder.products]);
+    for (const section of sections) {
+      if (section._shopTimeRenderKey === renderKey) continue;
+      section._shopTimeRenderKey = renderKey;
+      section.classList.remove("hidden");
+      section.classList.toggle("is-unselected", !selection.code);
+      section.querySelector("[data-cart-time-title]").textContent = title;
+      let preorderNotice = section.querySelector(".shop-cart-time__preorder");
+      if (!preorderNotice) {
+        preorderNotice = document.createElement("button");
+        preorderNotice.type = "button";
+        preorderNotice.className = "shop-cart-time__preorder";
+        preorderNotice.addEventListener("click", () => highlightCartPreorders(section));
+        section.appendChild(preorderNotice);
+      }
+      preorderNotice.hidden = !preorder.products.length;
+      preorderNotice.textContent = "\u0412 \u0437\u0430\u043a\u0430\u0437\u0435 \u0435\u0441\u0442\u044c \u0442\u043e\u0432\u0430\u0440\u044b \u043f\u043e \u043f\u0440\u0435\u0434\u0437\u0430\u043a\u0430\u0437\u0443. \u0414\u043b\u044f \u043d\u0438\u0445 \u043d\u0443\u0436\u043d\u043e \u0432\u044b\u0431\u0440\u0430\u0442\u044c \u0434\u0430\u0442\u0443 \u0438 \u0432\u0440\u0435\u043c\u044f. \u041f\u043e\u043a\u0430\u0437\u0430\u0442\u044c \u0442\u043e\u0432\u0430\u0440\u044b \u203a";
+      const list = section.querySelector(".shop-cart-time__options");
+      list.setAttribute("aria-label", title);
+      if (section._shopTimeOptionsKey !== optionsKey) {
+        section._shopTimeOptionsKey = optionsKey;
+        list.replaceChildren(...options.map(option => {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "shop-cart-time__option";
+          button.dataset.timeCode = option.code;
+          button.innerHTML = '<span class="shop-cart-time__option-title"></span><span class="shop-cart-time__option-meta"></span>';
+          button.addEventListener("click", () => selectCartOrderTime(option.code, button));
+          return button;
+        }));
+        bindCheckoutHorizontalWheelScroll(list);
+      }
+      options.forEach((option, index) => {
+        const button = list.children[index];
+        const active = selection.code === option.code;
+        const enabled = availableCodes.has(option.code);
+        button.disabled = !enabled;
+        button.classList.toggle("is-active", active);
+        button.setAttribute("aria-pressed", String(active));
+        button.querySelector(".shop-cart-time__option-title").textContent = timing.getTitle(option.code);
+        const timeLabel = !enabled ? "\u041d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e"
+          : option.code === "asap" ? etaLabel
+          : active && option.code === "on_date" ? `${selection.date.toLocaleDateString("ru-RU", {day:"numeric", month:"short"})} \u00b7 ${selection.time}`
+          : active ? `${"\u0421\u0435\u0433\u043e\u0434\u043d\u044f"} \u00b7 ${selection.time}`
+          : option.code === "on_date" ? "\u0414\u0430\u0442\u0430 \u0438 \u0432\u0440\u0435\u043c\u044f" : "\u0412\u044b\u0431\u0440\u0430\u0442\u044c \u0432\u0440\u0435\u043c\u044f";
+        button.querySelector(".shop-cart-time__option-meta").textContent = enabled && deliveryCostLabel
+          ? `${timeLabel} \u00b7 ${deliveryCostLabel}` : timeLabel;
+      });
+      const errorEl = section.querySelector(".shop-cart-time__error");
+      errorEl.classList.toggle("hidden", !error);
+      errorEl.textContent = error;
+    }
+    if (!selection.available.error && (state.cart || []).some(item => Number(item.qty) > 0)) saveShopOrderTimeSelection(selection);
+    const schedule = timing.getSchedule();
+    cartOrderTimeTimer = setTimeout(queueCartOrderTimeUi, Math.min(schedule.preorder.products.length ? 60000 : Infinity, window.ShopCheckoutSchedule.nextDelay(schedule, cfg.timeOptions || [])));
+  }
+
+  function queueCartOrderTimeUi() {
+    if (cartOrderTimeQueued) return;
+    cartOrderTimeQueued = true;
+    Promise.resolve().then(() => {
+      cartOrderTimeQueued = false;
+      syncCartOrderTimeUi();
+    });
+  }
+
   async function openCheckoutView({ container, onBack, onShowBenefits, hasAddressEditor, isSheet, actions, onEditAddress, onEditPickup }) {
     __forceHideCheckoutDeliveryProgress = false;
     if (!container) return;
@@ -33672,42 +35026,17 @@ function setBottomNavActive(tab) {
     })).catch(() => {});
 
     if (!isKsoCheckout) {
-      const productIds = new Set();
-      const comboIds = new Set();
-      const addProducts = item => {
-        const id = Number(item.product_id);
-        if (id > 0) productIds.add(id);
-        for (const option of item.option_items || item.options || []) {
-          const target = Number(option.target_product_id || option.product_id);
-          if (target > 0 && Number(option.qty ?? option.quantity ?? 1) > 0) productIds.add(target);
-        }
-      };
-      for (const item of state.cart || []) {
-        if (!(Number(item.qty) > 0)) continue;
-        if (item.type === 'combo') {
-          comboIds.add(Number(item.combo_id));
-          for (const selection of item.selections || []) addProducts(selection);
-        } else addProducts(item);
-      }
       try {
-        const [response] = await Promise.all([
-          productIds.size ? apiJson('/api/public/products/batch/by-ids', { method:'POST', body:{ ids:[...productIds] } }) : Promise.resolve({data:{}}),
-          ...[...comboIds].map(id => resolveComboDetails(id, {force:true})),
-        ]);
-        for (const id of productIds) {
-          const product = response?.data?.[id];
-          if (!product || !['order','preorder'].includes(product.sale_mode)) throw new Error('Не удалось обновить условия товаров корзины.');
-          const updated = { ...state.productCache.get(id), ...product };
-          state.productCache.set(id,updated);
-          mergeProductPassport(id,{product:updated});
-        }
+        await ensureCheckoutProductConditions();
       } catch (error) {
+        if (!isCheckoutViewCurrent()) return;
         console.error('Checkout product conditions refresh failed',error);
         alert('Не удалось обновить условия товаров корзины. Повторите открытие оформления.');
         __forceHideCheckoutDeliveryProgress = false;
         return;
       }
     }
+    if (!isCheckoutViewCurrent()) return;
     const cfg = await getOrderConfig();
     let defaultDeliverySettings = getCartPricingCachedDeliverySettings();
     const initialPricingSnapshot = buildCartPricingSnapshot();
@@ -33930,8 +35259,9 @@ function setBottomNavActive(tab) {
     const orderTotalBeforeBonus = previewSummary
       ? roundPrice(Number(previewSummary.items_total || 0))
       : roundPrice(Math.max(0, baseOrderTotal - customerOrderDiscountAmount));
-    const orderTotal = roundPrice(Math.max(0, orderTotalBeforeBonus - snapshotBonusRedeemAmount));
-    const cachedDeliveryQuoteForOrderTotal = getCartPricingCachedDeliveryQuote(orderTotal);
+    let orderTotal = roundPrice(Math.max(0, orderTotalBeforeBonus - snapshotBonusRedeemAmount));
+    let orderDeliveryBaseTotal = isKsoCheckout ? orderTotal : orderTotalBeforeBonus;
+    const cachedDeliveryQuoteForOrderTotal = getCartPricingCachedDeliveryQuote(orderDeliveryBaseTotal);
     if (cachedDeliveryQuoteForOrderTotal) {
       deliveryQuote = cachedDeliveryQuoteForOrderTotal;
     }
@@ -33939,7 +35269,7 @@ function setBottomNavActive(tab) {
       defaultDeliverySettings = getCartPricingCachedDeliverySettings();
     }
     deliveryRules = buildCheckoutDeliveryRules(deliveryQuote);
-    const checkoutTotalWithDelivery = orderTotal + getDeliveryCostForTotal(orderTotal);
+    const checkoutTotalWithDelivery = orderTotal + getDeliveryCostForTotal(orderDeliveryBaseTotal);
     function setCheckoutSubmitLabel(payableTotal = checkoutTotalWithDelivery) {
       const label = `Заказать · ${money(payableTotal)}`;
       if (actions?.submitBtn) actions.submitBtn.textContent = label;
@@ -34939,172 +36269,10 @@ function setBottomNavActive(tab) {
       return card;
     }
 
-    function bindCheckoutHorizontalWheelScroll(node) {
-      if (!node || node.dataset.shopWheelBound === "1") return;
-      node.dataset.shopWheelBound = "1";
-      node.addEventListener("wheel", (event) => {
-        if (!event) return;
-        if (node.scrollWidth <= node.clientWidth + 1) return;
-        const deltaX = Number(event.deltaX || 0);
-        const deltaY = Number(event.deltaY || 0);
-        const rawDelta = Math.abs(deltaX) > Math.abs(deltaY) ? deltaX : deltaY;
-        if (!Number.isFinite(rawDelta) || Math.abs(rawDelta) < 0.5) return;
-        event.preventDefault();
-        node.scrollLeft += rawDelta;
-      }, { passive: false });
-    }
-
-    registerCheckoutCleanup(() => {
-      document.body.classList.remove("shop-checkout-selection-sheet-open");
+    const { open: openCheckoutSelectionSheet, close: closeCheckoutSelectionSheet } = createCheckoutSelectionSheet({
+      container, registerCleanup: registerCheckoutCleanup, onOpenState: syncMobileNestedCheckoutSheetState,
+      pageView: !isKsoCheckout,
     });
-
-    container.style.position = "relative";
-    const checkoutSelectionOverlayContainer = container.closest(".shop-checkout-overlay-panel") || container;
-    const usesCheckoutPageHistory = Boolean(
-      document.body?.classList.contains("shop-cart-page-active")
-      && checkoutSelectionOverlayContainer.classList?.contains("shop-checkout-overlay-panel")
-    );
-    const checkoutSelectionOverlayHost = document.createElement("div");
-    checkoutSelectionOverlayHost.className = "shop-checkout-benefits-overlay-host";
-    if (checkoutSelectionOverlayContainer !== container) {
-      checkoutSelectionOverlayHost.classList.add("shop-checkout-benefits-overlay-host--checkout-panel");
-    }
-    checkoutSelectionOverlayContainer.appendChild(checkoutSelectionOverlayHost);
-    registerCheckoutCleanup(() => {
-      if (checkoutSelectionOverlayHost.parentNode) {
-        checkoutSelectionOverlayHost.parentNode.removeChild(checkoutSelectionOverlayHost);
-      }
-    });
-
-    function closeCheckoutSelectionSheet({ fromHistory = false } = {}) {
-      if (
-        usesCheckoutPageHistory
-        && !fromHistory
-        && checkoutSelectionOverlayHost.classList.contains("is-active")
-        && window.history.state?.shopCheckoutSelection === true
-      ) {
-        window.history.back();
-        return;
-      }
-      checkoutSelectionOverlayHost.classList.remove("is-active");
-      checkoutSelectionOverlayHost.innerHTML = "";
-      if (checkoutSelectionOverlayContainer && checkoutSelectionOverlayContainer.classList) {
-        checkoutSelectionOverlayContainer.classList.remove("shop-checkout-overlay-panel--nested-sheet-open");
-        checkoutSelectionOverlayContainer.style.removeProperty("--shop-checkout-nested-panel-height");
-      }
-      syncMobileNestedCheckoutSheetState(false);
-    }
-
-    const handleCheckoutSelectionPopState = (event) => {
-      if (!usesCheckoutPageHistory || !checkoutSelectionOverlayHost.classList.contains("is-active")) return;
-      event.stopImmediatePropagation();
-      closeCheckoutSelectionSheet({ fromHistory: true });
-    };
-    window.addEventListener("popstate", handleCheckoutSelectionPopState, true);
-    registerCheckoutCleanup(() => {
-      window.removeEventListener("popstate", handleCheckoutSelectionPopState, true);
-    });
-
-    function openCheckoutSelectionSheet({
-      title = "",
-      description = "",
-      bodyBuilder = null,
-      onApply = null,
-      applyLabel = "Выбрать",
-      showApply = true,
-      bodyClass = "",
-    } = {}) {
-      closeCheckoutSelectionSheet({ fromHistory: true });
-      const overlay = document.createElement("div");
-      overlay.className = "shop-checkout-benefits-overlay is-sheet";
-      const panel = document.createElement("div");
-      panel.className = "shop-checkout-benefits-overlay-panel is-sheet";
-      const header = document.createElement("div");
-      header.className = usesCheckoutPageHistory
-        ? "shop-checkout-benefits-overlay-header shop-page-header shop-checkout-selection-page-header"
-        : "shop-checkout-benefits-overlay-header";
-      const titleWrap = document.createElement("div");
-      titleWrap.className = "shop-checkout-benefits-overlay-title-wrap";
-      const titleEl = document.createElement("div");
-      titleEl.className = "shop-checkout-benefits-overlay-title";
-      titleEl.textContent = title || "";
-      titleWrap.appendChild(titleEl);
-      const closeBtn = document.createElement("button");
-      closeBtn.type = "button";
-      closeBtn.className = usesCheckoutPageHistory
-        ? "shop-checkout-benefits-overlay-close shop-page-header-btn"
-        : "shop-checkout-benefits-overlay-close";
-      closeBtn.setAttribute("aria-label", usesCheckoutPageHistory ? "Назад к оформлению" : "Закрыть");
-      closeBtn.innerHTML = usesCheckoutPageHistory
-        ? '<i class="fas fa-arrow-left" aria-hidden="true"></i>'
-        : '<i class="fas fa-times"></i>';
-      closeBtn.addEventListener("click", () => closeCheckoutSelectionSheet());
-      if (usesCheckoutPageHistory) {
-        const headerSpacer = document.createElement("span");
-        headerSpacer.className = "shop-checkout-selection-page-header-spacer";
-        header.appendChild(closeBtn);
-        header.appendChild(titleWrap);
-        header.appendChild(headerSpacer);
-      } else {
-        header.appendChild(titleWrap);
-        header.appendChild(closeBtn);
-      }
-      const body = document.createElement("div");
-      body.className = "shop-checkout-benefits-overlay-body shop-checkout-selection-sheet";
-      if (bodyClass) {
-        String(bodyClass).split(/\s+/).filter(Boolean).forEach((className) => body.classList.add(className));
-      }
-      if (description) {
-        const descriptionEl = document.createElement("div");
-        descriptionEl.className = "shop-checkout-selection-sheet__description";
-        descriptionEl.textContent = description;
-        body.appendChild(descriptionEl);
-      }
-      const actions = document.createElement("div");
-      actions.className = "shop-checkout-selection-sheet__actions";
-      const applyBtn = document.createElement("button");
-      applyBtn.type = "button";
-      applyBtn.className = "shop-checkout-selection-sheet__apply";
-      applyBtn.textContent = applyLabel;
-      applyBtn.addEventListener("click", () => {
-        if (typeof onApply === "function") onApply();
-        closeCheckoutSelectionSheet();
-      });
-      actions.appendChild(applyBtn);
-      if (typeof bodyBuilder === "function") {
-        bodyBuilder(body, {
-          setApplyDisabled: (disabled) => {
-            applyBtn.disabled = !!disabled;
-          },
-          close: () => closeCheckoutSelectionSheet(),
-        });
-      }
-      if (showApply) body.appendChild(actions);
-      panel.appendChild(header);
-      panel.appendChild(body);
-      overlay.appendChild(panel);
-      overlay.addEventListener("click", (event) => {
-        if (event.target === overlay) closeCheckoutSelectionSheet();
-      });
-      panel.addEventListener("click", (event) => event.stopPropagation());
-      checkoutSelectionOverlayHost.appendChild(overlay);
-      checkoutSelectionOverlayHost.classList.add("is-active");
-      if (usesCheckoutPageHistory && window.history.state?.shopCheckoutSelection !== true) {
-        window.history.pushState(
-          { ...(window.history.state || {}), shopCartCheckout: true, shopCheckoutSelection: true },
-          "",
-          window.location.href
-        );
-      }
-      if (checkoutSelectionOverlayContainer && checkoutSelectionOverlayContainer.classList) {
-        const containerRect = checkoutSelectionOverlayContainer.getBoundingClientRect();
-        if (containerRect && containerRect.height > 0) {
-          checkoutSelectionOverlayContainer.style.setProperty("--shop-checkout-nested-panel-height", `${Math.ceil(containerRect.height)}px`);
-        }
-        checkoutSelectionOverlayContainer.classList.add("shop-checkout-overlay-panel--nested-sheet-open");
-      }
-      syncMobileNestedCheckoutSheetState(true);
-    }
 
     function refreshAddressVisibility() {
       const v = methodSelect.getValue();
@@ -35121,936 +36289,114 @@ function setBottomNavActive(tab) {
     refreshAddressVisibility();
     syncCheckoutMode(methodSelect.getValue());
 
-    const timeLabel = document.createElement("label");
-    timeLabel.className = "field-label";
-    timeLabel.textContent = "Когда приготовить?";
-    timeLabel.style.display = "none";
-    wrap.appendChild(timeLabel);
-
-    const timeOptions = (cfg.timeOptions || []).map(x => ({ code: x.code, title: x.title, icon: x.icon }));
-    for(const [code,title] of [['asap','\u0411\u044b\u0441\u0442\u0440\u0435\u0435'],['at_time','\u041a\u043e \u0432\u0440\u0435\u043c\u0435\u043d\u0438'],['on_date','\u041d\u0430 \u0434\u0430\u0442\u0443']]) {
-      if(!timeOptions.some(option=>option.code===code))timeOptions.push({code,title});
-    }
-    const storeTimezone = cfg.storeTimezone || "+0";
-    const timeOptionByCodeInitial = (cfg.timeOptions || []).reduce((acc, option) => {
-      if (option && option.code) acc[option.code] = option;
-      return acc;
-    }, {});
-
-    function isHoursOpenNow(hours, timezone) {
-      if (!Array.isArray(hours) || !hours.length) return false;
-      const offsetHours = Number.isNaN(Number(timezone)) ? 0 : Number(timezone);
-      const offsetMs = offsetHours * 60 * 60 * 1000;
-      const localDate = new Date(Date.now() + offsetMs);
-      const currentDay = localDate.getUTCDay();
-      const currentMinutes = localDate.getUTCHours() * 60 + localDate.getUTCMinutes();
-      const entry = hours.find((row) => Number(row?.day_of_week) === currentDay);
-      if (!entry || Number(entry.is_closed) === 1) return false;
-      let opens = parseTimeToMinutes(entry.opens_at);
-      let closes = parseTimeToMinutes(entry.closes_at);
-      if (opens === null || closes === null) return false;
-      if (closes <= opens) closes += 24 * 60;
-      return currentMinutes >= opens && currentMinutes < closes;
-    }
-
-    function findCheckoutStoreById(storeId) {
-      const id = Number(storeId || 0);
-      if (!(id > 0)) return null;
-      const stores = Array.isArray(window._pickupStores) ? window._pickupStores : [];
-      return stores.find((store) => Number(store?.id || 0) === id) || null;
-    }
-
-    function getCheckoutTimeScheduleContext() {
-      const methodCode=String(methodSelect?.getValue?.() || methodDefault || 'takeaway');
-      const storeId=methodCode==='delivery' ? (deliveryQuote?.delivery_store_id || state.selectedAddress?.delivery_store_id || cfg.deliverySettings?.default_store_id || cfg.settingsStoreId) : (selectedPickupStoreId || cfg.settingsStoreId);
-      const store=(cfg.checkoutStores || []).find(row=>Number(row.id)===Number(storeId));
-      const pointHours=store?.storeHours || (Number(storeId)===Number(cfg.settingsStoreId)?cfg.storeHours:[]);
-      const deliveryHours=store?.delivery_hours || cfg.storeDeliveryHours || [];
-      const sets=[pointHours || []];
-      if(methodCode==='delivery' && Number(store?.use_delivery_hours ?? 1)===1)sets.push(deliveryHours);
-      const timezone=String(store?.timezone || cfg.storeTimezone || '+0');
-      const now=getStoreDateNow(timezone);
-      const schedule={hours:pointHours || [],sets,timezone};
-      schedule.isOpen=window.ShopCheckoutSchedule.allows(schedule,now,now.getUTCHours()*60+now.getUTCMinutes());
-      schedule.preorder = getCheckoutPreorders(schedule.timezone);
-      return schedule;
-    }
-
-    function getCheckoutTimeTimezone() {
-      return getCheckoutTimeScheduleContext().timezone || storeTimezone || "+0";
-    }
-
-    function getCheckoutPreorders(timezone) {
-      const ids = new Set();
-      const combos = new Map();
-      const addOptions = item => {
-        for (const option of item.option_items || item.options || []) {
-          if (Number(option.qty ?? option.quantity ?? 1) > 0) ids.add(Number(option.target_product_id || option.product_id));
+    let checkoutSubmitting = false;
+    let checkoutSubmitInProgress = false;
+    const checkoutPricingSummary = isKsoCheckout ? null : buildCartPricingSummarySection();
+    if (checkoutPricingSummary) {
+      checkoutPricingSummary.classList.add("shop-checkout-pricing-summary-section");
+      const bonusHost = document.createElement("div");
+      bonusHost.className = "shop-checkout-bonus-host hidden";
+      let guestRedeemPromptOpen = false;
+      bonusHost.onGuestRedeem = async () => {
+        if (guestRedeemPromptOpen || !isCheckoutViewCurrent()) return;
+        guestRedeemPromptOpen = true;
+        try {
+          const login = await window.AppModal.confirm({
+            host: container.closest(".shop-checkout-overlay-panel"),
+            appearance: "bonus-login",
+            title: "\u0412\u043e\u0439\u0434\u0438\u0442\u0435, \u0447\u0442\u043e\u0431\u044b \u0441\u043f\u0438\u0441\u0430\u0442\u044c \u0431\u043e\u043d\u0443\u0441\u044b",
+            message: "\u0421\u043f\u0438\u0441\u0430\u043d\u0438\u0435 \u0431\u043e\u043d\u0443\u0441\u043e\u0432 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e \u0432 \u0433\u043e\u0441\u0442\u0435\u0432\u043e\u0439 \u0441\u0435\u0441\u0441\u0438\u0438. \u0414\u043b\u044f \u0441\u043f\u0438\u0441\u0430\u043d\u0438\u044f \u043d\u0435\u043e\u0431\u0445\u043e\u0434\u0438\u043c\u043e \u0432\u043e\u0439\u0442\u0438 \u0432 \u0430\u043a\u043a\u0430\u0443\u043d\u0442.",
+            saveText: "\u0412\u043e\u0439\u0442\u0438",
+            cancelText: "\u041f\u0440\u043e\u0434\u043e\u043b\u0436\u0438\u0442\u044c \u043a\u0430\u043a \u0433\u043e\u0441\u0442\u044c",
+            initialFocus: "save",
+          });
+          if (!login || !isCheckoutViewCurrent()) return;
+          saveCheckoutAddressDraft();
+          const checkoutScrollTop = container.scrollTop;
+          openLoginSheet({
+            overCheckout: true,
+            phone: loadCheckoutDraft().customer_phone || undefined,
+            onSuccess: async customer => {
+              await window.AppModal.close("auth-success");
+              if (!isCheckoutViewCurrent() || !container.isConnected || customer?.is_guest) return;
+              await openCheckoutView({ container, onBack, onShowBenefits, hasAddressEditor, isSheet, actions, onEditAddress, onEditPickup });
+              container.scrollTop = checkoutScrollTop;
+            },
+          });
+        } finally {
+          guestRedeemPromptOpen = false;
         }
       };
-      for (const item of state.cart || []) {
-        if (!(Number(item.qty) > 0)) continue;
-        if (item.type === 'combo') {
-          const comboId = Number(item.combo_id);
-          const combo = comboDetailsCache.get(comboId)?.data
-            || [...state.combosByCategory.values()].flat().find(row => Number(row.id) === comboId);
-          combos.set(`combo:${comboId}`, combo);
-          for (const row of item.selections || []) { ids.add(Number(row.product_id)); addOptions(row); }
-        }
-        else ids.add(Number(item.product_id));
-        addOptions(item);
-      }
-      const result = { products: [], error: '' };
-      const today = getTodayDateString(timezone);
-      const entities = new Map([...ids].filter(id => id > 0).map(id => [id, state.productCache.get(id)]));
-      for (const [id, combo] of combos) entities.set(id, combo);
-      for (const [id, product] of entities) {
-        if (!product || !['order','preorder'].includes(product.sale_mode)) {
-          result.error = 'Не удалось получить режим продажи товаров. Обновите корзину.';
-          continue;
-        }
-        if (product.sale_mode !== 'preorder') continue;
-        let settings = product.preorder_settings_json;
-        try { if (typeof settings === 'string') settings = JSON.parse(settings); }
-        catch (error) { result.error = 'Не удалось прочитать условия предзаказа.'; }
-        if (!settings || !Number.isSafeInteger(settings.lead_hours) || settings.lead_hours <= 0
-          || !['any','period'].includes(settings.acceptance?.mode)
-          || !['any','period','dates'].includes(settings.receipt?.mode)
-          || !Array.isArray(settings.receipt.weekdays) || !Array.isArray(settings.receipt.dates)) {
-          result.error = 'Некорректные условия предзаказа. Обновите корзину.';
-          continue;
-        }
-        result.products.push({ product_id: id, settings });
-        if (settings.acceptance.mode === 'period' && (today < settings.acceptance.start || today > settings.acceptance.end)) {
-          result.error = `Сейчас предзаказ товара «${product.name}» не принимается.`;
-        }
-      }
-      return result;
+      wrap.append(bonusHost, checkoutPricingSummary);
+      refreshCheckoutBonusSection(wrap);
     }
-
-    function getCheckoutAvailableTimeState() {
-      const selectedMethod=methodSelect.getValue() || methodDefault || 'takeaway';
-      if(!(cfg.methods || []).some(method=>method.code===selectedMethod))return {availableOptions:[],fallbackCode:''};
-      const schedule = getCheckoutTimeScheduleContext();
-      if (schedule.preorder.error) return { availableOptions: [], fallbackCode: '', error: schedule.preorder.error };
-      const hasPreorder = schedule.preorder.products.length > 0;
-      const atTimeOption=timeOptionByCodeInitial.at_time;
-      const todaySlots=atTimeOption?buildTimeSlots(atTimeOption,null,schedule.timezone,schedule):[];
-      const onDateOption=timeOptionByCodeInitial.on_date;
-      const futureSlots=onDateOption && getCheckoutSelectableDates(hasPreorder ? 1 : 7).some(date=>buildTimeSlots(onDateOption,date,schedule.timezone,schedule).length>0);
-      const configured=new Set((cfg.timeOptions || []).map(option=>option.code));
-      const availableOptions=timeOptions.filter(option=>configured.has(option.code) && (!hasPreorder || option.code==='on_date') && (option.code==='asap'?schedule.isOpen:option.code==='at_time'?todaySlots.length>0:option.code==='on_date' && futureSlots));
-      const defaultFallback=schedule.isOpen?'asap':todaySlots.length?'at_time':'on_date';
-      const fallbackCode = availableOptions.some(opt => opt.code === defaultFallback)
-        ? defaultFallback
-        : (availableOptions[0]?.code || '');
-      return { availableOptions, fallbackCode };
-    }
-
-    let currentAvailableTimeOptions = getCheckoutAvailableTimeState().availableOptions;
-    let currentAvailableTimeCodes = new Set(currentAvailableTimeOptions.map((option) => option.code));
-    const fallbackCode = getCheckoutAvailableTimeState().fallbackCode;
-    const timeDefault = isKsoCheckout ? "asap" : fallbackCode;
-
-    function getTimeOptionIconElement(code, iconRaw) {
-      const fallbackIcons = {
-        asap: "fas fa-bolt",
-        at_time: "fas fa-clock",
-        on_date: "fas fa-calendar-day",
-      };
-      const iconEl = createOptionIconElement(iconRaw, fallbackIcons[code] || "fas fa-clock");
-      if (iconEl) iconEl.setAttribute("aria-hidden", "true");
-      return iconEl;
-    }
-
-    function createTimeIconPicker(options, defaultCode) {
-      const fallbackIcons = {
-        asap: "fas fa-bolt",
-        at_time: "fas fa-clock",
-        on_date: "fas fa-calendar-day",
-      };
-      return createUnifiedIconCarousel(options, {
-        defaultCode,
-        allowEmpty: true,
-        resolveIcon: (code, iconRaw) => createOptionIconElement(iconRaw, fallbackIcons[code] || "fas fa-clock"),
-      });
-    }
-
-    const timeSelect = createTimeIconPicker(timeOptions, timeDefault);
-    if (timeSelect && typeof timeSelect.destroy === "function") {
-      registerCheckoutCleanup(() => timeSelect.destroy());
-    }
-
-    // --- Hidden input для итогового значения времени ---
-    const timeInput = document.createElement("input");
-    timeInput.type = "hidden";
-    timeInput.value = isKsoCheckout ? "" : extractTimeValue(draft.scheduled_at);
-
-    // --- Состояние выбора даты ---
-    const tomorrow = new Date();
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    let selectedDate;
-    if (draft.scheduled_date) {
-      const parsed = parseShopDateKey(draft.scheduled_date);
-      if (parsed && toShopDateKey(parsed) > toShopDateKey(new Date())) {
-        selectedDate = parsed;
-      } else {
-        selectedDate = new Date(tomorrow);
-      }
-    } else {
-      selectedDate = new Date(tomorrow);
-    }
-    let calendarViewYear = selectedDate.getFullYear();
-    let calendarViewMonth = selectedDate.getMonth();
-    let calendarOpen = false;
-
-    // Row for "Ко времени": [Сегодня] + [слоты времени]
-    const timePickerRow = document.createElement("div");
-    timePickerRow.className = "shop-checkout-method-block";
-    timePickerRow.appendChild(timeSelect.root);
-
-    const timeRow = document.createElement("div");
-    timeRow.className = "shop-checkout-date-row1";
-    timeRow.classList.add("shop-checkout-time-stack");
-
-    const todayAtTimeWrap = document.createElement("div");
-    todayAtTimeWrap.className = "shop-checkout-dropdown-wrap";
-    todayAtTimeWrap.style.display = "none";
-    const todayAtTimeLabel = document.createElement("button");
-    todayAtTimeLabel.type = "button";
-    todayAtTimeLabel.className = "shop-checkout-select shop-checkout-date-display shop-checkout-time-static-label";
-    todayAtTimeLabel.textContent = "Сегодня";
-    todayAtTimeLabel.disabled = true;
-    todayAtTimeWrap.appendChild(todayAtTimeLabel);
-    timeRow.appendChild(todayAtTimeWrap);
-
-    const asapNowWrap = document.createElement("div");
-    asapNowWrap.className = "shop-checkout-dropdown-wrap";
-    asapNowWrap.classList.add("shop-checkout-time-stack-divider");
-    asapNowWrap.style.display = "none";
-    const asapNowLabel = document.createElement("button");
-    asapNowLabel.type = "button";
-    asapNowLabel.className = "shop-checkout-select shop-checkout-date-display shop-checkout-time-static-label";
-    asapNowLabel.textContent = getCheckoutEtaLabel();
-    asapNowLabel.disabled = true;
-    asapNowWrap.appendChild(asapNowLabel);
-    timeRow.appendChild(asapNowWrap);
-
-    // --- Секция "На дату" (Row 2 + календарь) ---
-    const dateSection = document.createElement("div");
-    dateSection.className = "shop-checkout-time-input--ondate";
-
-    // Календарь-попover
-    const calPopover = document.createElement("div");
-    calPopover.className = "date-popover hidden";
-
-    const calHeader = document.createElement("div");
-    calHeader.className = "date-popover-header";
-
-    const calPrev = document.createElement("button");
-    calPrev.type = "button";
-    calPrev.className = "icon-btn btn-xs";
-    calPrev.innerHTML = '<i class="fas fa-chevron-left"></i>';
-
-    const calTitle = document.createElement("div");
-    calTitle.className = "date-popover-title";
-
-    const calNext = document.createElement("button");
-    calNext.type = "button";
-    calNext.className = "icon-btn btn-xs";
-    calNext.innerHTML = '<i class="fas fa-chevron-right"></i>';
-
-    calHeader.appendChild(calPrev);
-    calHeader.appendChild(calTitle);
-    calHeader.appendChild(calNext);
-    calPopover.appendChild(calHeader);
-
-    const weekdaysRow = document.createElement("div");
-    weekdaysRow.className = "date-weekdays";
-    ["Пн","Вт","Ср","Чт","Пт","Сб","Вс"].forEach(d => {
-      const s = document.createElement("span");
-      s.textContent = d;
-      weekdaysRow.appendChild(s);
-    });
-    calPopover.appendChild(weekdaysRow);
-
-    const calGrid = document.createElement("div");
-    calGrid.className = "date-grid";
-    calPopover.appendChild(calGrid);
-
-    // Row 2: [На завтра / дд.мм] + [селектор времени]
-    const dateRow2 = document.createElement("div");
-    dateRow2.className = "shop-checkout-date-row2";
-    dateRow2.classList.add("shop-checkout-time-stack");
-
-    const dateDisplayWrap = document.createElement("div");
-    dateDisplayWrap.className = "shop-checkout-dropdown-wrap shop-checkout-date-calendar";
-    const dateDisplay = document.createElement("button");
-    dateDisplay.type = "button";
-    dateDisplay.className = "shop-checkout-select shop-checkout-date-display";
-    dateDisplayWrap.appendChild(dateDisplay);
-    dateDisplayWrap.appendChild(calPopover);
-
-    const timeSlotsDropdown = buildTimeWheelPicker([], "");
-    if (timeSlotsDropdown && typeof timeSlotsDropdown.destroy === "function") {
-      registerCheckoutCleanup(() => timeSlotsDropdown.destroy());
-    }
-    const dateSlotsWrap = document.createElement("div");
-    dateSlotsWrap.className = "shop-checkout-time-input--slots";
-    dateSlotsWrap.classList.add("shop-checkout-time-stack-divider");
-    dateSlotsWrap.appendChild(timeSlotsDropdown.root);
-
-    dateRow2.appendChild(dateDisplayWrap);
-    dateRow2.appendChild(dateSlotsWrap);
-    dateSection.appendChild(dateRow2);
-
-    // Слоты для "Ко времени" — в том же ряду что и timeSelect
-    const timeSlotsWrapAtTime = document.createElement("div");
-    timeSlotsWrapAtTime.className = "shop-checkout-time-input--slots";
-    timeSlotsWrapAtTime.classList.add("shop-checkout-time-stack-divider");
-    timeSlotsWrapAtTime.style.display = "none";
-    const timeSlotsDropdownAtTime = buildTimeWheelPicker([], "");
-    if (timeSlotsDropdownAtTime && typeof timeSlotsDropdownAtTime.destroy === "function") {
-      registerCheckoutCleanup(() => timeSlotsDropdownAtTime.destroy());
-    }
-    timeSlotsWrapAtTime.appendChild(timeSlotsDropdownAtTime.root);
-    timeRow.appendChild(timeSlotsWrapAtTime);
     const checkoutMainSection = document.createElement("section");
     checkoutMainSection.className = "shop-checkout-card-section shop-checkout-card-section--combined";
-
-    const timeSection = createCheckoutCardSection("Дата и время получения");
-    timeSection.root.classList.add("shop-checkout-card-subsection");
-    if (isKsoCheckout) timeSection.root.classList.add("hidden");
-    const timeModesGrid = document.createElement("div");
-    timeModesGrid.className = "shop-checkout-card-grid shop-checkout-card-grid--modes";
-    if (!isMobileCheckout) bindCheckoutHorizontalWheelScroll(timeModesGrid);
-    const timeModeButtons = new Map();
-    timeOptions.forEach((option) => {
-      const card = createCheckoutCardOption({
-        title: option.title || option.code || "",
-        value: option.code === "asap" ? getCheckoutEtaLabel() : "",
-        meta: option.code === "asap" ? "Привезём как можно скорее" : "",
-        icon: getTimeOptionIconElement(option.code, option.icon),
-        onClick: () => {
-          if (option.code === "at_time") {
-            openAtTimeSelectionSheet();
-            return;
-          }
-          if (option.code === "on_date") {
-            openOnDateSelectionSheet();
-            return;
-          }
-          timeInput.value = "";
-          timeSelect.setValue(option.code, false);
-        },
-        extraClass: "shop-checkout-card-option--mode",
-      });
-      card.dataset.code = option.code;
-      timeModeButtons.set(option.code, card);
-      timeModesGrid.appendChild(card);
-    });
-    timeSection.root.appendChild(timeModesGrid);
-    const timeUnavailableNote=document.createElement('div');
-    timeUnavailableNote.className='muted hidden';
-    timeUnavailableNote.setAttribute('role','status');
-    timeUnavailableNote.textContent='\u041d\u0435\u0442 \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e\u0433\u043e \u0432\u0440\u0435\u043c\u0435\u043d\u0438 \u043e\u0444\u043e\u0440\u043c\u043b\u0435\u043d\u0438\u044f';
-    timeSection.root.appendChild(timeUnavailableNote);
-    checkoutMainSection.appendChild(timeSection.root);
-
-    // --- Рендер календаря ---
-    function renderShopCalendar() {
-      const year = calendarViewYear;
-      const month = calendarViewMonth;
-      const first = new Date(year, month, 1);
-      const daysInMonth = new Date(year, month + 1, 0).getDate();
-      const offset = (first.getDay() + 6) % 7;
-      const schedule = getCheckoutTimeScheduleContext();
-      const todayKey = getTodayDateString(schedule.timezone);
-      const selectedKey = toShopDateKey(selectedDate);
-
-      const monthTitle = first.toLocaleDateString("ru-RU", { month: "long", year: "numeric" });
-      calTitle.textContent = monthTitle.charAt(0).toUpperCase() + monthTitle.slice(1);
-
-      const cells = [];
-      for (let i = 0; i < offset; i++) {
-        cells.push('<span class="date-empty"></span>');
-      }
-
-      for (let day = 1; day <= daysInMonth; day++) {
-        const d = new Date(year, month, day);
-        const key = toShopDateKey(d);
-        const isSelected = key === selectedKey;
-        const isToday = key === todayKey;
-        const isPast = key <= todayKey
-          || !buildTimeSlots(timeOptionByCodeInitial.on_date,d,schedule.timezone,schedule).length;
-
-        const classes = [
-          "date-cell",
-          isSelected ? "is-start" : "",
-          isToday ? "is-today" : "",
-          isPast ? "is-past" : "",
-        ].filter(Boolean).join(" ");
-
-        if (isPast) {
-          cells.push(`<span class="${classes}">${day}</span>`);
-        } else {
-          cells.push(`<button class="${classes}" type="button" data-date="${key}">${day}</button>`);
-        }
-      }
-
-      calGrid.innerHTML = cells.join("");
+    const timeSummary = document.createElement("div");
+    timeSummary.className = "shop-checkout-time-summary";
+    timeSummary.classList.toggle("hidden", isKsoCheckout);
+    if (checkoutPricingSummary) {
+      timeSummary.setAttribute("role", "heading");
+      timeSummary.setAttribute("aria-level", "2");
+      checkoutPricingSummary.querySelector(".shop-cart-pricing-summary-card").prepend(timeSummary);
+    } else {
+      checkoutMainSection.appendChild(timeSummary);
     }
-
-    // --- Формат отображения даты ---
-    function formatDateDisplay(d) {
-      const tmrw = new Date();
-      tmrw.setDate(tmrw.getDate() + 1);
-      if (toShopDateKey(d) === toShopDateKey(tmrw)) return "Завтра";
-      const dd = String(d.getDate()).padStart(2, "0");
-      const mm = String(d.getMonth() + 1).padStart(2, "0");
-      return `${dd}.${mm}`;
+    const timing = createShopOrderTiming({
+      getConfig: () => cfg,
+      getMethodCode: () => methodSelect.getValue() || methodDefault || "takeaway",
+      getPickupStoreId: () => selectedPickupStoreId,
+      getQuote: () => deliveryQuote,
+    });
+    const timeOptionByCode = timing.getOptionsMap();
+    const getCheckoutTimeScheduleContext = timing.getSchedule;
+    const getCheckoutTimeTimezone = timing.getTimezone;
+    const getCheckoutAvailableTimeState = timing.getAvailable;
+    const timeDefault = isKsoCheckout ? "asap" : "";
+    let selectedTimeCode = timeDefault;
+    let selectedTimeValue = "";
+    let selectedDate = timing.getToday();
+    let checkoutTimeTimer = 0;
+    function syncCheckoutClock() {
+      if (!isCheckoutViewCurrent() || isKsoCheckout) return;
+      const selection = timing.readSelection();
+      selectedTimeCode = selection.code;
+      selectedTimeValue = selection.time;
+      selectedDate = selection.date;
+      Object.keys(timeOptionByCode).forEach(key => delete timeOptionByCode[key]);
+      Object.assign(timeOptionByCode, timing.getOptionsMap());
+      const title = timing.getTitle(selectedTimeCode);
+      const value = selectedTimeCode === "asap" ? getCheckoutEtaLabel()
+        : selectedTimeCode === "on_date" ? `${getDateString(selectedDate)} \u00b7 ${selectedTimeValue}`
+        : `${"\u0421\u0435\u0433\u043e\u0434\u043d\u044f"} \u00b7 ${selectedTimeValue}`;
+      timeSummary.textContent = selection.available.error || (selectedTimeCode ? `${title}: ${value}` : "\u041d\u0435\u0442 \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e\u0433\u043e \u0432\u0440\u0435\u043c\u0435\u043d\u0438");
+      if (selection.available.availableOptions.length && !selection.available.error) saveShopOrderTimeSelection(selection);
+      Object.assign(draft, { time_option_code: selectedTimeCode, scheduled_at: selectedTimeValue, scheduled_date: selectedTimeCode === "on_date" ? getDateString(selectedDate) : null });
+      clearTimeout(checkoutTimeTimer);
+      const schedule = timing.getSchedule();
+      checkoutTimeTimer = setTimeout(syncCheckoutClock, Math.min(schedule.preorder.products.length ? 60000 : Infinity, window.ShopCheckoutSchedule.nextDelay(schedule, cfg.timeOptions || [])));
     }
-
-    function setSelectedDate(d) {
-      selectedDate = d;
-      dateDisplay.textContent = formatDateDisplay(d);
-      updateTimeSlotsOptions();
-    }
-
-    // Инициализируем отображение даты
-    dateDisplay.textContent = formatDateDisplay(selectedDate);
-
-    // --- Обработчики ---
-    // Клик по dateDisplay открывает/закрывает календарь выбора даты
-    dateDisplay.addEventListener("click", () => {
-      if (calendarOpen) {
-        calPopover.classList.add("hidden");
-        calendarOpen = false;
-      } else {
-        calendarViewYear = selectedDate.getFullYear();
-        calendarViewMonth = selectedDate.getMonth();
-        renderShopCalendar();
-        calPopover.classList.remove("hidden");
-        calendarOpen = true;
-      }
-    });
-
-    calPrev.addEventListener("click", () => {
-      calendarViewMonth -= 1;
-      if (calendarViewMonth < 0) { calendarViewMonth = 11; calendarViewYear -= 1; }
-      renderShopCalendar();
-    });
-
-    calNext.addEventListener("click", () => {
-      calendarViewMonth += 1;
-      if (calendarViewMonth > 11) { calendarViewMonth = 0; calendarViewYear += 1; }
-      renderShopCalendar();
-    });
-
-    calGrid.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-date]");
-      if (!btn) return;
-      const clicked = parseShopDateKey(btn.getAttribute("data-date"));
-      if (!clicked) return;
-      setSelectedDate(clicked);
-      renderShopCalendar();
-      calPopover.classList.add("hidden");
-      calendarOpen = false;
-    });
-
-    const handleCalendarOutsideClick = (e) => {
-      if (calendarOpen && !dateDisplayWrap.contains(e.target)) {
-        calPopover.classList.add("hidden");
-        calendarOpen = false;
-      }
+    function refreshCheckoutTimeAvailability() { syncCheckoutClock(); }
+    const resumeCheckoutClock = () => { if (!document.hidden) syncCheckoutClock(); };
+    const updateCheckoutSettings = event => {
+      if (!isCheckoutViewCurrent() || isKsoCheckout) return;
+      Object.assign(cfg, event.detail);
+      defaultDeliverySettings = cfg.deliverySettings || defaultDeliverySettings;
+      syncCheckoutClock();
+      void refreshCheckoutDeliveryRulesInBackground({ reason: "settings-change" });
     };
-    document.addEventListener("click", handleCalendarOutsideClick);
+    window.addEventListener("shop:checkout-settings", updateCheckoutSettings);
+    document.addEventListener("visibilitychange", resumeCheckoutClock);
+    window.addEventListener("focus", resumeCheckoutClock);
+    window.addEventListener("pageshow", resumeCheckoutClock);
     registerCheckoutCleanup(() => {
-      document.removeEventListener("click", handleCalendarOutsideClick);
-    });
-
-    // --- Логика видимости и слотов ---
-    const timeOptionByCode = (cfg.timeOptions || []).reduce((acc, option) => {
-      if (option && option.code) acc[option.code] = option;
-      return acc;
-    }, {});
-    const storedDraftTime = extractTimeValue(draft.scheduled_at);
-
-    function formatCheckoutEtaCardTitle() {
-      const etaLabel = str(getCheckoutEtaLabel()).trim();
-      if (!etaLabel) return "";
-      return /^за\s/i.test(etaLabel) ? etaLabel : `За ${etaLabel}`;
-    }
-
-    function getTimeOptionTitle(code) {
-      if (timeOptionByCode[code]?.title) return str(timeOptionByCode[code].title).trim();
-      const fallback = timeOptions.find((option) => option.code === code);
-      return str(fallback?.title || code || "").trim();
-    }
-
-    function getCheckoutStoreTodayDate() {
-      const now = getStoreDateNow(getCheckoutTimeTimezone());
-      return new Date(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-    }
-
-    function getCheckoutSelectableDates(limit = 30) {
-      const dates = [];
-      const startDate = getCheckoutStoreTodayDate();
-      const schedule = getCheckoutTimeScheduleContext();
-      const preorder = schedule.preorder;
-      if (preorder.error) return dates;
-      if (preorder.products.length) {
-        const tomorrow = new Date(startDate);
-        tomorrow.setDate(tomorrow.getDate() + 1);
-        let start = getDateString(tomorrow);
-        let end = '9999-12-31';
-        let explicitDates = null;
-        for (const { settings } of preorder.products) {
-          const leadDate = new Date(Date.now() + settings.lead_hours * 3600000 + Number(schedule.timezone || 0) * 3600000);
-          if (!Number.isFinite(leadDate.getTime())) return dates;
-          start = [start, leadDate.toISOString().slice(0,10)].sort().pop();
-          const receipt = settings.receipt;
-          if (receipt.mode === 'period') {
-            start = [start, receipt.start].sort().pop();
-            end = [end, receipt.end].sort()[0];
-          }
-          if (receipt.mode === 'dates') explicitDates = explicitDates === null ? receipt.dates.slice() : explicitDates.filter(date => receipt.dates.includes(date));
-        }
-        const option = timeOptionByCodeInitial.on_date;
-        if (!option || start > end) return dates;
-        const addDate = (key) => {
-          const date = parseShopDateKey(key);
-          if (date && key >= start && key <= end && buildTimeSlots(option,date,schedule.timezone,schedule).length) dates.push(date);
-        };
-        if (explicitDates !== null) {
-          for (const key of [...new Set(explicitDates)].sort()) { addDate(key); if (dates.length >= limit) break; }
-        } else {
-          const cursor = parseShopDateKey(start);
-          // Weekly store schedules and weekday intersections repeat every seven days.
-          // One extra week covers the partial first day caused by lead_hours.
-          const maxDays = limit * 7 + 7;
-          for (let index = 0; index < maxDays && dates.length < limit; index++) {
-            const key = getDateString(cursor);
-            if (key > end) break;
-            addDate(key);
-            cursor.setDate(cursor.getDate() + 1);
-          }
-        }
-        return dates;
-      }
-      for (let index = 1; index <= limit; index += 1) {
-        const nextDate = new Date(startDate);
-        nextDate.setDate(startDate.getDate() + index);
-        dates.push(nextDate);
-      }
-      return dates;
-    }
-
-    function formatCheckoutSelectionDateTitle(date) {
-      if (!(date instanceof Date) || Number.isNaN(date.getTime())) return "";
-      return date.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
-    }
-
-    function formatCheckoutSelectionDateMeta(date) {
-      if (!(date instanceof Date) || Number.isNaN(date.getTime())) return "";
-      const today = getCheckoutStoreTodayDate();
-      const tomorrowDate = new Date(today);
-      tomorrowDate.setDate(today.getDate() + 1);
-      const dateKey = toShopDateKey(date);
-      if (dateKey === toShopDateKey(tomorrowDate)) return "Завтра";
-      return date.toLocaleDateString("ru-RU", { weekday: "long" });
-    }
-
-    function refreshCheckoutTimeAvailability() {
-      if (isKsoCheckout) {
-        timeInput.value = "";
-        timeSelect.setValue("asap", true);
-        timeModeButtons.forEach((card) => card.classList.add("hidden"));
-        return;
-      }
-      const nextState = getCheckoutAvailableTimeState();
-      timeUnavailableNote.textContent = nextState.error || (getCheckoutTimeScheduleContext().preorder.products.length
-        ? 'Нет общего времени получения для товаров корзины. Оформите несовместимые товары отдельно.'
-        : 'Нет доступного времени оформления');
-      currentAvailableTimeOptions = nextState.availableOptions;
-      timeUnavailableNote.classList.toggle('hidden',currentAvailableTimeOptions.length>0);
-      currentAvailableTimeCodes = new Set(currentAvailableTimeOptions.map((option) => option.code));
-
-      const dateSchedule = getCheckoutTimeScheduleContext();
-      if (dateSchedule.preorder.products.length && !buildTimeSlots(timeOptionByCode.on_date,selectedDate,dateSchedule.timezone,dateSchedule).length) {
-        const first = getCheckoutSelectableDates(1)[0];
-        if (first) {
-          selectedDate = first;
-          dateDisplay.textContent = formatDateDisplay(first);
-          calendarViewYear = first.getFullYear();
-          calendarViewMonth = first.getMonth();
-        }
-        timeInput.value = '';
-      }
-
-      const selectedCode = timeSelect.getValue();
-      if (!currentAvailableTimeCodes.has(selectedCode)) {
-        timeInput.value = "";
-        timeSelect.setValue(nextState.fallbackCode, false);
-      }
-
-      timeModeButtons.forEach((card, code) => {
-        card.classList.toggle("hidden", !currentAvailableTimeCodes.has(code));
-      });
-      refreshTimeInputVisibility();
-      updateTimeSlotsOptions();
-    }
-
-    function openAtTimeSelectionSheet() {
-      if (!currentAvailableTimeCodes.has("at_time")) return;
-      const config = timeOptionByCode.at_time;
-      timeSelect.setValue("at_time", false);
-      const initialSlots = buildTimeSlots(config, null, getCheckoutTimeTimezone(), getCheckoutTimeScheduleContext());
-      let selectedSlot = initialSlots.includes(timeInput.value)
-        ? timeInput.value
-        : (initialSlots[0] || "");
-
-      openCheckoutSelectionSheet({
-        title: getTimeOptionTitle("at_time"),
-        description: "Выберите удобный интервал получения",
-        applyLabel: "Выбрать время",
-        showApply: false,
-        bodyClass: "shop-checkout-selection-sheet--time",
-        bodyBuilder: (body, controls) => {
-          const section = document.createElement("div");
-          section.className = "shop-checkout-selection-sheet__section shop-checkout-selection-sheet__section--fixed";
-          const sectionTitle = document.createElement("div");
-          sectionTitle.className = "shop-checkout-selection-sheet__section-title";
-          sectionTitle.textContent = "Сегодня";
-          section.appendChild(sectionTitle);
-          body.appendChild(section);
-          const scroll = document.createElement("div");
-          scroll.className = "shop-checkout-selection-sheet__scroll";
-          const slotsGrid = document.createElement("div");
-          slotsGrid.className = "shop-checkout-selection-sheet__grid shop-checkout-selection-sheet__grid--single";
-          scroll.appendChild(slotsGrid);
-          body.appendChild(scroll);
-
-          const renderSlots = () => {
-            const slots = buildTimeSlots(config, null, getCheckoutTimeTimezone(), getCheckoutTimeScheduleContext());
-            slotsGrid.innerHTML = "";
-            if (!slots.length) {
-              const empty = document.createElement("div");
-              empty.className = "shop-checkout-selection-sheet__empty";
-              empty.textContent = "Сейчас доступных интервалов нет";
-              slotsGrid.appendChild(empty);
-              selectedSlot = "";
-              return;
-            }
-            if (!slots.includes(selectedSlot)) {
-              selectedSlot = slots.includes(timeInput.value) ? timeInput.value : (slots[0] || "");
-            }
-            slots.forEach((slot) => {
-              slotsGrid.appendChild(buildCheckoutSelectionSlotButton(slot, slot === selectedSlot, () => {
-                selectedSlot = slot;
-                timeInput.value = selectedSlot || "";
-                updateTimeSlotsOptions();
-                renderTimeSelectionCards();
-                controls.close();
-              }));
-            });
-          };
-
-          renderSlots();
-        },
-      });
-    }
-
-    function openOnDateSelectionSheet() {
-      if (!currentAvailableTimeCodes.has("on_date")) return;
-      const config = timeOptionByCode.on_date;
-      timeSelect.setValue("on_date", false);
-      const selectableDates = getCheckoutSelectableDates();
-      const selectedDateKey = toShopDateKey(selectedDate);
-      if (selectedDateKey && !selectableDates.some((date) => toShopDateKey(date) === selectedDateKey)
-        && buildTimeSlots(config,selectedDate,getCheckoutTimeTimezone(),getCheckoutTimeScheduleContext()).length) {
-        selectableDates.unshift(new Date(selectedDate));
-      }
-      let sheetDate = selectableDates.find((date) => toShopDateKey(date) === selectedDateKey) || selectableDates[0] || new Date(selectedDate);
-      let selectedSlot = "";
-
-      openCheckoutSelectionSheet({
-        title: getTimeOptionTitle("on_date"),
-        description: "Сначала выберите дату, затем время получения",
-        applyLabel: "Выбрать дату и время",
-        showApply: false,
-        bodyClass: "shop-checkout-selection-sheet--date",
-        bodyBuilder: (body, controls) => {
-          const dateSection = document.createElement("div");
-          dateSection.className = "shop-checkout-selection-sheet__section shop-checkout-selection-sheet__section--fixed";
-          const dateTitle = document.createElement("div");
-          dateTitle.className = "shop-checkout-selection-sheet__section-title";
-          dateTitle.textContent = "Дата";
-          const dateChips = document.createElement("div");
-          dateChips.className = "shop-checkout-selection-sheet__chips";
-          bindCheckoutHorizontalWheelScroll(dateChips);
-          dateSection.appendChild(dateTitle);
-          dateSection.appendChild(dateChips);
-          body.appendChild(dateSection);
-
-          const timeSection = document.createElement("div");
-          timeSection.className = "shop-checkout-selection-sheet__section shop-checkout-selection-sheet__section--fixed";
-          const timeTitle = document.createElement("div");
-          timeTitle.className = "shop-checkout-selection-sheet__section-title";
-          timeTitle.textContent = "Время";
-          timeSection.appendChild(timeTitle);
-          body.appendChild(timeSection);
-          const scroll = document.createElement("div");
-          scroll.className = "shop-checkout-selection-sheet__scroll";
-          const slotsGrid = document.createElement("div");
-          slotsGrid.className = "shop-checkout-selection-sheet__grid shop-checkout-selection-sheet__grid--single";
-          scroll.appendChild(slotsGrid);
-          body.appendChild(scroll);
-
-          const renderDates = () => {
-            dateChips.innerHTML = "";
-            const calendarBtn = document.createElement("button");
-            calendarBtn.type = "button";
-            calendarBtn.className = "shop-checkout-selection-sheet__chip shop-checkout-selection-sheet__chip--calendar";
-            calendarBtn.style.display = "none";
-            calendarBtn.innerHTML = '<span class="shop-checkout-selection-sheet__chip-icon"><i class="fas fa-calendar-alt"></i></span><span class="shop-checkout-selection-sheet__chip-title">Календарь</span>';
-            dateChips.appendChild(calendarBtn);
-            selectableDates.forEach((date) => {
-              const dateKey = toShopDateKey(date);
-              const button = document.createElement("button");
-              button.type = "button";
-              button.className = `shop-checkout-selection-sheet__chip shop-checkout-selection-sheet__chip--date${dateKey === toShopDateKey(sheetDate) ? " is-active" : ""}`;
-              const titleEl = document.createElement("span");
-              titleEl.className = "shop-checkout-selection-sheet__chip-title";
-              titleEl.textContent = formatCheckoutSelectionDateTitle(date);
-              const metaEl = document.createElement("span");
-              metaEl.className = "shop-checkout-selection-sheet__chip-meta";
-              metaEl.textContent = formatCheckoutSelectionDateMeta(date);
-              button.appendChild(titleEl);
-              button.appendChild(metaEl);
-              button.addEventListener("click", () => {
-                sheetDate = new Date(date);
-                renderDates();
-                renderSlots();
-              });
-              dateChips.appendChild(button);
-            });
-          };
-
-          const renderSlots = () => {
-            const slots = buildTimeSlots(config, sheetDate, getCheckoutTimeTimezone(), getCheckoutTimeScheduleContext());
-            slotsGrid.innerHTML = "";
-            if (!slots.length) {
-              const empty = document.createElement("div");
-              empty.className = "shop-checkout-selection-sheet__empty";
-              empty.textContent = "Для этой даты интервалов пока нет";
-              slotsGrid.appendChild(empty);
-              selectedSlot = "";
-              return;
-            }
-            const isCurrentDate = toShopDateKey(sheetDate) === toShopDateKey(selectedDate);
-            const preferredSlot = isCurrentDate ? timeInput.value : "";
-            if (!slots.includes(selectedSlot)) {
-              selectedSlot = slots.includes(preferredSlot) ? preferredSlot : (slots[0] || "");
-            }
-            slots.forEach((slot) => {
-              slotsGrid.appendChild(buildCheckoutSelectionSlotButton(slot, slot === selectedSlot, () => {
-                selectedSlot = slot;
-                selectedDate = new Date(sheetDate);
-                dateDisplay.textContent = formatDateDisplay(selectedDate);
-                calendarViewYear = selectedDate.getFullYear();
-                calendarViewMonth = selectedDate.getMonth();
-                timeInput.value = selectedSlot || "";
-                updateTimeSlotsOptions();
-                renderTimeSelectionCards();
-                controls.close();
-              }));
-            });
-          };
-
-          renderDates();
-          renderSlots();
-        },
-      });
-    }
-
-    function syncTimeModeCards() {
-      const selectedCode = timeSelect.getValue();
-      timeModeButtons.forEach((card, code) => {
-        card.classList.toggle("hidden", !currentAvailableTimeCodes.has(code));
-        card.classList.toggle("is-active", code === selectedCode);
-        card.setAttribute("aria-pressed", code === selectedCode ? "true" : "false");
-        if (code === "asap") {
-          setCheckoutCardOptionContent(card, {
-            title: getTimeOptionTitle(code),
-            value: getCheckoutEtaLabel(),
-            meta: "Привезём как можно скорее",
-          });
-          return;
-        }
-        if (code === "at_time") {
-          const hasSelectedAtTime = selectedCode === "at_time" && !!str(timeInput.value || "").trim();
-          setCheckoutCardOptionContent(card, {
-            title: getTimeOptionTitle(code),
-            value: hasSelectedAtTime ? timeInput.value : "Выбрать время",
-            meta: hasSelectedAtTime ? "Сегодня" : "",
-          });
-          return;
-        }
-        if (code === "on_date") {
-          const hasSelectedOnDate = selectedCode === "on_date" && !!str(timeInput.value || "").trim();
-          setCheckoutCardOptionContent(card, {
-            title: getTimeOptionTitle(code),
-            value: hasSelectedOnDate ? formatDateDisplay(selectedDate) : "Выбрать дату",
-            meta: hasSelectedOnDate ? (timeInput.value || "") : "",
-          });
-          return;
-        }
-        setCheckoutCardOptionContent(card, {
-          title: getTimeOptionTitle(code),
-          value: "",
-          meta: "",
-        });
-      });
-    }
-
-    function renderTimeSelectionCards() {
-      if (isKsoCheckout) {
-        timeInput.value = "";
-        timeSelect.setValue("asap", true);
-        timeModeButtons.forEach((card) => card.classList.add("hidden"));
-        return;
-      }
-      syncTimeModeCards();
-    }
-
-    function refreshTimeInputVisibility() {
-      const selectedCode = timeSelect.getValue();
-      const config = timeOptionByCode[selectedCode];
-      const hasWindow = config && Number(config.has_time_window) === 1;
-      const isOnDate = selectedCode === "on_date";
-      const isAtTime = selectedCode === "at_time";
-      const isAsap = selectedCode === "asap";
-      const showAtTimePair = isAtTime && hasWindow;
-      const showAsapPair = isAsap;
-      if (todayAtTimeLabel) {
-        todayAtTimeLabel.textContent = showAtTimePair ? "Сегодня" : "Сейчас";
-      }
-      if (asapNowLabel) {
-        asapNowLabel.textContent = getCheckoutEtaLabel();
-      }
-      dateSection.style.display = isOnDate ? "" : "none";
-      todayAtTimeWrap.style.display = (showAtTimePair || showAsapPair) ? "" : "none";
-      timeSlotsWrapAtTime.style.display = showAtTimePair ? "" : "none";
-      asapNowWrap.style.display = showAsapPair ? "" : "none";
-      // Когда нет соседних элементов — timeSelect на всю ширину
-      const hasNeighbor = showAtTimePair || showAsapPair;
-      timeRow.style.display = hasNeighbor ? "" : "none";
-      timeRow.classList.toggle("is-combined", hasNeighbor);
-      timeSlotsWrapAtTime.style.gridColumn = "";
-      renderTimeSelectionCards();
-    }
-
-    function updateTimeSlotsOptions() {
-      const selectedCode = timeSelect.getValue();
-      window.dispatchEvent(new CustomEvent('shop:auto-add-date', { detail: { date: selectedCode === 'on_date' ? getDateString(selectedDate) : null } }));
-      const config = timeOptionByCode[selectedCode];
-
-      if (selectedCode === "on_date") {
-        if (!config || Number(config.has_time_window) !== 1) {
-          dateSlotsWrap.style.display = "none";
-          dateRow2.classList.remove("is-combined");
-          timeInput.value = "";
-          renderTimeSelectionCards();
-          return;
-        }
-        dateSlotsWrap.style.display = "";
-        dateRow2.classList.add("is-combined");
-        const slots = buildTimeSlots(config, selectedDate, getCheckoutTimeTimezone(), getCheckoutTimeScheduleContext());
-        const slotOptions = slots.map(value => ({ code: value, title: value }));
-        const preferred = timeInput.value || storedDraftTime || "";
-        const defaultSlot = slotOptions.find(slot => slot.code === preferred)
-          ? preferred
-          : (slotOptions[0]?.code || "");
-        timeSlotsDropdown.setOptions(slotOptions, defaultSlot);
-        timeInput.value = defaultSlot;
-        renderTimeSelectionCards();
-        return;
-      }
-
-      if (!config || Number(config.has_time_window) !== 1) {
-        timeSlotsDropdownAtTime.setOptions([]);
-        dateRow2.classList.remove("is-combined");
-        if (selectedCode === "asap") timeInput.value = "";
-        renderTimeSelectionCards();
-        return;
-      }
-      dateRow2.classList.remove("is-combined");
-      const slots = buildTimeSlots(config, null, getCheckoutTimeTimezone(), getCheckoutTimeScheduleContext());
-      const slotOptions = slots.map(value => ({ code: value, title: value }));
-      const preferred = timeInput.value || storedDraftTime || "";
-      const defaultSlot = slotOptions.find(slot => slot.code === preferred)
-        ? preferred
-        : (slotOptions[0]?.code || "");
-      timeSlotsDropdownAtTime.setOptions(slotOptions, defaultSlot);
-      timeInput.value = defaultSlot;
-      renderTimeSelectionCards();
-    }
-
-    timeSlotsDropdown.root.addEventListener("change", () => {
-      timeInput.value = timeSlotsDropdown.getValue() || "";
-      renderTimeSelectionCards();
-    });
-
-    timeSlotsDropdownAtTime.root.addEventListener("change", () => {
-      timeInput.value = timeSlotsDropdownAtTime.getValue() || "";
-      renderTimeSelectionCards();
-    });
-
-    timeSelect.root.addEventListener("change", () => {
-      refreshTimeInputVisibility();
-      updateTimeSlotsOptions();
-    });
-    refreshCheckoutTimeAvailability();
-    let checkoutTimeTimer=0;
-    let checkoutTimeSignature='';
-    function syncCheckoutClock(force=false) {
-      if(isKsoCheckout || !isCheckoutViewCurrent())return;
-      const schedule=getCheckoutTimeScheduleContext();
-      const stateNow=getCheckoutAvailableTimeState();
-      const option=timeOptionByCode[timeSelect.getValue()];
-      const slots=option?buildTimeSlots(option,timeSelect.getValue()==='on_date'?selectedDate:null,schedule.timezone,schedule):[];
-      const signature=JSON.stringify([schedule.isOpen,stateNow.availableOptions.map(row=>row.code),slots]);
-      if(force || signature!==checkoutTimeSignature) {
-        checkoutTimeSignature=signature;
-        refreshCheckoutTimeAvailability();
-      }
       clearTimeout(checkoutTimeTimer);
-      checkoutTimeTimer=setTimeout(()=>syncCheckoutClock(),Math.min(schedule.preorder.products.length ? 60000 : Infinity,window.ShopCheckoutSchedule.nextDelay(schedule,cfg.timeOptions || [])));
-    }
-    const resumeCheckoutClock=()=>{if(!document.hidden)syncCheckoutClock();};
-    const updateCheckoutSettings=event=>{
-      if(!isCheckoutViewCurrent() || isKsoCheckout)return;
-      Object.assign(cfg,event.detail);
-      Object.keys(timeOptionByCode).forEach(key=>delete timeOptionByCode[key]);
-      Object.keys(timeOptionByCodeInitial).forEach(key=>delete timeOptionByCodeInitial[key]);
-      (cfg.timeOptions || []).forEach(option=>{timeOptionByCode[option.code]=option;timeOptionByCodeInitial[option.code]=option;});
-      defaultDeliverySettings=cfg.deliverySettings || defaultDeliverySettings;
-      syncCheckoutClock(true);
-      void refreshCheckoutDeliveryRulesInBackground({reason:'settings-change'});
-    };
-    window.addEventListener('shop:checkout-settings',updateCheckoutSettings);
-    document.addEventListener('visibilitychange',resumeCheckoutClock);
-    window.addEventListener('focus',resumeCheckoutClock);
-    window.addEventListener('pageshow',resumeCheckoutClock);
-    registerCheckoutCleanup(()=>{
-      clearTimeout(checkoutTimeTimer);
-      window.removeEventListener('shop:checkout-settings',updateCheckoutSettings);
-      document.removeEventListener('visibilitychange',resumeCheckoutClock);
-      window.removeEventListener('focus',resumeCheckoutClock);
-      window.removeEventListener('pageshow',resumeCheckoutClock);
+      window.removeEventListener("shop:checkout-settings", updateCheckoutSettings);
+      document.removeEventListener("visibilitychange", resumeCheckoutClock);
+      window.removeEventListener("focus", resumeCheckoutClock);
+      window.removeEventListener("pageshow", resumeCheckoutClock);
     });
-    syncCheckoutClock(true);
+    syncCheckoutClock();
 
     function getDeliveryCostForTotal(baseTotal) {
       if (Array.isArray(deliveryRules.priceTiers) && deliveryRules.priceTiers.length) {
@@ -36063,7 +36409,7 @@ function setBottomNavActive(tab) {
 
     function getPayableTotalForMethod(methodCode) {
       if (methodCode !== "delivery") return orderTotal;
-      return orderTotal + getDeliveryCostForTotal(orderTotal);
+      return orderTotal + getDeliveryCostForTotal(orderDeliveryBaseTotal);
     }
 
     let currentPayableTotal = getPayableTotalForMethod(methodSelect.getValue());
@@ -36111,6 +36457,7 @@ function setBottomNavActive(tab) {
         icon: getPaymentOptionIconElement(payment.code, payment.icon),
         onClick: () => {
           if (payment.code === "online" && !onlineAvailable) return;
+          clearPaymentInvalidState();
           if (payment.code === "cash" && !isKsoCheckout) {
             openCashChangeSelectionSheet();
             return;
@@ -36158,7 +36505,6 @@ function setBottomNavActive(tab) {
       checkoutMainSection.appendChild(commentSection);
     }
     wrap.appendChild(checkoutMainSection);
-    wrap.appendChild(timeInput);
 
     function formatCashChangeCardValue() {
       if (changeMode === "preset" && Number(selectedChangePreset) > 0) {
@@ -36226,11 +36572,19 @@ function setBottomNavActive(tab) {
     payLabel.style.display = "none";
     payWrap.appendChild(payLabel);
     payWrap.appendChild(paySelect.root);
-    const clearPaymentInvalidState = () => {
+    let dismissPaymentAttention = null;
+    let paymentInvalidTimer = 0;
+    const clearPaymentInvalidState = ({ immediate = false, dismiss = true } = {}) => {
+      clearTimeout(paymentInvalidTimer);
+      paymentInvalidTimer = 0;
       paySelect.root.classList.remove("is-invalid");
       paymentSection.root.classList.remove("is-invalid");
       paymentCardsGrid.classList.remove("is-invalid");
+      const stop = dismissPaymentAttention;
+      dismissPaymentAttention = null;
+      if (dismiss) stop?.({ immediate });
     };
+    registerCheckoutCleanup(() => clearPaymentInvalidState({ immediate: true }));
     const resolveCheckoutToastAnchor = () => {
       const candidates = [
         document.getElementById("shopCheckoutSubmitBtn"),
@@ -36270,15 +36624,32 @@ function setBottomNavActive(tab) {
       }, 2200);
     };
     const markPaymentInvalidState = () => {
-      paySelect.root.classList.add("is-invalid");
-      paymentSection.root.classList.add("is-invalid");
-      paymentCardsGrid.classList.add("is-invalid");
-      if (typeof paymentSection.root.scrollIntoView === "function") {
+      clearPaymentInvalidState({ immediate: true });
+      const showInvalid = () => {
+        paySelect.root.classList.add("is-invalid");
+        paymentSection.root.classList.add("is-invalid");
+        paymentCardsGrid.classList.add("is-invalid");
+      };
+      if (isKsoCheckout) {
+        showInvalid();
         paymentSection.root.scrollIntoView({ block: "center", behavior: "smooth" });
+        paymentInvalidTimer = setTimeout(clearPaymentInvalidState, 2600);
+        return;
       }
-      setTimeout(() => {
-        clearPaymentInvalidState();
-      }, 2600);
+      dismissPaymentAttention = highlightRequiredShopSelection(paymentSection.root, {
+        scrollEl: getShopScrollContainer(paymentSection.root),
+        lastElement: paymentCardsGrid,
+        isCurrent: isCheckoutViewCurrent,
+        onShow: showInvalid,
+        onDismiss: () => clearPaymentInvalidState({ dismiss: false }),
+      });
+    };
+
+    const requirePaymentSelection = (code = paySelect.getValue()) => {
+      if (code) return true;
+      markPaymentInvalidState();
+      showCheckoutToast("Выберите способ оплаты");
+      return false;
     };
 
     const changeWrap = document.createElement("div");
@@ -36454,6 +36825,7 @@ function setBottomNavActive(tab) {
         title: "Сдача",
         description: `Сумма заказа ${money(currentPayableTotal)}`,
         showApply: false,
+        onDescriptionClick: () => closeCheckoutSelectionSheet(),
         bodyClass: "shop-checkout-selection-sheet--cash",
         bodyBuilder: body=>buildShopCashChangeOptions(body,{total:currentPayableTotal,presets:changePresetAmounts,selection:{mode:sheetMode,preset:sheetSelectedChangePreset,customValue:sheetCustomValue},onSelect:applyCashChangeSelection}),
       });
@@ -36602,11 +36974,7 @@ function setBottomNavActive(tab) {
           }
         }
 
-        // Для auto_add в breakdown используем ту же базу, что и в computeCartTotals:
-        // только платное количество, включая корректный ноль.
-        const originalQty = Number.isFinite(Number(pricing.paidQty))
-          ? Math.max(0, Number(pricing.paidQty))
-          : qty;
+        const originalQty = qty;
         const originalLineTotal = roundPrice(originalUnit * originalQty);
         const lineTotal = roundPrice(Number(pricing.lineTotal || 0));
         const lineDiscount = roundPrice(Math.max(0, originalLineTotal - lineTotal));
@@ -36758,6 +37126,7 @@ function setBottomNavActive(tab) {
     totalRow.appendChild(totalValue);
 
     const refreshCheckoutPricingFromSnapshot = (summaryState = null) => {
+      if (!isCheckoutViewCurrent()) return null;
       const snapshot = summaryState && typeof summaryState === "object"
         ? summaryState
         : (typeof buildCartPricingSnapshot === "function" ? buildCartPricingSnapshot() : null);
@@ -36768,6 +37137,14 @@ function setBottomNavActive(tab) {
       const nextTotal = roundPrice(Number(snapshot.total || 0));
       const nextDelivery = roundPrice(Number(snapshot.deliveryCost || 0));
       const nextIsDelivery = Boolean(snapshot.isDelivery);
+      if (!isKsoCheckout) {
+        orderDeliveryBaseTotal = roundPrice(Number(snapshot.itemsTotal || 0));
+        orderTotal = roundPrice(Math.max(0, orderDeliveryBaseTotal - Number(snapshot.bonusRedeemAmount || 0)));
+        defaultDeliverySettings = snapshot.defaultDeliverySettings || defaultDeliverySettings;
+        deliveryQuote = nextIsDelivery ? (snapshot.deliveryQuote || deliveryQuote) : null;
+        deliveryRules = buildCheckoutDeliveryRules(deliveryQuote);
+        renderCartPricingSummarySection(checkoutPricingSummary, snapshot);
+      }
 
       subtotalValue.textContent = money(nextSubtotal);
       if (discountValue) discountValue.textContent = `-${money(nextDiscount)}`;
@@ -36796,7 +37173,7 @@ function setBottomNavActive(tab) {
       updateChangeOptions(nextTotal);
       setCheckoutSubmitLabel(nextTotal);
       if (actions?.submitBtn) {
-        actions.submitBtn.disabled = nextIsDelivery && Boolean(snapshot.deliveryMinNote);
+        actions.submitBtn.disabled = checkoutSubmitting || checkoutSubmitInProgress || (nextIsDelivery && orderDeliveryBaseTotal < Number(deliveryRules.minOrder || 0));
       }
       if (container && container.classList?.contains("shop-checkout-content--overlay")) {
         requestAnimationFrame(() => {
@@ -36856,6 +37233,12 @@ function setBottomNavActive(tab) {
     }
 
     function updateDeliveryPricing() {
+      if (!isKsoCheckout) {
+        refreshCheckoutPricingFromSnapshot();
+        refreshChangeVisibility();
+        syncCheckoutClock();
+        return;
+      }
       const methodCode = methodSelect.getValue() || methodDefault || "takeaway";
       const isDelivery = methodCode === "delivery";
       const deliveryCost = isDelivery ? getDeliveryCostForTotal(orderTotal) : 0;
@@ -36898,12 +37281,12 @@ function setBottomNavActive(tab) {
 
       if (totalValue) totalValue.textContent = money(payableTotal);
       setCheckoutSubmitLabel(payableTotal);
-      renderTimeSelectionCards();
+      syncCheckoutClock();
       updatePaymentSummaryRows();
 
       if (actions?.submitBtn) {
         const shouldBlock = isDelivery && deliveryRules.minOrder > 0 && orderTotal < deliveryRules.minOrder;
-        actions.submitBtn.disabled = shouldBlock;
+        actions.submitBtn.disabled = checkoutSubmitting || checkoutSubmitInProgress || shouldBlock;
       }
     }
 
@@ -36915,7 +37298,7 @@ function setBottomNavActive(tab) {
       const refreshSeq = ++checkoutDeliveryRefreshSeq;
       const methodCode = methodSelect.getValue() || methodDefault || "takeaway";
       const needsDeliveryQuote = methodCode === "delivery";
-      const targetOrderTotal = roundPrice(Number(orderTotal || 0));
+      const targetOrderTotal = roundPrice(Number(orderDeliveryBaseTotal || 0));
 
       let nextDefaultDeliverySettings = defaultDeliverySettings || getCartPricingCachedDeliverySettings();
       if (!nextDefaultDeliverySettings) {
@@ -36942,6 +37325,7 @@ function setBottomNavActive(tab) {
       }
       deliveryQuote = needsDeliveryQuote ? (nextDeliveryQuote || deliveryQuote) : null;
       deliveryRules = buildCheckoutDeliveryRules(deliveryQuote);
+      if (!isKsoCheckout) invalidateCartPricingSnapshotCache();
       syncCheckoutClock();
       updateDeliveryPricing();
       void refreshOnlinePaymentAvailability();
@@ -36987,9 +37371,9 @@ function setBottomNavActive(tab) {
           pickup_store_id: selectedPickupStoreId || null,
           comment: isKsoCheckout ? null : (getCommentValue() || null),
           address_comment: draft?.address_comment ?? null,
-          time_option_code: isKsoCheckout ? "asap" : (timeSelect.getValue() || timeDefault || "asap"),
-          scheduled_at: isKsoCheckout ? "" : (timeInput.value || ""),
-          scheduled_date: isKsoCheckout ? null : getDateString(selectedDate),
+          time_option_code: isKsoCheckout ? "asap" : (selectedTimeCode || timeDefault),
+          scheduled_at: isKsoCheckout ? "" : (selectedTimeValue || ""),
+          scheduled_date: isKsoCheckout || selectedTimeCode !== "on_date" ? null : getDateString(selectedDate),
           payment_code: paySelect.getValue() || null,
           change_from: getChangeFromValue(),
         });
@@ -37016,9 +37400,9 @@ function setBottomNavActive(tab) {
           pickup_store_id: selectedPickupStoreId || null,
           comment: isKsoCheckout ? null : (getCommentValue() || null),
           address_comment: draft?.address_comment ?? null,
-          time_option_code: isKsoCheckout ? "asap" : (timeSelect.getValue() || timeDefault || "asap"),
-          scheduled_at: isKsoCheckout ? "" : (timeInput.value || ""),
-          scheduled_date: isKsoCheckout ? null : getDateString(selectedDate),
+          time_option_code: isKsoCheckout ? "asap" : (selectedTimeCode || timeDefault),
+          scheduled_at: isKsoCheckout ? "" : (selectedTimeValue || ""),
+          scheduled_date: isKsoCheckout || selectedTimeCode !== "on_date" ? null : getDateString(selectedDate),
           payment_code: paySelect.getValue() || null,
           change_from: getChangeFromValue(),
         });
@@ -37076,10 +37460,12 @@ function setBottomNavActive(tab) {
     }
 
     container.appendChild(wrap);
-    if (!isKsoCheckout) autosizeCommentField(comment);
-    if (timeSelect && typeof timeSelect.ensureCentered === "function") {
-      timeSelect.ensureCentered();
+    if (!isKsoCheckout) {
+      refreshCheckoutBonusSection(wrap);
+      refreshCheckoutPricingFromSnapshot();
+      updateCartBonusRedeemSections();
     }
+    if (!isKsoCheckout) autosizeCommentField(comment);
     if (paySelect && typeof paySelect.ensureCentered === "function") {
       paySelect.ensureCentered();
     }
@@ -37090,9 +37476,16 @@ function setBottomNavActive(tab) {
     resultWrap.className = "shop-order-result hidden";
     container.appendChild(resultWrap);
     function setCheckoutSubmitting(isSubmitting) {
-      if (actions?.submitBtn) actions.submitBtn.disabled = !!isSubmitting;
-      if (elMobileCheckoutSubmitBtn) elMobileCheckoutSubmitBtn.disabled = !!isSubmitting;
+      checkoutSubmitting = !!isSubmitting;
+      if (isCheckoutViewCurrent()) {
+        const busy = checkoutSubmitting || checkoutSubmitInProgress;
+        if (actions?.submitBtn) actions.submitBtn.disabled = busy;
+        if (elMobileCheckoutSubmitBtn) elMobileCheckoutSubmitBtn.disabled = busy;
+      }
       const overlay = ensureCheckoutSendingOverlay();
+      const owner = String(checkoutViewToken);
+      if (isSubmitting) overlay.dataset.checkoutSubmitOwner = owner;
+      else if (overlay.dataset.checkoutSubmitOwner !== owner) return;
       if(isSubmitting && paySelect.getValue()==='online') {
         overlay.classList.add('is-payment-loading');
         overlay.querySelector('.shop-checkout-sending-text').textContent='Загружаем оплату…';
@@ -37101,7 +37494,11 @@ function setBottomNavActive(tab) {
         overlay.querySelector('.shop-checkout-sending-text').textContent='Подождите, отправляем заказ...';
       }
       overlay.classList.toggle("hidden", !isSubmitting && !overlay.classList.contains('is-payment-loading'));
+      if (!isSubmitting) delete overlay.dataset.checkoutSubmitOwner;
     }
+    registerCheckoutCleanup(() => {
+      if (checkoutSubmitting) setCheckoutSubmitting(false);
+    });
 
     function buildFinalCheckoutPricingSnapshotForSubmit() {
       for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -37321,8 +37718,16 @@ function setBottomNavActive(tab) {
 
     if (actions?.submitBtn) {
       actions.submitBtn.onclick = async () => {
+        if (checkoutSubmitInProgress || !isCheckoutViewCurrent()) return;
+        if (!requirePaymentSelection()) return;
+        checkoutSubmitInProgress = true;
+        try {
+          setCheckoutSubmitting(true);
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          if (!isCheckoutViewCurrent()) return;
         try {
           await loadAutoAdd({ force: true });
+          if (!isCheckoutViewCurrent()) return;
           if (applyAutoAddRules()) {
             saveCart();
             renderCart();
@@ -37337,7 +37742,12 @@ function setBottomNavActive(tab) {
         }
         if(!isKsoCheckout) {
           syncCheckoutClock();
-          if(!getCheckoutAvailableTimeState().availableOptions.some(option=>option.code===timeSelect.getValue())) {
+          if (!selectedTimeCode) {
+            await onBack?.();
+            requireCartOrderTimeSelection();
+            return;
+          }
+          if(!getCheckoutAvailableTimeState().availableOptions.some(option=>option.code===selectedTimeCode)) {
             showCheckoutToast('\u041d\u0435\u0442 \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e\u0433\u043e \u0432\u0440\u0435\u043c\u0435\u043d\u0438 \u043e\u0444\u043e\u0440\u043c\u043b\u0435\u043d\u0438\u044f');return;
           }
         }
@@ -37556,7 +37966,7 @@ function setBottomNavActive(tab) {
         pickup_store_id: selectedPickupStoreId || null,
         comment: isKsoCheckout ? null : (getCommentValue() || null),
         address_comment: (currentDraft && currentDraft.address_comment) ? str(currentDraft.address_comment).trim() || null : null,
-        time_option_code: isKsoCheckout ? "asap" : (timeSelect.getValue() || timeDefault || "asap"),
+        time_option_code: isKsoCheckout ? "asap" : (selectedTimeCode || timeDefault),
         scheduled_at: null,
         payment_code: paySelect.getValue() || null,
         cutlery_qty: 0,
@@ -37620,7 +38030,7 @@ function setBottomNavActive(tab) {
           ));
           const originalLineTotal = lineState
             ? roundPrice(Number(lineState.originalTotal || 0))
-            : roundPrice(Number(pricing.unitPrice || 0) * Number(pricing.paidQty || 0));
+            : roundPrice(Number(pricing.unitPrice || 0) * Number(x.qty || 0));
           const safeOriginalLineTotal = originalLineTotal > lineTotal ? originalLineTotal : lineTotal;
 
           // Формируем информацию о варианте для сохранения
@@ -37724,11 +38134,7 @@ function setBottomNavActive(tab) {
         alert("Выберите точку самовывоза");
         return;
       }
-      if (!payload.payment_code) {
-        markPaymentInvalidState();
-        showCheckoutToast("Выберите способ оплаты");
-        return;
-      }
+      if (!requirePaymentSelection(payload.payment_code)) return;
       if (payload.payment_code==="online" && !onlineAvailable) {
         await refreshOnlinePaymentAvailability();
         alert("Онлайн-оплата недоступна. Выберите способ оплаты.");return;
@@ -37744,27 +38150,26 @@ function setBottomNavActive(tab) {
         const validCode=available.some(option=>option.code===payload.time_option_code);
         const option=timeOptionByCode[payload.time_option_code];
         const schedule=getCheckoutTimeScheduleContext();
-        const validSlot=payload.time_option_code==='asap' || (option && buildTimeSlots(option,payload.time_option_code==='on_date'?selectedDate:null,schedule.timezone,schedule).includes(timeInput.value));
+        const validSlot=payload.time_option_code==='asap' || (option && buildTimeSlots(option,payload.time_option_code==='on_date'?selectedDate:null,schedule.timezone,schedule).includes(selectedTimeValue));
         if(!validCode || !validSlot) {
-          syncCheckoutClock(true);
+          syncCheckoutClock();
           showCheckoutToast('\u0414\u043e\u0441\u0442\u0443\u043f\u043d\u043e\u0435 \u0432\u0440\u0435\u043c\u044f \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u043e\u0441\u044c. \u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0432\u044b\u0431\u043e\u0440.');return;
         }
       }
       if ((payload.time_option_code === "at_time" || payload.time_option_code === "on_date")) {
-        if (!timeInput.value) {
+        if (!selectedTimeValue) {
           alert("Укажите время");
           return;
         }
         // Use store timezone to ensure correct date is used
         const storeTimezone = cfg.storeTimezone || "+0";
         if (payload.time_option_code === "on_date") {
-          payload.scheduled_at = `${getDateString(selectedDate)} ${timeInput.value}:00`;
+          payload.scheduled_at = `${getDateString(selectedDate)} ${selectedTimeValue}:00`;
         } else {
-          payload.scheduled_at = `${getTodayDateString(getCheckoutTimeTimezone())} ${timeInput.value}:00`;
+          payload.scheduled_at = `${getTodayDateString(getCheckoutTimeTimezone())} ${selectedTimeValue}:00`;
         }
       }
 
-      setCheckoutSubmitting(true);
 
       saveCheckoutDraft({
         promo_code: payload.promo_code,
@@ -37780,13 +38185,12 @@ function setBottomNavActive(tab) {
         comment: payload.comment,
         address_comment: payload.address_comment ?? currentDraft?.address_comment ?? null,
         time_option_code: payload.time_option_code,
-        scheduled_at: isKsoCheckout ? "" : (timeInput.value || ""),
-        scheduled_date: isKsoCheckout ? null : getDateString(selectedDate),
+        scheduled_at: isKsoCheckout ? "" : (selectedTimeValue || ""),
+        scheduled_date: isKsoCheckout || selectedTimeCode !== "on_date" ? null : getDateString(selectedDate),
         payment_code: payload.payment_code,
         change_from: payload.change_from,
       });
 
-      setCheckoutSubmitting(true);
 
       const orderTotalWithDelivery = roundPrice(Number(snapshotTotal || 0));
       const getCheckoutOrderErrorMessage = (err) => {
@@ -37946,6 +38350,17 @@ function setBottomNavActive(tab) {
         setCheckoutSubmitting(false);
         setCheckoutSubmitLabel();
       }
+        } finally {
+          checkoutSubmitInProgress = false;
+          if (checkoutSubmitting) setCheckoutSubmitting(false);
+          if (isCheckoutViewCurrent() && !wrap.classList.contains("hidden")) {
+            const isDelivery = (methodSelect.getValue() || methodDefault || "takeaway") === "delivery";
+            const itemsTotal = isKsoCheckout ? orderTotal : orderDeliveryBaseTotal;
+            const shouldBlock = isDelivery && deliveryRules.minOrder > 0 && itemsTotal < deliveryRules.minOrder;
+            actions.submitBtn.disabled = shouldBlock;
+            if (elMobileCheckoutSubmitBtn) elMobileCheckoutSubmitBtn.disabled = shouldBlock;
+          }
+        }
       };
     }
   }
@@ -38024,7 +38439,7 @@ function setBottomNavActive(tab) {
     );
   }
 
-function initShopLate() {
+async function initShopLate() {
   if(window.AuthCard?.hasPendingRequest('customer')&&(!getCustomerToken()||getCustomerToken().startsWith('g_'))){
     openLoginSheet({onSuccess:()=>{if(window.AppModal?.isOpen())window.AppModal.close('auth-success');}});
   }
@@ -38064,6 +38479,7 @@ function initShopLate() {
     Promise.resolve(maybePromptCustomerNameCompletionAfterSocialLogin()).catch((e) => {
       console.warn("maybePromptCustomerNameCompletionAfterSocialLogin failed:", e);
     });
+    if (!isKsoCatalogCache && state.cart.some(item => item.option_items?.length)) await warmupCartProducts();
     prewarmCartPricingContext("init");
     Promise.resolve((async () => {
       await loadUnitConversions();
@@ -38110,6 +38526,10 @@ function initShopLate() {
       }
       if (elCheckoutBtn) {
         elCheckoutBtn.addEventListener("click", async () => {
+          if (!document.body.classList.contains("page-kso")) {
+            await getOrderConfig();
+            if (!requireCartOrderTimeSelection()) return;
+          }
           const authorized = await requireAuthForCheckout({ isSheet: false });
           if (!authorized) return;
           await startCheckoutFlow({ isSheet: false, forceAddressRefresh: false });
@@ -38177,6 +38597,7 @@ function initShopLate() {
         "shopCheckoutAuthPage",
         "shopBenefitsPage",
         "shopBenefitsSource",
+        "shopBenefitDetail",
         "shopCategoriesPage",
         "shopFavoritesPage",
         "shopFavoritesSource",
@@ -38463,7 +38884,7 @@ function initShopLate() {
           shopHomeBackGeneration = null;
           if (elOrderDetailsFooterActions?.classList.contains('shop-order-modal-footer')) resetOrderDetailsTransientUi();
           // Добавляем запись в историю перед открытием только если sheet еще не открыт
-          if (!isOpeningSheet && (!window.AppModal.isOpen || !window.AppModal.isOpen())) {
+          if (opts?.skipSheetHistory !== true && !isOpeningSheet && (!window.AppModal.isOpen || !window.AppModal.isOpen())) {
             isOpeningSheet = true;
             ensureSheetHistoryEntry();
             setTimeout(() => {
@@ -38474,43 +38895,49 @@ function initShopLate() {
         };
       }
       if (originalClose && typeof originalClose === "function") {
-        window.AppModal.close = function(type) {
+        window.AppModal.close = function(type, options) {
           const returnToCatalogTop = window._shopReturnToCatalogTopAfterOrderDetailsClose === true;
-          const result = originalClose.call(this, type);
-          if (elOrderDetailsFooterActions?.classList.contains('shop-order-modal-footer')) resetOrderDetailsTransientUi();
-          if (!window.AppModal.isOpen || !window.AppModal.isOpen()) {
-            hasSheetHistoryEntry = false;
-            resetShopModalHeaderUi();
-            if (returnToCatalogTop) {
-              window._shopReturnToCatalogTopAfterOrderDetailsClose = false;
-              if (typeof setActiveNav === "function") setActiveNav("menu");
-              window.requestAnimationFrame(() => {
+          const result = originalClose.call(this, type, options);
+          const finishClose = () => {
+            if (elOrderDetailsFooterActions?.classList.contains('shop-order-modal-footer')) resetOrderDetailsTransientUi();
+            if (!window.AppModal.isOpen || !window.AppModal.isOpen()) {
+              hasSheetHistoryEntry = false;
+              resetShopModalHeaderUi();
+              if (returnToCatalogTop) {
+                window._shopReturnToCatalogTopAfterOrderDetailsClose = false;
+                if (typeof setActiveNav === "function") setActiveNav("menu");
+                window.requestAnimationFrame(() => {
+                  try {
+                    const scroller = document.querySelector(".shop-products-panel .panel-body");
+                    const behavior = document.body?.classList.contains("page-kso") ? "auto" : "smooth";
+                    if (scroller && typeof scroller.scrollTo === "function") scroller.scrollTo({ top: 0, behavior });
+                    else window.scrollTo({ top: 0, behavior });
+                  } catch {}
+                });
+              }
+              if (typeof schedulePostModalCloseUiSync === "function") {
+                schedulePostModalCloseUiSync();
+              } else {
                 try {
-                  const scroller = document.querySelector(".shop-products-panel .panel-body");
-                  const behavior = document.body?.classList.contains("page-kso") ? "auto" : "smooth";
-                  if (scroller && typeof scroller.scrollTo === "function") scroller.scrollTo({ top: 0, behavior });
-                  else window.scrollTo({ top: 0, behavior });
+                  document.body.classList.remove("shop-address-sheet-active");
                 } catch {}
-              });
-            }
-            if (typeof schedulePostModalCloseUiSync === "function") {
-              schedulePostModalCloseUiSync();
-            } else {
-              try {
-                document.body.classList.remove("shop-address-sheet-active");
-              } catch {}
-              if (elMobileAddressActions) elMobileAddressActions.classList.add("hidden");
-              if (elMobileAddressConfirm) elMobileAddressConfirm.classList.add("hidden");
-              if (typeof queueMobileUiStateSync === "function") {
-                queueMobileUiStateSync("appModal.close.fallback");
-              } else if (typeof window.queueShopMobileUiStateSync === "function") {
-                window.queueShopMobileUiStateSync("appModal.close.fallback");
-              }
-              if (typeof window.updateActiveOrdersBadge === "function") {
-                window.updateActiveOrdersBadge();
+                if (elMobileAddressActions) elMobileAddressActions.classList.add("hidden");
+                if (elMobileAddressConfirm) elMobileAddressConfirm.classList.add("hidden");
+                if (typeof queueMobileUiStateSync === "function") {
+                  queueMobileUiStateSync("appModal.close.fallback");
+                } else if (typeof window.queueShopMobileUiStateSync === "function") {
+                  window.queueShopMobileUiStateSync("appModal.close.fallback");
+                }
+                if (typeof window.updateActiveOrdersBadge === "function") {
+                  window.updateActiveOrdersBadge();
+                }
               }
             }
+          };
+          if (result && typeof result.then === "function") {
+            return result.then(closed => { if (closed !== false && !window.AppModal.isOpen()) finishClose(); return closed; });
           }
+          finishClose();
           return result;
         };
       }
@@ -39728,7 +40155,15 @@ window.getAvailableBenefitsCount = getAvailableBenefitsCount;
 window.getShopBenefitsSectionCounts = getShopBenefitsSectionCounts;
 window.syncBenefitsBadgesUi = syncBenefitsBadgesUi;
 window.syncShopCartBenefitsServiceUi = syncCartBenefitsServiceBlocksUi;
+syncCartBenefitsServiceBlocksUi();
 window.handleShopBenefitsOrderStateChange = handleShopBenefitsOrderStateChange;
+window.syncShopCartOrderTimeUi = queueCartOrderTimeUi;
+window.addEventListener("shop:checkout-settings", queueCartOrderTimeUi);
+window.addEventListener("shop:storefront-schedules", queueCartOrderTimeUi);
+window.addEventListener("focus", queueCartOrderTimeUi);
+window.addEventListener("pageshow", queueCartOrderTimeUi);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) queueCartOrderTimeUi(); });
+queueCartOrderTimeUi();
 window.openShopBenefitsSheet = openUnifiedBenefitsSheet;
 window.openCategoriesSheet = openCategoriesSheet;
 window.__applySharedProductPassportPayloads = function applySharedProductPassportPayloads(payloads = {}) {

@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const multer = require('multer');
 const {restrictedOrder,blurredProfilePhoto} = require('../helpers/customerOrderPrivacy');
+const makeChatTempRouter = require('../chatTemp');
 const { sendNewOrderNotification } = require('../telegramNotifications');
 const { sendNewOrderMaxNotification } = require('../maxNotifications');
 const { sendOrderToPrintBot } = require('../printPush');
@@ -383,7 +384,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       await conn.beginTransaction();
       await conn.query('INSERT INTO payment_order_guards (tenant_id,store_id,order_id) VALUES (?,?,?) ON DUPLICATE KEY UPDATE order_id=VALUES(order_id)',[order.tenant_id,order.store_id,order.id]);
       await conn.query('SELECT order_id FROM payment_order_guards WHERE tenant_id=? AND store_id=? AND order_id=? FOR UPDATE',[order.tenant_id,order.store_id,order.id]);
-      const [rows]=await conn.query("SELECT o.*,s.code AS status_code,p.code AS payment_code FROM order_orders o LEFT JOIN order_statuses s ON s.tenant_id=o.tenant_id AND s.id=o.status_id LEFT JOIN order_payments p ON p.tenant_id=o.tenant_id AND p.id=o.payment_id WHERE o.tenant_id=? AND o.store_id=? AND o.id=? FOR UPDATE",[order.tenant_id,order.store_id,order.id]);
+      const [rows]=await conn.query("SELECT o.*,DATE_FORMAT(DATE_ADD(o.created_at,INTERVAL 10 MINUTE),'%Y-%m-%dT%H:%i:%sZ') AS payment_method_deadline,s.code AS status_code,p.code AS payment_code FROM order_orders o LEFT JOIN order_statuses s ON s.tenant_id=o.tenant_id AND s.id=o.status_id LEFT JOIN order_payments p ON p.tenant_id=o.tenant_id AND p.id=o.payment_id WHERE o.tenant_id=? AND o.store_id=? AND o.id=? FOR UPDATE",[order.tenant_id,order.store_id,order.id]);
       const current=rows[0];
       if (!current) throw paymentError('ORDER_NOT_FOUND',404);
       const wasOnline=Number(current.online_payment_required)===1;
@@ -3742,11 +3743,21 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       if(!guest&&!customer)return res.status(401).json({ok:false,error:'UNAUTHORIZED'});
       const items=req.body?.items;
       if(!Array.isArray(items)||items.length>200||items.some(item=>!item||!Number.isFinite(Number(item.line_total))||Number(item.line_total)<0||Number(item.line_total)>1e8))return res.status(400).json({ok:false,error:'BAD_ITEMS'});
-      if (guest || customer.auth_strength !== 'strong') return res.json({ok:true,data:{amount:null,restricted:true}});
-      const context=await customerBonus.phoneContext(db,tenantId,customer.phone);
+      const checkoutPreview = req.body?.context === 'checkout';
+      if ((guest && !checkoutPreview) || (!guest && customer.auth_strength !== 'strong')) return res.json({ok:true,data:{amount:null,restricted:true}});
+      const context=await customerBonus.phoneContext(db,tenantId,guest ? guest.phone : customer.phone);
       const [[settings]]=await db.query('SELECT bonus_program_enabled FROM mkt_bonus_program_settings WHERE tenant_id=?',[tenantId]);
       const amount=Number(settings?.bonus_program_enabled)===1&&context.status==='active'&&context.levelId
         ?await customerBonus.calculateAccrual(db,{tenantId,customerId:context.customerId,levelId:context.levelId,items}):0;
+      if (guest && checkoutPreview) {
+        const [[level]] = context.levelId ? await db.query(
+          'SELECT redeem_percent FROM mkt_bonus_levels WHERE tenant_id=? AND id=? AND is_active=1',
+          [tenantId, context.levelId]
+        ) : [[]];
+        return res.json({ok:true,data:{amount,restricted:false,balance:context.balance,
+          redeem_percent: Number(settings?.bonus_program_enabled)===1 && context.joined && context.status==='active' ? Number(level?.redeem_percent || 0) : 0,
+          can_redeem:false}});
+      }
       return res.json({ok:true,data:{amount}});
     }catch(error){sendCustomerMessengerError(res,error);}
   });
@@ -4815,7 +4826,6 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
             WHERE oi.tenant_id=oa.tenant_id AND oi.group_id=oa.group_id
               AND oi.target_type='product'
               AND oi.is_active=1
-              AND (${productAlias}.sale_mode='preorder' OR op.sale_mode='order')
               AND op.is_active=1
               AND op.site_visibility=1
               AND (ops.qty IS NULL OR ops.qty > 0)
@@ -4981,8 +4991,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         if (groups && groups.size) {
           for (const [groupKey, targets] of groups) {
             if (!includePackaging && typeof groupKey === 'string') continue;
-            if (!targets.some(target => (product.sale_mode === 'preorder' || productsById.get(target.targetProductId)?.sale_mode !== 'preorder')
-              && isAvailable(target.targetProductId, stack, target.includePackaging))) {
+            if (!targets.some(target => isAvailable(target.targetProductId, stack, target.includePackaging))) {
               available = false;
               break;
             }
@@ -5637,7 +5646,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         const excludedItemIds = getOptionItemExclusionSet(optionItemExclusionsByScope, pid, groupId);
         const items = (Array.isArray(details.items) ? details.items : [])
           .filter((item) => groupMeta.is_packaging || (!excludedItemIds.has(Number(item?.id || 0))
-            && (row.sale_mode === 'preorder' || item.product_sale_mode === 'order')))
+            && ['order', 'preorder'].includes(item.product_sale_mode)))
           .map((item) => {
             const setting = optionItemSettingsByScope.get(`${pid}:${groupId}:${item.id}`);
             return {
@@ -6206,6 +6215,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         o.id,
         o.public_id,
         DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_utc,
+        DATE_FORMAT(DATE_ADD(o.created_at, INTERVAL 10 MINUTE), '%Y-%m-%dT%H:%i:%sZ') AS payment_method_deadline,
         o.customer_id,
         o.customer_name,
         o.customer_phone,
@@ -9179,6 +9189,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         `SELECT
            o.id,
            DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_utc,
+           DATE_FORMAT(DATE_ADD(o.created_at, INTERVAL 10 MINUTE), '%Y-%m-%dT%H:%i:%sZ') AS payment_method_deadline,
            o.total_price, o.items, o.public_id, o.address,
            o.is_paid,o.online_payment_required,o.online_payment_status,o.online_payment_total,o.payment_projection,o.manual_paid_at,
            COALESCE(NULLIF(TRIM(s.customer_progress_title), ''), s.title) AS status_title, s.code AS status_code,
@@ -9317,6 +9328,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         `SELECT
            o.id, o.customer_id, o.guest_session_hash,
            DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_utc,
+           DATE_FORMAT(DATE_ADD(o.created_at, INTERVAL 10 MINUTE), '%Y-%m-%dT%H:%i:%sZ') AS payment_method_deadline,
            o.total_price, o.items, o.public_id, o.address,
            o.is_paid,o.online_payment_required,o.online_payment_status,o.online_payment_total,o.payment_projection,o.manual_paid_at,
            DATE_FORMAT(o.scheduled_at, '%Y-%m-%d %H:%i:%s') AS scheduled_at,
@@ -15455,7 +15467,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
          g.selection_type AS group_selection_type,
          g.min_select AS group_min_select,
          g.max_select AS group_max_select,
-         g.is_required, g.is_packaging, g.is_component_default,
+         g.is_required, g.is_packaging, g.packaging_add_separately, g.is_component_default,
          g.out_of_stock_action
        FROM prod_option_assignments a
        JOIN prod_option_groups g ON g.tenant_id=a.tenant_id AND g.id=a.group_id
@@ -15484,6 +15496,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         max_select: r.assignment_max_select ?? r.group_max_select ?? null,
         is_required: Number(r.is_required ?? 0) === 1,
         is_packaging: Number(r.is_packaging) === 1,
+        packaging_add_separately: Number(r.packaging_add_separately) === 1,
         is_component_default: Number(r.is_component_default) === 1,
         is_active: Number(r.is_active || 0) === 1,
         out_of_stock_action: r.out_of_stock_action == null ? 1 : Number(r.out_of_stock_action),
@@ -15820,6 +15833,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
                 selection_type: group.selection_type || "single",
                 is_packaging: Number(group.is_packaging) === 1,
                 hide_packaging_price: Number(group.hide_packaging_price) === 1,
+                packaging_add_separately: Number(group.packaging_add_separately) === 1,
                 is_component_default: Number(group.is_component_default) === 1,
                 min_select: group.min_select ?? 0,
                 max_select: group.max_select ?? null,
@@ -15901,7 +15915,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
             };
           });
         const activeItems = configuredItems.filter((item) => (details?.group?.is_packaging || !excludedItemIds.has(Number(item.id)))
-          && (item.is_locked || product?.sale_mode === 'preorder' || item.product_sale_mode === 'order'));
+          && (item.is_locked || ['order', 'preorder'].includes(item.product_sale_mode)));
         if (!details) return;
         if (!activeItems.length && !details.group?.is_required && !(Number(details.group?.min_select) > 0)) return;
         groups.push({
@@ -15910,6 +15924,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           selection_type: details.group?.selection_type || assignment.selection_type || "single",
           is_packaging: Boolean(details.group?.is_packaging),
           hide_packaging_price: Number(details.group?.hide_packaging_price) === 1,
+          packaging_add_separately: Number(details.group?.packaging_add_separately) === 1,
           is_component_default: assignment.is_component_default,
           is_component: assignment.is_component ?? null,
           ...(details.group?.is_packaging && { packaging_item_count: activeOptionItems.length }),
@@ -16583,6 +16598,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       options: Array.isArray(details.optionGroupsByProduct?.[productId]) ? details.optionGroupsByProduct[productId] : [],
       optionAssignments: Array.isArray(details.assignments?.[productId]) ? details.assignments[productId] : [],
       defaultConfig: details.defaultConfigs?.[productId] || null,
+      preorder_options_included: true,
       comboRefs: support.comboRefsByProductId?.[productId] || [],
       editor: {
         schema_version: 'product-editor-v1',
@@ -16681,6 +16697,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       options: Array.isArray(passport?.options) ? passport.options : [],
       optionAssignments: Array.isArray(passport?.optionAssignments) ? passport.optionAssignments : [],
       packaging_assignments_included: true,
+      preorder_options_included: true,
       component_assignments_included: true,
       dependencies_included: passport?.dependencies_included === true,
       dependency_ids: Array.isArray(passport?.dependency_ids) ? passport.dependency_ids : [],
@@ -16704,7 +16721,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
   async function buildFullProductPassportsPayload(tenantId, storeId, ids, options = {}) {
     if (options.includeInactiveHidden || options.fresh) return buildFullProductPassportsBatch(tenantId, storeId, ids, options);
     const revision = await catalogSync.getManifest({ db, tenantId, storeId });
-    const keys = new Map(ids.map(id => [id, makePublicCacheKey('product-full-passport-v1', { tenantId, storeId, revision, id })]));
+    const keys = new Map(ids.map(id => [id, makePublicCacheKey('product-full-passport-v2', { tenantId, storeId, revision, id })]));
     const ready = new Map(), waiting = new Map(), missing = [];
     for (const id of ids) {
       const key = keys.get(id), cached = getPublicCache(key);
@@ -16742,7 +16759,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       ]);
       const includeInactiveHidden = options.includeInactiveHidden === true;
       const cacheKey = makePublicCacheKey(
-        includeInactiveHidden ? 'admin-products-batch-full-passports-v1' : 'products-batch-full-passports-v10',
+        includeInactiveHidden ? 'admin-products-batch-full-passports-v1' : 'products-batch-full-passports-v11',
         { tenantId, storeId, ids: sortedIds, productsStamp, assignmentsStamp, groupsStamp, catalogRevision: options.catalogRevision }
       );
       const cached = includeInactiveHidden || options.fresh ? null : getPublicCache(cacheKey);
@@ -17835,6 +17852,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
                       selection_type: group.selection_type || "single",
                       is_packaging: Number(group.is_packaging) === 1,
                       hide_packaging_price: Number(group.hide_packaging_price) === 1,
+                      packaging_add_separately: Number(group.packaging_add_separately) === 1,
                       is_component_default: Number(group.is_component_default) === 1,
                       min_select: group.min_select ?? 0,
                       max_select: group.max_select ?? null,
@@ -18109,7 +18127,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       if (optionGroupIds.size > 0) {
         const groupIdsArr = Array.from(optionGroupIds).filter((n) => Number.isFinite(n) && n > 0);
         const [groupRows] = await db.query(
-          `SELECT id, title, selection_type, min_select, max_select, is_required, allow_variants, is_active, is_packaging, hide_packaging_price, is_component_default
+          `SELECT id, title, selection_type, min_select, max_select, is_required, allow_variants, is_active, is_packaging, hide_packaging_price, packaging_add_separately, is_component_default
            FROM prod_option_groups
            WHERE tenant_id=? AND id IN (${groupIdsArr.map(() => '?').join(',')})`,
           [tenantId, ...groupIdsArr]
@@ -18267,6 +18285,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
               selection_type: meta.selection_type || 'single',
               is_packaging: Number(meta.is_packaging) === 1,
               hide_packaging_price: Number(meta.hide_packaging_price) === 1,
+              packaging_add_separately: Number(meta.packaging_add_separately) === 1,
               is_component_default: Number(meta.is_component_default) === 1,
               min_select: meta.min_select ?? 0,
               max_select: meta.max_select ?? null,
@@ -19137,6 +19156,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
             selection_type: group.selection_type || "single",
             is_packaging: Number(group.is_packaging) === 1,
             hide_packaging_price: Number(group.hide_packaging_price) === 1,
+            packaging_add_separately: Number(group.packaging_add_separately) === 1,
             is_component_default: Number(group.is_component_default) === 1,
             min_select: group.min_select ?? 0,
             max_select: group.max_select ?? null,
@@ -19420,6 +19440,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
             selection_type: group.selection_type || "single",
             is_packaging: Number(group.is_packaging) === 1,
             hide_packaging_price: Number(group.hide_packaging_price) === 1,
+            packaging_add_separately: Number(group.packaging_add_separately) === 1,
             is_component_default: Number(group.is_component_default) === 1,
             min_select: group.min_select ?? 0,
             max_select: group.max_select ?? null,
@@ -19550,22 +19571,50 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     const optionIds = new Set();
     const collectOptionIds = item => {
       for (const id of item.option_item_ids || []) optionIds.add(Number(id));
-      for (const option of item.option_items || item.options || []) optionIds.add(Number(option.id ?? option.option_item_id));
+      for (const option of item.option_items || item.options || []) {
+        optionIds.add(Number(option.id ?? option.option_item_id));
+        collectOptionIds(option);
+      }
     };
     for (const item of [...items, ...previousItems]) {
       collectOptionIds(item);
       for (const selection of item.selections || []) collectOptionIds(selection);
     }
-    const validOptionIds = [...optionIds].filter(id => Number.isInteger(id) && id > 0);
     const optionTargets = new Map();
-    if (validOptionIds.length) {
-      const [options] = await conn.query(`SELECT id, target_product_id FROM prod_option_items WHERE tenant_id=? AND target_type='product' AND id IN (${validOptionIds.map(() => '?').join(',')})`, [tenantId, ...validOptionIds]);
-      for (const option of options) optionTargets.set(Number(option.id), Number(option.target_product_id));
+    const parentProductIds = new Set([...items, ...previousItems].flatMap(item =>
+      item.type === 'combo' ? (item.selections || []).map(row => Number(row.product_id)) : [Number(item.product_id)]).filter(id => id > 0));
+    const optionConfigurations = new Map();
+    const loadedOptionIds = new Set();
+    for (let depth = 0; depth <= 4; depth++) {
+      const ids = [...optionIds].filter(id => Number.isInteger(id) && id > 0 && !loadedOptionIds.has(id));
+      if (!ids.length) break;
+      const [options] = await conn.query(`SELECT id, target_product_id, configuration_json FROM prod_option_items WHERE tenant_id=? AND target_type='product' AND id IN (${ids.map(() => '?').join(',')})`, [tenantId, ...ids]);
+      ids.forEach(id => loadedOptionIds.add(id));
+      for (const option of options) {
+        const id = Number(option.id);
+        optionTargets.set(id, Number(option.target_product_id));
+        parentProductIds.add(Number(option.target_product_id));
+        const configuration = typeof option.configuration_json === 'string' ? JSON.parse(option.configuration_json) : option.configuration_json;
+        if (configuration) { optionConfigurations.set(id, configuration); collectOptionIds(configuration); }
+      }
+      const [settings] = await conn.query(`SELECT s.product_id, s.option_item_id, s.configuration_json
+        FROM prod_option_item_product_settings s
+        JOIN prod_option_groups g ON g.tenant_id=s.tenant_id AND g.id=s.group_id AND g.is_packaging=0
+        WHERE s.tenant_id=? AND s.option_item_id IN (${ids.map(() => '?').join(',')}) AND s.product_id IN (${[...parentProductIds].map(() => '?').join(',')}) AND s.configuration_json IS NOT NULL`, [tenantId, ...ids, ...parentProductIds]);
+      for (const setting of settings) {
+        const configuration = typeof setting.configuration_json === 'string' ? JSON.parse(setting.configuration_json) : setting.configuration_json;
+        optionConfigurations.set(`${Number(setting.product_id)}:${Number(setting.option_item_id)}`, configuration);
+        if (configuration) collectOptionIds(configuration);
+      }
     }
     const flatten = (list, historical = false) => {
       const result = [];
-      const append = (item, qty, parentKey = null, scope = `product:${Number(item.product_id)}`) => {
+      const append = (item, qty, parentKey = null, scope = `product:${Number(item.product_id)}`, parents = new Set()) => {
         const id = Number(item.product_id);
+        if (parents.has(id) || parents.size > 4) {
+          const error = new Error('PREORDER_SETTINGS_INVALID'); error.code = error.message; throw error;
+        }
+        const nextParents = new Set(parents).add(id);
         if (!(id > 0 && qty > 0)) return;
         result.push({key:id, qty, parentKey, scope, parentScope:parentKey});
         const selectedOptions = item.option_items || item.options || [];
@@ -19574,7 +19623,11 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         for (const optionId of ids) {
           const storedOption = historical ? selectedOptions.find(option => Number(option.id ?? option.option_item_id) === optionId) : null;
           const target = Number(storedOption?.target_product_id || storedOption?.product_id || optionTargets.get(optionId)), amount = quantities.get(optionId) ?? 1;
-          if (target > 0 && amount > 0) result.push({key:target, qty:qty*amount, parentKey:id, parentScope:scope, scope:`${scope}/option:${optionId}/product:${target}`});
+          if (target > 0 && amount > 0) {
+            const selected = selectedOptions.find(option => Number(option.id ?? option.option_item_id) === optionId) || {};
+            const configuration = historical ? selected : optionConfigurations.get(`${id}:${optionId}`) || optionConfigurations.get(optionId) || selected;
+            append({ ...configuration, product_id: target }, qty*amount, id, `${scope}/option:${optionId}/product:${target}`, nextParents);
+          }
         }
       };
       for (const item of list) {
@@ -19608,14 +19661,6 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     const ruleKey = item => item.combo_id != null ? `combo:${Number(item.combo_id)}` : Number(item.product_id);
     const savedRules = [...(saved?.products || []), ...(saved?.combos || [])];
     const byKey = new Map(rows.map(row => [row.id, row]));
-    for (const item of nextEntries) {
-      if (item.parentKey == null || byKey.get(item.key)?.sale_mode !== 'preorder') continue;
-      const acceptedParent = savedRules.some(rule => ruleKey(rule) === item.parentKey
-        && (rule.scope === item.parentScope || (rule.scope == null && previousScopes.has(item.parentScope))));
-      if (byKey.get(item.parentKey)?.sale_mode === 'preorder' || acceptedParent) continue;
-      if (existingOrder && (nextScopes.get(item.scope) || 0) <= (previousScopes.get(item.scope) || 0)) continue;
-      const error = new Error('PREORDER_PARENT_REQUIRED'); error.code = error.message; throw error;
-    }
     const preorders = [];
     for (const [scope, quantity] of nextScopes) {
       const item = nextEntries.find(entry => entry.scope === scope);
