@@ -29,6 +29,8 @@ const pool = mysql.createPool({
   ...connectionOptions,
   waitForConnections: true,
   connectionLimit: DB_CONNECTION_LIMIT,
+  maxIdle: Math.min(1, DB_CONNECTION_LIMIT - 1),
+  idleTimeout: 30000,
   queueLimit: 0,
 });
 

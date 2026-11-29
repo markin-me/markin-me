@@ -84,6 +84,8 @@
     const credentialCancel=document.createElement('button');credentialCancel.type='button';credentialCancel.className='auth-link-button hidden';credentialCancel.textContent='ОТМЕНИТЬ';form.append(credentialCancel);
     const codeWrap=document.createElement('div');codeWrap.className='shop-auth-code-wrap hidden';
     const codeMeta=document.createElement('div');codeMeta.className='shop-auth-code-meta hidden';
+    const otherMethodsButton=document.createElement('button');otherMethodsButton.type='button';otherMethodsButton.className='btn shop-auth-other-methods hidden';otherMethodsButton.textContent='Войти другим способом';
+    const returnCodeButton=document.createElement('button');returnCodeButton.type='button';returnCodeButton.className='auth-link-button shop-auth-return-code hidden';returnCodeButton.textContent='Вернуться к вводу кода';
     const codeIntro=document.createElement('div');codeIntro.className='shop-auth-code-intro hidden';
     const codeProviderIcon=document.createElement('img');codeProviderIcon.alt='';
     const codeProviderLabel=document.createElement('span');
@@ -174,6 +176,9 @@
       stopCodeCountdown();
       root.classList.toggle('shop-auth--code',phase==='code');
       customerPhase=phase;form.classList.toggle('hidden',!['code','birthday','credentials'].includes(phase));
+      root.classList.remove('shop-auth--alternative-methods');
+      otherMethodsButton.classList.toggle('hidden',employee||phase!=='code');
+      returnCodeButton.classList.add('hidden');
       if(phase==='phone'||phase==='code')delete root.dataset.existingUnverified;
       if(employee){employeePhoneWrap.classList.toggle('hidden',phase==='credentials');retryButton.classList.toggle('hidden',phase!=='phone');}
       identity.parentElement.classList.toggle('hidden',employee&&phase!=='credentials');
@@ -341,6 +346,19 @@
     if(!recovery)methods.insertBefore(switchButton,employee?alternative:guestButton);
     resendButton.classList.add('shop-auth-resend');
     resendButton.textContent='Повторить отправку';switchButton.textContent='Использовать другой канал';
+    if (!employee) root.append(otherMethodsButton,returnCodeButton);
+    otherMethodsButton.addEventListener('click',()=>{
+      if(busy||disposed||customerPhase!=='code')return;
+      root.classList.add('shop-auth--alternative-methods');
+      otherMethodsButton.classList.add('hidden');returnCodeButton.classList.remove('hidden');
+      methods.querySelector('button:not(.hidden):not(:disabled)')?.focus();
+    });
+    returnCodeButton.addEventListener('click',()=>{
+      if(busy||disposed||customerPhase!=='code')return;
+      root.classList.remove('shop-auth--alternative-methods');
+      returnCodeButton.classList.add('hidden');otherMethodsButton.classList.remove('hidden');
+      (codeInputs.find(cell=>!cell.value)||codeInputs[0])?.focus();
+    });
     for(const b of [resendButton,switchButton])b.addEventListener('click',async()=>{if(busy)return;busy=true;b.disabled=true;try{await customerStart(b===resendButton?codeProvider:b.dataset.provider);}catch(e){customerError(e);}finally{busy=false;b.disabled=false;}});
     if(!recovery){customerStep('phone');methods.classList.add('hidden');alternative.textContent=employee?'По логину и паролю':'Войти по дате рождения';}
     const lookupPhone=async(manual=false)=>{
