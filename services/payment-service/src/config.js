@@ -123,6 +123,8 @@ function loadConfig(env = process.env) {
       password: required("PAYMENT_DB_PASSWORD"), database: required("PAYMENT_DB_NAME"),
       port: integer("PAYMENT_DB_PORT", 3306, 65535),
       connectionLimit: integer("PAYMENT_DB_POOL_SIZE", 8, 64),
+      maxIdle: Math.min(1, integer("PAYMENT_DB_POOL_SIZE", 8, 64) - 1),
+      idleTimeout: 30000,
       connectTimeout: integer("PAYMENT_DB_CONNECT_TIMEOUT_MS", 5000, 60000),
       charset: "utf8mb4_general_ci", timezone: "Z", dateStrings: true,
       decimalNumbers: false, waitForConnections: true, queueLimit: 64,

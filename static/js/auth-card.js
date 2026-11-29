@@ -64,16 +64,18 @@
     const root=document.createElement('div');root.className='shop-auth shop-auth--browser';root.dataset.authContext=context;
     if(!recovery)root.classList.add('shop-auth--client-layout');
     const title=document.createElement('div');title.className='shop-auth-title';title.textContent=recovery?'Восстановить пароль':employee?'Вход для сотрудников':'Войти';root.append(title);
-    const employeePhoneWrap=document.createElement('label');employeePhoneWrap.className='shop-auth-field';employeePhoneWrap.append(document.createTextNode('Номер телефона'));
+    const employeePhoneWrap=document.createElement('label');employeePhoneWrap.className='shop-auth-field';
     const employeePhone=document.createElement('input');employeePhone.className='control';employeePhone.type='tel';employeePhone.placeholder='+7 (999) 999-99-99';employeePhone.autocomplete='tel';employeePhone.inputMode='tel';employeePhone.value=options.phone||'+7';employeePhoneWrap.append(employeePhone);
     if(employee&&!recovery)root.append(employeePhoneWrap);
+    employeePhone.setAttribute('aria-label','Номер телефона');
     const methods=document.createElement('div');methods.className='shop-auth-methods';root.append(methods);
     const form=document.createElement('form');form.className='shop-auth-form hidden';root.append(form);
     if(!recovery)root.insertBefore(form,methods);
     const message=document.createElement('div');message.className='shop-auth-text muted';message.setAttribute('role','status');message.setAttribute('aria-live','polite');root.append(message);
     const errorText=code=>({BROWSER_CONTACT_MIGRATION_REQUIRED:'Вход через мессенджер временно недоступен. Попробуйте позже.',EMPLOYEE_NOT_FOUND:'Сотрудника с данным номером телефона не существует',EMPLOYEE_CONTACT_CONFLICT:'Не удалось подтвердить номер. Обратитесь к администратору.',PHONE_REQUIRED:'Введите номер телефона.',PASSWORD_CHANGE_REQUIRED:'Сначала смените пароль обычным способом входа.',ACCOUNT_PERSON_CONFLICT:'Не удалось подтвердить профиль. Обратитесь в магазин.',MAX_TLS_UNTRUSTED:'MAX временно недоступен. Попробуйте позже.',MAX_WEBHOOK_NOT_READY:'MAX временно недоступен. Попробуйте позже.',MAX_API_UNAVAILABLE:'MAX временно недоступен. Попробуйте позже.',REQUEST_EXPIRED:'Запрос истёк. Начните вход заново.',REQUEST_INVALID:'Начните вход заново в этой вкладке.',LOGIN_RATE_LIMITED:'Слишком много попыток. Попробуйте позже.',INVALID_CREDENTIALS:'Не удалось войти. Проверьте введённые данные.',TENANT_BOT_UNAVAILABLE:'Мессенджер временно недоступен. Попробуйте позже.',BOT_TENANT_CONFLICT:'Вход через мессенджер временно недоступен. Попробуйте позже.',EMPLOYEE_MESSENGER_NOT_LINKED:'Подтвердите личность логином и паролем в этой карточке.'})[code]||'Не удалось выполнить вход. Попробуйте снова.';
     const input=(label,type,placeholder)=>{const wrap=document.createElement('label');wrap.className='shop-auth-field';wrap.append(document.createTextNode(label));const el=document.createElement('input');el.className='control';el.type=type;el.placeholder=placeholder;el.required=true;wrap.append(el);form.append(wrap);return el;};
-    const identity=input(recovery?'Новый пароль':employee?'Логин':'Номер телефона',recovery?'password':employee?'text':'tel',recovery?'От 12 символов':employee?'Логин сотрудника@компания':'+7 (999) 999-99-99');
+    const identity=input(recovery?'Новый пароль':employee?'Логин':'',recovery?'password':employee?'text':'tel',recovery?'От 12 символов':employee?'Логин сотрудника@компания':'+7 (999) 999-99-99');
+    if(!employee)identity.setAttribute('aria-label','Номер телефона');
     identity.autocomplete=employee?'username':'tel';identity.autocapitalize='off';
     if(!employee)root.insertBefore(identity.parentElement,form);
     if(!employee){identity.value=options.phone||'+7';identity.inputMode='tel';identity.addEventListener('input',()=>d.enforcePhonePrefix?.(identity));}
@@ -84,14 +86,17 @@
     const credentialCancel=document.createElement('button');credentialCancel.type='button';credentialCancel.className='auth-link-button hidden';credentialCancel.textContent='ОТМЕНИТЬ';form.append(credentialCancel);
     const codeWrap=document.createElement('div');codeWrap.className='shop-auth-code-wrap hidden';
     const codeMeta=document.createElement('div');codeMeta.className='shop-auth-code-meta hidden';
-    const otherMethodsButton=document.createElement('button');otherMethodsButton.type='button';otherMethodsButton.className='btn shop-auth-other-methods hidden';otherMethodsButton.textContent='Войти другим способом';
-    const returnCodeButton=document.createElement('button');returnCodeButton.type='button';returnCodeButton.className='auth-link-button shop-auth-return-code hidden';returnCodeButton.textContent='Вернуться к вводу кода';
+    const codeExpired=document.createElement('div');codeExpired.className='shop-auth-code-expired-panel hidden';
+    const expiredText=document.createElement('div');expiredText.textContent='Время действия кода истекло';expiredText.setAttribute('role','status');
+    const newCodeButton=document.createElement('button');newCodeButton.type='button';newCodeButton.className='btn btn-primary shop-auth-new-code';newCodeButton.textContent='Получить новый код';
+    codeExpired.append(expiredText,newCodeButton);
+    const otherMethodsButton=document.createElement('button');otherMethodsButton.type='button';otherMethodsButton.className='btn shop-auth-guest shop-auth-other-methods hidden';otherMethodsButton.textContent='Войти другим способом';
+    const returnCodeButton=document.createElement('button');returnCodeButton.type='button';returnCodeButton.className='btn shop-auth-guest shop-auth-return-code hidden';returnCodeButton.textContent='Вернуться к вводу кода';
     const codeIntro=document.createElement('div');codeIntro.className='shop-auth-code-intro hidden';
     const codeProviderIcon=document.createElement('img');codeProviderIcon.alt='';
     const codeProviderLabel=document.createElement('span');
     const codeProviderRow=document.createElement('div');codeProviderRow.className='shop-auth-code-provider';codeProviderRow.append(codeProviderIcon,codeProviderLabel);
-    const codeInstruction=document.createElement('div');codeInstruction.className='shop-auth-code-instruction';
-    codeIntro.append(codeProviderRow,codeInstruction);
+    codeIntro.append(codeProviderRow);
     const codeInputs=[];
     if(!recovery){
       for(let i=0;i<4;i++){
@@ -102,6 +107,7 @@
       form.insertBefore(codeWrap,submit);
       form.insertBefore(codeIntro,codeWrap);
       form.insertBefore(codeMeta,submit);
+      form.insertBefore(codeExpired,codeMeta);
     }
     const progress=document.createElement('div');progress.className='shop-auth-text muted';progress.setAttribute('role','status');root.append(progress);
     let disposed=false,requestId='',timer=null,checking=false,busy=false,deadlineAt=0,credentialBinding=false;
@@ -115,8 +121,11 @@
       const countdown=document.createElement('span');codeMeta.append(countdown);
       const update=()=>{
         const remaining=Math.max(0,Math.ceil((until-Date.now())/1000));
-        countdown.textContent=remaining?`Код действует ещё ${String(Math.floor(remaining/60)).padStart(2,'0')}:${String(remaining%60).padStart(2,'0')}`:' Код истёк. Запросите новый.';
-        if(!remaining)stopCodeCountdown();
+        countdown.textContent=remaining?`Код действует ещё ${String(Math.floor(remaining/60)).padStart(2,'0')}:${String(remaining%60).padStart(2,'0')}`:'';
+        if(!remaining){
+          stopCodeCountdown();
+          if(!disposed&&customerPhase==='code'&&until===codeExpiresAt)void switchCodeView(root.classList.contains('shop-auth--alternative-methods'),true);
+        }
       };
       update();if(until>Date.now())codeExpiryTimer=setInterval(update,1000);
     };
@@ -155,7 +164,7 @@
       methods.classList.remove('hidden');
       if(!employee)guestButton.classList.remove('hidden');
       if(error.payload?.delivery_failed){
-        customerStep('methods');root.classList.add('shop-auth--code');retryButton.classList.add('hidden');
+        customerStep('methods');root.classList.add('shop-auth--code','shop-auth--alternative-methods');retryButton.classList.add('hidden');
         alternative.classList.add('hidden');resendButton.classList.add('hidden');switchButton.classList.add('hidden');
         buttons.forEach(button=>{
           button.classList.toggle('hidden',!error.payload.link_channels?.includes(button.dataset.provider));
@@ -176,6 +185,8 @@
       stopCodeCountdown();
       root.classList.toggle('shop-auth--code',phase==='code');
       customerPhase=phase;form.classList.toggle('hidden',!['code','birthday','credentials'].includes(phase));
+      root.classList.remove('shop-auth--code-expired');codeExpired.classList.add('hidden');
+      codeInputs.forEach(cell=>cell.disabled=false);
       root.classList.remove('shop-auth--alternative-methods');
       otherMethodsButton.classList.toggle('hidden',employee||phase!=='code');
       returnCodeButton.classList.add('hidden');
@@ -221,7 +232,6 @@
         const providerName=result.provider==='max'?'MAX':'Telegram';
         codeProviderIcon.src='/static/uploads/auth/'+(result.provider==='max'?'max':'telegram')+'-auth.png';
         codeProviderLabel.textContent=`Код отправлен в ${providerName}`;
-        codeInstruction.textContent=`Откройте ${providerName} и введите код`;
         codeMeta.textContent='';message.textContent='';codeInputs[0]?.focus();
         startCodeCountdown(result.expires_in);
       }else{customerStep('methods');root.dataset.existingUnverified=String((employee?result.employee_exists:result.customer_exists)===true);resendButton.classList.add('hidden');switchButton.classList.add('hidden');message.textContent=employee?(result.relink_required?'':'Подтвердите номер в мессенджере.'):'Подтвердите номер в мессенджере или продолжите как гость.';}
@@ -347,19 +357,51 @@
     resendButton.classList.add('shop-auth-resend');
     resendButton.textContent='Повторить отправку';switchButton.textContent='Использовать другой канал';
     if (!employee) root.append(otherMethodsButton,returnCodeButton);
-    otherMethodsButton.addEventListener('click',()=>{
-      if(busy||disposed||customerPhase!=='code')return;
-      root.classList.add('shop-auth--alternative-methods');
-      otherMethodsButton.classList.add('hidden');returnCodeButton.classList.remove('hidden');
-      methods.querySelector('button:not(.hidden):not(:disabled)')?.focus();
-    });
-    returnCodeButton.addEventListener('click',()=>{
-      if(busy||disposed||customerPhase!=='code')return;
-      root.classList.remove('shop-auth--alternative-methods');
-      returnCodeButton.classList.add('hidden');otherMethodsButton.classList.remove('hidden');
-      (codeInputs.find(cell=>!cell.value)||codeInputs[0])?.focus();
-    });
-    for(const b of [resendButton,switchButton])b.addEventListener('click',async()=>{if(busy)return;busy=true;b.disabled=true;try{await customerStart(b===resendButton?codeProvider:b.dataset.provider);}catch(e){customerError(e);}finally{busy=false;b.disabled=false;}});
+    let codeViewTransition=null;
+    const switchCodeView=async (showMethods,expire=false)=>{
+      if((busy&&!expire)||disposed||customerPhase!=='code')return;
+      if(codeViewTransition){
+        if(!expire)return;
+        try{await codeViewTransition.finished;}catch{}
+        if(disposed||customerPhase!=='code'||codeExpiresAt>Date.now())return;
+      }
+      const target=showMethods?methods:form;
+      const update=()=>{
+        if(disposed||customerPhase!=='code')return;
+        root.classList.toggle('shop-auth--alternative-methods',showMethods);
+        if(expire){root.classList.add('shop-auth--code-expired');codeExpired.classList.remove('hidden');codeInputs.forEach(cell=>cell.disabled=true);}
+        otherMethodsButton.classList.toggle('hidden',employee||showMethods);
+        returnCodeButton.classList.toggle('hidden',employee||!showMethods);
+      };
+      const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if(!reduced&&typeof document.startViewTransition==='function'){
+        form.style.viewTransitionName=methods.style.viewTransitionName='shop-auth-code-methods';
+        document.documentElement.classList.add('shop-auth-code-morph');
+        document.documentElement.classList.toggle('shop-auth-code-morph-back',!showMethods);
+        const transition=document.startViewTransition(update);codeViewTransition=transition;
+        try{await transition.finished;}
+        catch(error){console.warn('AUTH_CODE_VIEW_TRANSITION_FAILED',error.name);}
+        finally{
+          codeViewTransition=null;
+          form.style.removeProperty('view-transition-name');methods.style.removeProperty('view-transition-name');
+          document.documentElement.classList.remove('shop-auth-code-morph','shop-auth-code-morph-back');
+        }
+      }else{
+        update();
+        if(!reduced&&typeof target.animate==='function'){
+          target.getAnimations().forEach(animation=>animation.cancel());
+          target.animate([
+            {transform:`translateY(${showMethods?10:-10}px) scale(.98)`,filter:'blur(4px)',opacity:0},
+            {transform:'none',filter:'blur(0)',opacity:1},
+          ],{duration:380,easing:'cubic-bezier(.22,1,.36,1)'});
+        }
+      }
+      if(disposed||customerPhase!=='code')return;
+      (showMethods?methods.querySelector('button:not(.hidden):not(:disabled)'):root.classList.contains('shop-auth--code-expired')?newCodeButton:(codeInputs.find(cell=>!cell.value)||codeInputs[0]))?.focus({preventScroll:true});
+    };
+    otherMethodsButton.addEventListener('click',()=>void switchCodeView(true));
+    returnCodeButton.addEventListener('click',()=>void switchCodeView(false));
+    for(const b of [resendButton,switchButton,newCodeButton])b.addEventListener('click',async()=>{if(busy)return;busy=true;b.disabled=true;try{await customerStart(b===switchButton?b.dataset.provider:codeProvider);}catch(e){customerError(e);}finally{busy=false;b.disabled=false;}});
     if(!recovery){customerStep('phone');methods.classList.add('hidden');alternative.textContent=employee?'По логину и паролю':'Войти по дате рождения';}
     const lookupPhone=async(manual=false)=>{
       const phone=phoneInput.value.replace(/\D/g,'');
@@ -409,7 +451,7 @@
         });
       });
     }
-    form.addEventListener('submit',async event=>{event.preventDefault();if(recovery){message.textContent='Выберите Telegram или MAX для подтверждения смены пароля.';return;}if(busy)return;busy=true;submit.disabled=true;message.textContent='Выполняем вход…';
+    form.addEventListener('submit',async event=>{event.preventDefault();if(recovery){message.textContent='Выберите Telegram или MAX для подтверждения смены пароля.';return;}if(busy||customerPhase==='code'&&codeExpiresAt<=Date.now())return;busy=true;submit.disabled=true;message.textContent='Выполняем вход…';
       const proofRequestId=credentialBinding?requestId:'';
       const submitRun=customerRun;
       if(customerPhase!=='birthday'&&customerPhase!=='credentials'){
@@ -432,7 +474,7 @@
       catch(e){if(!disposed&&(employee||submitRun===customerRun))message.textContent=errorText(e.message);}finally{busy=false;submit.disabled=false;}
     });
     const resume=()=>{if(!document.hidden)void check();};document.addEventListener('visibilitychange',resume);window.addEventListener('focus',resume);
-    root.dispose=()=>{disposed=true;stopCodeCountdown();clearTimeout(phoneTimer);phoneController?.abort();cancel();root.querySelectorAll('button,input').forEach(el=>el.disabled=true);document.removeEventListener('visibilitychange',resume);window.removeEventListener('focus',resume);};
+    root.dispose=()=>{disposed=true;codeViewTransition?.skipTransition();stopCodeCountdown();clearTimeout(phoneTimer);phoneController?.abort();cancel();root.querySelectorAll('button,input').forEach(el=>el.disabled=true);document.removeEventListener('visibilitychange',resume);window.removeEventListener('focus',resume);};
     if(!recovery&&!options.phone){const pending=pendingRequest(context);if(pending){requestId=pending.id;deadlineAt=pending.at+180000;message.textContent='Проверяем ранее начатый вход…';timer=setTimeout(check,0);}}
     if(!recovery){
       const header=document.createElement('div');header.className='shop-auth-customer-header';

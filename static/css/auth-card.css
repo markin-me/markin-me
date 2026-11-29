@@ -264,14 +264,20 @@
 #appModal .shop-auth--code[data-auth-context="customer"] .shop-auth-guest-hint{font-size:clamp(9px,2.4vw,10px);}
 
 /* Shared OTP screen: provider and code follow the rounded phone field. */
-#appModal.app-modal:has(> .app-modal-body > .shop-auth--client-layout.shop-auth--code){height:auto;min-height:420px;}
-#appModal .shop-auth--client-layout.shop-auth--code{gap:16px;}
+#appModal.app-modal:has(> .app-modal-body > .shop-auth--client-layout.shop-auth--code){height:min(420px,calc(100dvh - 24px));min-height:0;}
+#appModal > .app-modal-body:has(> .shop-auth--client-layout.shop-auth--code){display:flex;flex-direction:column;padding-bottom:0;}
+#appModal .shop-auth--client-layout.shop-auth--code{flex:1;height:auto;gap:0;justify-content:flex-start;}
 #appModal .shop-auth--client-layout.shop-auth--code .shop-auth-customer-header{gap:12px;}
 #appModal .shop-auth--client-layout.shop-auth--code .shop-auth-field{color:var(--color-text-muted);font-size:14px;gap:10px;}
 #appModal .shop-auth--client-layout.shop-auth--code .shop-auth-customer-header input.control{border:1px solid var(--color-border);border-radius:999px;background:var(--color-surface-2);font-size:19px;font-weight:600;letter-spacing:normal;box-shadow:none;}
-#appModal .shop-auth--client-layout.shop-auth--code .shop-auth-customer-content{gap:12px;}
+#appModal .shop-auth--client-layout.shop-auth--code .shop-auth-customer-content{display:flex;flex-direction:column;flex:1;gap:12px;padding-block:16px 24px;}
+#appModal .shop-auth--client-layout.shop-auth--code .shop-auth-customer-content > :is(.shop-auth-form,.shop-auth-methods){flex-shrink:0;margin-block:auto;}
 #appModal .shop-auth--client-layout.shop-auth--code .shop-auth-form{gap:14px;}
 .shop-auth-code-intro{display:grid;gap:20px;}
+.shop-auth--code-expired .shop-auth-code-wrap,
+.shop-auth--code-expired .shop-auth-code-meta{display:none!important;}
+.shop-auth-code-expired-panel{display:grid;justify-items:center;gap:16px;font-size:16px;line-height:1.4;}
+#appModal .shop-auth--browser.shop-auth--client-layout .shop-auth-new-code{width:fit-content;max-width:100%;height:auto;min-height:44px;padding:10px 20px;font-size:14px;}
 .shop-auth-code-provider{display:flex;align-items:center;justify-content:center;gap:8px;font-size:18px;font-weight:600;line-height:1.3;}
 .shop-auth-code-provider img{width:32px;height:32px;object-fit:contain;flex-shrink:0;}
 .shop-auth-code-instruction{font-size:14px;line-height:1.4;color:var(--color-text-muted);}
@@ -281,5 +287,19 @@
 #appModal .shop-auth--client-layout.shop-auth--code .shop-auth-code-meta{font-size:14px;}
 .shop-auth--code[data-auth-context="customer"]:not(.shop-auth--alternative-methods) .shop-auth-methods{display:none!important;}
 .shop-auth--code.shop-auth--alternative-methods[data-auth-context="customer"] .shop-auth-form{display:none!important;}
-#appModal .shop-auth--code[data-auth-context="customer"] .shop-auth-other-methods{width:100%;min-height:44px;border:1px solid var(--color-border);border-radius:999px;background:var(--color-surface-2);color:var(--color-text);font-size:14px;font-weight:400;box-shadow:none;}
-.shop-auth-return-code{justify-self:center;font:inherit;font-size:14px;color:var(--color-text-muted);}
+#appModal .shop-auth--browser.shop-auth--client-layout :is(.shop-auth-other-methods,.shop-auth-return-code){justify-self:center;align-self:center;width:240px;max-width:100%;min-height:36px;padding:8px 16px;font-size:14px;font-weight:400;line-height:1.3;}
+#appModal .shop-auth--code.shop-auth--alternative-methods[data-auth-context="customer"] .shop-auth-methods{grid-template-columns:minmax(0,1fr);gap:10px;width:280px;max-width:100%;align-self:center;}
+#appModal .shop-auth--code.shop-auth--alternative-methods[data-auth-context="customer"] .shop-auth-method-label{display:flex;align-items:center;gap:4px;white-space:nowrap;}
+#appModal .shop-auth--code.shop-auth--alternative-methods[data-auth-context="customer"] .shop-auth-methods > :is(.shop-auth-method,.shop-auth-guest){font-family:inherit;font-size:18px;font-weight:700;}
+html.shop-auth-code-morph{--auth-code-shift:10px;}
+html.shop-auth-code-morph-back{--auth-code-shift:-10px;}
+html.shop-auth-code-morph::view-transition-group(shop-auth-code-methods){animation-duration:420ms;animation-timing-function:cubic-bezier(.22,1,.36,1);}
+html.shop-auth-code-morph::view-transition-old(shop-auth-code-methods),
+html.shop-auth-code-morph::view-transition-new(shop-auth-code-methods){height:100%;width:100%;object-fit:contain;object-position:center;mix-blend-mode:normal;}
+html.shop-auth-code-morph::view-transition-old(shop-auth-code-methods){animation:auth-code-morph-out 180ms ease-in both;}
+html.shop-auth-code-morph::view-transition-new(shop-auth-code-methods){animation:auth-code-morph-in 340ms 80ms cubic-bezier(.22,1,.36,1) both;}
+@keyframes auth-code-morph-out{to{opacity:0;filter:blur(4px);transform:translateY(calc(-1 * var(--auth-code-shift))) scale(.98);}}
+@keyframes auth-code-morph-in{from{opacity:0;filter:blur(4px);transform:translateY(var(--auth-code-shift)) scale(.98);}to{opacity:1;filter:blur(0);transform:none;}}
+html.shop-auth-code-morph::view-transition-group(root),
+html.shop-auth-code-morph::view-transition-new(root){animation:none;}
+html.shop-auth-code-morph::view-transition-old(root){animation:none;opacity:0;}
