@@ -3325,6 +3325,15 @@ async function mountProductDetails(options = {}) {
       })));
     }
 
+    function getComboProductDisplayTitle(product, configuration = {}) {
+      const name = str(product.product_name || "").trim();
+      if (!useProductOptions) return name;
+      const variant = buildVariantDisplayLineForOrder(
+        configuration.variant_label, configuration.variant_unit, configuration.variant_group_title
+      );
+      return [variant, name].filter(Boolean).join(" ");
+    }
+
     function renderComboDetailsLines(detailsWrap, variantLabel, ingredientsDisplay, opts) {
       const o = opts || {};
       const variantGroupTitle = str(o.variantGroupTitle || "").trim();
@@ -3333,19 +3342,21 @@ async function mountProductDetails(options = {}) {
       const ingList = allowIngredientChanges && Array.isArray(ingredientsDisplay) ? ingredientsDisplay : [];
 
       detailsWrap.innerHTML = "";
-      if (useProductOptions && Array.isArray(o.optionItems)) {
+      if (useProductOptions) {
+        const optionItems = Array.isArray(o.optionItems) ? o.optionItems : [];
         const groups = getCartOptionGroupsByItemId(o.productId);
-        const lines = o.optionItems.filter(option => Number(option.is_packaging) !== 1
+        const lines = optionItems.filter(option => Number(option.is_packaging) !== 1
           && Number(groups.get(Number(option.id))?.is_packaging) !== 1).map(formatOptionLineForOrder).filter(Boolean);
-        if (label) lines.unshift(label);
         for (const text of lines) {
           const line = document.createElement('div');
           line.className = 'cart-sub-detail-item';
           line.textContent = `• ${text}`;
           detailsWrap.appendChild(line);
         }
-        const packaging = createCartPackagingAccordion(o.productId, o.optionItems, 1);
-        if (!packaging.element.hidden) detailsWrap.appendChild(packaging.element);
+        if (!o.hidePackaging) {
+          const packaging = createCartPackagingAccordion(o.productId, optionItems, 1);
+          if (!packaging.element.hidden) detailsWrap.appendChild(packaging.element);
+        }
         return;
       }
 
@@ -3770,6 +3781,7 @@ async function mountProductDetails(options = {}) {
 
       const list = document.createElement("div");
       list.className = "shop-combo-list";
+      const packagingSelections = [];
 
       blocks.forEach((block, blockIndex) => {
         const prod = getSelectedProduct(blockIndex);
@@ -3813,7 +3825,9 @@ async function mountProductDetails(options = {}) {
 
         const t = document.createElement("div");
         t.className = "cart-title";
-        t.textContent = str(prod.product_name || "");
+        t.textContent = getComboProductDisplayTitle(prod, {
+          variant_label: variantLabel, variant_unit: variantUnit, variant_group_title: variantGroupTitle,
+        });
         mid.appendChild(t);
 
         const subText = (prod.product_description_short || "").trim();
@@ -3823,6 +3837,7 @@ async function mountProductDetails(options = {}) {
           sub.textContent = subText;
           mid.appendChild(sub);
         }
+        packagingSelections.push({ product_id: prod.product_id, option_items: state.option_items || [] });
 
         if (variantLabel || ingredientsDisplay.length || state.option_items?.length) {
           const detailsWrap = document.createElement("div");
@@ -3830,7 +3845,7 @@ async function mountProductDetails(options = {}) {
           renderComboDetailsLines(detailsWrap, variantLabel, ingredientsDisplay, {
             variantGroupTitle,
             variantUnit,
-            productId: prod.product_id, optionItems: state.option_items,
+            productId: prod.product_id, optionItems: state.option_items, hidePackaging: true,
           });
           if (detailsWrap.childNodes.length) {
             mid.appendChild(detailsWrap);
@@ -3870,8 +3885,12 @@ async function mountProductDetails(options = {}) {
       });
 
       wrap.appendChild(list);
+      const comboPackaging = useProductOptions
+        ? createCartPackagingAccordion(null, [], comboQty, { selections: packagingSelections }) : null;
+      if (comboPackaging && !comboPackaging.element.hidden) wrap.appendChild(comboPackaging.element);
 
       const { footer, updateFooterAction } = renderFooter({
+        onQtyChanged: count => comboPackaging?.update(count),
         actionLabel: isEditFromCart ? "Сохранить" : "в корзину",
         onAdd: async ({ qty }) => {
           const previousCartSnapshot = cloneCartState(state.cart);
@@ -4374,7 +4393,11 @@ async function mountProductDetails(options = {}) {
 
         const t = document.createElement("div");
         t.className = "cart-title";
-        t.textContent = str(prod.product_name || "");
+        t.textContent = getComboProductDisplayTitle(prod, {
+          variant_label: initialVariantLabel || pickerPreview?.variant_label,
+          variant_unit: state.variant_unit || pickerPreview?.variant_unit,
+          variant_group_title: state.variant_group_title || pickerPreview?.variant_group_title,
+        });
         mid.appendChild(t);
 
         const subText = (prod.product_description_short || "").trim();
@@ -4664,6 +4687,7 @@ async function mountProductDetails(options = {}) {
           }
 
           if (!initialVariantLabel && !initialIngredientsDisplay.length && !state.option_items) {
+            t.textContent = getComboProductDisplayTitle(prod, preview);
             renderComboDetailsLines(detailsWrap, previewVariantLabel, previewIngredientsDisplay, {
               variantGroupTitle: preview.variant_group_title || "",
               variantUnit: preview.variant_unit || "",
@@ -24207,11 +24231,43 @@ function renderSheetAddressList() {
   const shopOrderSnapshots = new Map();
   const shopOrderDetailsLoaded = new Set();
   const shopOrdersListCache = new Map();
-  const shopOrderScopeKey = () => `${getCustomerToken()}:${getActiveStoreId()}`;
+  const shopOrderScopeKey = () => `${tenantId}:${getCustomerToken()}:${getActiveStoreId()}`;
   let shopOrdersCacheScope = "";
+  let shopOrderStorageKey = null;
+  let shopOrderStorageWrite = 0;
+  async function getShopOrderStorageKey() {
+    if (!getCustomerToken()) return Promise.resolve(null);
+    if (!shopOrderStorageKey) {
+      const scope = shopOrderScopeKey();
+      shopOrderStorageKey = crypto.subtle.digest('SHA-256', new TextEncoder().encode(scope))
+        .then(hash => 'last-order:' + Array.from(new Uint8Array(hash), value => value.toString(16).padStart(2, '0')).join(''));
+    }
+    return shopOrderStorageKey;
+  }
+  async function readShopOrderSnapshot(orderId) {
+    const scope = shopOrderRequestScopeKey(), key = await getShopOrderStorageKey();
+    if (!key || scope !== shopOrderRequestScopeKey()) return null;
+    const record = await checkoutSettingsStorage('readonly', key);
+    if (scope !== shopOrderRequestScopeKey() || record?.version !== 1 || !Number.isFinite(record.savedAt) || Date.now() - record.savedAt >= 600000 || Number(record.order?.id) !== Number(orderId)) return null;
+    return {...record.order, __shopCachedSnapshot: true};
+  }
+  function persistShopOrderSnapshot(order) {
+    if (order.__shopCachedSnapshot || order.privacy_restricted) return;
+    const scope = shopOrderRequestScopeKey(), write = ++shopOrderStorageWrite;
+    void getShopOrderStorageKey().then(key => {
+      if (!key || scope !== shopOrderRequestScopeKey() || write !== shopOrderStorageWrite) return;
+      const {payment, paymentAccessToken, __shopCachedSnapshot, ...snapshot} = order;
+      return checkoutSettingsStorage('readwrite', key, {version: 1, savedAt: Date.now(), order: snapshot});
+    }).catch(error => console.error('Order snapshot cache write failed:', error));
+  }
   function ensureShopOrdersCacheScope() {
     const scope = shopOrderScopeKey();
     if (shopOrdersCacheScope === scope) return;
+    if (shopOrderStorageKey) {
+      void shopOrderStorageKey.then(key => checkoutSettingsStorage('readwrite', key, null, {remove: true}))
+        .catch(error => console.error('Order snapshot cache cleanup failed:', error));
+    }
+    shopOrderStorageKey = null;
     shopOrdersCacheScope = scope;
     shopOrdersListCache.clear();
     shopOrderDetailsLoaded.clear();
@@ -24289,8 +24345,8 @@ function renderSheetAddressList() {
       itemsSignature: JSON.stringify([items, order?.discount_amount]),
       deliveryRows, deliverySignature: JSON.stringify(deliveryRows),
       customer, customerSignature: JSON.stringify(customer), payment, paymentRows, paymentPresentation,
-      paymentSummary:order.paymentSummary,publicId:order.public_id,
-      paymentSignature: JSON.stringify([paymentRows, summary, order.paymentSummary]),
+      paymentSummary:order.paymentSummary,publicId:order.public_id,isCached:order.__shopCachedSnapshot===true,
+      paymentSignature: JSON.stringify([paymentRows, summary, order.paymentSummary, order.__shopCachedSnapshot===true]),
       summary, totalsSignature: JSON.stringify(summary),
     };
   }
@@ -24337,6 +24393,21 @@ function renderSheetAddressList() {
     return html;
   }
 
+  const shopPaymentAvailabilityCache = new Map();
+  async function getShopOnlinePaymentAvailability(storeId) {
+    const key = `${tenantId}:${Number(storeId)}`;
+    const cached = shopPaymentAvailabilityCache.get(key);
+    if (cached?.pending) return cached.pending;
+    if (cached && Date.now() - cached.savedAt < 30000) return cached.data;
+    const entry = {};
+    entry.pending = apiJson(`/api/public/checkout/payment-availability?store_id=${encodeURIComponent(storeId)}`)
+      .then(response => { entry.data = response.data; entry.savedAt = Date.now(); return entry.data; })
+      .catch(error => { if (shopPaymentAvailabilityCache.get(key) === entry) shopPaymentAvailabilityCache.delete(key); throw error; })
+      .finally(() => { entry.pending = null; });
+    if (shopPaymentAvailabilityCache.size >= 8) shopPaymentAvailabilityCache.delete(shopPaymentAvailabilityCache.keys().next().value);
+    shopPaymentAvailabilityCache.set(key, entry);
+    return entry.pending;
+  }
   let shopOrderOnlineAvailable = false;
   let shopOrderAvailabilitySequence = 0;
   async function refreshShopOrderPaymentAvailability(root) {
@@ -24350,9 +24421,9 @@ function renderSheetAddressList() {
     if (initialOrder?.privacy_restricted) return;
     if (initialOrder) updateShopOrderPaymentFooter(initialOrder);
     try {
-      const response = await apiJson(`/api/public/checkout/payment-availability?store_id=${encodeURIComponent(getActiveStoreId())}`);
+      const availability = await getShopOnlinePaymentAvailability(initialOrder?.store_id || getActiveStoreId());
       if (sequence !== shopOrderAvailabilitySequence || scope !== shopOrderRequestScopeKey()) return;
-      shopOrderOnlineAvailable = response.data?.available === true;
+      shopOrderOnlineAvailable = availability?.available === true;
     } catch (error) {
       if (sequence !== shopOrderAvailabilitySequence || scope !== shopOrderRequestScopeKey()) return;
       console.warn('Order payment availability failed:', error);
@@ -24388,10 +24459,10 @@ function renderSheetAddressList() {
     }
     const refunds=(payment?.refunds || []).map(refund=>`<p role="status">${escapeHtml(refund.attentionRequired?'Возврат требует проверки':({created:'Возврат ожидает отправки',pending:'Возврат обрабатывается',succeeded:'Деньги возвращены',failed:'Возврат не выполнен',cancelled:'Возврат отменён'})[refund.state] || 'Статус возврата уточняется')}: ${money(refund.amount)}${refund.receiptRegistration==='pending'?' · Чек формируется':refund.receiptRegistration==='succeeded'?' · Чек зарегистрирован':refund.receiptRegistration==='canceled'?' · Требуется проверка чека':''}</p>`).join('');
     const status=view.paymentPresentation;
-    const actions=payment && !payment.paymentSatisfied && !view.isCancelled
+    const actions=!view.isCached && payment && !payment.paymentSatisfied && !view.isCancelled
       ? '<div class="shop-order-payment-actions">'+(shopOrderOnlineAvailable?'<button type="button" class="control shop-payment-button shop-payment-button--primary" data-shop-order-payment="'+escapeHtml(view.publicId)+'">'+(payment.canPay || !payment.required?(payment.required?'Повторить онлайн-оплату':'Оплатить онлайн'):'Проверить оплату')+'</button>':'')+(!payment.paidAmount && canChangeShopOrderPayment(payment)?'<button type="button" class="control shop-payment-button shop-payment-button--secondary" data-shop-order-change-payment="'+escapeHtml(view.publicId)+'" data-shop-order-change-payment-deadline="'+escapeHtml(payment.methodChangeDeadline)+'">Сменить оплату</button>':'')+'</div>':'';
     const badges='<div class="shop-order-info-row shop-order-payment-badges"><span>Способ оплаты</span><strong class="shop-order-payment-method">'+escapeHtml(status.method)+'</strong></div>';
-    return actions+badges+(payment?.paidAmount?renderShopOrderPairs([['Оплачено',money(payment.paidAmount/100)]]):'')+(payment?.refundedAmount?renderShopOrderPairs([['Возвращено',money(payment.refundedAmount/100)],['Осталось после возврата',money(Math.max(0,payment.paidAmount-payment.refundedAmount)/100)]]):'')+(view.isCancelled && payment?.paidAmount>payment?.refundedAmount?'<p>Возврат оплаты не завершён</p>':'')+refunds+view.paymentRows.filter(row=>row[0]!=='Способ оплаты').map(row=>row[0]==='Ваша выгода' && view.summary.discountAmount>0?renderOrderDiscountDetails(view.summary,'shop-order-info-row','shop-order-info-label','shop-order-info-value'):renderShopOrderPairs([row])).join('')+'<div class="shop-order-payment__total"><strong>ИТОГО</strong><strong data-order-total>'+money(view.summary.orderTotal)+'</strong></div>'+bonusSummary.innerHTML;
+    return (view.isCached?'<p role="status">\u041e\u0431\u043d\u043e\u0432\u043b\u044f\u0435\u043c \u0441\u0442\u0430\u0442\u0443\u0441 \u043e\u043f\u043b\u0430\u0442\u044b\u2026</p>':'')+actions+badges+(payment?.paidAmount?renderShopOrderPairs([['Оплачено',money(payment.paidAmount/100)]]):'')+(payment?.refundedAmount?renderShopOrderPairs([['Возвращено',money(payment.refundedAmount/100)],['Осталось после возврата',money(Math.max(0,payment.paidAmount-payment.refundedAmount)/100)]]):'')+(view.isCancelled && payment?.paidAmount>payment?.refundedAmount?'<p>Возврат оплаты не завершён</p>':'')+refunds+view.paymentRows.filter(row=>row[0]!=='Способ оплаты').map(row=>row[0]==='Ваша выгода' && view.summary.discountAmount>0?renderOrderDiscountDetails(view.summary,'shop-order-info-row','shop-order-info-label','shop-order-info-value'):renderShopOrderPairs([row])).join('')+'<div class="shop-order-payment__total"><strong>ИТОГО</strong><strong data-order-total>'+money(view.summary.orderTotal)+'</strong></div>'+bonusSummary.innerHTML;
   }
   function renderShopOrderStep(step, index) {
     return `<div class="shop-order-progress__step is-${step.state}" data-order-progress-step="${index}" ${step.state === "current" ? 'aria-current="step"' : ""}><span class="shop-order-progress__node"><i class="fas ${step.state === "completed" ? "fa-check" : step.icon}" aria-hidden="true"></i></span><span data-order-step-label>${escapeHtml(step.title)}</span></div>`;
@@ -24405,7 +24476,7 @@ function renderSheetAddressList() {
   function renderShopOrderDetails(order) {
     const view = deriveCustomerOrderView(order);
     shopOrderSnapshots.set(view.id, order);
-    shopOrderDetailsLoaded.add(view.id);
+    if (!view.isCached) { shopOrderDetailsLoaded.add(view.id); persistShopOrderSnapshot(order); }
     renderShopOrderAccordion.orderId = `${view.id}-${++renderShopOrderDetails.sequence}`;
     return `<div class="shop-order-details shop-order-details--variant-a${order?.privacy_restricted ? " is-restricted-order" : ""}" data-order-details-id="${view.id}"><section class="shop-order-progress" data-order-progress><div class="shop-order-progress__head"><strong data-order-method>${escapeHtml(view.method)}</strong><span data-order-timing>${escapeHtml(view.timing)}</span></div><div class="shop-order-progress__route">${view.steps.map(renderShopOrderStep).join("")}</div><span class="shop-order-progress__announcement" role="status" data-order-status-announcement>${escapeHtml(view.statusLabel)}</span></section>${view.comment ? `<section class="shop-order-comment" data-order-comment>${renderShopOrderComment(view.comment)}</section>` : ""}${renderShopOrderAccordion("products", "Товары", "fa-bag-shopping", `${view.items.length} позиций`, money(view.summary.subtotalBeforeDiscounts - view.summary.discountAmount), `<div class="shop-cart-items">${renderSharedReadonlyOrderItemsHtml(view.items, order)}</div>`, true)}${renderShopOrderAccordion("delivery", "Детали получения", "fa-location-dot", view.method, "", renderShopOrderPairs(view.deliveryRows))}<section class="shop-order-customer" data-order-customer>${renderShopOrderCustomer(view)}</section>${renderShopOrderAccordion("payment", view.paymentPresentation.title, "fa-wallet", view.payment, money(view.summary.orderTotal), renderShopOrderPayment(view), true, view.paymentPresentation.tone)}${!order?.privacy_restricted && view.items.length ? `<button type="button" class="control shop-payment-button shop-payment-button--secondary" data-shop-order-repeat><i class="fas fa-rotate-right" aria-hidden="true"></i> \u041f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u044c \u0437\u0430\u043a\u0430\u0437</button>` : ""}</div>`;
   }
@@ -24463,7 +24534,7 @@ function renderSheetAddressList() {
     const view=deriveCustomerOrderView(order),payment=view.paymentSummary;
     const refund=payment?.state==='refunded'?'Возврат':payment?.state==='partially_refunded'?'Частичный возврат':null;
     const paid=Boolean(payment?.paymentSatisfied && payment.state==='paid');
-    const canPayOnline=Boolean(shopOrderOnlineAvailable && payment && !payment.paymentSatisfied && !view.isCancelled && (payment.canPay || !payment.required));
+    const canPayOnline=Boolean(!view.isCached && shopOrderOnlineAvailable && payment && !payment.paymentSatisfied && !view.isCancelled && (payment.canPay || !payment.required));
     [elMobileOrderTotalBtn,elOrderDetailsTotalBtn].forEach(button=>{
       if(!button)return;
       button.classList.toggle('is-order-paid',paid);
@@ -24671,27 +24742,32 @@ function renderSheetAddressList() {
     let order=null,methods=[],selected=null,changeFrom=null,busy=false,transition=false,stage='methods';
     const headers={},token=localStorage.getItem(`shop-payment:${buildDeliveryCacheScope().tenant_id}:${publicId}`);
     if(token)headers['x-order-payment-token']=token;
-    if(window.AppModal.isOpen())await window.AppModal.close('payment-choice-transition');
     if (warning) {
+      const run = showShopPaymentReturn.sequence;
+      const warningCurrent = () => scope === shopOrderRequestScopeKey() && run === showShopPaymentReturn.sequence;
       let details;
       try {
         details = await apiJson(`/api/public/orders/${encodeURIComponent(publicId)}/payment?details=1`, { headers });
       } catch (error) {
-        if (scope === shopOrderRequestScopeKey()) await window.AppModal.alert('Не удалось загрузить способы оплаты: ' + error.message);
+        if (warningCurrent()) await window.AppModal.alert('Не удалось загрузить способы оплаты: ' + error.message);
         return;
       }
-      if (scope !== shopOrderRequestScopeKey()) return;
-      if (details.data.paymentSummary.paymentSatisfied) {
-        void showShopPaymentReturn(publicId, false, null, false);
+      if (!warningCurrent()) return;
+      const orderRoot = Array.from(document.querySelectorAll(`[data-order-details-id="${Number(details.data.order.id)}"]`)).find(node => node.getClientRects().length && !node.closest('.hidden'));
+      if (!orderRoot) return;
+      patchShopOrderDetails(shopOrderSnapshots.get(Number(details.data.order.id)), {...details.data.order, paymentSummary: details.data.paymentSummary});
+      if (details.data.paymentSummary.paymentSatisfied || details.data.paymentSummary.method !== 'online') {
         return;
       }
       let waiting = true, refreshTimer = null;
       const refresh = async () => {
-        if (!waiting || scope !== shopOrderRequestScopeKey()) return;
+        if (!waiting || !warningCurrent() || !orderRoot.isConnected) return;
         try {
           const result = await apiJson(`/api/public/orders/${encodeURIComponent(publicId)}/payment?refresh=0`, { headers });
-          if (!waiting || scope !== shopOrderRequestScopeKey()) return;
-          if (result.data.paymentSummary.paymentSatisfied) {
+          if (!waiting || !warningCurrent() || !orderRoot.isConnected) return;
+          const previous = shopOrderSnapshots.get(Number(details.data.order.id));
+          if (previous) patchShopOrderDetails(previous, {...previous, paymentSummary: result.data.paymentSummary});
+          if (result.data.paymentSummary.paymentSatisfied || result.data.paymentSummary.method !== 'online') {
             window.AppModal.close('payment-completed');
             return;
           }
@@ -24704,6 +24780,7 @@ function renderSheetAddressList() {
       let choice;
       try {
         choice = await window.AppModal.confirm({
+          host: orderRoot.closest('#shopProfileOrdersPage, #appModal'),
           title: 'Заказ принят',
           message: 'Заказ принят. Онлайн-оплата не завершена. Вы можете повторить оплату или сменить способ оплаты.',
           saveText: 'Повторить онлайн-оплату',
@@ -24712,11 +24789,12 @@ function renderSheetAddressList() {
           showCancel: canChangeShopOrderPayment(details.data.paymentSummary),
         });
       } finally { waiting = false; clearTimeout(refreshTimer); }
-      if (scope !== shopOrderRequestScopeKey()) return;
+      if (!warningCurrent() || !orderRoot.isConnected || orderRoot.closest('.hidden')) return;
       if (choice === 'change-payment') await showShopOrderChangePayment(publicId);
-      else void showShopPaymentReturn(publicId, choice === true);
+      else if (choice === true) void showShopPaymentReturn(publicId, true, null, false);
       return;
     }
+    if(window.AppModal.isOpen())await window.AppModal.close('payment-choice-transition');
     resetOrderDetailsTransientUi();resetShopModalHeaderUi();setAppModalMode('shop');
     const modal=document.getElementById('appModal');
     modal.classList.add('shop-payment-choice-modal');
@@ -24839,6 +24917,7 @@ function renderSheetAddressList() {
     const previous = deriveCustomerOrderView(previousOrder);
     const next = deriveCustomerOrderView(order);
     shopOrderSnapshots.set(next.id, order);
+    if (!next.isCached) { shopOrderDetailsLoaded.add(next.id); persistShopOrderSnapshot(order); }
     document.querySelectorAll(`[data-order-details-id="${next.id}"]`).forEach((root) => {
       const text = (selector, value) => { const node = root.querySelector(selector); if (node && node.textContent !== value) node.textContent = value; };
       if (previous.progressKey !== next.progressKey) {
@@ -29773,15 +29852,22 @@ function renderSheetAddressList() {
     async function loadOrderDetails(orderId, { force = false } = {}) {
       if (!force && shopOrderDetailsLoaded.has(Number(orderId))) return shopOrderSnapshots.get(Number(orderId));
       const requestScope = shopOrderRequestScopeKey();
-      try {
-        const json = await apiJson(`/api/public/me/orders/${orderId}`);
+      const request = apiJson(`/api/public/me/orders/${orderId}`).then(json => {
         if (requestScope !== shopOrderRequestScopeKey()) return null;
-        const order = json.data || null;
-        return order;
-      } catch (e) {
-        console.error("Failed to load order details:", e);
-        return null;
+        return json.data || null;
+      }).catch(error => { console.error("Failed to load order details:", error); return null; });
+      if (force) return request;
+      const cached = readShopOrderSnapshot(orderId).catch(error => { console.error('Order snapshot cache read failed:', error); return null; });
+      const order = await Promise.race([request, cached.then(snapshot => snapshot || request)]);
+      if (order?.__shopCachedSnapshot) {
+        void request.then(fresh => requestAnimationFrame(() => {
+          if (requestScope !== shopOrderRequestScopeKey() || Number(currentOrderId) !== Number(orderId) || currentOrdersView !== 'details') return;
+          const previous = shopOrderSnapshots.get(Number(orderId));
+          if (fresh && previous) patchShopOrderDetails(previous, fresh);
+          else if (!fresh) showToast('\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043e\u0431\u043d\u043e\u0432\u0438\u0442\u044c \u0441\u0442\u0430\u0442\u0443\u0441 \u0437\u0430\u043a\u0430\u0437\u0430');
+        }));
       }
+      return order;
     }
 
     async function refreshOrderDetailsStatus(orderId) {
@@ -29969,6 +30055,7 @@ function renderSheetAddressList() {
     }
 
     function showOrdersList() {
+      if (currentOrdersView === 'details') showShopPaymentReturn.sequence = (showShopPaymentReturn.sequence || 0) + 1;
       if (returnFromExternalOrderDetails()) return;
       window.shopCompanyChatNotifications?.orderDetailsClosed(currentOrderId);
       currentOrdersView = "list";
@@ -31172,6 +31259,9 @@ function renderSheetAddressList() {
 
     page.classList.toggle("shop-orders-from-profile",returnToProfile||sourceScreen==="profile");
     const closePage = ({ restoreNavigation = true } = {}) => {
+      showShopPaymentReturn.sequence = (showShopPaymentReturn.sequence || 0) + 1;
+      shopPaymentWidgetSession?.cleanup();
+      if (page.querySelector('.app-modal-confirmation')) void window.AppModal.close('order-details-exit');
       window.shopCompanyChatNotifications?.orderDetailsClosed();
       const exitToHome = page._shopOrderDetailsExitToHome === true;
       document.body.classList.remove("shop-orders-page-active");
@@ -31344,9 +31434,10 @@ function renderSheetAddressList() {
     window.AppModal.open({
       title: ordersOnly ? "Мои заказы" : "Профиль",
       content: wrap,
-      onClose: () => {
+      onClose: ({reason}) => {
+        if (reason !== 'payment-choice-transition') showShopPaymentReturn.sequence = (showShopPaymentReturn.sequence || 0) + 1;
         window.shopCompanyChatNotifications?.orderDetailsClosed();
-        shopPaymentWidgetSession?.finish();
+        shopPaymentWidgetSession?.cleanup();
         restoreProfileSettingsPage();
         cleanupOrdersPageState();
         clearProfileModalMenu();
@@ -31678,6 +31769,7 @@ function setBottomNavActive(tab) {
     const config=event.detail;
     if(!config)return;
     orderConfigCache=config;
+    shopPaymentAvailabilityCache.clear();
     if(config.deliverySettings)commitDeliverySettingsCache(config.deliverySettings,{validatedAt:Date.now()});
     clearDeliveryQuoteMemoryCache();
   });
@@ -32673,6 +32765,13 @@ function setBottomNavActive(tab) {
       ? str(getCustomerToken() || "").trim()
       : "";
     const methodCode = resolveCartPricingMethodCode(safeDraft);
+    if (!document.body.classList.contains('page-kso')) void Promise.resolve(getOrderConfig()).then(config => {
+      const store = methodCode === 'delivery'
+        ? state.selectedAddress?.delivery_store_id || config?.deliverySettings?.default_store_id || getActiveStoreId()
+        : window._selectedPickupStoreId || safeDraft.pickup_store_id || getActiveStoreId();
+      return getShopOnlinePaymentAvailability(store);
+    }).then(availability => { if (availability?.available) return loadShopPaymentWidget(); })
+      .catch(error => console.warn('Payment prewarm failed:', error?.message));
     const previewRequest = buildCheckoutBenefitsPreviewRequest({
       items: safeItems,
       methodCode,
@@ -34315,7 +34414,7 @@ function setBottomNavActive(tab) {
       section?.classList.add('is-open');
       section?.querySelector('.shop-order-accordion__button')?.setAttribute('aria-expanded','true');
       section?.querySelector('.shop-order-accordion__body')?.removeAttribute('inert');
-      if(initialOrder)return;
+      if(initialOrder && !widgetAction && !continuePayment)return;
       let current=result.data;
       if(widgetAction && !current.paymentSummary.paymentSatisfied) {
         await mountShopPaymentWidget(root,publicId,widgetAction,isCurrent);
@@ -36809,9 +36908,9 @@ function setBottomNavActive(tab) {
       const method=methodSelect.getValue();
       const store=method==="delivery" ? Number(deliveryQuote?.delivery_store_id || getActiveStoreId()) : Number(selectedPickupStoreId || getActiveStoreId());
       try {
-        const response=await apiJson(`/api/public/checkout/payment-availability?store_id=${encodeURIComponent(store)}`);
+        const availability=await getShopOnlinePaymentAvailability(store);
         if(!isCheckoutViewCurrent() || sequence!==onlineAvailabilitySequence)return;
-        onlineAvailable=response.data?.available===true;
+        onlineAvailable=availability?.available===true;
         if(onlineAvailable)void loadShopPaymentWidget().catch(error=>console.warn('Payment widget preload failed:',error?.name));
       } catch(error) {
         if(!isCheckoutViewCurrent() || sequence!==onlineAvailabilitySequence)return;
@@ -38591,7 +38690,7 @@ function setBottomNavActive(tab) {
         const payment=response.payment || response.data?.payment;
         const action=payment?.action;
         if(action?.type==='embedded') {
-          await showShopPaymentReturn(response.data.public_id,false,action);
+          await showShopPaymentReturn(response.data.public_id,false,action,false,response.order?.paymentSummary ? response.order : null);
           return true;
         }
         if(action?.type==="redirect") {

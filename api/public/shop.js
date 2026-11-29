@@ -350,11 +350,19 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
           WHERE o.is_active=1 AND o.is_paid=0 AND m.code='online' AND s.code NOT IN ('canceled','cancelled')
           AND NOT EXISTS(SELECT 1 FROM payment_payments paid WHERE paid.tenant_id=o.tenant_id AND paid.store_id=o.store_id
             AND paid.order_id=o.id AND (paid.captured_amount>0 OR paid.reconciliation_state='manual_review'))
-          AND EXISTS(SELECT 1 FROM payment_payments p JOIN payment_events e ON e.tenant_id=p.tenant_id AND e.payment_id=p.id
-            WHERE p.tenant_id=o.tenant_id AND p.store_id=o.store_id AND p.order_id=o.id AND p.provider='yookassa'
-            AND e.new_status='cancelled' AND e.created_at<=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 10 MINUTE))
+          AND o.created_at<=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 10 MINUTE)
           ORDER BY o.id LIMIT 10`);
-        for(const order of expiredMethods)await applyOnlinePayment(order,null,null,'card',null,false,true);
+        for(const order of expiredMethods) {
+          try {
+            if(Number(order.online_payment_required)===1) {
+              const payment=await onlinePayments.state(order,{refresh:true});
+              await synchronizeOnlinePayment(order,payment);
+            }
+            await applyOnlinePayment(order,null,null,'card',null,false,true);
+          } catch(error) {
+            console.error(JSON.stringify({operation:'order.payment.method.expiry',orderId:order.id,result:'retry',causeCode:/^[A-Z][A-Z0-9_]{0,79}$/.test(error.code || '')?error.code:'ORDER_PAYMENT_RELEASE_FAILED'}));
+          }
+        }
         const [pending]=await db.query("SELECT DISTINCT tenant_id,store_id,order_id AS id FROM order_payment_release_effects WHERE status='pending' ORDER BY order_id LIMIT 10");
         for(const order of pending){
           const payload=await fetchOrderPayload(order.tenant_id,order.store_id,order.id);
@@ -26850,7 +26858,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           paymentResult.projectionError='PAYMENT_STATE_UPDATE_FAILED';
         }
       }
-      res.json({ ok: true, data: { id: orderId, public_id: publicId, total_price:total, stock_levels: authoritativeStockLevels },...paymentResult });
+      res.json({ ok: true, data: { id: orderId, public_id: publicId, total_price:total, stock_levels: authoritativeStockLevels },...paymentResult,...(isOnline && payloadForPostActions ? {order:payloadForPostActions} : {}) });
 
       // Heavy post-actions run in background, response is already sent.
       setImmediate(async () => {

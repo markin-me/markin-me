@@ -50,7 +50,9 @@
   window.__adminSidebarApi = {
     open: openMobileSidebar,
     close: closeMobileSidebar,
-    ownsTouch: (identifier) => Boolean(sidebarGesture && (identifier == null || sidebarGesture.id === identifier)),
+    ownsTouch: (identifier) => Boolean(sidebarGesture
+      && (sidebarGesture.dragging || sidebarGesture.opened || sidebarGesture.x <= 28)
+      && (identifier == null || sidebarGesture.id === identifier)),
     blocksBrowserBack: () => Boolean(sidebarGesture || Date.now() < sidebarBackGuardUntil),
   };
 
@@ -131,7 +133,7 @@
     if (sidebarGesture?.dragging) {
       paintSidebarGesture(sidebarGesture);
       // Native edge navigation can finish after touchend and the paint frame.
-      sidebarBackGuardUntil = Date.now() + 400;
+      sidebarBackGuardUntil = Date.now() + 800;
     }
     if (opened) openMobileSidebar();
     else closeMobileSidebar();
@@ -143,16 +145,31 @@
     if (document.body.classList.contains('modal-open') || document.body.classList.contains('sheet-open')) return;
     const touch = event.touches[0];
     const opened = sidebar.classList.contains('is-open');
-    if (!opened && (touch.clientX > 28 || !window.__adminMobilePages
+    if (!opened && (touch.clientX > window.innerWidth / 2 || !window.__adminMobilePages
       || !document.getElementById('adminMobileMenuBtn')?.getClientRects().length)) return;
     if (opened && !sidebar.contains(event.target)) return;
-    if (event.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    if (event.target.closest('input, textarea, select, [contenteditable="true"], canvas, video, .leaflet-container, [role="slider"]')) return;
+    if (!opened && touch.clientX > 28) {
+      let node = event.target;
+      while (node && node !== document.body) {
+        if (node.scrollWidth > node.clientWidth + 2) {
+          const style = getComputedStyle(node);
+          const scrollsVertically = node.scrollHeight > node.clientHeight + 2 && /auto|scroll/.test(style.overflowY);
+          if (/auto|scroll/.test(style.overflowX) && (!scrollsVertically || style.touchAction === 'pan-x')) return;
+        }
+        node = node.parentElement;
+      }
+    }
     sidebarGesture = { x: touch.clientX, y: touch.clientY, id: touch.identifier, opened, time: event.timeStamp };
-  }, { capture: true, passive: true });
+    // Claim native edge navigation before Safari starts its own Back transition.
+    if (!opened && touch.clientX <= 28 && event.cancelable
+      && !event.target.closest('button, a, [role="button"]')) event.preventDefault();
+  }, { capture: true, passive: false });
 
   document.addEventListener('touchmove', (event) => {
     const gesture = sidebarGesture;
     if (!gesture) return;
+    if (event.target.closest('.js-order.is-dragging')) { resetSidebarGesture(); return; }
     const touch = event.touches[0];
     if (event.touches.length !== 1 || touch.identifier !== gesture.id) { finishSidebarGesture(gesture.opened); return; }
     const dx = touch.clientX - gesture.x;
@@ -163,6 +180,8 @@
       if ((gesture.opened ? dx >= 0 : dx <= 0) || !event.cancelable) { resetSidebarGesture(); return; }
       event.preventDefault();
       gesture.distance = sidebar.getBoundingClientRect().width + 24;
+      gesture.offset = Math.max(-gesture.distance, Math.min(0, (gesture.opened ? 0 : -gesture.distance) + dx));
+      paintSidebarGesture(gesture);
       gesture.dragging = true;
       sidebar.classList.add('is-dragging');
       overlay.classList.add('is-dragging');
@@ -191,6 +210,7 @@
   }, { capture: true, passive: false });
 
   document.addEventListener('touchcancel', () => {
+    if (sidebarGesture) sidebarBackGuardUntil = Date.now() + 800;
     if (sidebarGesture?.dragging) finishSidebarGesture(sidebarGesture.opened);
     else resetSidebarGesture();
   }, { capture: true, passive: true });

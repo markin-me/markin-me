@@ -1353,6 +1353,13 @@
       ? { ...base.form, ...src.form }
       : { ...base.form };
     form.cartItems = Array.isArray(form.cartItems) ? form.cartItems : [];
+    // Remove obsolete configuration-confirmation flags from previously saved create drafts.
+    if (base.mode !== "edit") form.cartItems = form.cartItems.map(item => {
+      if (!["Вариант или опция изменились — проверьте позицию", "Состав комбо изменился — проверьте позицию"].includes(item?.durableDraftIssue)) return item;
+      const next = { ...item };
+      delete next.durableDraftIssue;
+      return next;
+    });
     form.orderStatusId = Number(form.orderStatusId || 0) > 0 ? Number(form.orderStatusId) : null;
     form.orderStatusInitialId = Number(form.orderStatusInitialId || 0) > 0 ? Number(form.orderStatusInitialId) : form.orderStatusId;
     form.orderStatusTitle = String(form.orderStatusTitle || "").trim();
@@ -24037,6 +24044,11 @@
         : Math.max(0, Number(qtyRaw));
       const nextRow = {
         id: Number(detailItem?.id || 0),
+        target_product_id: detailItem.target_product_id || detailItem.product_id,
+        is_packaging: detailGroup?.is_packaging,
+        packaging_items: (detailItem.packaging_items || []).map(row => ({ ...row })),
+        ingredients: (detailItem.ingredients || []).map(row => ({ ...row })),
+        variant_group_id: detailItem.variants?.[0]?.id ?? detailItem.variant_group_id ?? null,
         label: String(detailItem?.name || detailItem?.product_name || opt?.title || "РћРїС†РёСЏ"),
         qty: rowQty,
         basePrice: getOptionItemBasePrice(detailItem),
@@ -24770,10 +24782,8 @@
         ...src,
         combo_discount_percent: Number(combo?.discount_percent || 0),
       });
-      const expected = Array.isArray(src.selections) ? src.selections.length : 0;
-      const actual = Array.isArray(item?.sections) ? item.sections.length : 0;
-      if ((comboId > 0 && !combo) || !item || actual < expected) {
-        return { ...(item || buildFallbackCartProductItem(src)), durableDraftIssue: "Состав комбо изменился — проверьте позицию" };
+      if ((comboId > 0 && !combo) || !item) {
+        return { ...(item || buildFallbackCartProductItem(src)), durableDraftIssue: "Комбо больше недоступно — удалите или замените позицию" };
       }
       return recalculateCartItemTotals(item);
     }
@@ -24786,31 +24796,7 @@
       };
     }
     const item = await buildCartItemFromOrderProduct(src);
-    const requestedVariantGroupId = Number(src.variant_group_id || 0);
-    const requestedVariant = src.variant_value_index == null ? null : Number(src.variant_value_index);
-    const restoredVariantGroupId = getCartItemVariantGroupId(item);
-    const variantValues = Array.isArray(item?.variant?.values) ? item.variant.values : [];
-    const missingVariant = requestedVariantGroupId > 0
-      && requestedVariant != null && Number.isFinite(requestedVariant)
-      && requestedVariant >= 0
-      && (
-        restoredVariantGroupId !== requestedVariantGroupId
-        || !variantValues.length
-        || requestedVariant >= variantValues.length
-      );
-    const optionKey = (row) => `${Number(row?.group_id || 0)}:${Number(row?.id || 0)}`;
-    const requestedOptionKeys = (Array.isArray(src.option_items) ? src.option_items : [])
-      .filter((row) => Number(row?.id || 0) > 0)
-      .map(optionKey);
-    const restoredOptionKeys = new Set(
-      (Array.isArray(item?.option_items) ? item.option_items : [])
-        .filter((row) => Number(row?.id || 0) > 0)
-        .map(optionKey)
-    );
-    const detailsReady = hasCompleteNewOrderProductDetails(productId);
-    const missingOption = detailsReady && requestedOptionKeys.some((key) => !restoredOptionKeys.has(key));
     const next = recalculateCartItemTotals(item);
-    if (detailsReady && (missingVariant || missingOption)) next.durableDraftIssue = "Вариант или опция изменились — проверьте позицию";
     if (src.comment) next.comment = String(src.comment);
     return next;
   }
@@ -25334,6 +25320,7 @@
       editorWorkspaceReady = true;
       await refreshNewOrderData(startup);
     } catch (e) {
+      console.error('New order load failed:', e);
       const offlineCatalogEmpty = !navigator.onLine
         && (!window.CatalogRepository || window.CatalogRepository.getAllProducts().length === 0);
       if (categoriesEmptyEl) {
@@ -25342,7 +25329,7 @@
           : "Ошибка загрузки категорий";
         categoriesEmptyEl.classList.remove("hidden");
       }
-      if (manageEmpty && productsEmptyEl) {
+      if (productsEmptyEl) {
         productsEmptyEl.textContent = offlineCatalogEmpty
           ? "Подключитесь к интернету, чтобы загрузить товары"
           : "Ошибка загрузки";

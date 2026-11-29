@@ -3486,22 +3486,8 @@ async function completeAdminCheckout(message, res) {
   let saved = null;
   try {
     const checkout = message.checkout;
-    const validateCheckout = async (targetRes) => {
-      // Edits use the existing order update handler; do not gate saving on a second benefits preview.
-      if (message.type === 'order.update' || !checkout.preview) return true;
-      const draft = { ...checkout.preview, customer_id: message.body.customer_id,
-        method_code: message.body.method_code, exclude_order_id: message.type === 'order.update' ? Number(message.order_id) : null };
-      const preview = await step({ type: 'order.update', stepMethod: 'POST', stepPath: '/benefits/preview', body: draft });
-      if (!preview.json?.ok) { targetRes.status(preview.status).json(preview.json); return false; }
-      const actual = Number(preview.json.data?.summary?.items_total);
-      const expected = Number(checkout.expectedItemsTotal);
-      if (!Number.isFinite(actual) || !Number.isFinite(expected) || Math.abs(actual - expected) > 0.01) {
-        targetRes.status(409).json({ ok: false, error: 'ORDER_PRICING_CHANGED', data: { preview: preview.json.data } });
-        return false;
-      }
-      return true;
-    };
-    const result = await step({ validateCheckout });
+    // Admin checkout accepts the operator's quote without a second price-change confirmation.
+    const result = await step({});
     if (!result.json?.ok) return res.status(result.status).json(result.json);
     saved = result.json;
     const id = Number(saved.data?.id || message.order_id);

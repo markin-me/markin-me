@@ -819,14 +819,15 @@
     });
     return checkoutSettingsDbPromise;
   }
-  async function checkoutSettingsStorage(mode,key,value) {
+  async function checkoutSettingsStorage(mode,key,value,{remove=false}={}) {
     const db=await checkoutSettingsDb();
     return new Promise((resolve,reject)=>{
       const transaction=db.transaction('settings',mode),store=transaction.objectStore('settings');
-      const request=mode==='readonly'?store.get(key):store.put(value,key);
+      const request=mode==='readonly'?store.get(key):remove?store.delete(key):store.put(value,key);
       transaction.oncomplete=()=>resolve(request.result || null);
       transaction.onerror=()=>reject(transaction.error);
       transaction.onabort=()=>reject(transaction.error || new Error('SETTINGS_CACHE_ABORTED'));
+      if(mode==='readwrite' && typeof transaction.commit==='function')transaction.commit();
     });
   }
   async function ensureShopCheckoutSettings({refresh=false}={}) {
@@ -8769,7 +8770,13 @@
     }
   }
 
-  function getCartPackagingItems(productId, options, quantity) {
+  function getCartPackagingItems(productId, options, quantity, selections = null) {
+    if (Array.isArray(selections)) {
+      const packaging = selections.flatMap(selection => getCartPackagingItems(
+        selection.product_id, selection.option_items || selection.options || [], 1
+      )).map(item => ({ ...item, is_packaging: true }));
+      return getSharedShopProductRuntime().collectPackagingItems(packaging, quantity);
+    }
     const groups = getCartOptionGroupsByItemId(productId);
     return getSharedShopProductRuntime().collectPackagingItems(resolveCartOptionPackaging(productId, options).map(option => ({
       ...option,
@@ -8777,7 +8784,7 @@
     })), quantity);
   }
 
-  function createCartPackagingAccordion(productId, options, quantity) {
+  function createCartPackagingAccordion(productId, options, quantity, { selections = null } = {}) {
     const element = document.createElement("details");
     element.className = "shop-packaging-accordion cart-packaging-accordion";
     const summary = document.createElement("summary");
@@ -8790,12 +8797,14 @@
     element.append(summary, list);
     element.addEventListener("click", event => event.stopPropagation());
     const update = count => {
-      const items = getCartPackagingItems(productId, options, count);
+      const items = getCartPackagingItems(productId, options, count, selections);
       element.hidden = !items.length;
       list.replaceChildren(...items.map(item => {
         const line = document.createElement("div");
         line.className = "cart-sub-detail-item";
-        line.textContent = `\u2022 ${formatOptionLineForOrder(item)}`;
+        const variant = buildVariantDisplayLineForOrder(item.variant_label, item.variant_unit, item.variant_group_title);
+        const countPrefix = Array.isArray(selections) && variant && Number(item.qty) > 1 ? `${item.qty} \u00d7 ` : "";
+        line.textContent = `\u2022 ${countPrefix}${formatOptionLineForOrder(item)}`;
         return line;
       }));
     };
@@ -15391,6 +15400,8 @@ async function initAddresses() {
 
         const subContainer = document.createElement("div");
         subContainer.className = "cart-sub-container cart-combo-details";
+        const comboPackaging = document.body.matches('.page-shop:not(.page-kso)')
+          ? createCartPackagingAccordion(null, [], qty, { selections: selections || [] }) : null;
         (selections || []).forEach((sel) => {
           const productName = String(sel.product_name || "").trim();
           const variantLine = buildVariantDisplayLineForOrder(
@@ -15426,12 +15437,13 @@ async function initAddresses() {
             detailsWrap.appendChild(line);
           });
           if (detailsWrap.childNodes.length) selBlock.appendChild(detailsWrap);
-          if (options.length) {
+          if (!comboPackaging && options.length) {
             const packaging = createCartPackagingAccordion(sel.product_id, options, qty);
             if (!packaging.element.hidden) selBlock.appendChild(packaging.element);
           }
           subContainer.appendChild(selBlock);
         });
+        if (comboPackaging && !comboPackaging.element.hidden) subContainer.appendChild(comboPackaging.element);
         mid.appendChild(subContainer);
 
         const q = document.createElement("div");
@@ -15493,6 +15505,7 @@ async function initAddresses() {
           const cartItem = state.cart.find((x) => x.key === key);
           const newQty = Math.max(1, Number(cartItem?.qty || 0));
           comboQtyLabel.textContent = row.classList.contains("cart-row--compact") ? String(newQty) : `${newQty} \u0448\u0442`;
+          comboPackaging?.update(newQty);
           t.textContent = row.classList.contains("cart-row--compact") ? comboTitleText : `${newQty} x ${comboTitleText}`;
           syncCartRowMinusButton(btnMinus, newQty);
           // Минус не блокируем на qty = 1 — он должен работать как удаление

@@ -684,7 +684,8 @@
       const group = item.variants?.find(row => Number(row.id || row.variant_group_id) === Number(choice.variant_group_id)) || item.variants?.[0];
       const selectedIndex = Number(choice.variant_value_index ?? group?.default_value_index ?? 0);
       const optionGroup = (details.optionGroups || []).find(row => row.items?.some(value => Number(value.id) === Number(choice.id)));
-      const option = { ...item, ...choice, variants: item.variants, configuration_json: item.configuration_json,
+      const option = { ...item, ...choice, target_product_id: item.target_product_id || item.product_id,
+        variants: item.variants, configuration_json: item.configuration_json,
         is_component: !optionGroup?.is_packaging && Number(optionGroup?.is_component ?? optionGroup?.is_component_default) === 1 };
       if (group) Object.assign(option, ui.buildOptionItemVariantState(item, group, selectedIndex));
       return option;
