@@ -578,6 +578,9 @@ function buildFavoriteSnapshotFromResolvedItem(resolvedItem, { pricing = null, o
         : runtime.roundPrice((Number(resolvedItem.unit_price_before_discount || 0) || unitPrice) * qty);
       const selections = (Array.isArray(resolvedItem.selections) ? resolvedItem.selections : []).map((sel) => ({
         product_id: runtime.toFiniteNumberOrNull(sel?.product_id),
+        block_id: runtime.toFiniteNumberOrNull(sel?.block_id),
+        option_items: Array.isArray(sel?.option_items) ? sel.option_items : [],
+        option_item_ids: Array.isArray(sel?.option_item_ids) ? sel.option_item_ids : [],
         product_name: runtime.str(sel?.product_name || ""),
         product_photo: runtime.str(sel?.product_photo || ""),
         variant_label: runtime.str(sel?.variant_label || ""),
@@ -1222,6 +1225,8 @@ function buildStockCheckItemsPayloadFromResolved(resolvedItems) {
           qty: Math.max(1, Number(item.qty || 1)),
           selections: selections.map((sel) => ({
             product_id: Number(sel.product_id || 0) || null,
+            option_items: Array.isArray(sel.option_items) ? sel.option_items : [],
+            option_item_ids: Array.isArray(sel.option_item_ids) ? sel.option_item_ids : [],
             variant_group_id: sel.variant_group_id != null ? Number(sel.variant_group_id) : null,
             variant_value_index: sel.variant_value_index != null ? Number(sel.variant_value_index) : null,
             variant_label: runtime.str(sel.variant_label || ""),

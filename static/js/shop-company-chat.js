@@ -529,6 +529,7 @@
   let chatOrderDetailsView = null;
   let chatOrderBackBtn = null;
   let chatOrderDetailsActive = false;
+  let chatOrderDetailsOpening = false;
   let chatOrderDetailsId = 0;
   let chatOrderDetailsPrevTitle = "";
   let chatBootstrapLoaderEl = null;
@@ -10552,6 +10553,31 @@
     hideContextMenu();
     hideReactionBar();
     hideEmojiPopover();
+
+    if (!isAdminClientChatMode) {
+      if (chatOrderDetailsOpening) return;
+      chatOrderDetailsOpening = true;
+      let suspended = false;
+      const restoreChat = function () {
+        suspendedMessageCenterScreen = "";
+        suspendedImportantMessageId = 0;
+        openCompanyChat();
+      };
+      try {
+        if (typeof window.openShopOrderDetailsFromPush !== "function") await window.ensureShopLateLoaded();
+        if (!overlay.classList.contains("is-open")) return;
+        saveFeedScrollPosition({ persist: true });
+        suspendMessageCenterForExternalView();
+        suspended = true;
+        await window.openShopOrderDetailsFromPush(safeOrderId, { sourceScreen: "chat", onBack: restoreChat });
+      } catch (error) {
+        console.error("Chat order details failed", error);
+        if (suspended) restoreChat();
+      } finally {
+        chatOrderDetailsOpening = false;
+      }
+      return;
+    }
 
     const detailsView = ensureChatOrderDetailsViewNode();
     const backBtn = ensureChatOrderBackButton();

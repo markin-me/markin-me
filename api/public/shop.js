@@ -14058,7 +14058,8 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const id = Number(req.params.id);
       if (!Number.isFinite(id) || id <= 0) return res.status(400).json({ ok: false, error: 'BAD_ID' });
       const version = await buildMobileCatalogSnapshotVersion(tenantId, storeId);
-      const cacheKey = makePublicCacheKey('combo-by-id', { tenantId, storeId, id, version });
+      const productOptions = req.query.product_options === '1';
+      const cacheKey = makePublicCacheKey('combo-by-id', { tenantId, storeId, id, version, productOptions });
       const { payload, cacheState } = await loadPublicCachedPayload(
         cacheKey,
         PUBLIC_CACHE_TTL_MS.comboById,
@@ -14085,7 +14086,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           const blocks = [];
           for (const sb of setBlocks) {
             const [productsRaw] = await db.query(
-              `SELECT bp.product_id, bp.sort_order, bp.is_default, p.name AS product_name, p.description_short AS product_description_short,
+              `SELECT bp.product_id, bp.sort_order, bp.is_default, bp.configuration_json, p.name AS product_name, p.description_short AS product_description_short,
                       p.price, p.base_qty, p.base_unit_id, p.unit_id, p.sale_mode, p.preorder_settings_json, p.photos_json AS product_photos_json
                FROM prod_combo_block_products bp
                JOIN prod_products p ON p.id = bp.product_id AND p.tenant_id = bp.tenant_id
@@ -14106,6 +14107,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
               const photos = safeJsonArray(r.product_photos_json);
               return {
                 product_id: r.product_id,
+                configuration_json: typeof r.configuration_json === 'string' ? JSON.parse(r.configuration_json) : r.configuration_json,
                 product_name: r.product_name,
                 sale_mode: r.sale_mode,
                 preorder_settings_json: r.preorder_settings_json,
@@ -14142,7 +14144,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
               .filter((productId) => Number.isFinite(productId) && productId > 0)
           ));
 
-          if (comboProductIds.length) {
+          if (comboProductIds.length && !productOptions) {
             const getConversionFactor = getConversionFactorMap(tenantId, db);
             const placeholders = comboProductIds.map(() => '?').join(',');
 
@@ -20275,6 +20277,9 @@ window.location.replace(${JSON.stringify(redirectUrl)});
 
       out.push({
         product_id: productId,
+        block_id: toPositiveIntOrNull(raw.block_id),
+        option_items: Array.isArray(raw.option_items) ? raw.option_items : [],
+        option_item_ids: Array.isArray(raw.option_item_ids) ? raw.option_item_ids : [],
         product_name: publicDiscountText(raw.product_name || raw.name || raw.title || raw.product?.name) || '',
         product_photo: publicDiscountText(
           raw.product_photo || raw.photo || raw.photo_url || raw.product?.photo_url
@@ -25062,6 +25067,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
             photos,
             selections: selections.map((s) => ({
               product_id: s.product_id,
+              block_id: toPositiveIntOrNull(s.block_id),
               option_items: s.option_items || s.options || [],
               option_item_ids: s.option_item_ids || [],
               product_name: s.product_name,

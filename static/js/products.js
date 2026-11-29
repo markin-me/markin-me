@@ -16874,7 +16874,7 @@ const isViewMode = state.comboPanel.mode === "view";
               ui.normPriceInput?.focus();
               return false;
             }
-            const packagingPrice = isPackagingAddedSeparately() ? getCompositionComponentTotals().price : getCompositionPackagingTotals().price;
+            const packagingPrice = isPackagingAddedSeparately() ? 0 : getCompositionPackagingTotals().price;
             if (draft.pricingConfig.target_margin == null && normPrice < packagingPrice) {
               showToast("\u0426\u0435\u043d\u0430 \u0437\u0430 \u043d\u043e\u0440\u043c\u0443 \u043d\u0435 \u043c\u043e\u0436\u0435\u0442 \u0431\u044b\u0442\u044c \u043c\u0435\u043d\u044c\u0448\u0435 \u0446\u0435\u043d\u044b \u0443\u043f\u0430\u043a\u043e\u0432\u043a\u0438");
               return false;
@@ -18133,12 +18133,6 @@ const isViewMode = state.comboPanel.mode === "view";
         .filter(selection => selection.packaging).map(getOptionSelectionAmounts));
     }
 
-    function getCompositionComponentTotals() {
-      if (!isPackagingAddedSeparately()) return { cost: 0, price: 0, oldPrice: 0 };
-      return getDefaultOptionTotals(Array.from(getDefaultOptionSelections())
-        .filter(selection => selection.component).map(getOptionSelectionAmounts));
-    }
-
     function isPackagingAddedSeparately() {
       return optionCompositionReady && getSelectedPriceSources().includes("options")
         && Array.from(getDefaultOptionSelections()).some(selection => selection.packaging
@@ -18151,10 +18145,9 @@ const isViewMode = state.comboPanel.mode === "view";
       const packaging = getCompositionPackagingTotals();
       const recipeCost = calcTotalCostFromIngredientsGlobal();
       const separate = isPackagingAddedSeparately();
-      const components = getCompositionComponentTotals();
-      const price = getCompositionNormPrice() + components.price + (separate ? 0 : packaging.price);
-      if ((recipeCost == null && !(components.cost > 0)) || !(price > 0)) return null;
-      const margin = (1 - ((recipeCost ?? 0) + components.cost + (separate ? 0 : packaging.cost)) / price) * 100;
+      const price = getCompositionNormPrice() + (separate ? 0 : packaging.price);
+      if (recipeCost == null || !(price > 0)) return null;
+      const margin = (1 - (recipeCost + (separate ? 0 : packaging.cost)) / price) * 100;
       return Number.isFinite(margin) && margin < 100 ? margin : null;
     }
 
@@ -18162,11 +18155,10 @@ const isViewMode = state.comboPanel.mode === "view";
       const packaging = getCompositionPackagingTotals();
       const recipeCost = calcTotalCostFromIngredientsGlobal();
       const separate = isPackagingAddedSeparately();
-      const components = getCompositionComponentTotals();
-      const cost = recipeCost == null && !(components.cost > 0) ? null : (recipeCost ?? 0) + components.cost + (separate ? 0 : packaging.cost);
+      const cost = recipeCost == null ? null : recipeCost + (separate ? 0 : packaging.cost);
       const target = getEffectiveTargetMargin();
       const price = target != null && cost != null ? calcPriceFromMargin(cost, target)
-        : getCompositionNormPrice() + components.price + (separate ? 0 : packaging.price);
+        : getCompositionNormPrice() + (separate ? 0 : packaging.price);
       return { cost, price, packaging };
     }
 
@@ -18230,13 +18222,12 @@ const isViewMode = state.comboPanel.mode === "view";
       const variantFactor = window.SharedProductDetails.getVariantPriceFactor({ ...base, pricing_config_json: draft.pricingConfig }, pricedVariant, index);
       const packaging = getCompositionPackagingTotals();
       const separate = isPackagingAddedSeparately();
-      const components = getCompositionComponentTotals();
-      const marginCost = (scale(compositionCost, false) + (separate ? components.cost : packaging.cost)) * variantFactor;
-      compositionPriceContext = { cost, marginCost, extrasPrice: options.price - components.price,
+      const marginCost = (scale(compositionCost, false) + (separate ? 0 : packaging.cost)) * variantFactor;
+      compositionPriceContext = { cost, marginCost, extrasPrice: options.price,
         promoFactor: isProductPromoEnabled() ? 1 - Number(getProductPromoDiscountPercent() || 0) / 100 : 1 };
       const marginBasePrice = marginCost / (1 - Number(targetMargin) / 100);
-      const current = targetMargin != null ? marginBasePrice + options.price - components.price - (separate ? 0 : packaging.price) : scale(compositionPrice) + options.price;
-      const original = targetMargin != null ? marginBasePrice + options.oldPrice - components.oldPrice - (separate ? 0 : packaging.oldPrice) : scale(compositionOldPriceBase) + options.oldPrice;
+      const current = targetMargin != null ? marginBasePrice + options.price - (separate ? 0 : packaging.price) : scale(compositionPrice) + options.price;
+      const original = targetMargin != null ? marginBasePrice + options.oldPrice - (separate ? 0 : packaging.oldPrice) : scale(compositionOldPriceBase) + options.oldPrice;
       const price = window.SharedProductDetails.applyProductPromoPricing({
         promo_enabled: isProductPromoEnabled() ? 1 : 0, promo_discount_percent: getProductPromoDiscountPercent(),
       }, current, original);
@@ -24104,7 +24095,7 @@ const isViewMode = state.comboPanel.mode === "view";
       const value = parseNumberFromInput(ui.normPriceInput.value);
       if (value == null || !Number.isFinite(value) || value < 0) return;
       const packaging = getCompositionPackagingTotals();
-      const includedOptionsPrice = isPackagingAddedSeparately() ? getCompositionComponentTotals().price : packaging.price;
+      const includedOptionsPrice = isPackagingAddedSeparately() ? 0 : packaging.price;
       if (value < includedOptionsPrice) return;
       setManualCompositionNormPrice(value - includedOptionsPrice);
     });

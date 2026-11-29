@@ -110,7 +110,7 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
     }
     const savedBasePrice = price;
     let packagingCost = 0, chargedPackagingCost = 0, chargedPackagingPrice = 0, originalPackagingPrice = 0, hasPackaging = false, packagingAddSeparately = false;
-    let extraOptionPrice = 0, extraOptionOriginalPrice = 0, componentPrice = 0, componentCost = 0;
+    let extraOptionPrice = 0, extraOptionOriginalPrice = 0;
     const optionSelections=Array.isArray(selection.option_items)?selection.option_items:[];
     const options=new Map();for(const value of optionSelections){const key=Number(value.id);if(options.has(key))fail();options.set(key,value);}
     for(const id of selection.option_item_ids || [])if(!options.has(Number(id)))options.set(Number(id),{id:Number(id)});
@@ -127,8 +127,6 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
         variant_value_index: row.default_variant_value_index,
       });
     }
-    const packagingSeparate = usesProductPriceSource(p, "options")
-      && lockedRows.some(row => Number(row.is_packaging) === 1 && Number(row.packaging_add_separately) === 1);
     const lockedIds = new Set(effectiveLockedRows.map(row => Number(row.option_item_id)));
     const lockedGroupIds = new Set(effectiveLockedRows.map(row => Number(row.group_id)));
     if (effectiveLockedRows.some(row => !options.has(Number(row.option_item_id)))) fail();
@@ -179,13 +177,6 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
         else if(option.price_mode==='delta')optionPrice=selectedPrice+Number(option.price_value || 0);
         else if(option.price_mode==='fixed')optionPrice+=selectedPrice-Number(target.price || 0);
         else fail();
-        if (!costing && packagingSeparate && config?.mode === 'auto' && config.target_margin != null
-            && Number(option.is_packaging) !== 1 && Number(option.is_component_default) === 1) {
-          const costPricing = await configuredPrice(target.id, selectedConfiguration,
-            depth+1, false, false, true, false, Boolean(configuration));
-          componentCost += costPricing.price * optionQty;
-          componentPrice += optionPrice * optionQty;
-        }
         originalOptionPrice=option.price_mode==='fixed'?Math.max(optionPrice,Number(option.price_value || 0)):selectedPricing.originalPrice+(option.price_mode==='delta'?Number(option.price_value || 0):0);
       } else if(option.price_mode!=='fixed')fail();
       else if(costing)optionPrice=0;
@@ -226,7 +217,7 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
       if(!Number.isFinite(margin) || margin >= 100)fail();
       const packagingPrice = hasPackaging && usesProductPriceSource(p, "options")
         ? (packagingAddSeparately ? chargedPackagingPrice : (config.saved_packaging?.price ?? packagingCost / (1 - margin / 100)) * variantAdjustment) : 0;
-      price = savedBasePrice + packagingPrice + extraOptionPrice - componentPrice + componentCost / (1 - margin / 100) * variantAdjustment;
+      price = savedBasePrice + packagingPrice + extraOptionPrice;
       originalPrice = price - extraOptionPrice + extraOptionOriginalPrice;
     }
     if(!Number.isFinite(price)||price<0||!Number.isFinite(originalPrice))fail();return {price:applyProductPromoPricing(p,price,config?.mode === 'auto' && config.target_margin != null ? price : originalPrice,roundPrice),originalPrice:roundPrice(Math.max(price,originalPrice))};

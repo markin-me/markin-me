@@ -667,15 +667,11 @@
     }, 0);
     const separate = (passport.optionGroups || passport.options || []).some(group => Number(group.is_packaging) === 1
       && Number(group.packaging_add_separately) === 1);
-    const components = separate ? extras.filter(option => Number(option.is_component) === 1) : [];
-    const componentCost = components.reduce((sum, option) => sum + getSelectionCost(option.target_product_id || option.product_id,
-      option, new Set([Number(id)]), false) * Number(option.qty ?? option.quantity ?? 1), 0);
-    const extraPricing = separate ? extras.filter(option => Number(option.is_component) !== 1) : extras;
     const packagingPrice = separate ? ui.getSelectedOptionItemsPricingTotals(packaging, product).currentTotal
       : packaging.length ? config.saved_packaging?.price ?? packagingCost / (1 - margin / 100) : 0;
     const ingredientState = new Map((chosen.ingredients || []).map(row => [Number(row.ingredient_id), { quantity: row.quantity ?? row.qty }]));
     const ingredientPricing = ui.calculateIngredientPricing(ui.usesProductPriceSource(product, "composition") ? passport.ingredients || [] : [], ingredientState);
-    return ownPrice + componentCost / (1 - margin / 100) * factor + packagingPrice * (separate ? 1 : factor) + ui.getSelectedOptionItemsPricingTotals(extraPricing, product).currentTotal + ingredientPricing.currentDiff;
+    return ownPrice + packagingPrice * (separate ? 1 : factor) + ui.getSelectedOptionItemsPricingTotals(extras, product).currentTotal + ingredientPricing.currentDiff;
   }
 
   function getConfiguredSelectionOptions(id, chosen) {
@@ -808,7 +804,7 @@
     configure(options) { source = options || {}; },
     retainPaidAutoAddItem: item => getRuntime().retainPaidAutoAddItem(item),
     getAutoAddConfigurationKey: item => getRuntime().getAutoAddConfigurationKey(item),
-    getSelectionPackagingTotals, normalizePriceRoundingSettings, mount, open, prepare, ensureOverlay, renderCompositionRow, prepareSelections, getSelection, getSelectionPresentation, ensureDetails, preload: ensureDetails,
+    getSelectionPackagingTotals, normalizePriceRoundingSettings, mount, open, prepare, ensureOverlay, renderCompositionRow, prepareSelections, getSelection, getSelectionPresentation, getConfiguredSelectionOptions, ensureDetails, preload: ensureDetails,
     prefetch: fetchPassports, getSummaries,
     getOptionItemDisplayPricing: (item, variant, includePackaging = true) => {
       const ui = getRuntime();
@@ -850,7 +846,7 @@
     applyProductPromoPricing: (product, current, original) => getRuntime().applyProductPromoPricing(product, current, original),
     getConfiguredBasePrice: (product, group, index) => getRuntime().getVariantUnitPrice({ ...product, pricing_config_json: null }, group ? [group] : [], { selectedIndex: index }),
     getPassport: async id => { await fetchPassports([id]); return getPassport(id); },
-    getPreorderDescription: product => getRuntime().getProductPreorderDescription(product),
+    getPreorderDescription: (product, configuration, preorderContext) => getRuntime().getProductPreorderDescription(product, configuration, preorderContext),
     getPreorderInfo: (product, configuration) => getRuntime().getProductPreorderInfo(product, configuration),
     getPreorderProducts: (product, configuration) => getRuntime().getProductPreorderProducts(product, configuration),
     getPreorderWeekdaysHtml: weekdays => getRuntime().getPreorderWeekdaysHtml(weekdays),

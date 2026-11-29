@@ -2,7 +2,7 @@
 SharedProductRuntime.register(function (runtime) {
   "use strict";
 
-async function renderProductDetailsInto(container, product, { onBack, cartKey, prefillItem, readOnly, favoriteButton, mode, onSave, cartContext, configurationOnly = false, giftQuantity = null } = {}) {
+async function renderProductDetailsInto(container, product, { onBack, cartKey, prefillItem, readOnly, favoriteButton, mode, onSave, cartContext, configurationOnly = false, giftQuantity = null, saveLabel = 'Сохранить', inlineActions = false, transformPrice = null } = {}) {
   if (!container) return;
   const renderGeneration = Number(container.__shopProductRenderGeneration || 0) + 1;
   container.__shopProductRenderGeneration = renderGeneration;
@@ -128,13 +128,14 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
       ...(choices.length || Number(group.min_select) > 0 ? [{ ...group, is_required: false, items: choices }] : []),
     ];
   });
+  const allowPreorderOptions = runtime.getProductPreorderProducts(product).length > 0;
   optionGroups = optionGroups.map(group => ({
     ...group,
     items: group.items.filter(item => {
       if (group.is_packaging) return true;
       const mode = item.product_sale_mode ?? runtime.state.productCache.get(Number(item.target_product_id || item.product_id))?.sale_mode;
       if (!['order', 'preorder'].includes(mode)) throw new Error('PREORDER_SETTINGS_INVALID');
-      return true;
+      return allowPreorderOptions || mode === 'order';
     }),
   }));
   const unavailableRequiredOption = optionGroups.some(group => {
@@ -551,8 +552,8 @@ optionGroups.forEach((group) => {
     const discountedUnitPrice = pricing.unitPrice;
 
     // total = unit * qty
-    const totalPrice = pricing.lineTotal;
-    const totalBeforeDiscount = runtime.roundPrice(totalPrice + discountAmount);
+    const totalPrice = typeof transformPrice === "function" ? transformPrice(pricing.lineTotal) : pricing.lineTotal;
+    const totalBeforeDiscount = runtime.roundPrice(pricing.lineTotal + discountAmount);
     
     // Зачёркнутая цена: либо скидка, либо product.old_price из БД
     const totalOldFromDb = runtime.roundPrice(Math.max(pricing.parts.baseUnit + Math.max(0, optionOriginalComparableTotal - optionTotal), baseOriginalComparable + optionOriginalComparableTotal) * Number(qty || 1));
@@ -575,7 +576,7 @@ optionGroups.forEach((group) => {
     `;
     if (isSubscriptionMode) {
       const label = actionBtnRef.querySelector('.shop-pd-action-label');
-      if (label) label.textContent = isSelectionMode ? 'Сохранить' : 'сохранить';
+      if (label) label.textContent = isSelectionMode ? saveLabel : 'сохранить';
     }
 
     if (basePriceElRef) {
@@ -1218,7 +1219,8 @@ optionGroups.forEach((group) => {
   if (isMobile && runtime.elMobileProductActions) {
     runtime.elMobileProductActions.classList.remove("is-read-only-back");
   }
-  if (isMobile && !isReadOnlyView && runtime.elMobileProductActions && runtime.elMobileQtyWrap && runtime.elMobileAddToCartBtn) {
+  if (inlineActions && runtime.elMobileProductActions) runtime.elMobileProductActions.classList.add("hidden");
+  if (isMobile && !inlineActions && !isReadOnlyView && runtime.elMobileProductActions && runtime.elMobileQtyWrap && runtime.elMobileAddToCartBtn) {
     // Скрываем footer на мобильных
     const footer = wrap.querySelector(".shop-pd-footer");
     if (footer) footer.style.display = "none";

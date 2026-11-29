@@ -511,6 +511,11 @@
       var ingredientLines = (Array.isArray(selection && selection.ingredients_display) ? selection.ingredients_display : [])
         .map(formatIngredientLine)
         .filter(Boolean);
+      (selection.option_items || selection.options || []).forEach(function (option) {
+        if (Number(option.is_packaging) === 1) return;
+        var line = formatOptionLine(option);
+        if (line) ingredientLines.push(line);
+      });
 
       return (
         '<div class="cart-combo-detail-block">' +
@@ -522,7 +527,7 @@
                 }).join("") +
               "</div>"
             : "") +
-        "</div>"
+        renderPackagingDetails(Object.assign({}, selection, { qty: getItemQty(item) })) + "</div>"
       );
     }).join("");
 

@@ -11892,7 +11892,7 @@ body.page-shop .shop-products-panel .panel-body{
     display: none;
   }
 
-  body.page-shop.shop-main:not(.modal-open):not(.sheet-open) .center-stack > .panel:first-child{
+  body.page-shop.shop-main .center-stack > .panel:first-child{
     display: contents;
     position: static;
     top: auto;
@@ -11903,7 +11903,7 @@ body.page-shop .shop-products-panel .panel-body{
     padding: 0;
   }
 
-  body.page-shop.shop-main:not(.modal-open):not(.sheet-open) .shop-catalog-delivery-widget{
+  body.page-shop.shop-main .shop-catalog-delivery-widget{
     width: 100%;
     display: grid;
     gap: 6px;
@@ -13050,6 +13050,84 @@ body.page-shop #shopCartPanel > .panel-body.shop-cart-body > .shop-cart > .shop-
   position: relative;
   grid-template-columns: 92px 1fr;
   grid-template-rows: 92px auto;
+}
+body.page-shop:not(.page-kso) .shop-combo-picker-select{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  width: auto;
+  height: 32px;
+  min-height: 32px;
+  min-width: 78px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 700;
+  white-space: nowrap;
+}
+body.page-shop:not(.page-kso) .shop-combo-picker-select.is-selected{
+  color: var(--shop-buy-text);
+  background: var(--shop-buy);
+  border-color: var(--shop-buy);
+}
+body.page-shop:not(.page-kso) .shop-combo-picker-gear.has-label{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 8px;
+  margin: 0;
+  gap: 5px;
+  border-radius: 999px;
+  text-align: left;
+}
+body.page-shop:not(.page-kso) .shop-combo-picker-config-label{
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  line-height: 1;
+}
+body.page-shop:not(.page-kso) .shop-combo-picker-gear.has-label svg{
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+}
+body.page-shop:not(.page-kso) .shop-combo-picker-row > .shop-combo-picker-bottom{
+  grid-column: 1 / -1;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  gap: 8px;
+}
+body.page-shop:not(.page-kso) .shop-combo-picker-bottom .shop-combo-picker-price{
+  flex: 0 0 auto;
+  margin-left: auto;
+  gap: 6px;
+}
+body.page-shop:not(.page-kso) .shop-combo-product-configuration{
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+body.page-shop:not(.page-kso) .shop-combo-product-configuration .shop-pd-footer{
+  display: flex;
+}
+body.page-shop:not(.page-kso) .shop-combo-detail--picker .shop-combo-picker-row{
+  grid-template-columns: 80px minmax(0, 1fr);
+  grid-template-rows: minmax(80px, auto) auto;
+  gap: 6px 10px;
+  padding: 12px;
 }
 .shop-combo-picker-row.is-selected{
   border-color: var(--shop-buy);
@@ -14524,6 +14602,37 @@ body.page-shop:not(.page-kso) .shop-cart-delivery-conditions-host .shop-checkout
   overscroll-behavior: contain;
   min-height: 0;
 }
+@media (max-width: 768px){
+  body.page-shop:not(.page-kso) .shop-checkout-benefits-overlay-host.shop-cart-delivery-conditions-host{
+    position: fixed;
+    inset: 0;
+    z-index: 10050;
+    border-radius: 0;
+  }
+  body.page-shop:not(.page-kso) .shop-cart-delivery-conditions-host .shop-checkout-benefits-overlay.is-sheet{
+    padding: 0;
+  }
+  body.shop-cart-delivery-conditions-open .shop-mobile-bottom-container,
+  body.shop-cart-delivery-conditions-open #shopCartPage > .shop-cart-page-header{
+    display: none;
+  }
+  body.page-shop:not(.page-kso) .shop-cart-delivery-conditions-host .shop-checkout-benefits-overlay-panel.is-sheet{
+    position: relative;
+    inset: auto;
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    min-height: 0;
+  }
+  body.page-shop:not(.page-kso) .shop-cart-delivery-conditions-host .shop-checkout-benefits-overlay-header{
+    flex: 0 0 auto;
+  }
+  body.page-shop:not(.page-kso) .shop-cart-delivery-conditions-host .shop-checkout-benefits-overlay-body{
+    display: block;
+    flex: 0 1 auto;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom));
+  }
+}
 body.shop-cart-delivery-conditions-open #shopCartPageContent,
 body.shop-cart-delivery-conditions-open #shopCartPanel .shop-cart-body{ overflow-y: hidden; }
 body.page-shop:not(.page-kso) .shop-cart-delivery-tier{
@@ -15565,6 +15674,10 @@ body.page-kso .shop-cart-items-section .shop-cart-item-row .cart-bottom-row{
     height: auto;
     max-height: none;
     border-radius: 24px 24px 0 0;
+  }
+
+  body.page-shop:not(.page-kso):has(#appModal .shop-auth) .shop-mobile-bottom-container{
+    z-index: 10065;
   }
 
   body.page-shop:not(.page-kso):has(#appModal.is-open .shop-auth) #appModalBackdrop{

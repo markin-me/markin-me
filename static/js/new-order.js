@@ -16488,7 +16488,7 @@
           </div>
           ${String(combo?.description || "").trim() ? `<div class="shop-combo-detail-caption">${escapeHtml(String(combo.description || "").trim())}</div>` : ""}
           ${(() => {
-            const lines = window.SharedProductDetails.getPreorderDescription(combo);
+            const lines = window.SharedProductDetails.getPreorderDescription(combo, null, { entityType: "combo" });
             return lines.length ? `<div class="shop-pd-preorder">${lines.map(line => `<div>${escapeHtml(line)}</div>`).join('')}</div>` : '';
           })()}
           <div class="shop-combo-list">${rowsHtml || `<div class="shop-combo-picker-empty">РќРµС‚ РґРѕСЃС‚СѓРїРЅС‹С… С‚РѕРІР°СЂРѕРІ</div>`}</div>

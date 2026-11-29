@@ -230,20 +230,22 @@ function getPreorderWeekdaysHtml(weekdays) {
     return daysHtml;
   }
 
-function updateCatalogMediaPillContent(pill, product, label) {
-    const weekdays = runtime.getProductPreorderInfo(product)?.settings?.receipt?.weekdays;
+function updateCatalogMediaPillContent(pill, product, label, preorderContext) {
+    const weekdays = runtime.getProductPreorderInfo(product, null, preorderContext)?.settings?.receipt?.weekdays;
     const daysHtml = pill.classList.contains('is-preorder') ? getPreorderWeekdaysHtml(weekdays) : '';
     const showDays = Boolean(daysHtml);
     pill.classList.toggle('has-preorder-weekdays', showDays);
-    const chevron = ['Выбрать вариант', 'Изменить состав', 'Выбрать опции', 'Вариант и состав', 'Варианты и опции', 'Состав и опции', 'Настроить товар'].includes(label) ? '<span class="sp-media-pill__chevron" aria-hidden="true">\u203a</span>' : '';
+    const chevron = ['Выбрать вариант', 'Изменить состав', 'Выбрать опции', 'Вариант и состав', 'Варианты и опции', 'Состав и опции', 'Настроить товар', 'Собрать комбо'].includes(label) ? '<span class="sp-media-pill__chevron" aria-hidden="true">\u203a</span>' : '';
     pill.innerHTML = `<span class="sp-media-pill__text">${runtime.escapeHtml(label)}${showDays ? ` ${daysHtml}` : ''}</span>${chevron}`;
   }
 
-function getCatalogMediaPillLabel(product, availableForAdd = true, qty = 0) {
-    const preorder = runtime.getProductPreorderInfo(product);
-    if (preorder && !preorder.isOpen) return preorder.label;
-    if (!availableForAdd) return Number(qty || 0) > 0 ? "Больше нет" : "Раскупили";
-    if (preorder) return preorder.label;
+function getCatalogMediaPillLabel(product, availableForAdd = true, qty = 0, { configurationOnly = false } = {}) {
+    if (!configurationOnly) {
+      const preorder = runtime.getProductPreorderInfo(product);
+      if (preorder && !preorder.isOpen) return preorder.label;
+      if (!availableForAdd) return Number(qty || 0) > 0 ? "Больше нет" : "Раскупили";
+      if (preorder) return preorder.label;
+    }
     if (!runtime.isCatalogProductConfigurable(product)) return "";
     const hasOptions = isCatalogProductBlockVisible(product, "options") && Boolean(Number(product?.has_options || 0) === 1
       || (Array.isArray(product?.options) && product.options.length));
@@ -257,7 +259,10 @@ function getCatalogMediaPillLabel(product, availableForAdd = true, qty = 0) {
     return hasVariants ? "Выбрать вариант" : "Изменить состав";
   }
 
-function getProductPreorderProducts(product, configuration = null, parents = new Set()) {
+function getProductPreorderProducts(product, configuration = null, parents = new Set(), { entityType = "product" } = {}) {
+    // Combo and product IDs belong to different catalogs. A combo has no
+    // product passport; only its own preorder settings apply here.
+    if (entityType === "combo") return product?.sale_mode === "preorder" ? [product] : [];
     const id = Number(product?.id || 0);
     if (id > 0 && parents.has(id)) return [];
     const nextParents = new Set(parents);
@@ -284,9 +289,9 @@ function getProductPreorderProducts(product, configuration = null, parents = new
     return [...new Map(result.map(row => [Number(row.id), row])).values()];
   }
 
-function getProductPreorderInfo(product, configuration = null) {
+function getProductPreorderInfo(product, configuration = null, preorderContext) {
     if (runtime.showPreorderMediaLabel !== true) return null;
-    const products = getProductPreorderProducts(product, configuration);
+    const products = getProductPreorderProducts(product, configuration, new Set(), preorderContext);
     const rules = products.map(getOwnProductPreorderInfo).filter(Boolean);
     if (!rules.length) return null;
     const blocked = rules.find(rule => rule.isOpen === false);
@@ -313,8 +318,8 @@ function getOwnProductPreorderInfo(product) {
     return { settings, status:'open', isOpen:true, label:'По предзаказу' };
   }
 
-function getProductPreorderDescription(product, configuration = null) {
-    const info = runtime.getProductPreorderInfo(product, configuration);
+function getProductPreorderDescription(product, configuration = null, preorderContext) {
+    const info = runtime.getProductPreorderInfo(product, configuration, preorderContext);
     if (info?.products?.length && (info.products.length > 1 || product.sale_mode !== 'preorder')) {
       return [...new Set(info.products.flatMap(row => getProductPreorderDescription(row, { option_items: [] })))];
     }
@@ -532,7 +537,8 @@ function animateNumber(el, newValue, dir) {
 function createCatalogComboCard(combo, options = {}) {
     const comboId = Number(combo.id);
     const onOpen = options.onOpen || runtime.openComboDetails;
-    let preorder = runtime.getProductPreorderInfo(combo);
+    const preorderContext = { entityType: "combo" };
+    let preorder = runtime.getProductPreorderInfo(combo, null, preorderContext);
     let canOrder = preorder?.isOpen !== false && combo.is_available !== false && Number(combo.is_available ?? 1) !== 0;
     const card = document.createElement("article");
     card.className = "sp-card sp-card--combo";
@@ -647,7 +653,7 @@ function createCatalogComboCard(combo, options = {}) {
     comboMediaPill.className = "sp-media-pill";
     if (preorder) {
       comboMediaPill.classList.toggle("is-preorder", preorder.status === "open");
-      updateCatalogMediaPillContent(comboMediaPill, combo, preorder.label);
+      updateCatalogMediaPillContent(comboMediaPill, combo, preorder.label, preorderContext);
     }
     if (!preorder) comboMediaPill.innerHTML = '<span class="sp-media-pill__text">Собрать комбо</span><span class="sp-media-pill__chevron" aria-hidden="true">›</span>';
     media.appendChild(comboMediaPill);
@@ -681,14 +687,12 @@ function createCatalogComboCard(combo, options = {}) {
     info.appendChild(bottom);
     card.appendChild(info);
     const syncPreorderState = () => {
-      preorder = runtime.getProductPreorderInfo(combo);
+      preorder = runtime.getProductPreorderInfo(combo, null, preorderContext);
       canOrder = preorder?.isOpen !== false && combo.is_available !== false && Number(combo.is_available ?? 1) !== 0;
       btnPlus.disabled = !canOrder;
       btnPlus.classList.toggle('is-disabled', !canOrder);
-      if (preorder) {
-        comboMediaPill.classList.toggle('is-preorder', preorder.status === 'open');
-        updateCatalogMediaPillContent(comboMediaPill, combo, preorder.label);
-      }
+      comboMediaPill.classList.toggle('is-preorder', preorder?.status === 'open');
+      updateCatalogMediaPillContent(comboMediaPill, combo, preorder?.label || 'Собрать комбо', preorderContext);
     };
     card.__syncPreorderState = syncPreorderState;
     syncPreorderState();

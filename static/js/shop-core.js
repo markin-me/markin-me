@@ -7566,6 +7566,9 @@
             }
             total += ingQty * itemQty;
           }
+          if (sel.option_items?.length) {
+            total += calcProductStockConsumed(pid, [{ qty: itemQty, option_items: sel.option_items }]);
+          }
         }
         continue;
       }
@@ -8278,6 +8281,10 @@
         }
       }
 
+      for (const option of sel.option_items || []) {
+        const target = Number(option.target_product_id || option.product_id);
+        if (target > 0) ids.add(target);
+      }
       const selIngredients = Array.isArray(sel?.ingredients_display)
         ? sel.ingredients_display
         : (Array.isArray(sel?.ingredients) ? sel.ingredients : []);
@@ -8869,6 +8876,10 @@
             html += `<div class="cart-sub-detail-item" style="font-size: 0.9em; color: var(--color-text-muted, #666); margin-top: 2px;">&bull; ${escapeHtml(line)}</div>`;
           });
 
+          (sel.option_items || sel.options || []).filter(option => Number(option.is_packaging) !== 1).forEach(option => {
+            const line = formatOptionLineForOrder(option);
+            if (line) html += `<div class="cart-sub-detail-item">&bull; ${escapeHtml(line)}</div>`;
+          });
           html += `</div>`;
         });
         html += `</div>`;
@@ -15405,7 +15416,20 @@ async function initAddresses() {
             line.textContent = "\u2022 " + lineText;
             detailsWrap.appendChild(line);
           });
+          const options = Array.isArray(sel.option_items) ? sel.option_items : [];
+          options.filter(option => Number(option.is_packaging) !== 1).forEach(option => {
+            const text = formatOptionLineForOrder(option);
+            if (!text) return;
+            const line = document.createElement('div');
+            line.className = 'cart-sub-detail-item';
+            line.textContent = `• ${text}`;
+            detailsWrap.appendChild(line);
+          });
           if (detailsWrap.childNodes.length) selBlock.appendChild(detailsWrap);
+          if (options.length) {
+            const packaging = createCartPackagingAccordion(sel.product_id, options, qty);
+            if (!packaging.element.hidden) selBlock.appendChild(packaging.element);
+          }
           subContainer.appendChild(selBlock);
         });
         mid.appendChild(subContainer);
