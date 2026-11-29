@@ -11021,12 +11021,18 @@
       });
       mainBtn.addEventListener("contextmenu", (event) => {
         event.preventDefault();
-        if(client._groupRow)return;
         if (!state.canDeleteChat) {
           hideClientContextMenu();
           return;
         }
-        showClientContextMenu(event.clientX, event.clientY, client.id);
+        const contextClientId = client._groupRow
+          ? client._singleActiveId || client._mainSessionId || client._defaultSessionId
+          : client.id;
+        if (!contextClientId) {
+          hideClientContextMenu();
+          return;
+        }
+        showClientContextMenu(event.clientX, event.clientY, contextClientId);
       });
     }
 
@@ -11072,6 +11078,7 @@
           _presenceClientIds:[...new Set([...members.map(item=>Number(item.id)),Number(getChatCustomerProfileId(profile))].filter(id=>id>0))],
           _groupSelected:key===selectedGroup,
           _singleActiveId:singleActive?Number(members[0].id):null,
+          _mainSessionId:Number(members.find(item=>item.session_state==='main' || item.client_state==='authorized')?.id) || null,
           _defaultSessionId:defaultSession?Number(defaultSession.id):null,
           _expanded:state.expandedClientGroups.has(key),
           _groupUnread:members.reduce((sum,client)=>sum+getUnreadCount(client.id),0)});
@@ -14346,6 +14353,7 @@
     hideMessageContextMenu();
     const menu = ensureClientContextMenu();
     const client = findClientById(key);
+    if (!client) { hideClientContextMenu(); return; }
     const canDeleteGuest = client?.session_can_delete===true;
     const clearBtn = menu.querySelector('[data-chat-client-action="clear"]');
     const guestDeleteBtn = menu.querySelector('[data-chat-client-action="delete-guest"]');
@@ -14354,6 +14362,10 @@
     }
     if (guestDeleteBtn) {
       guestDeleteBtn.classList.toggle("hidden", !canDeleteGuest);
+    }
+    if (!menu.querySelector('[data-chat-client-action]:not(.hidden)')) {
+      hideClientContextMenu();
+      return;
     }
     state.contextClientId = key;
     positionFloatingBox(menu, x, y, 8);
