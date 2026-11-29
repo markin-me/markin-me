@@ -25,6 +25,7 @@
   function isEditorNavigation() { return isNewOrderPage || body.classList.contains('new-order-editor-active'); }
   function usesDedicatedMobileNavigation() { return hasDedicatedMobileNavigation && !isEditorNavigation(); }
   function getRootLevel() { return isEditorNavigation() || activePage === "orders" || activePage === "courier-screen" ? "center" : "left"; }
+  function isMenuView() { return menuButton.getClientRects().length > 0; }
   const ordersStages = ['orders', 'courier-screen'].includes(activePage) ? document.getElementById('ordersStagesList') : null;
   const ordersStagesOrigin = ordersStages ? document.createComment('orders-stages-origin') : null;
   function syncOrdersStagesPlacement() {
@@ -413,6 +414,8 @@
     if (!isMobile() || restoringView) return;
     if (backGesture?.source) clearSwipe();
     if (sidebar.classList.contains('is-open')) { closeSidebar(); return; }
+    // The visible header owns navigation even if an older stack entry remains.
+    if (isMenuView()) { openSidebar(); return; }
     if (mobileSubview) {
       if (mobileSubview.beforeBack && mobileSubview.beforeBack() === false) return;
       const subview = mobileSubview;
@@ -575,7 +578,7 @@
         else viewStack.splice(index, 1);
       }
     },
-    canGoBack: function () { return Boolean(mobileSubview || (usesDedicatedMobileNavigation() ? !body.classList.contains('chat-mobile-left-open') : currentLevel !== getRootLevel())); },
+    canGoBack: function () { return !isMenuView() && Boolean(mobileSubview || (usesDedicatedMobileNavigation() ? !body.classList.contains('chat-mobile-left-open') : currentLevel !== getRootLevel())); },
     openCenter: function (title) {
       if (!isMobile()) return false;
       while (mobileSubview?.global) {
@@ -746,6 +749,7 @@
   function finishSwipe(commit) {
     const gesture = backGesture;
     if (gesture?.settling) return;
+    if (commit && isMenuView()) commit = false;
     if (commit) swipeBackGuardUntil = Date.now() + 400;
     if (!gesture?.source) { clearSwipe(); return; }
     if (swipeFrame !== null) { cancelAnimationFrame(swipeFrame); swipeFrame = null; }
@@ -765,7 +769,7 @@
     clearSwipe();
     swipeBackGuardUntil = 0;
     if (!isMobile() || restoringView || event.touches.length !== 1 || sidebar.classList.contains('is-open')
-      || window.__adminSidebarApi?.ownsTouch?.(event.touches[0].identifier)) return;
+      || window.__adminSidebarApi?.ownsTouch?.(event.touches[0].identifier) || isMenuView()) return;
     if (!mobileSubview && (body.classList.contains('modal-open') || body.classList.contains('sheet-open'))) return;
     const target = event.target;
     const fromCenter = !mobileSubview && centerColumn.contains(target)

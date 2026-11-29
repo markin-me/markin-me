@@ -128,6 +128,8 @@
       try {
         transaction = db.transaction(STORE_NAME, mode);
         request = operation(transaction.objectStore(STORE_NAME));
+        // Finish queuing writes before navigation can suspend this page's request events.
+        if (mode === "readwrite" && typeof transaction.commit === "function") transaction.commit();
       } catch (error) { reject(error); return; }
       request.onsuccess = () => { result = request.result; };
       request.onerror = () => reject(request.error || new Error("INDEXEDDB_OPERATION_FAILED"));
@@ -158,6 +160,7 @@
           request.onsuccess = () => { results[index] = request.result; };
           request.onerror = () => fail(request.error || new Error("INDEXEDDB_OPERATION_FAILED"));
         });
+        if (mode === "readwrite" && typeof transaction.commit === "function") transaction.commit();
       } catch (error) { fail(error); return; }
       transaction.oncomplete = () => {
         if (settled) return;

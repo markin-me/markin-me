@@ -144,7 +144,6 @@
     const touch = event.touches[0];
     const opened = sidebar.classList.contains('is-open');
     if (!opened && (touch.clientX > 28 || !window.__adminMobilePages
-      || window.__adminMobilePages.canGoBack()
       || !document.getElementById('adminMobileMenuBtn')?.getClientRects().length)) return;
     if (opened && !sidebar.contains(event.target)) return;
     if (event.target.closest('input, textarea, select, [contenteditable="true"]')) return;
