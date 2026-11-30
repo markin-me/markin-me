@@ -24023,8 +24023,9 @@ function renderSheetAddressList() {
     });
   }
 
-  function openLoginSheet({ onSuccess, fromCheckout = false, onCancel = null, phone, skipSheetHistory = false, overCheckout = false } = {}) {
+  function openLoginSheet({ onSuccess, fromCheckout = false, onCancel = null, phone, skipSheetHistory = false, overCheckout = false, activeNav = null } = {}) {
     if (!window.AppModal) return;
+    const previousNav = activeNav ? document.querySelector('.shop-nav-btn.is-active')?.dataset.tab || "menu" : null;
     const previousNavigation = overCheckout ? { ...sheetNavigationState } : null;
     if (overCheckout) {
       setShopModalCloseBehavior("default");
@@ -24097,6 +24098,9 @@ function renderSheetAddressList() {
         if (!completedSuccessfully && typeof onCancel === "function") {
           onCancel();
         }
+        if (!completedSuccessfully && previousNav && document.querySelector('.shop-nav-btn.is-active')?.dataset.tab === activeNav) {
+          setActiveNav(previousNav);
+        }
         if (fromCheckout && !completedSuccessfully) {
           setTimeout(() => {
             if (!window.AppModal?.isOpen?.()) {
@@ -24110,6 +24114,7 @@ function renderSheetAddressList() {
         if (previousNavigation) Object.assign(sheetNavigationState, previousNavigation);
       },
     });
+    if (activeNav) setActiveNav(activeNav);
   }
 
   function getOrderItemLineTotal(item) {
@@ -31214,7 +31219,7 @@ function renderSheetAddressList() {
     const me=await fetchMeSafe();
     if(navigationGeneration!==shopNavigationGeneration)return;
     if(!me){
-      openLoginSheet({onSuccess:customer=>{
+      openLoginSheet({activeNav: ordersOnly && !returnToProfile && sourceScreen !== "profile" ? "orders" : "profile", onSuccess:customer=>{
         if(typeof onLoginSuccess==='function')onLoginSuccess(customer);
         else void openProfileSheet({initialTab,ordersOnly,sourceScreen,returnToProfile,forceModal});
       }});
@@ -39320,7 +39325,6 @@ async function initShopLate() {
           document.getElementById("shopCartPage")?.classList.add("hidden");
           document.body.classList.remove("shop-cart-page-active");
           closeShopSheetIfOpen();
-          setActiveNav("orders");
           await openProfileSheet({ initialTab: "orders", ordersOnly: true, sourceScreen: "home" });
         });
       }
