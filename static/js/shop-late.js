@@ -299,6 +299,7 @@ window.addEventListener('shop:kso-catalog-invalidated', event => {
 
 window.addEventListener("shop:storefront-catalog-changed", event => {
   const { ids, reset } = event.detail;
+  if (reset) resetFavoritesCache();
   if (reset) relatedProductData.clear();
   else ids.forEach(id => relatedProductData.delete(Number(id)));
   const changed = new Set(ids);
@@ -6269,7 +6270,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     return map;
   }
 
-  function applyFavoriteUnavailableView(cardEl) {
+  function applyFavoriteUnavailableView(cardEl, purchaseRestricted = false) {
     if (!cardEl) return;
     cardEl.classList.add("is-unavailable");
     const row = cardEl.querySelector(".cart-row");
@@ -6289,7 +6290,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
 
     const priceEl = cardEl.querySelector(".cart-price");
     if (priceEl) {
-      priceEl.textContent = "Нет в наличии";
+      priceEl.textContent = purchaseRestricted ? "Недоступно для покупки" : "Нет в наличии";
       priceEl.classList.add("is-unavailable-label");
     }
   }
@@ -6667,7 +6668,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
           const id = Number(fav?.id || 0);
           const itemId = Number(fav?.item_id || fav?.item?.id || 0);
           const updatedAt = str(fav?.updated_at || fav?.item?.updated_at || "");
-          return `${id}:${itemId}:${updatedAt}`;
+          return `${id}:${itemId}:${updatedAt}:${fav.favorites_disabled}:${fav.standalone_purchase_disabled}`;
         })
         .join("|");
       if (!forceReload && nextFavoritesSignature && nextFavoritesSignature === lastFavoritesRenderSignature) {
@@ -6765,7 +6766,8 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
 
       const renderFavoriteEntry = ({ fav, snapshot, rowIndex }) => {
         const favoriteId = Number(fav?.id || 0);
-        const isAvailable = availabilityByIndex.get(rowIndex) !== false;
+        const purchaseRestricted = fav?.standalone_purchase_disabled === true || isSnapshotCustomerRestricted(snapshot, 'standalone_purchase_disabled');
+        const isAvailable = !purchaseRestricted && availabilityByIndex.get(rowIndex) !== false;
         const isUnavailable = !isAvailable;
 
         const swipeContainer = document.createElement("div");
@@ -6778,7 +6780,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
           addAction = document.createElement("button");
           addAction.type = "button";
           addAction.className = "shop-favorite-swipe-action shop-favorite-swipe-action--add";
-          addAction.setAttribute("aria-label", isUnavailable ? "Нет в наличии" : "Добавить в корзину");
+          addAction.setAttribute("aria-label", purchaseRestricted ? "Недоступно для покупки" : isUnavailable ? "Нет в наличии" : "Добавить в корзину");
           addAction.disabled = isUnavailable;
           addAction.setAttribute("aria-disabled", isUnavailable ? "true" : "false");
           addAction.innerHTML = '<i class="fas fa-shopping-cart"></i>';
@@ -6817,7 +6819,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
         enhanceFavoritePriceDisplay(itemsWrap, snapshot);
         card.appendChild(itemsWrap);
         if (isUnavailable) {
-          applyFavoriteUnavailableView(card);
+          applyFavoriteUnavailableView(card, purchaseRestricted);
         }
         card.style.cursor = "pointer";
         card.setAttribute("role", "button");
@@ -6862,7 +6864,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
 
         const addToCart = async () => {
           if (isUnavailable) {
-            showToast("Нет в наличии");
+            showToast(purchaseRestricted ? "Недоступно для покупки" : "Нет в наличии");
             return false;
           }
           return await addFavoriteSnapshotToCart(snapshot);
@@ -6879,7 +6881,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
             const addDesktopBtn = document.createElement("button");
             addDesktopBtn.type = "button";
             addDesktopBtn.className = "shop-favorite-desktop-action";
-            addDesktopBtn.setAttribute("aria-label", isUnavailable ? "Нет в наличии" : "Добавить в корзину");
+            addDesktopBtn.setAttribute("aria-label", purchaseRestricted ? "Недоступно для покупки" : isUnavailable ? "Нет в наличии" : "Добавить в корзину");
             addDesktopBtn.innerHTML = '<i class="fas fa-shopping-cart"></i>';
             if (isUnavailable) {
               addDesktopBtn.disabled = true;
@@ -26694,6 +26696,9 @@ function renderSheetAddressList() {
     if (!prefillItem) {
       return { ok: false, reason: "invalid" };
     }
+    if (isSnapshotCustomerRestricted(prefillItem, 'standalone_purchase_disabled')) {
+      return { ok: false, reason: 'purchase_restricted' };
+    }
     if (hasUnavailableRepeatPrefillProducts(prefillItem)) {
       return { ok: false, reason: "unavailable" };
     }
@@ -26867,6 +26872,10 @@ function renderSheetAddressList() {
 
   async function addRepeatSnapshotToCartLocal(snapshot) {
     if (!snapshot || typeof snapshot !== "object") return false;
+    if (isSnapshotCustomerRestricted(snapshot, 'standalone_purchase_disabled')) {
+      showToast("Этот товар нельзя купить отдельно");
+      return false;
+    }
     const normalizedSnapshot = await normalizeRepeatSnapshotForCart(snapshot);
     const previousCartSnapshot = cloneCartState(state.cart);
     const wasEmpty = cartCountTotal() === 0;
@@ -27346,6 +27355,8 @@ function renderSheetAddressList() {
       });
 
       if (!enableSwipeActions || !swipeSnapshot) return;
+      const allowFavorites = !isSnapshotCustomerRestricted(swipeSnapshot, 'favorites_disabled');
+      const allowPurchase = !isSnapshotCustomerRestricted(swipeSnapshot, 'standalone_purchase_disabled');
 
       const addToCart = async () => {
         return await addRepeatSnapshotToCart(swipeSnapshot);
@@ -27387,8 +27398,8 @@ function renderSheetAddressList() {
           await addToFavorites();
         });
 
-        actions.appendChild(addCartAction);
-        actions.appendChild(addFavoriteAction);
+        if (allowPurchase) actions.appendChild(addCartAction);
+        if (allowFavorites) actions.appendChild(addFavoriteAction);
         row.appendChild(actions);
         return;
       }
@@ -27402,6 +27413,7 @@ function renderSheetAddressList() {
       const addCartAction = document.createElement("button");
       addCartAction.type = "button";
       addCartAction.className = "shop-favorite-swipe-action shop-favorite-swipe-action--add";
+      addCartAction.classList.toggle('hidden', !allowPurchase);
       addCartAction.setAttribute("aria-label", "Добавить в корзину");
       addCartAction.innerHTML = '<i class="fas fa-shopping-cart"></i>';
       swipeContainer.appendChild(addCartAction);
@@ -27409,6 +27421,7 @@ function renderSheetAddressList() {
       const addFavoriteAction = document.createElement("button");
       addFavoriteAction.type = "button";
       addFavoriteAction.className = "shop-favorite-swipe-action shop-favorite-swipe-action--remove";
+      addFavoriteAction.classList.toggle('hidden', !allowFavorites);
       addFavoriteAction.setAttribute("aria-label", "Добавить в избранное");
       addFavoriteAction.innerHTML = '<i class="fas fa-heart"></i>';
       swipeContainer.appendChild(addFavoriteAction);
@@ -27439,8 +27452,8 @@ function renderSheetAddressList() {
       initRepeatOrderSwipeRow(swipeContainer, content, {
         onAddToCart: addToCart,
         onAddToFavorites: addToFavorites,
-        allowAddToCart: true,
-        allowAddToFavorites: true,
+        allowAddToCart: allowPurchase,
+        allowAddToFavorites: allowFavorites,
         getCurrentSwiped: () => currentSwipedContainer,
         setCurrentSwiped: (next) => {
           currentSwipedContainer = next || null;
@@ -38653,6 +38666,8 @@ function setBottomNavActive(tab) {
       const orderTotalWithDelivery = roundPrice(Number(snapshotTotal || 0));
       const getCheckoutOrderErrorMessage = (err) => {
         switch (err?.message) {
+          case 'STANDALONE_PURCHASE_DISABLED':
+            return 'В корзине есть товар, который нельзя купить отдельно. Удалите его перед оформлением.';
           case "AUTO_ADD_LIMIT_EXCEEDED":
             return "Общий запас подарков изменился. Проверьте корзину и повторите оформление.";
           case "AUTO_ADD_PRICING_CHANGED":

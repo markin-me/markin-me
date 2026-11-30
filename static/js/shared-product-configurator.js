@@ -242,7 +242,9 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
     typeof runtime.isProductBlockedByIngredientRequirements === "function"
       ? runtime.isProductBlockedByIngredientRequirements(productId)
       : false;
-  const baseAvailable = configurationOnly || isSelectionMode || (stockAvailable && !unavailableRequiredOption && !blockedByProductStockLimit && !blockedByIngredientRequirements);
+  const standalonePurchaseBlocked = document.body.matches('.page-shop:not(.page-kso)')
+    && Number(product.standalone_purchase_disabled) === 1;
+  const baseAvailable = configurationOnly || isSelectionMode || (!standalonePurchaseBlocked && stockAvailable && !unavailableRequiredOption && !blockedByProductStockLimit && !blockedByIngredientRequirements);
   let available = baseAvailable;
   let selectedPreorderInfo = null;
 
@@ -1122,6 +1124,11 @@ optionGroups.forEach((group) => {
   const onQtyMinus = () => {
     if (isReadOnlyView) {
       if (giftQuantity?.editable && qty > Number(giftQuantity.minimum)) { qty--; updateQtyUi(); }
+      return;
+    }
+    if (!configurationOnly && !isSelectionMode && document.body.matches('.page-shop:not(.page-kso)')
+      && Number(runtime.state.productCache.get(productId)?.standalone_purchase_disabled) === 1) {
+      runtime.showToast('Этот товар нельзя купить отдельно');
       return;
     }
     if (!available) return;

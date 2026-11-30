@@ -35,12 +35,8 @@ function buildProductDetailsContent(
   const scroll = document.createElement("div");
   scroll.className = "shop-pd-scroll";
 
-  const productBlocksConfig = product?.blocks_config && typeof product.blocks_config === "object"
-    ? product.blocks_config
-    : {};
   const isStorefront = document.body?.matches(".page-shop:not(.page-kso)");
   const usePackagingAccordion = isStorefront || groupPackaging;
-  const canShowProductBlock = (key) => !isStorefront || productBlocksConfig[key] === true;
   const canShowProductField = (key) => !isStorefront || product?.[key] == null || Number(product[key]) === 1;
   let refreshPackaging = () => {};
 
@@ -227,7 +223,6 @@ function buildProductDetailsContent(
   let refreshNutritionCard = () => {};
 
   function appendProductNutritionCard() {
-    if (!canShowProductBlock("nutrition")) return;
     const nutrition = product?.nutrition_per_100g && typeof product.nutrition_per_100g === "object"
       ? product.nutrition_per_100g
       : {};
@@ -293,7 +288,7 @@ function buildProductDetailsContent(
   }
 
   function appendProductDescriptionCard() {
-    if (!canShowProductBlock("description") || !canShowProductField("show_description")) return;
+    if (!canShowProductField("show_description")) return;
     const text = runtime.str(product?.description || "").trim();
     if (!text) return;
 
@@ -844,7 +839,7 @@ function buildProductDetailsContent(
   if (shortDescText) shortDesc.textContent = shortDescText;
 
   meta.appendChild(title);
-  if (shortDescText && canShowProductBlock("description") && canShowProductField("show_description_short")) meta.appendChild(shortDesc);
+  if (shortDescText && canShowProductField("show_description_short")) meta.appendChild(shortDesc);
   const preorderConditions = document.createElement('div');
   preorderConditions.className = 'shop-pd-preorder hidden';
   meta.appendChild(preorderConditions);
@@ -870,7 +865,7 @@ function buildProductDetailsContent(
   scroll.appendChild(meta);
 
   /* ================= VARIANTS (SHOP) ================= */
-  if (canShowProductBlock("variants") && Array.isArray(variants) && variants.length) {
+  if (Array.isArray(variants) && variants.length) {
     const variantGroup = variants[0];
     const values = Array.isArray(variantGroup.values) ? variantGroup.values : [];
     const unitLabel =
@@ -1052,7 +1047,7 @@ function buildProductDetailsContent(
   /* ================= OPTIONS (БЕЗ ИЗМЕНЕНИЙ) ================= */
 
   let optionsWrap = null;
-  if (canShowProductBlock("options") && optionGroups.length) {
+  if (optionGroups.length) {
     optionsWrap = document.createElement("div");
     optionsWrap.className = "shop-pd-options";
 
@@ -3099,7 +3094,7 @@ function buildProductDetailsContent(
   }
 
   /* ================= INGREDIENTS ================= */
-  if (canShowProductBlock("ingredients") && ingredients && ingredients.length > 0) {
+  if (ingredients && ingredients.length > 0) {
     const ingredientsWrap = document.createElement("div");
     ingredientsWrap.className = "shop-pd-ingredients";
 
@@ -3391,7 +3386,7 @@ function buildProductDetailsContent(
   appendProductNutritionCard();
   appendProductClientCompositionCard();
 
-  const actionCard = canShowProductBlock("promotions") ? runtime.createProductBuyXGetYActionCard(product) : null;
+  const actionCard = runtime.createProductBuyXGetYActionCard(product);
   if (actionCard) scroll.appendChild(actionCard);
 
   wrap.appendChild(scroll);

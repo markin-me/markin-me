@@ -2813,6 +2813,26 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     return row;
   }
 
+  async function getProductCustomerRestrictions(tenantId, productIds) {
+    const ids = [...new Set(productIds.map(Number).filter(id => id > 0))];
+    if (!ids.length) return new Map();
+    const [rows] = await db.query(
+      `SELECT pc.product_id,
+              MAX(GREATEST(c.favorites_disabled, COALESCE(parent.favorites_disabled, 0))) AS favorites_disabled,
+              MAX(GREATEST(c.standalone_purchase_disabled, COALESCE(parent.standalone_purchase_disabled, 0))) AS standalone_purchase_disabled
+         FROM prod_product_categories pc
+         JOIN prod_categories c ON c.tenant_id=pc.tenant_id AND c.id=pc.category_id AND c.code<>'all'
+         LEFT JOIN prod_categories parent ON parent.tenant_id=c.tenant_id AND parent.id=c.parent_id AND parent.code<>'all'
+        WHERE pc.tenant_id=? AND pc.product_id IN (?)
+        GROUP BY pc.product_id`,
+      [tenantId, ids]
+    );
+    return new Map(rows.map(row => [Number(row.product_id), {
+      favorites_disabled: Number(row.favorites_disabled) === 1,
+      standalone_purchase_disabled: Number(row.standalone_purchase_disabled) === 1,
+    }]));
+  }
+
   async function attachPublicProductCategoryIds(rows, tenantId) {
     const list = Array.isArray(rows) ? rows : [];
     const productIds = [...new Set(list
@@ -2825,6 +2845,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         WHERE tenant_id=? AND product_id IN (?)`,
       [tenantId, productIds]
     );
+    const restrictions = await getProductCustomerRestrictions(tenantId, productIds);
     const categoryIdsByProductId = new Map();
     (Array.isArray(categoryRows) ? categoryRows : []).forEach((row) => {
       const productId = Number(row?.product_id || 0);
@@ -2841,6 +2862,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         ...(categoryIdsByProductId.get(productId) || []),
       ].filter((id, index, source) => id > 0 && source.indexOf(id) === index);
       row.category_ids = ids;
+      Object.assign(row, restrictions.get(productId) || { favorites_disabled: false, standalone_purchase_disabled: false });
       if (!(Number(row.category_id || 0) > 0) && ids.length) row.category_id = ids[0];
     });
     return list;
@@ -5833,7 +5855,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
 
     for (const row of rows) {
       const pid = Number(row.id);
-      const blocksConfig = blocksConfigMap.get(pid) || getDefaultProductBlocksConfig();
+      const blocksConfig = { ...(blocksConfigMap.get(pid) || getDefaultProductBlocksConfig()), ...row.blocks_config };
       row.blocks_config = blocksConfig;
       row.buy_x_get_y_badge = null;
       for (const promoBadge of buyXGetYBadges) {
@@ -9507,6 +9529,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         [tenantId, storeId, customer.id, limit]
       );
 
+      const favoriteRestrictions = await getProductCustomerRestrictions(tenantId, rows.filter(row => row.item_type !== 'combo').map(row => row.product_id));
       const data = rows
         .map((row) => {
           const item = parseFavoriteItemJson(row.item_json);
@@ -9520,6 +9543,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
             title: row.title || null,
             photo: row.photo || null,
             item,
+            ...(row.item_type !== 'combo' ? favoriteRestrictions.get(Number(row.product_id)) : {}),
             created_at: row.created_at || null,
             updated_at: row.updated_at || null,
           };
@@ -9557,6 +9581,10 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       }
 
       const preview = extractFavoritePreview(item);
+      if (preview.productId) {
+        const restrictions = (await getProductCustomerRestrictions(tenantId, [preview.productId])).get(preview.productId);
+        if (restrictions?.favorites_disabled) return res.status(409).json({ ok: false, error: 'FAVORITES_DISABLED' });
+      }
       const itemType = preview.itemType === 'combo' ? 'combo' : 'product';
       const itemJson = JSON.stringify(item);
 
@@ -16682,7 +16710,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       'nutrition_protein_100g', 'nutrition_fat_100g', 'nutrition_carbs_100g',
       'nutrition_per_100g', 'nutrition_per_portion', 'base_qty_grams', 'nutrition_portion_grams', 'nutrition_incomplete',
       'client_composition', 'show_description_short', 'show_description', 'show_client_composition',
-      'is_active', 'site_visibility', 'is_available', 'stock_qty', 'blocks_config', 'category_ids', 'categoryIds',
+      'is_active', 'site_visibility', 'is_available', 'favorites_disabled', 'standalone_purchase_disabled', 'stock_qty', 'blocks_config', 'category_ids', 'categoryIds',
       'discount', 'buy_x_get_y_badge',
     ]);
     const nestedIngredients = {};
@@ -24573,6 +24601,9 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         .map(it => Number(it.product_id))
         .filter(n => Number.isFinite(n) && n > 0);
       const hasCombos = items.some(it => it.type === 'combo');
+      const restrictions = await getProductCustomerRestrictions(tenantId, ids);
+      const blockedIds = ids.filter(id => restrictions.get(id)?.standalone_purchase_disabled);
+      if (blockedIds.length) return res.status(409).json({ ok: false, error: 'STANDALONE_PURCHASE_DISABLED', product_ids: [...new Set(blockedIds)] });
       if (!ids.length && !hasCombos) return res.status(400).json({ ok: false, error: 'BAD_ITEMS' });
 
       // availability check for products (stock + ingredients) РІР‚вЂќ РЎвЂљР С•Р В»РЎРЉР С”Р С• Р ВµРЎРѓР В»Р С‘ Р Р† Р В·Р В°Р С”Р В°Р В·Р Вµ Р ВµРЎРѓРЎвЂљРЎРЉ Р С•Р В±РЎвЂ№РЎвЂЎР Р…РЎвЂ№Р Вµ РЎвЂљР С•Р Р†Р В°РЎР‚РЎвЂ№

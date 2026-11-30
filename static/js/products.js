@@ -9159,6 +9159,10 @@ function openAutoAddGroupModal({ mode, group } = {}) {
     if (visibilityInput) visibilityInput.checked = Boolean(cat.site_visibility);
     if (cartVisibilityInput) cartVisibilityInput.checked = Boolean(cat.cart_visibility);
     if (checkoutVisibilityInput) checkoutVisibilityInput.checked = cat.checkout_visibility !== 0;
+    for (const field of ['favorites_disabled', 'standalone_purchase_disabled']) {
+      const input = form.querySelector(`input[name='${field}']`);
+      if (input) { input.checked = Number(cat[field]) === 1; input.disabled = cat.code === 'all'; }
+    }
 
     const iconValue = String(cat.icon || "").trim();
     if (viewState.iconPreview && viewState.iconPlaceholder) {
@@ -24562,6 +24566,10 @@ const isViewMode = state.comboPanel.mode === "view";
       if (visibilityInput) visibilityInput.checked = Boolean(cat.site_visibility);
       if (cartVisibilityInput) cartVisibilityInput.checked = Boolean(cat.cart_visibility);
       if (checkoutVisibilityInput) checkoutVisibilityInput.checked = cat.checkout_visibility !== 0;
+      for (const field of ['favorites_disabled', 'standalone_purchase_disabled']) {
+        const input = form.querySelector(`input[name='${field}']`);
+        if (input) { input.checked = Number(cat[field]) === 1; input.disabled = cat.code === 'all'; }
+      }
     }
 
     function renderIconPreview(value) {
@@ -25015,6 +25023,8 @@ const isViewMode = state.comboPanel.mode === "view";
           site_visibility: visibilityInput?.checked ? 1 : 0,
           cart_visibility: cartVisibilityInput?.checked ? 1 : 0,
           checkout_visibility: checkoutVisibilityInput?.checked ? 1 : 0,
+          favorites_disabled: form.querySelector("input[name='favorites_disabled']")?.checked ? 1 : 0,
+          standalone_purchase_disabled: form.querySelector("input[name='standalone_purchase_disabled']")?.checked ? 1 : 0,
         };
 
         if (!payload.title) {
@@ -25235,6 +25245,8 @@ const isViewMode = state.comboPanel.mode === "view";
           site_visibility: form.site_visibility.checked ? 1 : 0,
           cart_visibility: form.cart_visibility?.checked ? 1 : 0,
           checkout_visibility: form.checkout_visibility?.checked ? 1 : 0,
+          favorites_disabled: form.favorites_disabled?.checked ? 1 : 0,
+          standalone_purchase_disabled: form.standalone_purchase_disabled?.checked ? 1 : 0,
         };
 
         if (!payload.title) {
@@ -25273,6 +25285,9 @@ const isViewMode = state.comboPanel.mode === "view";
       form.site_visibility.checked = Boolean(category.site_visibility);
       if (form.cart_visibility) form.cart_visibility.checked = Boolean(category.cart_visibility);
       if (form.checkout_visibility) form.checkout_visibility.checked = category.checkout_visibility !== 0;
+      for (const field of ['favorites_disabled', 'standalone_purchase_disabled']) {
+        if (form[field]) { form[field].checked = Number(category[field]) === 1; form[field].disabled = category.code === 'all'; }
+      }
     }
 
     function renderIconPreview(value) {

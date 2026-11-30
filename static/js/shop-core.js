@@ -9384,6 +9384,8 @@
       title: str(row.title || ""),
       photo: str(row.photo || ""),
       item: itemRaw,
+      favorites_disabled: Number(row.favorites_disabled) === 1,
+      standalone_purchase_disabled: Number(row.standalone_purchase_disabled) === 1,
       created_at: row.created_at || null,
       updated_at: row.updated_at || null,
     };
@@ -9432,7 +9434,17 @@
     return getCachedFavorites();
   }
 
+  function isSnapshotCustomerRestricted(snapshot, field) {
+    if (!document.body.matches('.page-shop:not(.page-kso)') || !snapshot || snapshot.type === 'combo' || Number(snapshot.combo_id) > 0) return false;
+    const product = state.productCache.get(Number(snapshot.product_id || snapshot.id || 0));
+    return Number(product?.[field]) === 1;
+  }
+
   async function addFavoriteItemSnapshot(item) {
+    if (isSnapshotCustomerRestricted(item, 'favorites_disabled')) {
+      showToast("Этот товар нельзя добавить в избранное");
+      throw new Error('FAVORITES_DISABLED');
+    }
     if (isKsoFavoritesDisabledPage()) {
       const err = new Error("KSO_FAVORITES_DISABLED");
       err.httpStatus = 403;
@@ -14955,6 +14967,10 @@ async function initAddresses() {
   function bindFavoriteButtonsForCartRow(buttons, buildSnapshot, { afterToggle } = {}) {
     const allButtons = (Array.isArray(buttons) ? buttons : []).filter(Boolean);
     if (!allButtons.length) return;
+    if (isSnapshotCustomerRestricted(typeof buildSnapshot === 'function' ? buildSnapshot() : null, 'favorites_disabled')) {
+      allButtons.forEach(button => { button.classList.add('hidden'); button.disabled = true; });
+      return;
+    }
 
     let favoriteId = null;
     let isBusy = false;
@@ -17869,6 +17885,10 @@ function updateCartBadge() {
 
     const wasEmpty = cartCountTotal() === 0;
     const p = state.productCache.get(pid);
+    if (qtyDelta > 0 && !isKsoPage() && Number(p?.standalone_purchase_disabled) === 1) {
+      showToast("Этот товар нельзя купить отдельно");
+      return Number(cartQty(pid) || 0);
+    }
     if (qtyDelta > 0 && p && !isProductAvailable(p)) return Number(cartQty(pid) || 0);
     if (qtyDelta > 0 && getSharedShopProductRuntime().getProductPreorderInfo(p)?.isOpen === false) return Number(cartQty(pid) || 0);
 
@@ -20362,6 +20382,10 @@ function updateCartBadge() {
   }
 
   async function addUpsellToCart(p, listEl) {
+    if (!isKsoPage() && Number(p?.standalone_purchase_disabled) === 1) {
+      showToast("Этот товар нельзя купить отдельно");
+      return;
+    }
     const sourceProductId = Number(p?.id || 0);
     const effectiveProduct = state.productCache.get(sourceProductId)
       || mergeProductIntoCache(p, "cart_upsell_add")

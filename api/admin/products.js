@@ -215,6 +215,17 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       req.body?.assign_type === 'product' ? req.body?.assign_id : null,
     ];
     productIds.push(...bodyIds);
+    const restrictedCategory = requestPath.match(/^\/prod_categories\/(\d+)/);
+    if (restrictedCategory && method === 'PUT'
+      && (req.body?.favorites_disabled != null || req.body?.standalone_purchase_disabled != null)) {
+      const [rows] = await db.query(
+        `SELECT DISTINCT pc.product_id FROM prod_product_categories pc
+         JOIN prod_categories c ON c.tenant_id=pc.tenant_id AND c.id=pc.category_id
+         WHERE pc.tenant_id=? AND (c.id=? OR c.parent_id=?)`,
+        [tenantId, Number(restrictedCategory[1]), Number(restrictedCategory[1])]
+      );
+      productIds.push(...rows.map(row => Number(row.product_id)));
+    }
     if (Number(resolvedCreatedProductId(req)) > 0) productIds.push(Number(resolvedCreatedProductId(req)));
 
     if (/admin\/(?:combos|combo-blocks)/.test(requestPath)) {
@@ -2225,6 +2236,8 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       const is_active = helpers.toBool(req.body.is_active, true) ? 1 : 0;
       const cart_visibility = helpers.toBool(req.body.cart_visibility, false) ? 1 : 0;
       const checkout_visibility = helpers.toBool(req.body.checkout_visibility, true) ? 1 : 0;
+      const favoritesDisabled = req.body.favorites_disabled == null ? null : (helpers.toBool(req.body.favorites_disabled, false) ? 1 : 0);
+      const standaloneDisabled = req.body.standalone_purchase_disabled == null ? null : (helpers.toBool(req.body.standalone_purchase_disabled, false) ? 1 : 0);
       const hasCheckoutVisibilityColumn = await ensureCategoryCheckoutVisibilityColumnKnown();
 
       const sort_order =
@@ -2233,12 +2246,12 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
 
       const [result] = hasCheckoutVisibilityColumn
         ? await db.query(
-          'INSERT INTO prod_categories (tenant_id, parent_id, code, title, icon, site_visibility, is_active, cart_visibility, checkout_visibility, sort_order) VALUES (?,?,?,?,?,?,?,?,?,?)',
-          [tenantId, parentId, code, title, icon, site_visibility, is_active, cart_visibility, checkout_visibility, sort_order]
+          'INSERT INTO prod_categories (tenant_id, parent_id, code, title, icon, site_visibility, is_active, cart_visibility, checkout_visibility, sort_order, favorites_disabled, standalone_purchase_disabled) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+          [tenantId, parentId, code, title, icon, site_visibility, is_active, cart_visibility, checkout_visibility, sort_order, favoritesDisabled ?? 0, standaloneDisabled ?? 0]
         )
         : await db.query(
-          'INSERT INTO prod_categories (tenant_id, parent_id, code, title, icon, site_visibility, is_active, cart_visibility, sort_order) VALUES (?,?,?,?,?,?,?,?,?)',
-          [tenantId, parentId, code, title, icon, site_visibility, is_active, cart_visibility, sort_order]
+          'INSERT INTO prod_categories (tenant_id, parent_id, code, title, icon, site_visibility, is_active, cart_visibility, sort_order, favorites_disabled, standalone_purchase_disabled) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+          [tenantId, parentId, code, title, icon, site_visibility, is_active, cart_visibility, sort_order, favoritesDisabled ?? 0, standaloneDisabled ?? 0]
         );
 
       res.json({ ok: true, id: result.insertId });
@@ -2264,21 +2277,23 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       const cart_visibility = helpers.toBool(req.body.cart_visibility, false) ? 1 : 0;
       const checkout_visibility = helpers.toBool(req.body.checkout_visibility, true) ? 1 : 0;
       const sort_order = helpers.numOrNull(req.body.sort_order);
+      const favoritesDisabled = req.body.favorites_disabled == null ? null : (helpers.toBool(req.body.favorites_disabled, false) ? 1 : 0);
+      const standaloneDisabled = req.body.standalone_purchase_disabled == null ? null : (helpers.toBool(req.body.standalone_purchase_disabled, false) ? 1 : 0);
       const hasCheckoutVisibilityColumn = await ensureCategoryCheckoutVisibilityColumnKnown();
 
       if (hasCheckoutVisibilityColumn) {
         await db.query(
           `UPDATE prod_categories
-           SET code=?, title=?, icon=?, site_visibility=?, is_active=?, cart_visibility=?, checkout_visibility=?, sort_order=COALESCE(?, sort_order)
+           SET code=?, title=?, icon=?, site_visibility=?, is_active=?, cart_visibility=?, checkout_visibility=?, sort_order=COALESCE(?, sort_order), favorites_disabled=COALESCE(?, favorites_disabled), standalone_purchase_disabled=COALESCE(?, standalone_purchase_disabled)
            WHERE tenant_id=? AND id=?`,
-          [code, title, icon, site_visibility, is_active, cart_visibility, checkout_visibility, sort_order, tenantId, id]
+          [code, title, icon, site_visibility, is_active, cart_visibility, checkout_visibility, sort_order, favoritesDisabled, standaloneDisabled, tenantId, id]
         );
       } else {
         await db.query(
           `UPDATE prod_categories
-           SET code=?, title=?, icon=?, site_visibility=?, is_active=?, cart_visibility=?, sort_order=COALESCE(?, sort_order)
+           SET code=?, title=?, icon=?, site_visibility=?, is_active=?, cart_visibility=?, sort_order=COALESCE(?, sort_order), favorites_disabled=COALESCE(?, favorites_disabled), standalone_purchase_disabled=COALESCE(?, standalone_purchase_disabled)
            WHERE tenant_id=? AND id=?`,
-          [code, title, icon, site_visibility, is_active, cart_visibility, sort_order, tenantId, id]
+          [code, title, icon, site_visibility, is_active, cart_visibility, sort_order, favoritesDisabled, standaloneDisabled, tenantId, id]
         );
       }
 
