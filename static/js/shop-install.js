@@ -95,6 +95,7 @@
     })) return;
     if (visible) window.AppModal?.cancelCloseAnimation(sheetEl.querySelector(".shop-install-sheet__dialog"));
     const wasHidden = sheetEl.classList.contains("hidden");
+    sheetEl.hidden = !visible;
     sheetEl.classList.toggle("hidden", !visible);
     if (visible && wasHidden) {
       window.AppModal?.animateOpen(sheetEl.querySelector(".shop-install-sheet__dialog"), { backdrop: backdropEl });

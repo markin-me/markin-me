@@ -27505,6 +27505,7 @@ body.shop-portrait-guard-active {
 
 .shop-install-open{overflow:hidden}
 .shop-install-sheet{position:fixed;inset:0;z-index:10020;display:block}
+.shop-install-sheet[hidden]{display:none}
 .shop-install-sheet__backdrop{position:absolute;inset:0;background:rgba(15,23,42,.48);backdrop-filter:blur(6px)}
 .shop-install-sheet__dialog{
   position:relative;
