@@ -765,7 +765,8 @@ app.use((req, res, next) => {
   res.writeHead = function instrumentedWriteHead(...args) {
     if (!res.headersSent) {
       const totalMs = nowMs() - startedAt;
-      res.setHeader('Server-Timing', buildServerTimingHeader(totalMs, metrics));
+      const stages = res.getHeader('Server-Timing');
+      res.setHeader('Server-Timing', [buildServerTimingHeader(totalMs, metrics), stages].filter(Boolean).join(', '));
       res.setHeader('X-Response-Time', `${Math.round(totalMs)}ms`);
     }
     return originalWriteHead.apply(this, args);

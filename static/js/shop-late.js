@@ -312,7 +312,6 @@ window.addEventListener("shop:storefront-catalog-changed", event => {
       || passport?.optionGroups?.some(group => group.items?.some(item => changed.has(Number(item.target_product_id || item.product_id))));
   });
   for (const id of refresh) {
-    advanceStockConfigGeneration(id);
     upsellDefaultConfigCache.delete(id);
     productDetailsConfigCache.delete(id);
     defaultPriceCache.delete(id);
@@ -371,9 +370,7 @@ function productPassportHasDetails(productId) {
     Array.isArray(passport.variants) &&
     Array.isArray(passport.optionAssignments) &&
     Array.isArray(passport.optionGroups) &&
-    Object.prototype.hasOwnProperty.call(passport, "defaultConfig") &&
-    passport.defaultConfig &&
-    typeof passport.defaultConfig === "object"
+    (!isKsoCatalogCache || (passport.defaultConfig && typeof passport.defaultConfig === "object"))
   );
 }
 
@@ -388,7 +385,7 @@ function hasScopedProductOptionGroups(passport) {
   );
 }
 
-function applyProductPassportPayload(productId, payload) {
+function applyProductPassportPayload(productId, payload, { effectiveGeneration = null } = {}) {
   const pid = Number(productId || 0);
   if (!Number.isFinite(pid) || pid <= 0 || !payload || typeof payload !== "object") return;
   const currentScope = storefrontCatalogScope();
@@ -453,7 +450,7 @@ function applyProductPassportPayload(productId, payload) {
   if (Array.isArray(passport?.optionAssignments)) state.productOptionsCache.set(pid, passport.optionAssignments);
   if (Array.isArray(passport?.ingredients)) comboProductIngredientsCache.set(pid, Promise.resolve(passport.ingredients));
   if (Array.isArray(passport?.variants)) comboProductVariantsCache.set(pid, Promise.resolve(normalizeComboVariantList(passport.variants)));
-  if (passport?.defaultConfig && typeof passport.defaultConfig === "object" && typeof window.cacheUpsellDefaultConfig === "function") {
+  if (isKsoCatalogCache && passport?.defaultConfig && typeof passport.defaultConfig === "object" && typeof window.cacheUpsellDefaultConfig === "function") {
     window.cacheUpsellDefaultConfig(pid, passport.defaultConfig);
   }
   if (Array.isArray(passport?.optionGroups)) {
@@ -497,6 +494,24 @@ function applyProductPassportPayload(productId, payload) {
       ts: Date.now(),
     });
   }
+  if (!isKsoCatalogCache && effectiveConfigScope === storefrontCatalogScope()) {
+    const live = effectiveConfigRequests.get(pid);
+    if (live?.data && live.generation === getStockConfigGeneration(pid)) {
+      applyEffectiveStockConfigRow(pid, clonePassportValue(live.data), live.generation);
+    }
+  }
+  if (!isKsoCatalogCache && effectiveGeneration !== null && effectiveGeneration === getStockConfigGeneration(pid)
+      && passport?.defaultConfig && typeof passport.defaultConfig === 'object') {
+    const scope = storefrontCatalogScope();
+    if (effectiveConfigScope !== scope) { effectiveConfigRequests.clear(); effectiveConfigScope = scope; }
+    // Reuse a network passport's calculation only when no newer calculation owns this product.
+    if (effectiveConfigRequests.get(pid)?.generation !== effectiveGeneration) {
+      const config = clonePassportValue(passport.defaultConfig);
+      effectiveConfigRequests.set(pid, { generation: effectiveGeneration, data: config,
+        promise: Promise.resolve(config), settled: true, ts: Date.now() });
+      window.cacheUpsellDefaultConfig(pid, config);
+    }
+  }
 }
 
 async function preloadProductPassportsBatch(productIds, opts = {}) {
@@ -520,9 +535,11 @@ async function preloadProductPassportsBatch(productIds, opts = {}) {
 
   // Reuse eligible requests before reserving versions: a waiter must not
   // invalidate the response it is waiting for.
-  const waitingIds = new Set(opts.force ? [] : ids.filter(id => {
+  const waitingIds = new Set(isKsoCatalogCache && opts.force ? [] : ids.filter(id => {
     const existing = productPassportInflightById.get(id);
-    return existing && (opts.background || (!existing.background && (ids.length !== 1 || existing.productCount === 1)));
+    return existing && (isKsoCatalogCache
+      ? (opts.background || (!existing.background && (ids.length !== 1 || existing.productCount === 1)))
+      : existing.scope === storefrontCatalogScope() && existing.generation === storefrontCatalogGeneration);
   }));
   if (waitingIds.size) {
     const waitingTasks = [...new Set([...waitingIds].map(id => productPassportInflightById.get(id)))];
@@ -544,6 +561,10 @@ async function preloadProductPassportsBatch(productIds, opts = {}) {
   }));
   const task = (async () => {
     if (!isKsoCatalogCache) syncStorefrontCatalogScope();
+    if (!isKsoCatalogCache) {
+      await ensureStorefrontCatalogValidated();
+      task.generation = storefrontCatalogGeneration;
+    }
     const scope = storefrontCatalogScope();
     if (relatedProductScope !== scope) {
       relatedProductData.clear();
@@ -554,15 +575,20 @@ async function preloadProductPassportsBatch(productIds, opts = {}) {
       generation = storefrontCatalogGeneration;
       const revision = storefrontCatalogRevision;
       const cached = !isKsoCatalogCache && !opts.force
-        ? await storefrontPassportStorage(ids, null, scope, revision).catch(() => ({})) : {};
+        ? await storefrontPassportStorage(ids, null, scope, revision).catch(error => {
+          console.warn('Storefront passport cache read failed:', error);
+          return {};
+        }) : {};
       if (generation !== storefrontCatalogGeneration) continue;
       for (const id of ids) {
         if (cached[id] && productPassportRequestVersions.get(id) === requestVersions.get(id)) {
           applyProductPassportPayload(id, cached[id]);
         }
       }
-      const missing = ids.filter(id => opts.force || !productPassportHasDetails(id));
+      const missing = ids.filter(id => productPassportRequestVersions.get(id) === requestVersions.get(id)
+        && (opts.force || !productPassportHasDetails(id)));
       const chunks = Array.from({ length: Math.ceil(missing.length / 100) }, (_, index) => missing.slice(index * 100, (index + 1) * 100));
+      const stockGenerations = new Map(missing.map(id => [id, getStockConfigGeneration(id)]));
       const endpoint = isKsoCatalogCache ? '/api/public/products/batch/passports' : '/api/public/products/batch/full-passports';
       const responses = await Promise.all(chunks.map(chunk => apiJson(endpoint, {
         method: 'POST', body: { ids: chunk, fresh: !isKsoCatalogCache && Boolean(opts.force),
@@ -577,7 +603,7 @@ async function preloadProductPassportsBatch(productIds, opts = {}) {
           continue;
         }
         const payload = data[id];
-        if (payload) applyProductPassportPayload(id, payload);
+        if (payload) applyProductPassportPayload(id, payload, { effectiveGeneration: stockGenerations.get(id) ?? null });
         else if (!isKsoCatalogCache && opts.force) {
           state.productPassports.delete(id);
           state.productCache.delete(id);
@@ -609,6 +635,8 @@ async function preloadProductPassportsBatch(productIds, opts = {}) {
 
   if (batchKey) productPassportBatchInflight.set(batchKey, task);
   task.background = Boolean(opts.background);
+  task.scope = storefrontCatalogScope();
+  task.generation = storefrontCatalogGeneration;
   task.productCount = ids.length;
   ids.forEach((id) => productPassportInflightById.set(id, task));
   await task;
@@ -1955,6 +1983,7 @@ async function mountProductDetails(options = {}) {
   if (document.body.matches(".page-shop:not(.page-kso)") && productId > 0) {
     await preloadProductPassportsBatch([productId], { details: true });
     if (!productPassportHasDetails(productId)) throw new Error('PRODUCT_PASSPORT_INCOMPLETE');
+    if (navigator.onLine !== false) await window.ensureFreshEffectiveStockConfig(productId);
     options = { ...options, product: getProductPassport(productId).product };
   }
   let initialValue = options.initialValue || options.prefillItem || null;

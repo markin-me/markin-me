@@ -16728,6 +16728,11 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     };
   }
 
+  function appendCatalogTiming(res, name, started) {
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    res.append('Server-Timing', `${name};dur=${ms.toFixed(1)}`);
+  }
+
   async function buildFullProductPassportsPayload(tenantId, storeId, ids, options = {}) {
     if (options.includeInactiveHidden || options.fresh) return buildFullProductPassportsBatch(tenantId, storeId, ids, options);
     const revision = await catalogSync.getManifest({ db, tenantId, storeId });
@@ -16761,6 +16766,12 @@ window.location.replace(${JSON.stringify(redirectUrl)});
   }
 
   async function buildFullProductPassportsBatch(tenantId, storeId, ids, options = {}) {
+      let stageStarted = process.hrtime.bigint();
+      const markStage = name => {
+        const now = process.hrtime.bigint();
+        if (options.timings) options.timings.push(`${name};dur=${(Number(now - stageStarted) / 1e6).toFixed(1)}`);
+        stageStarted = now;
+      };
       const sortedIds = [...ids].sort((a, b) => a - b);
       const [productsStamp, assignmentsStamp, groupsStamp] = await Promise.all([
         readPublicTableStamp('prod_products', 'tenant_id=? AND id IN (?)', [tenantId, sortedIds]),
@@ -16799,14 +16810,17 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       await attachPublicProductCategoryIds(rows, tenantId);
 
       const rowIds = rows.map((row) => Number(row.id || 0)).filter((id) => id > 0).sort((a, b) => a - b);
+      markStage('passport_product_data');
       const [details, support] = await Promise.all([
         buildPublicProductPassportDetails(tenantId, storeId, rowIds, !includeInactiveHidden),
         buildPublicFullProductPassportSupport(tenantId, storeId, rowIds, {
           includeEditorData: includeInactiveHidden,
         }),
       ]);
+      markStage('passport_details');
       const availabilityByProductId = await buildPublicFullProductAvailabilityMap(tenantId, storeId, rows, details);
 
+      markStage('passport_availability');
       const dependenciesByProduct = new Map();
       const relatedProductIds = new Set();
       if (!includeInactiveHidden) {
@@ -16843,6 +16857,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         relatedRows.forEach(product => relatedProducts.set(Number(product.id), product));
       }
 
+      markStage('passport_dependencies');
       const data = {};
       const versions = {};
       rows.forEach((product) => {
@@ -16899,6 +16914,11 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     try {
       const tenantId = helpers.getTenantId(req);
       const storeId = helpers.getStoreId(req);
+      if (req.query.since !== undefined) {
+        const changes = await catalogSync.getChanges({ db, tenantId, storeId, since: req.query.since });
+        res.set('Cache-Control', 'no-store');
+        return res.json({ ok: true, ...changes });
+      }
       const [rows] = await db.query(
         'SELECT id, updated_at FROM prod_products WHERE tenant_id=? AND is_active=1 AND site_visibility=1 ORDER BY id',
         [tenantId]
@@ -16919,7 +16939,11 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const ids = getPositiveIds(rawIds);
       if (!ids.length) return res.json({ ok: true, data: {}, versions: {} });
       if (ids.length > 300) return res.status(400).json({ ok: false, error: 'TOO_MANY' });
-      const result = await buildFullProductPassportsPayload(tenantId, storeId, ids, { fresh: req.body?.fresh === true });
+      const started = process.hrtime.bigint();
+      const timings = [];
+      const result = await buildFullProductPassportsPayload(tenantId, storeId, ids, { fresh: req.body?.fresh === true, timings });
+      appendCatalogTiming(res, 'passport_build_or_wait', started);
+      for (const timing of timings) res.append('Server-Timing', timing);
       res.set('x-public-cache', result.cacheStatus);
       const known = new Set(getPositiveIds(req.body?.known_related_ids || []));
       const data = Object.fromEntries(Object.entries(result.payload.data).map(([id, passport]) => [id, {
@@ -17899,7 +17923,21 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       if (!ids.length) return res.json({ ok: true, data: {} });
       if (ids.length > 100) return res.status(400).json({ ok: false, error: 'TOO_MANY' });
 
+      const started = process.hrtime.bigint();
       const stockContext = createStockAvailabilityContext({ db, tenantId, storeId });
+      const stockChecks = new Map();
+      let stockCheckCount = 0, stockCheckHits = 0, stockCheckMs = 0;
+      function checkDefaultConfigAvailability(options) {
+        const key = JSON.stringify(options.items);
+        if (stockChecks.has(key)) { stockCheckHits++; return stockChecks.get(key); }
+        stockCheckCount++;
+        const checkStarted = process.hrtime.bigint();
+        const task = checkStockAvailabilityForOrderItems(options).finally(() => {
+          stockCheckMs += Number(process.hrtime.bigint() - checkStarted) / 1e6;
+        });
+        stockChecks.set(key, task);
+        return task;
+      }
 
       const toNum = (v, fallback = 0) => {
         const n = Number(v);
@@ -18308,6 +18346,8 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         }
       }
 
+      appendCatalogTiming(res, 'config_load', started);
+      const selectionStarted = process.hrtime.bigint();
       const result = {};
       for (const pid of ids) {
         const product = productsById.get(Number(pid));
@@ -18534,7 +18574,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
             const candidateIngredients = ingredients.map((ingredient) => ({ ...ingredient }));
             let check = null;
             while (true) {
-              check = await checkStockAvailabilityForOrderItems({
+              check = await checkDefaultConfigAvailability({
                 context: stockContext,
                 db, tenantId, storeId,
                 items: [{ product_id: Number(item.target_product_id), qty: Number(item.qty || 1), variants: variant, ingredients: candidateIngredients }],
@@ -18659,7 +18699,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           }];
         };
         const isFulfillable = async (candidate, ingredientIndexes) => {
-          const check = await checkStockAvailabilityForOrderItems({
+          const check = await checkDefaultConfigAvailability({
             context: stockContext,
             db, tenantId, storeId,
             items: [{
@@ -18830,6 +18870,10 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           result[id].original_price = price.originalPrice;
         });
       }
+      appendCatalogTiming(res, 'config_selection_and_price', selectionStarted);
+      res.append('Server-Timing', `config_stock_checks;dur=${stockCheckMs.toFixed(1)}`);
+      res.set('X-Config-Checks', String(stockCheckCount));
+      res.set('X-Config-Reused-Checks', String(stockCheckHits));
       res.json({ ok: true, data: result });
     } catch (e) {
       console.error(e);

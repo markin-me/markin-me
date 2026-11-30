@@ -157,7 +157,7 @@ async function getChanges({ db, tenantId, storeId, since, limit = 500 }) {
       [tenantId, storeId, sinceRevision]
     );
     if (!checkpointRows?.length) {
-      return { changes: [], has_more: false, next_revision: sinceRevision, reset_required: true };
+      return { changes: [], has_more: false, next_revision: await getManifest({ db, tenantId, storeId }), reset_required: true };
     }
   }
   const [rows] = await db.query(

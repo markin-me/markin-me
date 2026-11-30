@@ -676,20 +676,75 @@
   const storefrontChangedProducts = new Set();
   let storefrontStorageFromRevision = null;
   let storefrontStorageUpdate = Promise.resolve();
+  let storefrontCheckpointReady = Promise.resolve();
+  let storefrontValidationTask = null;
+  let storefrontValidatedScope = '';
+  let storefrontValidatedAt = 0;
 
   function syncStorefrontCatalogScope() {
     const scope = storefrontCatalogScope();
     if (storefrontCatalogSocketScope === scope) return;
     storefrontCatalogSocketScope = scope;
-    storefrontCatalogRevision = localStorage.getItem(scope + "revision") || "0";
+    storefrontCatalogRevision = "0";
     storefrontCatalogGeneration++;
     storefrontChangedProducts.clear();
     storefrontStorageFromRevision = null;
     storefrontCatalogReset = storefrontCatalogRevision === "0";
+    storefrontValidatedScope = '';
+    storefrontValidationTask = null;
+    storefrontCheckpointReady = checkoutSettingsDb().then(db => new Promise((resolve, reject) => {
+      const tx = db.transaction('catalog', 'readonly');
+      const request = tx.objectStore('catalog').get(scope + 'checkpoint');
+      tx.oncomplete = () => {
+        if (scope === storefrontCatalogScope()) storefrontCatalogRevision = String(request.result?.revision || '0');
+        resolve();
+      };
+      tx.onabort = tx.onerror = () => reject(tx.error || new Error('CATALOG_CHECKPOINT_READ_FAILED'));
+    }));
+    // Consumers await the original promise; this handler also covers WebSocket-only starts.
+    void storefrontCheckpointReady.catch(error => console.error('Catalog checkpoint read failed:', error));
   }
+
+  async function ensureStorefrontCatalogValidated() {
+    syncStorefrontCatalogScope();
+    const scope = storefrontCatalogScope();
+    await storefrontCheckpointReady;
+    if (navigator.onLine === false || (storefrontValidatedScope === scope
+        && ((stockEventsSource && stockEventsSource.readyState === WebSocket.OPEN) || Date.now() - storefrontValidatedAt < 30000))) return;
+    if (storefrontValidationTask) return storefrontValidationTask;
+    const task = (async () => {
+      await storefrontCheckpointReady;
+      let data;
+      do {
+        data = await apiJson('/api/public/products/passports-manifest?since=' + encodeURIComponent(storefrontCatalogRevision));
+        if (scope !== storefrontCatalogScope()) throw new Error('STOREFRONT_SCOPE_CHANGED');
+        await applyStorefrontCatalogChanges(data, null);
+      } while (data.has_more);
+      if (scope === storefrontCatalogScope()) {
+        storefrontValidatedScope = scope;
+        storefrontValidatedAt = Date.now();
+      }
+    })();
+    storefrontValidationTask = task;
+    try { await task; }
+    finally { if (storefrontValidationTask === task) storefrontValidationTask = null; }
+  }
+
+  window.addEventListener('storage', event => {
+    if (!isKsoCatalogCache && event.key === storefrontCatalogScope() + 'revision') {
+      storefrontValidatedScope = '';
+      void ensureStorefrontCatalogValidated().catch(error => console.error('Cross-tab catalog synchronization failed:', error));
+    }
+  });
 
   async function storefrontPassportStorage(ids, payload = null, scope = storefrontCatalogScope(), revision = storefrontCatalogRevision) {
     await storefrontStorageUpdate;
+    if (!payload) {
+      await ensureStorefrontCatalogValidated();
+      if (scope !== storefrontCatalogScope()) throw new Error('STOREFRONT_SCOPE_CHANGED');
+      revision = storefrontCatalogRevision;
+    }
+    if (scope !== storefrontCatalogScope() || (payload && revision !== storefrontCatalogRevision)) throw new Error('STOREFRONT_CACHE_SCOPE_OR_REVISION_CHANGED');
     const db = await checkoutSettingsDb();
     return new Promise((resolve, reject) => {
       const tx = db.transaction("catalog", payload ? "readwrite" : "readonly");
@@ -699,7 +754,7 @@
         const key = scope + "passport:" + id;
         if (payload) {
           if (payload[id]) {
-            const passport = payload[id];
+            const passport = { ...payload[id] };
             for (const [relatedId, product] of Object.entries(passport.relatedProducts || {})) {
               store.put({ revision, ts: Date.now(), value: { product } }, scope + "product:" + relatedId);
             }
@@ -710,14 +765,14 @@
           const request = store.get(key);
           request.onsuccess = () => {
             const row = request.result;
-            if (row?.revision === revision && Date.now() - row.ts <= CATALOG_SNAPSHOT_MAX_AGE_MS) {
+            if (row?.revision === revision) {
               const passport = { ...row.value, relatedProducts: { ...row.value.relatedProducts } };
               rows[id] = passport;
               for (const relatedId of passport.dependency_ids || []) {
                 const relatedRequest = store.get(scope + "product:" + relatedId);
                 relatedRequest.onsuccess = () => {
                   const related = relatedRequest.result;
-                  if (related?.revision === revision && Date.now() - related.ts <= CATALOG_SNAPSHOT_MAX_AGE_MS) {
+                  if (related?.revision === revision) {
                     passport.relatedProducts[relatedId] = related.value.product;
                   }
                 };
@@ -738,70 +793,107 @@
       return;
     }
     storefrontCatalogPending = true;
-    socket.send(JSON.stringify({ type: "catalog.sync", since: storefrontCatalogRevision }));
+    void storefrontCheckpointReady.then(() => {
+      if (socket === stockEventsSource && socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: "catalog.sync", since: storefrontCatalogRevision }));
+      } else storefrontCatalogPending = false;
+    }).catch(error => { storefrontCatalogPending = false; console.error('Catalog sync start failed:', error); });
   }
 
-  function applyStorefrontCatalogChanges(payload, socket) {
-    storefrontCatalogPending = false;
-    if (storefrontStorageFromRevision === null) storefrontStorageFromRevision = storefrontCatalogRevision;
-    const next = String(payload.next_revision ?? storefrontCatalogRevision);
-    const catalogChanged = (payload.changes || []).some(change =>
-      change.entity_type !== "inventory" && change.entity_type !== "checkout_settings" &&
-      change.entity_type !== "option-group" && !(change.entity_type === "product" && change.operation === "stock"));
-    if (catalogChanged || payload.reset_required) storefrontCatalogGeneration++;
-    storefrontCatalogRevision = next;
-    localStorage.setItem(storefrontCatalogScope() + "revision", next);
-    storefrontCatalogReset ||= payload.reset_required === true;
-    for (const change of payload.changes || []) {
-      const id = Number(change.entity_id);
-      if (change.entity_type === "inventory" || (change.entity_type === "product" && change.operation === "stock")) {
-        if (id > 0) queueProductStockAvailabilityRefresh([id], { reason: "catalog_stock" });
-        else queueVisibleProductStockRefresh("catalog_stock");
-        continue;
+  async function applyStorefrontCatalogChanges(payload, socket) {
+    const scope = storefrontCatalogScope();
+    if (socket && (socket !== stockEventsSource || storefrontCatalogSocketScope !== scope)) return;
+    if (socket) storefrontCatalogPending = true;
+    const fromRevision = storefrontCatalogRevision;
+    const next = String(payload.next_revision ?? fromRevision);
+    if (BigInt(next) <= BigInt(fromRevision) && !payload.reset_required) {
+      if (socket) {
+        storefrontCatalogPending = false;
+        if (storefrontCatalogSyncAgain) { storefrontCatalogSyncAgain = false; requestStorefrontCatalogSync(socket); }
       }
-      if (change.entity_type === "product" && id > 0) storefrontChangedProducts.add(id);
-      else if (change.entity_type !== "checkout_settings" && change.entity_type !== "option-group") storefrontCatalogReset = true;
-    }
-    if (payload.has_more) {
-      requestStorefrontCatalogSync(socket);
       return;
     }
-    const ids = [...storefrontChangedProducts];
-    const reset = storefrontCatalogReset;
-    const scope = storefrontCatalogScope();
-    const fromRevision = storefrontStorageFromRevision;
-    storefrontStorageFromRevision = null;
-    storefrontStorageUpdate = storefrontStorageUpdate.then(async () => {
+    const reset = payload.reset_required === true;
+    const ids = [...new Set((payload.changes || []).filter(change => change.entity_type === 'product' && change.operation !== 'stock')
+      .map(change => Number(change.entity_id)).filter(id => id > 0))];
+    const structuralReset = reset || (payload.changes || []).some(change =>
+      !['product', 'inventory', 'checkout_settings', 'option-group'].includes(change.entity_type));
+    const invalidate = structuralReset || ids.length > 0;
+    const commit = storefrontStorageUpdate.then(async () => {
+      if (scope !== storefrontCatalogScope()) throw new Error('STOREFRONT_SCOPE_CHANGED');
+      if (BigInt(next) < BigInt(storefrontCatalogRevision)) return;
       const db = await checkoutSettingsDb();
       const changed = new Set(ids);
+      const reset = structuralReset;
       await new Promise((resolve, reject) => {
         const tx = db.transaction("catalog", "readwrite");
-        const request = tx.objectStore("catalog").openCursor();
-        request.onsuccess = () => {
-          const cursor = request.result;
-          if (!cursor) return;
-          if (String(cursor.key).startsWith(scope + "passport:") || String(cursor.key).startsWith(scope + "product:")) {
-            const row = cursor.value;
-            const passport = row.value;
-            const affected = reset || changed.has(Number(passport?.product?.id))
-              || passport?.dependency_ids?.some(id => changed.has(Number(id)))
-              || Object.keys(passport?.nestedIngredients || {}).some(id => changed.has(Number(id)))
-              || passport?.ingredients?.some(item => changed.has(Number(item.ingredient_id)))
-              || (passport?.options || passport?.optionGroups || []).some(group => group.items?.some(item =>
-                changed.has(Number(item.target_product_id || item.product_id))));
-            if (affected) cursor.delete();
-            else if (row.revision === fromRevision) cursor.update({ ...row, revision: next });
-          }
-          cursor.continue();
+        const store = tx.objectStore("catalog");
+        const checkpoint = store.get(scope + 'checkpoint');
+        checkpoint.onsuccess = () => {
+          if (BigInt(String(checkpoint.result?.revision || '0')) > BigInt(next)) { tx.abort(); return; }
+          store.put({ revision: next }, scope + 'checkpoint');
+          const request = store.openCursor();
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor) return;
+            if (String(cursor.key).startsWith(scope + "passport:") || String(cursor.key).startsWith(scope + "product:")) {
+              const row = cursor.value;
+              const passport = row.value;
+              const affected = reset || changed.has(Number(passport?.product?.id))
+                || passport?.dependency_ids?.some(id => changed.has(Number(id)))
+                || Object.keys(passport?.nestedIngredients || {}).some(id => changed.has(Number(id)))
+                || passport?.ingredients?.some(item => changed.has(Number(item.ingredient_id)))
+                || (passport?.options || passport?.optionGroups || []).some(group => group.items?.some(item =>
+                  changed.has(Number(item.target_product_id || item.product_id))));
+              if (affected) cursor.delete();
+              else if (row.revision === fromRevision) cursor.update({ ...row, revision: next });
+            }
+            cursor.continue();
+          };
         };
         tx.oncomplete = resolve;
         tx.onabort = tx.onerror = () => reject(tx.error || new Error("STOREFRONT_CACHE_REVISION_FAILED"));
       });
-    }).catch(error => console.warn("Storefront passport cache synchronization failed:", error));
-    storefrontChangedProducts.clear();
-    storefrontCatalogReset = false;
-    if (ids.length || reset) window.dispatchEvent(new CustomEvent("shop:storefront-catalog-changed", { detail: { ids, reset } }));
-    if (storefrontCatalogSyncAgain) {
+      if (scope !== storefrontCatalogScope()) return;
+      storefrontCatalogRevision = next;
+      try { localStorage.setItem(scope + 'revision', next); }
+      catch (error) { console.warn('Catalog checkpoint mirror failed:', error); }
+      storefrontCatalogReset = false;
+      if (invalidate) {
+        storefrontCatalogGeneration++;
+        const affectedIds = new Set([...state.productPassports.keys(), ...effectiveConfigRequests.keys(), ...ids]);
+        for (const id of affectedIds) {
+          const passport = getProductPassport(id);
+          if (structuralReset || ids.includes(Number(id)) || passport?.dependency_ids?.some(dep => changed.has(Number(dep)))
+              || effectiveConfigRequests.get(id)?.data?.dependency_product_ids?.some(dep => changed.has(Number(dep)))) {
+            advanceStockConfigGeneration(id);
+            upsellDefaultConfigCache.delete(id);
+          }
+        }
+      }
+      for (const change of payload.changes || []) {
+        if (change.entity_type === 'inventory' || (change.entity_type === 'product' && change.operation === 'stock')) {
+          const id = Number(change.entity_id);
+          const refresh = new Set(id > 0 ? [id] : collectVisibleProductIdsForStock());
+          if (id > 0) for (const productId of new Set([...state.productPassports.keys(), ...effectiveConfigRequests.keys()])) {
+            if (getProductPassport(productId)?.dependency_ids?.some(dep => Number(dep) === id)
+                || effectiveConfigRequests.get(productId)?.data?.dependency_product_ids?.some(dep => Number(dep) === id)) refresh.add(productId);
+          }
+          for (const productId of refresh) {
+            advanceStockConfigGeneration(productId);
+            upsellDefaultConfigCache.delete(productId);
+          }
+          queueProductStockAvailabilityRefresh([...refresh], { reason: 'catalog_stock' });
+        }
+      }
+    });
+    // Retain an operational queue after a failed transaction, but propagate its error.
+    storefrontStorageUpdate = commit.catch(error => console.error('Storefront cache synchronization failed:', error));
+    await commit;
+    if (scope !== storefrontCatalogScope()) return;
+    if (invalidate) window.dispatchEvent(new CustomEvent('shop:storefront-catalog-changed', { detail: { ids, reset: structuralReset } }));
+    if (socket) storefrontCatalogPending = false;
+    if (socket && (payload.has_more || storefrontCatalogSyncAgain)) {
       storefrontCatalogSyncAgain = false;
       requestStorefrontCatalogSync(socket);
     }
@@ -4954,6 +5046,9 @@
   window.submitShopOrder = submitShopOrder;
 
   async function apiJson(url, opts = {}) {
+    if (!isKsoCatalogCache && url === '/api/public/products/batch/default-cart-config' && opts.method === 'POST') {
+      return requestEffectiveConfigs(opts.body?.ids || []);
+    }
     const key = ksoCatalogResourceKey(url, opts);
     if (!key) return fetchShopJson(url, opts);
     if (catalogResources.has(key)) return clonePassportValue(catalogResources.get(key));
@@ -5162,6 +5257,53 @@
   let cartEnhancersRefreshPromise = null;
   let cartEnhancersLastRefreshSignature = "";
   const upsellDefaultConfigCache = new Map();
+  const effectiveConfigRequests = new Map();
+  let effectiveConfigScope = '';
+
+  async function requestEffectiveConfigs(productIds) {
+    const scope = storefrontCatalogScope();
+    if (effectiveConfigScope !== scope) {
+      effectiveConfigRequests.clear();
+      effectiveConfigScope = scope;
+    }
+    const ids = [...new Set(productIds.map(Number).filter(id => Number.isFinite(id) && id > 0))];
+    const missing = ids.filter(id => {
+      const entry = effectiveConfigRequests.get(id);
+      return !entry || entry.generation !== getStockConfigGeneration(id)
+        || (entry.settled && (!stockEventsSource || stockEventsSource.readyState !== WebSocket.OPEN) && Date.now() - entry.ts > 30000);
+    });
+    if (missing.length) {
+      const generations = new Map(missing.map(id => [id, getStockConfigGeneration(id)]));
+      const request = fetchShopJson('/api/public/products/batch/default-cart-config', { method: 'POST', body: { ids: missing } })
+        .then(json => {
+          if (scope !== storefrontCatalogScope()) throw new Error('EFFECTIVE_CONFIG_SCOPE_CHANGED');
+          return json;
+        });
+      for (const id of missing) {
+        const entry = { generation: generations.get(id), promise: null, settled: false, ts: Date.now() };
+        entry.promise = request.then(json => {
+          entry.settled = true;
+          entry.ts = Date.now();
+          entry.data = json.data?.[id];
+          if (!entry.data && effectiveConfigRequests.get(id) === entry) effectiveConfigRequests.delete(id);
+          return entry.data;
+        }).catch(error => {
+          if (effectiveConfigRequests.get(id) === entry) effectiveConfigRequests.delete(id);
+          throw error;
+        });
+        effectiveConfigRequests.set(id, entry);
+      }
+    }
+    const entries = ids.map(id => [id, effectiveConfigRequests.get(id)]);
+    const rows = await Promise.all(entries.map(async ([id, entry]) => [id, await entry.promise]));
+    if (scope !== storefrontCatalogScope()) throw new Error('EFFECTIVE_CONFIG_SCOPE_CHANGED');
+    const stale = entries.filter(([id, entry]) => entry.generation !== getStockConfigGeneration(id)).map(([id]) => id);
+    if (stale.length) {
+      const fresh = await requestEffectiveConfigs(stale);
+      for (const row of rows) if (stale.includes(row[0])) row[1] = fresh.data[row[0]];
+    }
+    return { ok: true, data: Object.fromEntries(rows.filter(([, value]) => value != null).map(([id, value]) => [id, clonePassportValue(value)])) };
+  }
   let upsellConfigObserver = null;
   let upsellConfigObserverRoot = null;
   let upsellConfigBatchTimer = null;
@@ -5408,10 +5550,12 @@
       canFulfill: product.is_available,
     }, "effective_stock_config");
     upsellDefaultConfigCache.set(pid, {
+      scope: storefrontCatalogScope(),
       promise: Promise.resolve(config), data: config, ts: Date.now(), generation: currentGeneration,
     });
     mergeProductPassport(pid, { product, defaultConfig: config });
-    if (!isKsoCatalogCache && defaultPriceCache.has(pid)) {
+    if (!isKsoCatalogCache && defaultPriceCache.has(pid)
+        && typeof productPassportHasDetails === 'function' && productPassportHasDetails(pid)) {
       const pricing = typeof product.pricing_config_json === "string"
         ? JSON.parse(product.pricing_config_json) : product.pricing_config_json;
       if (pricing?.mode === "auto" || (pricing?.mode !== "manual" && product.price_source === "auto")) {
@@ -5748,6 +5892,7 @@
             requestKsoCatalogSync();
           } else {
             syncStorefrontCatalogScope();
+            storefrontValidatedScope = '';
             storefrontCatalogPending = false;
             requestStorefrontCatalogSync(socket);
           }
@@ -5796,7 +5941,11 @@
         if (isKsoCatalogCache && payload.type === 'catalog.changes') {
           void applyKsoCatalogChanges(payload, socket);
         }
-        if (!isKsoCatalogCache && payload.type === "catalog.changes") applyStorefrontCatalogChanges(payload, socket);
+        if (!isKsoCatalogCache && payload.type === "catalog.changes") void applyStorefrontCatalogChanges(payload, socket).catch(error => {
+          storefrontCatalogPending = false;
+          storefrontValidatedScope = '';
+          console.error('Catalog changes failed:', error);
+        });
         if (payload.type === "stock.changed" && !isKsoCatalogCache) void applyStockChangedEvent(payload);
         if (payload.type === "stock.resync") {
           if (isKsoCatalogCache) { requestKsoCatalogSync(); return; }
@@ -18392,23 +18541,10 @@ function updateCartBadge() {
     renderCategoryChips();
     renderProducts();
     updateCartBadge();
-    if (!isKsoCatalogCache) queueCatalogPassportRefresh();
+    if (!isKsoCatalogCache) void ensureStorefrontCatalogValidated().catch(error => console.error("Catalog validation failed:", error));
     return true;
   }
 
-  function queueCatalogPassportRefresh() {
-    try {
-      if (!(state.productPassports instanceof Map) || !state.productPassports.size) return;
-      const ids = Array.from(state.productPassports.keys())
-        .map((id) => Number(id))
-        .filter((id) => Number.isFinite(id) && id > 0)
-        .slice(0, 300);
-      if (!ids.length) return;
-      setTimeout(() => {
-        refreshCatalogPassportBatch(ids).catch(() => {});
-      }, 1200);
-    } catch {}
-  }
 
   async function refreshCatalogPassportBatch(ids) {
     const productIds = Array.isArray(ids)
@@ -18776,7 +18912,7 @@ function updateCartBadge() {
     if (!Number.isFinite(pid) || pid <= 0) return null;
     const cached = upsellDefaultConfigCache.get(pid) || null;
     if (!cached) return null;
-    if (Number(cached.generation || 0) !== getStockConfigGeneration(pid)) {
+    if ((!isKsoCatalogCache && cached.scope !== storefrontCatalogScope()) || Number(cached.generation || 0) !== getStockConfigGeneration(pid)) {
       upsellDefaultConfigCache.delete(pid);
       return null;
     }
@@ -18787,6 +18923,7 @@ function updateCartBadge() {
     const pid = Number(productId || 0);
     if (!Number.isFinite(pid) || pid <= 0 || !config || typeof config !== "object") return;
     upsellDefaultConfigCache.set(pid, {
+      scope: storefrontCatalogScope(),
       promise: Promise.resolve(config), data: config, ts: Date.now(), generation: getStockConfigGeneration(pid),
     });
   };
@@ -18797,17 +18934,19 @@ function updateCartBadge() {
     const cached = getUpsellDefaultConfigCacheEntry(pid);
     if (cached && cached.promise) return cached.promise;
     const requestGeneration = getStockConfigGeneration(pid);
+    const requestScope = storefrontCatalogScope();
     const passport = typeof getProductPassport === "function" ? getProductPassport(pid) : null;
-    if (requestGeneration === 0 && passport?.defaultConfig && typeof passport.defaultConfig === "object") {
+    if (isKsoCatalogCache && requestGeneration === 0 && passport?.defaultConfig && typeof passport.defaultConfig === "object") {
       const cfg = passport.defaultConfig;
       upsellDefaultConfigCache.set(pid, {
+      scope: storefrontCatalogScope(),
         promise: Promise.resolve(cfg), data: cfg, ts: Date.now(), generation: requestGeneration,
       });
       return Promise.resolve(cfg);
     }
 
     const promise = (async () => {
-      if (requestGeneration === 0 && typeof window.preloadProductPassportsBatch === "function") {
+      if (isKsoCatalogCache && requestGeneration === 0 && typeof window.preloadProductPassportsBatch === "function") {
         await window.preloadProductPassportsBatch([pid], { details: true }).catch(() => {});
         const warmedPassport = typeof getProductPassport === "function" ? getProductPassport(pid) : null;
         if (warmedPassport?.defaultConfig && typeof warmedPassport.defaultConfig === "object") {
@@ -18817,8 +18956,9 @@ function updateCartBadge() {
       return buildUpsellDefaultCartConfig(pid, sourceProduct);
     })()
       .then((cfg) => {
+        if (!isKsoCatalogCache && requestScope !== storefrontCatalogScope()) throw new Error("EFFECTIVE_CONFIG_SCOPE_CHANGED");
         if (requestGeneration !== getStockConfigGeneration(pid)) {
-          upsellDefaultConfigCache.delete(pid);
+          if (upsellDefaultConfigCache.get(pid)?.promise === promise) upsellDefaultConfigCache.delete(pid);
           return warmUpsellDefaultConfig(pid, state.productCache.get(pid) || sourceProduct);
         }
         applyEffectiveStockConfigRow(pid, cfg, requestGeneration);
@@ -18828,11 +18968,12 @@ function updateCartBadge() {
         return cfg;
       })
       .catch((err) => {
-        upsellDefaultConfigCache.delete(pid);
+        if (upsellDefaultConfigCache.get(pid)?.promise === promise) upsellDefaultConfigCache.delete(pid);
         throw err;
       });
 
     upsellDefaultConfigCache.set(pid, {
+      scope: storefrontCatalogScope(),
       promise, data: null, ts: Date.now(), generation: requestGeneration,
     });
     return promise;
@@ -18857,9 +18998,10 @@ function updateCartBadge() {
 
     unresolved.forEach((id) => {
       const passport = typeof getProductPassport === "function" ? getProductPassport(id) : null;
-      if (getStockConfigGeneration(id) === 0 && passport?.defaultConfig && typeof passport.defaultConfig === "object") {
+      if (isKsoCatalogCache && getStockConfigGeneration(id) === 0 && passport?.defaultConfig && typeof passport.defaultConfig === "object") {
         const cfg = passport.defaultConfig;
         upsellDefaultConfigCache.set(id, {
+        scope: storefrontCatalogScope(),
           promise: Promise.resolve(cfg), data: cfg, ts: Date.now(), generation: getStockConfigGeneration(id),
         });
       }
@@ -18867,13 +19009,14 @@ function updateCartBadge() {
 
     const byId = productsById instanceof Map ? productsById : new Map();
     let remaining = unresolved.filter((id) => !getUpsellDefaultConfigCacheEntry(id));
-    if (remaining.length && typeof window.preloadProductPassportsBatch === "function") {
+    if (isKsoCatalogCache && remaining.length && typeof window.preloadProductPassportsBatch === "function") {
       await window.preloadProductPassportsBatch(remaining, { details: true }).catch(() => {});
       remaining.forEach((id) => {
         const passport = typeof getProductPassport === "function" ? getProductPassport(id) : null;
-        if (getStockConfigGeneration(id) === 0 && passport?.defaultConfig && typeof passport.defaultConfig === "object") {
+        if (isKsoCatalogCache && getStockConfigGeneration(id) === 0 && passport?.defaultConfig && typeof passport.defaultConfig === "object") {
           const cfg = passport.defaultConfig;
           upsellDefaultConfigCache.set(id, {
+        scope: storefrontCatalogScope(),
             promise: Promise.resolve(cfg), data: cfg, ts: Date.now(), generation: getStockConfigGeneration(id),
           });
         }
@@ -18905,6 +19048,7 @@ function updateCartBadge() {
         return warmUpsellDefaultConfig(id, byId.get(id) || state.productCache.get(id) || null);
       });
       upsellDefaultConfigCache.set(id, {
+        scope: storefrontCatalogScope(),
         promise: productPromise, data: null, ts: Date.now(), generation: requestGenerations.get(id),
       });
     });
