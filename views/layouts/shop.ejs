@@ -154,6 +154,8 @@
         photo.style.display = 'none';
         photo.removeAttribute('src');
         splash.style.backgroundColor = url ? '#dca36c' : '#fff';
+        if (url) splash.setAttribute('data-theme-color', '#dca36c');
+        else splash.removeAttribute('data-theme-color');
         if (themeMeta) themeMeta.content = url ? '#dca36c' : previousTheme;
         if (!url) return;
         cached.then(function (record) {
@@ -180,6 +182,7 @@
       else portrait.addListener(loadPhoto);
       function cleanup() {
         stopped = true;
+        splash.removeAttribute('data-theme-color');
         if (objectUrl) URL.revokeObjectURL(objectUrl);
         if (portrait.removeEventListener) portrait.removeEventListener('change', loadPhoto);
         else portrait.removeListener(loadPhoto);

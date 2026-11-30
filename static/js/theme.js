@@ -210,7 +210,8 @@
     }
     const themeColorMeta = document.getElementById('themeColorMeta');
     if (themeColorMeta) {
-      themeColorMeta.content = theme === 'dark' ? '#1a1a1a' : '#ffffff';
+      const splashColor = document.getElementById('shopSplash')?.getAttribute('data-theme-color');
+      themeColorMeta.content = splashColor || (theme === 'dark' ? '#1a1a1a' : '#ffffff');
     }
     applyBrand(theme);
   }
