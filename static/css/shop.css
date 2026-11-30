@@ -11021,6 +11021,16 @@ body.page-shop.shop-company-chat-open{
 }
 
 @media (max-width: 768px){
+  body.page-shop:not(.page-kso) .shop-company-chat-overlay,
+  body.page-shop:not(.page-kso) .shop-company-chat-overlay.is-open,
+  body.page-shop:not(.page-kso) .shop-company-chat-modal{
+    transition: none;
+  }
+
+  body.page-shop:not(.page-kso) .shop-company-chat-overlay[hidden]{
+    display: none;
+  }
+
   .shop-company-chat-overlay{
     padding: 0;
     justify-content: stretch;

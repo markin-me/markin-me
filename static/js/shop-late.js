@@ -31360,7 +31360,7 @@ function renderSheetAddressList() {
     sheetNavigationState.data = { sourceScreen, returnToProfile };
     document.body.classList.add("shop-orders-page-active");
     page.classList.remove("hidden");
-    window.AppModal?.animateOpen(page);
+    if (window.matchMedia?.("(max-width: 768px)").matches !== true) window.AppModal?.animateOpen(page);
     setActiveNav(returnToProfile || sourceScreen === "profile" ? "profile" : "orders");
     content.scrollTop = 0;
 
@@ -39040,7 +39040,6 @@ async function initShopLate() {
         && window.matchMedia?.("(max-width: 768px)").matches === true;
       let shopRootHistoryRestoring = false;
       let shopExitPromptOpen = false;
-      let shopHomeBackGeneration = null;
       const shopRootTransientHistoryKeys = [
         "sheet",
         "shopBack",
@@ -39116,7 +39115,6 @@ async function initShopLate() {
 
       const openShopExitPrompt = () => {
         if (shopExitPromptOpen) return;
-        shopHomeBackGeneration = null;
         shopExitPromptOpen = true;
         if (typeof window.openShopExitConfirmation !== "function") {
           restoreShopRootGuard();
@@ -39125,12 +39123,12 @@ async function initShopLate() {
         }
         window.openShopExitConfirmation({
           onStay: () => {
-            restoreShopRootGuard();
+            if (window.history.state?.shopRootGuard !== true) restoreShopRootGuard();
             shopExitPromptOpen = false;
           },
           onExit: () => {
             shopExitPromptOpen = false;
-            window.history.back();
+            window.history.go(window.history.state?.shopRootGuard === true ? -2 : -1);
           },
         });
       };
@@ -39153,6 +39151,19 @@ async function initShopLate() {
       }
 
       if (shopRootHistoryEnabled) {
+        window.requestShopHomeBack = ({ checkOnly = false } = {}) => {
+          if (!elNavMenu?.classList.contains("is-active")
+            || window.AppModal?.isOpen?.()
+            || document.body.matches('.shop-details-page-active, .shop-profile-settings-page-active, .shop-address-page-active, .shop-favorites-page-active, .shop-bonus-program-page-active, .shop-profile-page-active, .shop-cart-page-active, .shop-orders-page-active, .shop-company-chat-open, .shop-company-chat-page-active')) return false;
+          if (!checkOnly) openShopExitPrompt();
+          return true;
+        };
+        document.querySelector(".shop-mobile-bottom-container")?.addEventListener("click", (event) => {
+          const button = event.target.closest("#shopNavOrders, #shopNavProfile, #shopCompanyChatOpenBtn");
+          if (!button?.classList.contains("is-active")) return;
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }, true);
         elNavCart?.addEventListener("click", () => pushShopRootScreen("cart"), { capture: true });
         elNavProfile?.addEventListener("click", () => pushShopRootScreen("profile"), { capture: true });
         elNavMenu?.addEventListener("click", (event) => {
@@ -39162,24 +39173,24 @@ async function initShopLate() {
             document.getElementById("shopProfileOrdersPage")?._shopOrdersClosePage?.({ restoreNavigation: false });
             closeShopSheetIfOpen();
             showShopRootHome();
-            window.history.replaceState(buildShopRootHistoryState("home"), "", window.location.href);
+            window.history.replaceState(buildShopRootHistoryState("home", { shopRootGuard: true }), "", window.location.href);
             return;
           }
           if (getShopRootScreen() === "home") return;
           event.preventDefault();
           event.stopImmediatePropagation();
-          window.history.back();
+          closeShopSheetIfOpen();
+          showShopRootHome();
+          window.history.replaceState(buildShopRootHistoryState("home", { shopRootGuard: true }), "", window.location.href);
         }, { capture: true });
         window.addEventListener("popstate", (event) => {
           if (event.state?.shopRootPage !== true || String(event.state.shopRootScreen || "home") !== "home") {
-            shopHomeBackGeneration = null;
             return;
           }
           // Nested screens own their Back action; arriving at home is not an exit attempt.
           if (window.AppModal?.isOpen?.()
             || shopRootTransientHistoryKeys.some(key => Boolean(event.state[key]))
             || document.body.matches('.shop-details-page-active, .shop-profile-settings-page-active, .shop-address-page-active, .shop-favorites-page-active, .shop-bonus-program-page-active')) {
-            shopHomeBackGeneration = null;
             if (!shopExitPromptOpen && event.state.shopRootGuard !== true
               && !shopRootTransientHistoryKeys.some(key => Boolean(event.state[key]))) restoreShopRootGuard();
             return;
@@ -39188,15 +39199,9 @@ async function initShopLate() {
             && !document.body.matches('.shop-profile-page-active, .shop-cart-page-active, .shop-orders-page-active, .shop-company-chat-open, .shop-company-chat-page-active');
           if (wasHome) {
             if (shopExitPromptOpen) return;
-            if (shopHomeBackGeneration === shopNavigationGeneration) {
-              openShopExitPrompt();
-            } else {
-              shopHomeBackGeneration = shopNavigationGeneration;
-              if (event.state.shopRootGuard !== true) restoreShopRootGuard();
-            }
+            openShopExitPrompt();
             return;
           }
-          shopHomeBackGeneration = null;
           shopRootHistoryRestoring = true;
           try {
             showShopRootHome();
@@ -39337,7 +39342,6 @@ async function initShopLate() {
       };
       if (originalOpen && typeof originalOpen === 'function') {
         window.AppModal.open = function(opts) {
-          shopHomeBackGeneration = null;
           if (elOrderDetailsFooterActions?.classList.contains('shop-order-modal-footer')) resetOrderDetailsTransientUi();
           // Добавляем запись в историю перед открытием только если sheet еще не открыт
           if (opts?.skipSheetHistory !== true && !isOpeningSheet && (!window.AppModal.isOpen || !window.AppModal.isOpen())) {

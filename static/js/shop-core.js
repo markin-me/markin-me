@@ -12314,9 +12314,7 @@ function showPickupListView(backMode = "checkout") {
     const isMobileProfile = window.matchMedia?.("(max-width: 768px)").matches === true;
     if (elProfileContent) elProfileContent.classList.toggle("hidden", isMobileProfile);
     if (elProfilePage) {
-      const wasHidden = elProfilePage.classList.contains("hidden");
       elProfilePage.classList.toggle("hidden", !isMobileProfile);
-      if (isMobileProfile && wasHidden) window.AppModal?.animateOpen(elProfilePage);
     }
     hideDesktopBenefitsPanels({ clearDetail: true });
     setCartHeader({ title: "Профиль", showAddressChip: false, showProfileActions: true, showBack: false });
@@ -21179,16 +21177,35 @@ function bindIosBackSwipeGuard() {
 
   const ua = String(navigator.userAgent || "");
   const isAppleTouch = /iP(hone|od|ad)/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  if (!isAppleTouch) return;
+  if (!isAppleTouch && !(navigator.maxTouchPoints > 0)) return;
 
   let startX = 0;
   let startY = 0;
   let tracking = false;
+  let homeBackGesture = false;
+  let forwardGesture = false;
+  let backDistance = 0;
   const EDGE_PX = 24;
   const SWIPE_TRIGGER_PX = 18;
   const VERTICAL_TOLERANCE_PX = 14;
 
   document.addEventListener("touchstart", (event) => {
+    tracking = false;
+    homeBackGesture = false;
+    forwardGesture = false;
+    backDistance = 0;
+    if (!window.matchMedia("(max-width: 768px)").matches || event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    startX = touch.clientX;
+    startY = touch.clientY;
+    forwardGesture = startX >= window.innerWidth - EDGE_PX;
+    homeBackGesture = startX <= EDGE_PX && window.requestShopHomeBack?.({ checkOnly: true }) === true;
+    if (forwardGesture || homeBackGesture) {
+      tracking = true;
+      if (event.cancelable && !event.target.closest('button, a, input, textarea, select, [role="button"], [contenteditable="true"]')) event.preventDefault();
+      return;
+    }
+    if (!isAppleTouch) return;
     if (
       document.body?.classList.contains("shop-bonus-program-page-active")
       || document.body?.classList.contains("shop-company-chat-page-active")
@@ -21196,12 +21213,8 @@ function bindIosBackSwipeGuard() {
       tracking = false;
       return;
     }
-    const touch = event.touches && event.touches[0];
-    if (!touch) return;
-    startX = touch.clientX;
-    startY = touch.clientY;
     tracking = startX <= EDGE_PX;
-  }, { passive: true });
+  }, { passive: false });
 
   document.addEventListener("touchmove", (event) => {
     if (!tracking) return;
@@ -21209,12 +21222,18 @@ function bindIosBackSwipeGuard() {
     if (!touch) return;
     const dx = touch.clientX - startX;
     const dy = Math.abs(touch.clientY - startY);
+    if (homeBackGesture || forwardGesture) {
+      backDistance = dy < VERTICAL_TOLERANCE_PX ? dx : 0;
+      if (event.cancelable) event.preventDefault();
+      return;
+    }
     if (dx > SWIPE_TRIGGER_PX && dy < VERTICAL_TOLERANCE_PX) {
       event.preventDefault();
     }
   }, { passive: false });
 
   document.addEventListener("touchend", () => {
+    if (tracking && homeBackGesture && backDistance >= 64) window.requestShopHomeBack?.();
     tracking = false;
   }, { passive: true });
   document.addEventListener("touchcancel", () => {

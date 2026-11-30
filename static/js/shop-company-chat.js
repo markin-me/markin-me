@@ -8379,7 +8379,7 @@
     overlay.hidden = false;
     void overlay.offsetWidth;
     overlay.classList.add("is-open");
-    window.AppModal?.animateOpen(modal, { backdrop: overlay });
+    if (!isCompanyChatPageMode()) window.AppModal?.animateOpen(modal, { backdrop: overlay });
     overlay.setAttribute("aria-hidden", "false");
     document.body.classList.add("shop-company-chat-open");
     lockBackgroundPageScrollForChat();
@@ -8643,7 +8643,7 @@
     overlay.hidden = false;
     void overlay.offsetWidth;
     overlay.classList.add("is-open");
-    window.AppModal?.animateOpen(modal, { backdrop: overlay });
+    if (!isCompanyChatPageMode()) window.AppModal?.animateOpen(modal, { backdrop: overlay });
     overlay.setAttribute("aria-hidden", "false");
     syncOpenButtonActiveState();
     document.body.classList.add("shop-company-chat-open");
@@ -8749,7 +8749,7 @@
       window.history.back();
       return;
     }
-    if (!closeOptions.afterAnimation && window.AppModal?.animateClose(modal, {
+    if (!isCompanyChatPageMode() && !closeOptions.afterAnimation && window.AppModal?.animateClose(modal, {
       backdrop: overlay,
       onFinish: () => closeCompanyChat({ ...closeOptions, afterAnimation: true }),
     })) return;
@@ -14760,14 +14760,11 @@
     importantMessageDetailsLayoutObserver.observe(importantMessageDetailsView);
     importantMessageDetailsLayoutObserver.observe(importantMessageDetails);
   }
-  ["shopNavMenu", "shopNavCart", "shopNavProfile"].forEach(function (buttonId) {
-    const button = document.getElementById(buttonId);
-    if (!button) return;
-    button.addEventListener("click", function (event) {
-      if (messageCenterScreen !== "home" || !overlay.classList.contains("is-open")) return;
-      closeCompanyChat({ fromHistory: true });
-    }, { capture: true });
-  });
+  mobileOpenBtn?.closest(".shop-nav")?.addEventListener("click", function (event) {
+    if (!isCompanyChatPageMode() || !event.target.closest("#shopNavMenu, #shopNavCart, #shopNavProfile, #shopNavOrders")) return;
+    if (!overlay.classList.contains("is-open")) return;
+    closeCompanyChat({ fromHistory: true, afterAnimation: true });
+  }, { capture: true });
 
   closeBtn.addEventListener("click", function (event) {
     event.preventDefault();
