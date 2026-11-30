@@ -819,6 +819,10 @@
     const structuralReset = reset || (payload.changes || []).some(change =>
       !['product', 'inventory', 'checkout_settings', 'option-group'].includes(change.entity_type));
     const invalidate = structuralReset || ids.length > 0;
+    // The UI consumer lives in shop-late. Do not advance the checkpoint before
+    // that consumer exists, otherwise an early change can be lost until reload.
+    if (invalidate && !window.__shopLateLoaded) await ensureShopLateLoaded();
+    if (scope !== storefrontCatalogScope() || (socket && socket !== stockEventsSource)) return;
     const commit = storefrontStorageUpdate.then(async () => {
       if (scope !== storefrontCatalogScope()) throw new Error('STOREFRONT_SCOPE_CHANGED');
       if (BigInt(next) < BigInt(storefrontCatalogRevision)) return;
@@ -937,10 +941,22 @@
         }catch(error){console.error('Checkout settings cache read failed:',error);}
       }
       const storeId=getActiveStoreId();
-      const response=await fetch('/api/public/order-config',{headers:{'x-tenant-id':String(tenantId),'x-store-id':String(storeId)},cache:'no-store'});
-      const json=await response.json();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 60000);
+      let response, json;
+      try {
+        response=await fetch('/api/public/order-config',{headers:{'x-tenant-id':String(tenantId),'x-store-id':String(storeId)},cache:'no-store',signal:controller.signal});
+        json=await response.json();
+        reportShopConnection(response.status < 500 ? 'http' : 'server-error');
+        if (response.status >= 500 && scope === checkoutSettingsScope()) reportShopConnection('load-failed', '/api/public/order-config');
+      } catch (error) {
+        reportShopConnection('request-error');
+        if (scope === checkoutSettingsScope()) reportShopConnection('load-failed', '/api/public/order-config');
+        throw error;
+      } finally { clearTimeout(timer); }
       if(!response.ok || !json?.ok || !json.data)throw new Error(json?.error || 'CHECKOUT_SETTINGS_LOAD_FAILED');
       if(scope!==checkoutSettingsScope())throw new Error('CHECKOUT_SCOPE_CHANGED');
+      reportShopConnection('load-ready', '/api/public/order-config');
       return setShopOrderConfigSnapshot(json.data);
     })().finally(()=>checkoutSettingsRequests.delete(scope));
     checkoutSettingsRequests.set(scope,task);
@@ -5067,6 +5083,7 @@
   }
 
   async function fetchShopJson(url, opts = {}) {
+    const requestScope = checkoutSettingsScope();
     const catalogRequestGeneration = catalogGeneration;
     const token = getCustomerToken();
     const referralCode = getStoredReferralCode();
@@ -5079,17 +5096,35 @@
       ...(opts.headers || {}),
     };
 
-    const res = await fetch(url, {
-      method: opts.method || "GET",
-      headers,
-      body: opts.body ? JSON.stringify(opts.body) : undefined,
-      signal: opts.signal,
-    });
+    const boundedRead = !isKsoCatalogCache && !opts.signal &&
+      ((!opts.method || opts.method === 'GET') || url === '/api/public/products/batch/categories');
+    const tracksLoad = !isKsoCatalogCache && ((!opts.method || opts.method === 'GET')
+      || /^\/api\/public\/(?:products|options|combos)\//.test(url));
+    const controller = boundedRead ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 60000) : null;
+    let res, json;
+    try {
+      res = await fetch(url, {
+        method: opts.method || "GET", headers,
+        body: opts.body ? JSON.stringify(opts.body) : undefined,
+        signal: opts.signal || controller?.signal,
+      });
+      reportShopConnection(res.status < 500 ? 'http' : 'server-error');
+      json = await res.json().catch(() => null);
+    } catch (error) {
+      reportShopConnection('request-error');
+      if (tracksLoad && !opts.signal?.aborted && requestScope === checkoutSettingsScope() && token === getCustomerToken()) {
+        reportShopConnection('load-failed', url);
+      }
+      throw error;
+    } finally { clearTimeout(timer); }
 
     if (isKsoCatalogCache && /^\/api\/public\/(?:products(?:\/|\?)|options\/|combos\/)/.test(url)) await waitForKsoCatalogIdle();
-    const json = await res.json().catch(() => null);
     if (isKsoCatalogCache && /^\/api\/public\/(?:products(?:\/|\?)|options\/|combos\/)/.test(url)
       && catalogRequestGeneration !== catalogGeneration) throw new Error('CATALOG_CHANGED_DURING_REQUEST');
+    if (!isKsoCatalogCache && (requestScope !== checkoutSettingsScope() || token !== getCustomerToken())) throw new Error('STOREFRONT_SCOPE_CHANGED');
+    if (tracksLoad && !opts.signal?.aborted && (res.status >= 500 || (res.ok && !json))) reportShopConnection('load-failed', url);
+    if (tracksLoad && json && res.status < 500) reportShopConnection('load-ready', url);
     if (!json || json.ok !== true) {
       const err = json?.error || `API_ERROR (${res.status})`;
       const e = new Error(err);
@@ -5232,6 +5267,15 @@
   let stockEventsSource = null;
   let stockEventsStoreId = null;
   let stockEventsReconnectTimer = null;
+  let stockEventsHealthTimer = null;
+  let stockEventsLastReplyAt = 0;
+  let stockEventsHealthNotBefore = 0;
+  let storefrontStartupSync = null;
+  let storefrontStartupRetryTimer = null;
+  let storefrontStartupComplete = false;
+  const reportShopConnection = (kind, resource) => {
+    if (!isKsoCatalogCache) window.updateShopConnection?.(kind, resource);
+  };
   let stockEventsWaitLoopStarted = false;
   let stockEventsWaitLoopToken = 0;
   let stockEventsWaitSupported = true;
@@ -5255,6 +5299,7 @@
   let cartEnhancersDataLoadPromise = null;
   let cartEnhancersPreloadPromise = null;
   let cartEnhancersRefreshPromise = null;
+  let cartEnhancersValidating = false;
   let cartEnhancersLastRefreshSignature = "";
   const upsellDefaultConfigCache = new Map();
   const effectiveConfigRequests = new Map();
@@ -5686,6 +5731,8 @@
   }
 
   function closeStockEventsSource() {
+    clearInterval(stockEventsHealthTimer);
+    stockEventsHealthTimer = null;
     rejectShopRealtimeRequests();
     if (stockEventsSource) {
       try { stockEventsSource.close(); } catch {}
@@ -5725,7 +5772,7 @@
 
       }
 
-      await warmupCartProducts();
+      if (isKsoCatalogCache || isStorefrontCartVisible()) await warmupCartProducts();
       pruneUnavailableCartItems();
     } catch (e) {
       console.warn("Stock sync refresh failed:", reason, e);
@@ -5870,10 +5917,26 @@
     stockEventsStoreId = currentStoreId;
     stockEventsToken = token;
     if (typeof WebSocket !== "function") return;
+    if (!isKsoCatalogCache && navigator.onLine === false) { reportShopConnection('offline'); return; }
+    reportShopConnection('connecting');
     const protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const url = `${protocol}//${location.host}/api/stock-ws?tenant_id=${encodeURIComponent(tenantId)}&store_id=${encodeURIComponent(currentStoreId)}`;
     const socket = new WebSocket(url);
     stockEventsSource = socket;
+    if (!isKsoCatalogCache) {
+      stockEventsLastReplyAt = Date.now();
+      stockEventsHealthTimer = setInterval(() => {
+        if (stockEventsSource !== socket || document.visibilityState !== 'visible') return;
+        if (Date.now() >= stockEventsHealthNotBefore && Date.now() - stockEventsLastReplyAt > 90000) {
+          reportShopConnection('disconnected');
+          // Detach first: a stalled CONNECTING socket must not block the next attempt.
+          closeStockEventsSource();
+          stockEventsReconnectTimer = setTimeout(ensurePublicStockEventsConnection, 1000);
+        } else if (socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: 'ping' }));
+        }
+      }, 30000);
+    }
     socket.addEventListener("open", () => {
       if (stockEventsSource !== socket) return;
       if (stockEventsReconnectTimer) clearTimeout(stockEventsReconnectTimer);
@@ -5883,6 +5946,8 @@
       if (stockEventsSource !== socket) return;
       try {
         const payload = JSON.parse(String(event.data || ""));
+        stockEventsLastReplyAt = Date.now();
+        reportShopConnection('socket');
         if (payload.type === "ready") {
           stockReconnectAttempt = 0;
           shopRealtimeReady = payload.order_commands === true;
@@ -5945,6 +6010,9 @@
           storefrontCatalogPending = false;
           storefrontValidatedScope = '';
           console.error('Catalog changes failed:', error);
+          setTimeout(() => {
+            if (socket === stockEventsSource) requestStorefrontCatalogSync(socket);
+          }, 15000);
         });
         if (payload.type === "stock.changed" && !isKsoCatalogCache) void applyStockChangedEvent(payload);
         if (payload.type === "stock.resync") {
@@ -5960,7 +6028,10 @@
     });
     socket.addEventListener("close", () => {
       if (stockEventsSource !== socket) return;
+      clearInterval(stockEventsHealthTimer);
+      stockEventsHealthTimer = null;
       stockEventsSource = null;
+      reportShopConnection('disconnected');
       rejectShopRealtimeRequests();
       if (stockEventsReconnectTimer) clearTimeout(stockEventsReconnectTimer);
       stockEventsReconnectTimer = setTimeout(ensurePublicStockEventsConnection, Math.min(15000, 1000 * (2 ** stockReconnectAttempt++)) + Math.floor(Math.random() * 500));
@@ -6101,6 +6172,11 @@
 
     const wakeup = () => {
       ensurePublicStockEventsConnection();
+      if (!isKsoCatalogCache && stockEventsSource?.readyState === WebSocket.OPEN) {
+        stockEventsHealthNotBefore = Date.now() + 30000;
+        stockEventsSource.send(JSON.stringify({ type: 'ping' }));
+        requestStorefrontCatalogSync(stockEventsSource);
+      }
       if (isKsoCatalogCache) requestKsoCatalogSync();
       else queueStockAvailabilityRefresh("stock_sync_wakeup", 200);
     };
@@ -6109,6 +6185,14 @@
       if (document.visibilityState === "visible") wakeup();
     });
     window.addEventListener("focus", wakeup, { passive: true });
+    if (!isKsoCatalogCache) window.addEventListener('pageshow', event => { if (event.persisted) wakeup(); });
+    if (!isKsoCatalogCache) {
+      window.addEventListener('online', () => {
+        wakeup();
+        if (!storefrontStartupComplete) void storefrontStartupSync?.();
+      });
+      window.addEventListener('offline', () => reportShopConnection('offline'));
+    }
     window.addEventListener("beforeunload", () => {
       closeStockEventsSource();
       if (stockEventsReconnectTimer) {
@@ -7180,6 +7264,8 @@
                 : makeCartKey(productId, normalizedOptionItems, ingredients, variantSelection),
             product_id: productId,
             qty,
+            product_snapshot: Number(item?.product_snapshot?.id) === productId ? item.product_snapshot : null,
+            product_snapshot_store_id: Number(item?.product_snapshot_store_id || 0),
             auto_add_customer_qty: item?.auto_add_customer_qty == null ? null : Number(item.auto_add_customer_qty),
             old_price: Number(item?.old_price || 0),
             unit_price_before_discount: item?.unit_price_before_discount != null ? Number(item.unit_price_before_discount) : null,
@@ -7253,7 +7339,12 @@
     markCartUiDirty();
     if (typeof syncAutoAddGiftBenefitCards === 'function') syncAutoAddGiftBenefitCards();
     try {
-      localStorage.setItem(CART_KEY, JSON.stringify(state.cart));
+      const saved = isKsoCatalogCache ? state.cart : state.cart.map(item => item.type === 'combo' ? item : ({
+        ...item,
+        product_snapshot: state.productCache.get(Number(item.product_id)) || item.product_snapshot || null,
+        product_snapshot_store_id: state.productCache.has(Number(item.product_id)) ? Number(getActiveStoreId()) : item.product_snapshot_store_id,
+      }));
+      localStorage.setItem(CART_KEY, JSON.stringify(saved));
     } catch {}
   }
 
@@ -7277,6 +7368,7 @@
   });
 
   function applyAutoAddRules() {
+    if (!isKsoCatalogCache && !autoAddLoaded) return false;
     const groups = Array.isArray(state.autoAdd?.groups) ? state.autoAdd.groups : [];
     const rules = window.SharedProductRuntime.resolveAutoAddRules(groups, state.autoAdd?.items || [], {
       timezone: state.autoAdd.timezone, scheduledAt: state.autoAdd.scheduledAt,
@@ -8046,7 +8138,7 @@
       const qty = Math.max(0, Number(item.qty || 0));
       const isDormantAutoAdd = includeDormantAutoAdd && isDormantAutoAddCartItem(item);
       if ((!qty && !isDormantAutoAdd) || !Number.isFinite(pid)) continue;
-      const p = state.productCache.get(pid);
+      const p = state.productCache.get(pid) || (Number(item.product_snapshot_store_id) === Number(getActiveStoreId()) ? item.product_snapshot : null);
       if (!p) continue;
       const variantGroupId = toFiniteNumberOrNull(item.variant_group_id);
       const variantValueIndex = toFiniteNumberOrNull(item.variant_value_index);
@@ -9187,6 +9279,11 @@
     return p;
   }
 
+  function isStorefrontCartVisible() {
+    return document.body.classList.contains('shop-cart-page-active')
+      || (window.matchMedia('(min-width: 769px)').matches && cartViewMode === 'cart');
+  }
+
   async function warmupCartProducts() {
     const missing = [];
     for (const item of state.cart) {
@@ -9258,7 +9355,7 @@
     }
   }
 
-  function mergeProductIntoCache(product, stockSource = "product_cache_merge") {
+  function mergeProductIntoCache(product, stockSource = "product_cache_merge", expectedStockGeneration = null) {
     if (!product || typeof product !== "object") return null;
     const pid = Number(product.id || 0);
     if (!Number.isFinite(pid) || pid <= 0) return null;
@@ -9266,6 +9363,13 @@
     const merged = current && typeof current === "object"
       ? { ...current, ...product }
       : { ...product };
+    if (!isKsoCatalogCache && current && expectedStockGeneration != null
+        && expectedStockGeneration !== getStockConfigGeneration(pid)) {
+      for (const field of ['stock_qty', 'is_available', 'display_price', 'catalog_original_price', 'default_variant', 'catalog_default_lines']) {
+        if (Object.prototype.hasOwnProperty.call(current, field)) merged[field] = current[field];
+        else delete merged[field];
+      }
+    }
     const effectiveConfig = getUpsellDefaultConfigCacheEntry(pid)?.data;
     if (current && effectiveConfig?.is_fulfillable != null &&
         Number(effectiveConfig.variant_value_index) !== Number(product.default_variant?.variant_value_index) &&
@@ -12104,7 +12208,7 @@ function setSheetHeaderMode(
   setCartFooterMode("cart");
   syncCartFooterVisibilityForCartMode(cartItemsResolved().length);
   renderCartIfDirty();
-  if (typeof window.syncShopCartPricingSummaryUi === "function") {
+  if ((isKsoCatalogCache || isStorefrontCartVisible()) && typeof window.syncShopCartPricingSummaryUi === "function") {
     Promise.resolve(window.syncShopCartPricingSummaryUi()).catch(() => {});
   }
   if (typeof window.syncShopCartBenefitsServiceUi === "function") {
@@ -12115,6 +12219,9 @@ function setSheetHeaderMode(
     Promise.resolve(updateMobileDeliveryProgress()).catch(() => {});
   }
   queueMobileUiStateSync("showCartView");
+  if (!isKsoCatalogCache && isStorefrontCartVisible()) {
+    void refreshCartAfterEnhancersLoaded({ force: true, validate: true }).catch(error => console.error('Cart opening refresh failed:', error));
+  }
 }
 
 function showCheckoutView() {
@@ -14264,6 +14371,7 @@ async function initAddresses() {
     if (__shopLatePromise) return __shopLatePromise;
     __shopLatePromise = new Promise((resolve, reject) => {
       if (window.__shopLateLoaded) {
+        reportShopConnection('load-ready', 'shop-late');
         resolve();
         return;
       }
@@ -14271,6 +14379,7 @@ async function initAddresses() {
       if (existing) {
         existing.addEventListener('load', () => {
           window.__shopLateLoaded = true;
+          reportShopConnection('load-ready', 'shop-late');
           if (!window.__shopLateInitDone && typeof initShopLate === "function") {
             window.__shopLateInitDone = true;
             initShopLate();
@@ -14280,6 +14389,7 @@ async function initAddresses() {
         existing.addEventListener('error', () => {
           try { existing.remove(); } catch {}
           __shopLatePromise = null;
+          reportShopConnection('load-failed', 'shop-late');
           reject(new Error('SHOP_LATE_LOAD_FAILED'));
         });
         return;
@@ -14290,6 +14400,7 @@ async function initAddresses() {
       s.dataset.shopLate = '1';
       s.onload = () => {
         window.__shopLateLoaded = true;
+        reportShopConnection('load-ready', 'shop-late');
         if (!window.__shopLateInitDone && typeof initShopLate === "function") {
           window.__shopLateInitDone = true;
           initShopLate();
@@ -14299,6 +14410,7 @@ async function initAddresses() {
       s.onerror = () => {
         try { s.remove(); } catch {}
         __shopLatePromise = null;
+        reportShopConnection('load-failed', 'shop-late');
         reject(new Error('SHOP_LATE_LOAD_FAILED'));
       };
       document.head.appendChild(s);
@@ -16878,7 +16990,7 @@ function removeFromCartByKey(cartKey, productId) {
     }
     updateMobileDeliveryProgress();
     appendUpsellToList(elCartList);
-    if (items.length > 0 && typeof ensureShopLateLoaded === "function") {
+    if (items.length > 0 && (isKsoCatalogCache || isStorefrontCartVisible()) && typeof ensureShopLateLoaded === "function") {
       Promise.resolve(ensureShopLateLoaded()).then(() => {
         if (typeof window.syncShopCartPricingSummaryUi === "function") {
           return window.syncShopCartPricingSummaryUi();
@@ -16889,7 +17001,7 @@ function removeFromCartByKey(cartKey, productId) {
           window.handleShopBenefitsOrderStateChange("renderCart");
         }
       }).catch(() => {});
-    } else if (typeof window.handleShopBenefitsOrderStateChange === "function") {
+    } else if (!items.length && typeof window.handleShopBenefitsOrderStateChange === "function") {
       window.handleShopBenefitsOrderStateChange("renderCart.empty");
     }
     cartUiRenderedRevision = cartUiRevision;
@@ -18107,7 +18219,7 @@ function updateCartBadge() {
       warmInitialCatalogInteractionData({ categoryIds: [id] })
     ).catch(error => console.error("Category details warmup failed:", error));
     scrollToCategory(id, { alignFirstCard });
-    await warmupCartProducts();
+    if (isKsoCatalogCache || isStorefrontCartVisible()) await warmupCartProducts();
     renderCart();
   }
 
@@ -18134,6 +18246,8 @@ function updateCartBadge() {
           products.map(product => state.productCache.get(Number(product.id)) || product)])),
         combosByCategory: mapToPlainObject(state.combosByCategory),
         productPassports: mapToPlainObject(state.productPassports),
+        cartProducts: Object.fromEntries(state.cart.map(item => Number(item.product_id))
+          .filter(id => state.productCache.has(id)).map(id => [id, state.productCache.get(id)])),
       };
       localStorage.setItem(CATALOG_SNAPSHOT_KEY, JSON.stringify(payload));
     } catch {}
@@ -18460,7 +18574,7 @@ function updateCartBadge() {
       if (Number(parsed.v) !== Number(CATALOG_SNAPSHOT_VERSION)) return null;
       const ts = Number(parsed.ts || 0);
       if (!Number.isFinite(ts) || ts <= 0) return null;
-      if (Date.now() - ts > CATALOG_SNAPSHOT_MAX_AGE_MS) return null;
+      if (isKsoCatalogCache && Date.now() - ts > CATALOG_SNAPSHOT_MAX_AGE_MS) return null;
       return parsed;
     } catch {
       return null;
@@ -18502,6 +18616,13 @@ function updateCartBadge() {
       if (isKsoCatalogCache && snapshot?.categoryComplete?.[cid]) catalogCompleteCategories.add(cid);
     });
 
+    if (!isKsoCatalogCache) for (const product of Object.values(snapshot?.cartProducts || {})) {
+      const id = Number(product?.id);
+      if (id > 0 && !state.productCache.has(id)) {
+        state.productCache.set(id, product);
+        mergeProductPassport(id, { product });
+      }
+    }
     const productPassports = snapshot?.productPassports && typeof snapshot.productPassports === "object"
       ? snapshot.productPassports
       : {};
@@ -18543,7 +18664,6 @@ function updateCartBadge() {
       state.combosByCategory.set(cid, Array.isArray(combosByCategory[rawKey]) ? combosByCategory[rawKey] : []);
     });
 
-    if (!isKsoCatalogCache && state.cart.some(item => item.option_items?.length)) await warmupCartProducts();
     const visible = getVisibleCategories();
     const wantedId = Number(snapshot?.activeCategoryId || 0);
     const active = visible.find((c) => Number(c.id) === wantedId) || visible[0] || null;
@@ -18559,7 +18679,7 @@ function updateCartBadge() {
     renderCategoryChips();
     renderProducts();
     updateCartBadge();
-    if (!isKsoCatalogCache) void ensureStorefrontCatalogValidated().catch(error => console.error("Catalog validation failed:", error));
+    if (!isKsoCatalogCache && storefrontStartupComplete) void ensureStorefrontCatalogValidated().catch(error => console.error("Catalog validation failed:", error));
     return true;
   }
 
@@ -18652,7 +18772,9 @@ function updateCartBadge() {
   }
 
   async function loadCategories() {
+    const generation = storefrontCatalogGeneration;
     const json = await apiJson("/api/public/categories");
+    if (!isKsoCatalogCache && generation !== storefrontCatalogGeneration) throw new Error('STOREFRONT_CATALOG_CHANGED');
     state.categories = Array.isArray(json.data) ? json.data : [];
   }
 
@@ -18691,14 +18813,20 @@ function updateCartBadge() {
   }
 
   async function loadShopBootstrap({ deferApply = false } = {}) {
+    const requestGeneration = storefrontCatalogGeneration;
     if (!shopBootstrapPromise) {
+      const generation = storefrontCatalogGeneration;
       shopBootstrapPromise = apiJson(document.body?.classList.contains("page-kso") ? "/api/public/shop/bootstrap?kso=1" : "/api/public/shop/bootstrap")
-        .then((json) => json?.data || null)
+        .then((json) => {
+          if (!isKsoCatalogCache && generation !== storefrontCatalogGeneration) throw new Error('STOREFRONT_CATALOG_CHANGED');
+          return json?.data || null;
+        })
         .finally(() => {
           shopBootstrapPromise = null;
         });
     }
     const data = await shopBootstrapPromise;
+    if (!isKsoCatalogCache && requestGeneration !== storefrontCatalogGeneration) throw new Error('STOREFRONT_CATALOG_CHANGED');
     return deferApply ? data : applyShopBootstrapData(data);
   }
 
@@ -18880,12 +19008,40 @@ function updateCartBadge() {
   }
 
   async function refreshCartAfterEnhancersLoaded(opts = {}) {
-    if (cartEnhancersRefreshPromise) return cartEnhancersRefreshPromise;
+    if (cartEnhancersRefreshPromise) {
+      if (opts.validate && !cartEnhancersValidating) return cartEnhancersRefreshPromise.then(() => refreshCartAfterEnhancersLoaded(opts));
+      return cartEnhancersRefreshPromise;
+    }
     const force = !!opts.force;
     const beforeSignature = getCartEnhancersRefreshSignature();
     if (!force && beforeSignature === cartEnhancersLastRefreshSignature) return false;
 
+    cartEnhancersValidating = !!opts.validate;
     cartEnhancersRefreshPromise = (async () => {
+      const scope = checkoutSettingsScope();
+      if (!isKsoCatalogCache && opts.validate && navigator.onLine !== false) {
+        const ids = [...new Set(state.cart.flatMap(item => item.type === 'combo'
+          ? (item.selections || []).map(selection => Number(selection.product_id)) : [Number(item.product_id)]).filter(id => id > 0))];
+        if (ids.length) {
+          for (const item of state.cart) {
+            const product = state.productCache.get(Number(item.product_id));
+            if (product) { item.product_snapshot = { ...product }; item.product_snapshot_store_id = Number(getActiveStoreId()); }
+          }
+          await ensureShopLateLoaded();
+          await window.preloadProductPassportsBatch(ids, { details: true, force: true });
+          if (scope !== checkoutSettingsScope()) return false;
+          if (typeof hydrateCartVariantUnitPrices === 'function') await hydrateCartVariantUnitPrices();
+          if (scope !== checkoutSettingsScope()) return false;
+          for (const item of state.cart) {
+            if (ids.includes(Number(item.product_id)) && item.product_snapshot && !state.productCache.has(Number(item.product_id))) {
+              // A successful server response confirmed removal/restriction. Keep
+              // the saved row visible instead of silently losing the position.
+              item.product_snapshot = { ...item.product_snapshot, is_available: false, site_visibility: 0, stock_qty: 0 };
+              upsertStockLevelRow({ product_id: item.product_id, qty: 0, is_available: false }, 'cart_validation');
+            }
+          }
+        }
+      }
       const autoChanged = applyAutoAddRules();
       clearAutoAddDismissedIfCartEmpty();
       if (autoChanged) {
@@ -18893,7 +19049,9 @@ function updateCartBadge() {
         scheduleSyncAllProductCardsFromCart();
       }
 
-      await warmupCartProducts();
+      if (isKsoCatalogCache || (isStorefrontCartVisible() && navigator.onLine !== false)) await warmupCartProducts();
+      if (!isKsoCatalogCache && scope !== checkoutSettingsScope()) return false;
+      if (!isKsoCatalogCache && opts.validate) saveCart();
       if (isKsoCatalogCache && !document.body.classList.contains('shop-cart-page-active')) {
         // Keep cart data current; its existing opening path will render the visible page.
         markCartUiDirty();
@@ -18920,6 +19078,7 @@ function updateCartBadge() {
       return autoChanged;
     })().finally(() => {
       cartEnhancersRefreshPromise = null;
+      cartEnhancersValidating = false;
     });
 
     return cartEnhancersRefreshPromise;
@@ -20633,6 +20792,9 @@ function updateCartBadge() {
   }
 
   async function loadProductsByCategory(opts = {}) {
+    const requestScope = checkoutSettingsScope();
+    const generation = storefrontCatalogGeneration;
+    const stockGenerations = new Map(stockConfigGenerationByProductId);
     const categories = getVisibleCategories();
     const categoryIds = collectCatalogCategoryIds(categories).filter(id => (!opts.categoryIds || opts.categoryIds.includes(id)) && (!isKsoCatalogCache || opts.force || opts.categoryIds
       || !state.productsByCategory.has(id) || !catalogCompleteCategories.has(id)));
@@ -20665,23 +20827,30 @@ function updateCartBadge() {
             return [Number(categoryId), Array.isArray(json.data) ? json.data : []];
           } catch (e2) {
             if(isKsoCatalogCache){console.error('KSO category refresh failed; retaining saved data:',categoryId,e2);combosByCategory[categoryId]=state.combosByCategory.get(Number(categoryId))||[];return [Number(categoryId),state.productsByCategory.get(Number(categoryId))||[]];}
-            combosByCategory[categoryId] = [];
-            return [Number(categoryId), []];
+            console.error('Storefront category refresh failed; retaining saved data:', categoryId, e2);
+            combosByCategory[categoryId] = state.combosByCategory.get(Number(categoryId)) || [];
+            return [Number(categoryId), state.productsByCategory.get(Number(categoryId)) || []];
           }
         })
       );
       for (const [id, list] of entries) productsByCategory[id] = list;
     }
 
+    if (!isKsoCatalogCache && (requestScope !== checkoutSettingsScope() || generation !== storefrontCatalogGeneration)) throw new Error('STOREFRONT_CATALOG_CHANGED');
     const entries = categoryIds.map(id => {
       const list = Array.isArray(productsByCategory[id]) ? productsByCategory[id] : [];
-      if(isKsoCatalogCache&&!refreshedCategoryIds.has(Number(id)))return [id,list];
+      if(!refreshedCategoryIds.has(Number(id)))return [id,list];
       for (const p of list) {
         ensureCachedProductCategoryIds(p, id);
         if (!Array.isArray(p.photos)) p.photos = safePhotos(p);
-        cacheStockFromProductPayload(p, "products_by_category");
-        p.is_available = isProductAvailable(p);
-        mergeProductIntoCache(p, "products_by_category");
+        if (isKsoCatalogCache) {
+          cacheStockFromProductPayload(p, "products_by_category");
+          p.is_available = isProductAvailable(p);
+          mergeProductIntoCache(p, "products_by_category");
+        } else {
+          const merged = mergeProductIntoCache(p, "products_by_category", stockGenerations.get(Number(p.id)) || 0);
+          if (merged) Object.assign(p, merged);
+        }
       }
       state.combosByCategory.set(id, Array.isArray(combosByCategory[id]) ? combosByCategory[id] : []);
       if(isKsoCatalogCache){catalogDirtyCategories.add(id);catalogCompleteCategories.add(id);__categoryLoadLimit.set(id,200);}
@@ -20689,7 +20858,10 @@ function updateCartBadge() {
     });
 
     state.productsByCategory = isKsoCatalogCache ? new Map([...state.productsByCategory, ...entries]) : new Map(entries);
-    saveCatalogSnapshotFromState();
+    if (refreshedCategoryIds.size) saveCatalogSnapshotFromState();
+    if (!isKsoCatalogCache && categoryIds.some(id => !refreshedCategoryIds.has(Number(id)))) {
+      throw new Error('STOREFRONT_CATALOG_CATEGORIES_INCOMPLETE');
+    }
     if (isKsoCatalogCache && categoryIds.some(id => !refreshedCategoryIds.has(Number(id)))) {
       throw new Error('KSO_CATALOG_CATEGORIES_INCOMPLETE');
     }
@@ -20713,6 +20885,8 @@ function updateCartBadge() {
   async function loadProductsForCategory(categoryId, opts = {}) {
     const cid = Number(categoryId);
     if (!Number.isFinite(cid)) return [];
+    const generation = storefrontCatalogGeneration;
+    const stockGenerations = new Map(stockConfigGenerationByProductId);
     try {
       // ??В корзине пусто?? ????? "lite" ?????: ??????? ?????, ?????В корзине пусто????? ?? ???????.
       // ?????? ????? ?????????? ????? ????? loadProductsByCategory().
@@ -20723,14 +20897,20 @@ function updateCartBadge() {
         ? `/api/public/products?category_id=${encodeURIComponent(cid)}&lite=1&limit=${encodeURIComponent(limit)}`
         : `/api/public/products?category_id=${encodeURIComponent(cid)}`;
       const json = await apiJson(url);
+      if (!isKsoCatalogCache && generation !== storefrontCatalogGeneration) throw new Error('STOREFRONT_CATALOG_CHANGED');
       const list = Array.isArray(json.data) ? json.data : [];
       for (const p of list) {
         const fallbackCategoryId = Number(p?._category_id || json?.category_id || cid || 0);
         ensureCachedProductCategoryIds(p, fallbackCategoryId);
         if (!Array.isArray(p.photos)) p.photos = safePhotos(p);
-        cacheStockFromProductPayload(p, "products_for_category");
-        p.is_available = isProductAvailable(p);
-        mergeProductIntoCache(p, "products_for_category");
+        if (isKsoCatalogCache) {
+          cacheStockFromProductPayload(p, "products_for_category");
+          p.is_available = isProductAvailable(p);
+          mergeProductIntoCache(p, "products_for_category");
+        } else {
+          const merged = mergeProductIntoCache(p, "products_for_category", stockGenerations.get(Number(p.id)) || 0);
+          if (merged) Object.assign(p, merged);
+        }
       }
       const combos = Array.isArray(json.combos) ? json.combos : [];
       // В lite режиме не перезаписываем комбо пустым массивом, если они уже загружены
@@ -20747,19 +20927,9 @@ function updateCartBadge() {
       console.warn("loadProductsForCategory: failed for category", cid, e);
       if (isKsoCatalogCache) { __categoryLoadLimit.delete(cid); throw e; }
 
-      // ?????????? ????????????, ??? ??????? ?? ??????????
-      try {
-        const statusEl = document.getElementById("shopToolbarStatus");
-        if (statusEl) {
-          statusEl.textContent = "Ошибка загрузки каталога";
-          statusEl.classList.remove("hidden");
-        }
-      } catch {}
-
-      state.combosByCategory.set(cid, []);
-      if (!(state.productsByCategory instanceof Map)) state.productsByCategory = new Map();
-      state.productsByCategory.set(cid, []);
-      return [];
+      __categoryLoadLimit.delete(cid);
+      reportShopConnection('request-error');
+      return state.productsByCategory.get(cid) || [];
     } finally {
       if (pruneUnavailableCartItems()) {
         renderCart();
@@ -21047,114 +21217,164 @@ async function initCore() {
       document.body.classList.remove("shop-main");
     }
 
-    // Fetch while restoring the snapshot, but apply fresh state after restoration.
-    const startupBootstrapPromise = isKsoCatalogCache ? null : loadShopBootstrap({ deferApply: true }).catch(() => null);
+    // Restore local UI before starting network synchronization.
+    if (!isKsoCatalogCache) reportShopConnection('load-pending', 'startup');
     const hasSnapshotPaint = await restoreCatalogSnapshotForFastPaint();
+    if (!isKsoCatalogCache) for (const item of state.cart) {
+      const product = item.product_snapshot;
+      if (Number(item.product_snapshot_store_id) === Number(getActiveStoreId())
+          && Number(product?.id) === Number(item.product_id) && !state.productCache.has(Number(item.product_id))) {
+        state.productCache.set(Number(item.product_id), product);
+        mergeProductPassport(Number(item.product_id), { product });
+      }
+    }
     if (hasSnapshotPaint) {
       try {
         if (typeof updateStoreStatus === "function") updateStoreStatus();
       } catch {}
       try { prioritizeAboveFoldCardImages(); } catch {}
+      reportShopConnection('saved');
     } else {
       renderCategoriesSkeleton();
       renderProductsSkeleton();
     }
 
-    const shopBootstrapData = startupBootstrapPromise
-      ? await startupBootstrapPromise.then(applyShopBootstrapData).catch(() => null)
-      : await loadShopBootstrap().catch(() => null);
-    if (!shopBootstrapData) {
-      await loadCategories();
-    }
-    if (!hasSnapshotPaint && !isKsoCatalogCache && state.cart.some(item => item.option_items?.length)) await warmupCartProducts();
-    const orderConfigBootstrapPromise = shopBootstrapData?.orderConfig
-      ? Promise.resolve(shopBootstrapData.orderConfig)
-      : ensureOrderConfigForHeader().catch(() => null);
-    const homeBonusConfigPromise = loadHomeBonusConfig().catch(() => null);
-    renderCategories();
-    renderCategoryChips();
-    if (typeof updateStoreStatus === "function") if (typeof updateStoreStatus === "function") updateStoreStatus();
-
-    const visibleCategories = getVisibleCategories();
-    const first = visibleCategories[0] || null;
-    if (first) {
-      setActiveCategory(first.id, first.title, { scroll: false });
-    } else {
-      state.activeCategoryId = null;
-      state.activeCategoryTitle = "Каталог";
-      if (elCategoryTitle) elCategoryTitle.textContent = state.activeCategoryTitle;
-    }
-
-    // Загружаем адрес параллельно с товарами, чтобы хедер обновился как можно раньше
-    const addressPromise = refreshAddressState().then(() => {
-      updateAddressChip();
-    }).catch(() => {});
-    const cartEnhancersStartupPromise = loadCartEnhancersData();
-
-    // ????? ?????? ??В корзине пусто???? (?????? + ?????),
-    // ????? ??????? ??? ????????? ????? ??? ?????????.
-    let productsReadyForFirstPaint = true;
     let productsLoadPromise = Promise.resolve(true);
-    if (visibleCategories.length) {
-      productsLoadPromise = loadProductsByCategory()
-        .then(() => true)
-        .catch((err) => {
-          console.warn("loadProductsByCategory: initial load failed", err);
-          return false;
-        });
-      productsReadyForFirstPaint = await withShopSplashTimeout(
-        productsLoadPromise,
-        SHOP_SPLASH_PRODUCTS_READY_MAX_MS
-      );
-    } else {
-      state.productsByCategory = new Map();
-      state.combosByCategory = new Map();
+    const catalogStructureSignature = () => JSON.stringify([state.categories,
+      [...state.productsByCategory].map(([id, products]) => [id, products.map(product => product.id)]),
+      [...state.combosByCategory].map(([id, combos]) => [id, combos.map(combo => combo.id)])]);
+    const refreshStartup = async () => {
+      const scope = checkoutSettingsScope();
+      const previousStructure = isKsoCatalogCache ? null : catalogStructureSignature();
+      try {
+        const shopBootstrapData = await loadShopBootstrap().catch(() => null);
+        if (!shopBootstrapData) {
+          await loadCategories();
+        }
+        const orderConfigBootstrapPromise = shopBootstrapData?.orderConfig
+          ? Promise.resolve(shopBootstrapData.orderConfig)
+          : ensureOrderConfigForHeader().catch(() => null);
+        const homeBonusConfigPromise = loadHomeBonusConfig().catch(() => null);
+        renderCategories();
+        renderCategoryChips();
+        if (typeof updateStoreStatus === "function") if (typeof updateStoreStatus === "function") updateStoreStatus();
+
+        const visibleCategories = getVisibleCategories();
+        const first = (!isKsoCatalogCache && visibleCategories.find(category => Number(category.id) === Number(state.activeCategoryId))) || visibleCategories[0] || null;
+        if (first) {
+          setActiveCategory(first.id, first.title, { scroll: false });
+        } else {
+          state.activeCategoryId = null;
+          state.activeCategoryTitle = "Каталог";
+          if (elCategoryTitle) elCategoryTitle.textContent = state.activeCategoryTitle;
+        }
+
+        // Загружаем адрес параллельно с товарами, чтобы хедер обновился как можно раньше
+        const addressPromise = refreshAddressState().then(() => {
+          updateAddressChip();
+        }).catch(() => {});
+        const cartEnhancersStartupPromise = loadCartEnhancersData();
+
+        // ????? ?????? ??В корзине пусто???? (?????? + ?????),
+        // ????? ??????? ??? ????????? ????? ??? ?????????.
+        let productsReadyForFirstPaint = true;
+        productsLoadPromise = Promise.resolve(true);
+        if (visibleCategories.length) {
+          productsLoadPromise = loadProductsByCategory()
+            .then(() => true)
+            .catch((err) => {
+              console.warn("loadProductsByCategory: initial load failed", err);
+              return false;
+            });
+          productsReadyForFirstPaint = await withShopSplashTimeout(
+            productsLoadPromise,
+            SHOP_SPLASH_PRODUCTS_READY_MAX_MS
+          );
+        } else {
+          state.productsByCategory = new Map();
+          state.combosByCategory = new Map();
+        }
+
+        await orderConfigBootstrapPromise;
+        if (typeof initKsoMethodGate === "function") initKsoMethodGate();
+
+        if (productsReadyForFirstPaint) {
+          if (hasSnapshotPaint && elProductsGrid?.querySelector(".sp-card[data-product-id]")
+              && (isKsoCatalogCache || previousStructure === catalogStructureSignature())) {
+            if (isKsoCatalogCache) renderProducts({ appendOnly: true });
+            syncAllProductCardsFromCart();
+          } else {
+            renderProducts();
+          }
+          if (!isKsoCatalogCache) queueVisibleProductStockRefresh("first_paint", 0);
+          prioritizeAboveFoldCardImages();
+          scheduleAllProductIngredientBatch();
+        } else {
+          productsLoadPromise.then((ok) => {
+            if (!ok) return;
+            renderProducts();
+            if (!isKsoCatalogCache) queueVisibleProductStockRefresh("first_products_loaded", 0);
+            prioritizeAboveFoldCardImages();
+            scheduleAllProductIngredientBatch();
+          }).catch(() => {});
+        }
+        void homeBonusConfigPromise;
+        cartEnhancersStartupPromise.then(() => {
+          const startupAutoChanged = applyAutoAddRules();
+          clearAutoAddDismissedIfCartEmpty();
+          if (startupAutoChanged) {
+            saveCart();
+            scheduleSyncAllProductCardsFromCart();
+          }
+          cartEnhancersLastRefreshSignature = getCartEnhancersRefreshSignature();
+          renderCart(true);
+          updateCartBadge();
+        }).catch(() => {});
+
+        // Убираем loader — контент готов
+        if (isKsoCatalogCache || hasSnapshotPaint || productsReadyForFirstPaint) scheduleHideShopSplash(SHOP_SPLASH_INTERACTION_READY_MIN_MS);
+
+        void addressPromise;
+        if (!isKsoCatalogCache && !await productsLoadPromise) throw new Error('STOREFRONT_STARTUP_PRODUCTS_INCOMPLETE');
+        if (!isKsoCatalogCache && scope !== checkoutSettingsScope()) throw new Error('STOREFRONT_SCOPE_CHANGED');
+        if (!isKsoCatalogCache) {
+          scheduleHideShopSplash();
+          storefrontStartupComplete = true;
+          reportShopConnection('startup-ready');
+          if (state.cart.length) saveCart();
+          renderCart(true);
+          updateCartBadge();
+          if (stockEventsSource?.readyState === WebSocket.OPEN) requestStorefrontCatalogSync(stockEventsSource);
+        }
+      } catch (error) {
+        if (isKsoCatalogCache) throw error;
+        console.error('Storefront startup synchronization failed:', error);
+        reportShopConnection('request-error');
+        reportShopConnection('load-failed', 'startup');
+        clearTimeout(storefrontStartupRetryTimer);
+        storefrontStartupRetryTimer = setTimeout(() => { void storefrontStartupSync(); }, 15000);
+      }
+    };
+    if (isKsoCatalogCache) await refreshStartup();
+    else {
+      let startupInFlight = false;
+      storefrontStartupSync = async () => {
+        if (startupInFlight) return;
+        if (navigator.onLine === false) { reportShopConnection('offline'); return; }
+        clearTimeout(storefrontStartupRetryTimer);
+        startupInFlight = true;
+        try { await refreshStartup(); } finally { startupInFlight = false; }
+      };
+      void storefrontStartupSync();
+      if (hasSnapshotPaint) scheduleHideShopSplash();
+      reportShopConnection('connecting');
     }
 
-    await orderConfigBootstrapPromise;
-    if (typeof initKsoMethodGate === "function") initKsoMethodGate();
-
-    if (productsReadyForFirstPaint) {
-      if (hasSnapshotPaint && elProductsGrid?.querySelector(".sp-card[data-product-id]")) {
-        if (isKsoCatalogCache) renderProducts({ appendOnly: true });
-        syncAllProductCardsFromCart();
-      } else {
-        renderProducts();
-      }
-      if (!isKsoCatalogCache) queueVisibleProductStockRefresh("first_paint", 0);
-      prioritizeAboveFoldCardImages();
-      scheduleAllProductIngredientBatch();
-    } else {
-      productsLoadPromise.then((ok) => {
-        if (!ok) return;
-        renderProducts();
-        if (!isKsoCatalogCache) queueVisibleProductStockRefresh("first_products_loaded", 0);
-        prioritizeAboveFoldCardImages();
-        scheduleAllProductIngredientBatch();
-      }).catch(() => {});
-    }
-    void homeBonusConfigPromise;
-    cartEnhancersStartupPromise.then(() => {
-      const startupAutoChanged = applyAutoAddRules();
-      clearAutoAddDismissedIfCartEmpty();
-      if (startupAutoChanged) {
-        saveCart();
-        scheduleSyncAllProductCardsFromCart();
-      }
-      cartEnhancersLastRefreshSignature = getCartEnhancersRefreshSignature();
-      renderCart(true);
-      updateCartBadge();
-    }).catch(() => {});
-
-    // Убираем loader — контент готов
-    scheduleHideShopSplash(SHOP_SPLASH_INTERACTION_READY_MIN_MS);
-
-    void addressPromise;
 
     // Перед первым "боевым" рендером корзины прогреваем товары из корзины,
     // чтобы сразу использовать тот же путь и те же данные, что и при
     // последующих обновлениях (после любых действий пользователя).
-    void warmupCartProducts().then(() => {
+    if (isKsoCatalogCache) void warmupCartProducts().then(() => {
       renderCart(true);
       updateCartBadge();
     }).catch(() => {});
