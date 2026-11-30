@@ -11533,6 +11533,16 @@ body.page-shop .shop-toolbar-cart{
 .shop-connection-banner__text{
   display: block;
 }
+body.page-shop .shop-connection-banner__retry{
+  margin-top: 6px;
+  padding: 6px 12px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
 
 /* Chips under header (mobile categories) */
 .shop-cat-chips-wrap{

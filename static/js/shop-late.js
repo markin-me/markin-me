@@ -319,7 +319,7 @@ window.addEventListener("shop:storefront-catalog-changed", event => {
   }
   void (async () => {
     await preloadProductPassportsBatch(refresh, { details: true, force: true });
-    if (refresh.length) await warmupCartProducts();
+    if (refresh.length && (isKsoCatalogCache || isStorefrontCartVisible())) await warmupCartProducts();
     const refreshed = new Set(refresh);
     for (const [categoryId, products] of state.productsByCategory) {
       state.productsByCategory.set(categoryId, products.flatMap(product => {
@@ -22066,6 +22066,9 @@ function applySheetAddressTitle(backMode = "cart") {
     sheetNavigationState.type = 'cart';
     sheetNavigationState.screen = 'cart';
     sheetNavigationState.data = null;
+    if (!isKsoCatalogCache) {
+      void refreshCartAfterEnhancersLoaded({ force: true, validate: true }).catch(error => console.error('Cart opening refresh failed:', error));
+    }
     if (typeof queueMobileUiStateSync === "function") {
       queueMobileUiStateSync("showSheetCart");
     } else if (typeof window.queueShopMobileUiStateSync === "function") {
@@ -38957,11 +38960,11 @@ async function initShopLate() {
     Promise.resolve(maybePromptCustomerNameCompletionAfterSocialLogin()).catch((e) => {
       console.warn("maybePromptCustomerNameCompletionAfterSocialLogin failed:", e);
     });
-    if (!isKsoCatalogCache && state.cart.some(item => item.option_items?.length)) await warmupCartProducts();
-    prewarmCartPricingContext("init");
+    if (!isKsoCatalogCache && isStorefrontCartVisible() && state.cart.some(item => item.option_items?.length)) await warmupCartProducts();
+    if (isKsoCatalogCache || isStorefrontCartVisible()) prewarmCartPricingContext("init");
     Promise.resolve((async () => {
       await loadUnitConversions();
-      if (await hydrateCartVariantUnitPrices()) {
+      if ((isKsoCatalogCache || isStorefrontCartVisible()) && await hydrateCartVariantUnitPrices()) {
         renderCart();
         updateCartBadge();
         if (typeof syncShopCartPricingSummaryUi === "function") {
@@ -38978,14 +38981,14 @@ async function initShopLate() {
     runWhenIdle(async () => {
       try {
         await loadUnitConversions();
-        const cartVariantsHydrated = await hydrateCartVariantUnitPrices();
+        const cartVariantsHydrated = (isKsoCatalogCache || isStorefrontCartVisible()) ? await hydrateCartVariantUnitPrices() : false;
         await loadAutoAdd();
         await loadUpsellProducts();
         if (applyAutoAddRules() || cartVariantsHydrated) {
           saveCart();
           if (typeof syncAllProductCardsFromCart === "function") syncAllProductCardsFromCart();
         }
-        await warmupCartProducts();
+        if (isKsoCatalogCache || isStorefrontCartVisible()) await warmupCartProducts();
         renderCart();
         updateCartBadge();
       } catch (e) {

@@ -22,6 +22,31 @@ self.addEventListener("activate", function (event) {
   })());
 });
 
+self.addEventListener('message', function (event) {
+  var data = event.data;
+  if (!data || data.type !== 'shop.shell.warm' || !event.source || !event.source.url) return;
+  var source = new URL(event.source.url);
+  if (source.origin !== self.location.origin || !['/', '/shop'].includes(source.pathname)
+      || source.searchParams.get('install') === '1') return;
+  event.waitUntil((async function () {
+    var cache = await caches.open(SHOP_HTML_CACHE_NAME);
+    if (!await cache.match(storefrontShellKey(source))) {
+      var result = await storefrontShell(new Request(source.href, { credentials: 'same-origin', cache: 'reload' }));
+      await result.update;
+    }
+    var assets = Array.isArray(data.assets) ? [...new Set(data.assets)].slice(0, 100) : [];
+    await Promise.all(assets.map(async function (asset) {
+      var url;
+      try { url = new URL(asset); } catch (_) { return; }
+      if (!isStaticAssetRequest(url) && !isFontAwesomeRequest(url)) return;
+      try {
+        await versionedAsset(new Request(url.href, { mode: url.origin === source.origin ? 'same-origin' : 'cors' }),
+          isFontAwesomeRequest(url) ? FONT_CACHE_NAME : CORE_CACHE_NAME);
+      } catch (error) { console.warn('Shop asset warmup failed:', url.pathname, error); }
+    }));
+  })());
+});
+
 self.addEventListener("fetch", function (event) {
   var request = event.request;
   if (!request || request.method !== "GET") return;
@@ -43,6 +68,15 @@ self.addEventListener("fetch", function (event) {
 
   if (isCourierHtmlRequest(request, requestUrl)) {
     event.respondWith(networkFirst(request, HTML_CACHE_NAME));
+    return;
+  }
+
+  if (request.mode === "navigate" && isSameOrigin(requestUrl)
+      && (requestUrl.pathname === "/" || requestUrl.pathname === "/shop")
+      && requestUrl.searchParams.get('install') !== '1') {
+    var shopResponse = storefrontShell(request);
+    event.respondWith(shopResponse.then(function (result) { return result.response; }));
+    event.waitUntil(shopResponse.then(function (result) { return result.update; }));
     return;
   }
 
@@ -253,7 +287,8 @@ var CORE_CACHE_NAME = "core-" + SW_VERSION;
 var HTML_CACHE_NAME = "html-" + SW_VERSION;
 var FONT_CACHE_NAME = "font-" + SW_VERSION;
 var IMAGE_CACHE_NAME = "markinme-images-v1";
-var ACTIVE_CACHE_NAMES = [CORE_CACHE_NAME, HTML_CACHE_NAME, FONT_CACHE_NAME, IMAGE_CACHE_NAME];
+var SHOP_HTML_CACHE_NAME = "shop-shell-v1";
+var ACTIVE_CACHE_NAMES = [CORE_CACHE_NAME, HTML_CACHE_NAME, FONT_CACHE_NAME, IMAGE_CACHE_NAME, SHOP_HTML_CACHE_NAME];
 var COURIER_SCREEN_PATH = "/dashboard/courier-screen";
 var CORE_ASSETS = [
   "/static/css/style.css",
@@ -294,7 +329,8 @@ function isStaticAssetRequest(url) {
 }
 
 function isFontAwesomeRequest(url) {
-  return url && url.hostname === "cdnjs.cloudflare.com";
+  return url && (url.hostname === "cdnjs.cloudflare.com"
+    || (url.hostname === 'cdn.jsdelivr.net' && url.pathname.indexOf('/npm/@fortawesome/fontawesome-free@') === 0));
 }
 
 function isCacheableImageRequest(requestUrl, request) {
@@ -342,6 +378,77 @@ async function networkFirst(request, cacheName) {
   } catch (error) {
     var cachedResponse = await cache.match(request);
     if (cachedResponse) return cachedResponse;
+    throw error;
+  }
+}
+
+function storefrontShellKey(url) {
+  // Keep tenant selectors in the key; campaign/order parameters belong to location,
+  // never to the saved public HTML. Only the server-marked storefront is cacheable.
+  var key = new URL(url.pathname, url.origin);
+  ['tenant_id', 'subdomain'].forEach(function (name) {
+    if (url.searchParams.has(name)) key.searchParams.set(name, url.searchParams.get(name));
+  });
+  return key.href;
+}
+
+async function storefrontShell(request) {
+  var key = storefrontShellKey(new URL(request.url));
+  var cache, cached;
+  try {
+    cache = await caches.open(SHOP_HTML_CACHE_NAME);
+    cached = await cache.match(key);
+  } catch (error) {
+    console.error('Shop shell cache unavailable:', error);
+    return { response: await fetch(request) };
+  }
+  var network = fetch(request).then(function (response) {
+    var update = Promise.resolve();
+    if (response.ok && !response.redirected && /^v1:\d+$/.test(response.headers.get('X-Shop-Shell') || '')) {
+      update = (async function () {
+        // Publish a new shell only after its versioned scripts/styles are available
+        // offline, otherwise a background HTML refresh could break the next launch.
+        var savedResponse = response.clone();
+        var html = await response.clone().text();
+        var assets = new Set();
+        var pattern = /<(?:script|link)\b[^>]*\b(?:src|href)=["']([^"']+)["']/gi;
+        var match;
+        while ((match = pattern.exec(html))) {
+          var asset = new URL(match[1].replace(/&amp;/g, '&'), request.url);
+          if (isStaticAssetRequest(asset) || isFontAwesomeRequest(asset)) assets.add(asset.href);
+        }
+        // These existing modules are loaded on demand rather than by script tags.
+        pattern = /(?:window\.__shopLateUrl\s*=|sharedProductConfigurator\s*:|sharedProductDetailsContent\s*:)\s*("[^"\r\n]*")/g;
+        while ((match = pattern.exec(html))) {
+          var dynamicAsset = new URL(JSON.parse(match[1]).replace(/&amp;/g, '&'), request.url);
+          if (isStaticAssetRequest(dynamicAsset)) assets.add(dynamicAsset.href);
+        }
+        // External icons must not prevent saving an otherwise complete local shell.
+        var fontWarmup = Promise.all([...assets].filter(function (asset) { return isFontAwesomeRequest(new URL(asset)); }).map(async function (asset) {
+          try { await versionedAsset(new Request(asset, { mode: 'cors' }), FONT_CACHE_NAME); }
+          catch (error) { console.warn('Shop font warmup failed:', error); }
+        }));
+        await Promise.all([...assets].filter(function (asset) { return isStaticAssetRequest(new URL(asset)); }).map(async function (asset) {
+          var url = new URL(asset);
+          var saved = await versionedAsset(new Request(asset, { mode: url.origin === self.location.origin ? 'same-origin' : 'cors' }),
+            CORE_CACHE_NAME);
+          if (!saved.ok) throw new Error('SHOP_SHELL_ASSET_HTTP_' + saved.status);
+        }));
+        await cache.put(key, savedResponse);
+        await fontWarmup;
+      })().catch(function (error) { console.error('Shop shell preparation failed:', error); });
+    } else if (response.status === 404 || response.status === 410) {
+      update = cache.delete(key);
+    }
+    return { response: response, update: update };
+  });
+  if (cached && request.cache !== 'reload' && request.cache !== 'no-store') {
+    return { response: cached, update: network.then(function (result) { return result.update; })
+      .catch(function (error) { console.warn('Shop shell refresh failed:', error); }) };
+  }
+  try { return await network; }
+  catch (error) {
+    if (cached) return { response: cached };
     throw error;
   }
 }
