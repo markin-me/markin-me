@@ -1,4 +1,5 @@
 const express = require('express');
+const {browserCompletionContext,customerBrowserSession,syncCustomerOrderMetrics,dualWriteSession}=require('../helpers/customerBrowserSession');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -70,7 +71,7 @@ const {
   verifyCodeChallenge,
   browserBinding, createBrowserRequest, consumeBrowserRequest,verifyCustomerBrowserCode,
 } = require('../messengerAuth');
-const { buildProviderLink, deliverCode, getTenantBotConfig, assertBrowserProviderReady } = require('../messengerDelivery');
+const { buildProviderLink, deliverCode, getTenantBotConfig, assertBrowserProviderReady, assertTenantTelegramContact, assertTenantMaxContact } = require('../messengerDelivery');
 const customerAuth=require('../helpers/customerAuth');
 const customerBonus=require('../helpers/customerBonus');
 const { setMarketingConsent } = require('../messengerMarketingConsent');
@@ -107,38 +108,33 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       return res.status(403).json({ok:false,error:'CUSTOMER_VERIFICATION_REQUIRED'});
     }catch(error){sendCustomerMessengerError(res,error);}
   });
-  async function customerBrowserSession(conn,r,req){
-    const tenantId=Number(r.tenant_id);
-    let token=makeToken32();
-    if(r.result_session_id){
-      const [[session]]=await conn.query("SELECT token FROM cust_customer_sessions WHERE tenant_id=? AND customer_id=? AND id=? AND store_id=? AND auth_strength='strong' AND is_active=1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>UTC_TIMESTAMP()) FOR UPDATE",[tenantId,r.account_id,r.result_session_id,helpers.getStoreId(req)]);
-      if(!session)throw new MessengerAuthError('REQUEST_EXPIRED',409);
-      token=session.token;
-    }else{
-      await dualWriteSession(conn,{tenantId,storeId:helpers.getStoreId(req),customerId:r.account_id,token,expiresAt:null,isActive:1,authStrength:'strong',userAgent:String(req.headers['user-agent']||'').slice(0,500),ipAddress:String(req.ip||'').slice(0,64)});
-      if(r.guest_session_hash){
-        await require('../chatTemp').bindGuestChatForAuthorization(conn,tenantId,r.guest_session_hash,req);
-        await customerAuth.promoteGuest(conn,tenantId,str(req.headers['x-customer-token']),r,helpers.getStoreId(req));
-        await syncCustomerOrderMetrics(conn,tenantId,r.account_id);
-      }
-      else if(str(req.headers['x-customer-token']).startsWith('g_'))throw new MessengerAuthError('GUEST_SESSION_MISMATCH',403);
-    }
-    await require('../chatTemp').claimVisitorAfterAuthorization(conn,tenantId,r.account_id,token,r.guest_session_hash,req);
-    const [[customer]]=await conn.query("SELECT id,name,phone,DATE_FORMAT(birthday,'%Y-%m-%d') birthday,photo FROM cust_customers WHERE tenant_id=? AND id=?",[tenantId,r.account_id]);
-    return {ok:true,token,customer};
-  }
   router.post('/auth/phone-flow/start',async(req,res)=>{
     try{
       const tenantId=browserCustomerTenant(req),phone=customerAuth.phone(req.body.phone),policy=await customerAuth.settings(db,tenantId),customer=await customerAuth.byPhone(db,tenantId,phone);
       const providers=[];
-      for(const provider of ['max','tg'])if(policy[provider]){try{await getTenantBotConfig(db,tenantId,provider,{customer:true});providers.push(provider);}catch(error){if(error.code!=='TENANT_BOT_UNAVAILABLE')throw error;}}
+      const providerConfigs=new Map();
+      for(const provider of ['max','tg'])if(policy[provider]){try{providerConfigs.set(provider,await getTenantBotConfig(db,tenantId,provider,{customer:true}));providers.push(provider);}catch(error){if(error.code!=='TENANT_BOT_UNAVAILABLE')throw error;}}
       if(!customer?.phone_verified_at)return res.json({ok:true,mode:'unverified',channels:providers,customer_exists:Boolean(customer),birthday_allowed:Boolean(customer)&&policy.birthday});
       const channels=await getAccountChannels(db,customerScope(tenantId,customer.id),{includePrivate:true});
-      const available=providers.filter(p=>channels.some(c=>c.provider===p&&c.verifiedAt));
+      const available=[];
+      const startRequiredProviders=new Set();
+      for(const provider of providers){
+        const linked=channels.find(channel=>channel.provider===provider&&channel.verifiedAt);
+        if(!linked)continue;
+        try{
+          await (provider==='tg'?assertTenantTelegramContact:assertTenantMaxContact)(db,providerConfigs.get(provider),linked.providerUserId);
+          available.push(provider);
+        }catch(error){
+          if(!['TELEGRAM_BOT_START_REQUIRED','MAX_BOT_START_REQUIRED'].includes(error.code))throw error;
+          startRequiredProviders.add(provider);
+        }
+      }
       if(!available.length){
         return res.json({ok:true,mode:'unverified',channels:providers,customer_exists:true,birthday_allowed:false});
       }
-      let provider=req.body.provider?String(req.body.provider):available[0];if(!available.includes(provider))throw new MessengerAuthError('CUSTOMER_CHANNEL_DISABLED',403);
+      let provider=req.body.provider?String(req.body.provider):available[0];
+      if(startRequiredProviders.has(provider))return res.json({ok:true,mode:'unverified',channels:providers,code_channels:available,customer_exists:true,birthday_allowed:false});
+      if(!available.includes(provider))throw new MessengerAuthError('CUSTOMER_CHANNEL_DISABLED',403);
       const guestToken=str(req.headers['x-customer-token']);
       const guest=guestToken.startsWith('g_')?await customerAuth.getGuest(db,tenantId,guestToken,false,helpers.getStoreId(req)):null;
       if(guestToken.startsWith('g_')&&!guest)throw new MessengerAuthError('UNAUTHORIZED',401);
@@ -162,11 +158,21 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       let challenge;
       try{challenge=await issueCodeChallenge(db,{tenantId,accountType:'customer',accountId:customer.id,purpose:'login',provider,ipAddress:req.ip,deliver:(payload,queryable)=>deliverCode(queryable,payload,{customer:true})});}
       catch(error){
+        if(['TELEGRAM_BOT_START_REQUIRED','MAX_BOT_START_REQUIRED'].includes(error.code)){
+          startRequiredProviders.add(provider);
+          const index=available.indexOf(provider);if(index>=0)available.splice(index,1);
+        }
         const otherProvider=available.find(p=>p!==provider);
-        if(['CODE_DELIVERY_FAILED','TELEGRAM_BOT_START_REQUIRED'].includes(error.code)&&otherProvider){
+        if(['CODE_DELIVERY_FAILED','TELEGRAM_BOT_START_REQUIRED','MAX_BOT_START_REQUIRED'].includes(error.code)&&otherProvider){
           provider=otherProvider;
           try{challenge=await issueCodeChallenge(db,{tenantId,accountType:'customer',accountId:customer.id,purpose:'login',provider,ipAddress:req.ip,deliver:(payload,queryable)=>deliverCode(queryable,payload,{customer:true})});}
-          catch(telegramError){error=telegramError;}
+          catch(telegramError){
+            if(['TELEGRAM_BOT_START_REQUIRED','MAX_BOT_START_REQUIRED'].includes(telegramError.code)){
+              startRequiredProviders.add(provider);
+              const index=available.indexOf(provider);if(index>=0)available.splice(index,1);
+            }
+            error=telegramError;
+          }
         }
         if(!challenge){
         if(error.code==='CODE_RESEND_TOO_SOON'){
@@ -182,8 +188,8 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
             ORDER BY r.created_at DESC LIMIT 1`,[tenantId,customer.id,phone,guest?.token_hash||null,provider,crypto.createHash('sha256').update(binding,'utf8').digest()]);
           if(existing)return res.json({ok:true,mode:'code',request_id:existing.public_id,provider,channels:available,link_channels:providers,expires_in:Number(existing.expires_in),resend_after:Number(existing.resend_after),already_sent:true});
         }
-        if(['CODE_DELIVERY_FAILED','TELEGRAM_BOT_START_REQUIRED'].includes(error.code)){
-          error.details={...error.details,fallbackAvailable:false,linkChannels:providers.filter(p=>!available.includes(p)),deliveryFailed:true};
+        if(['CODE_DELIVERY_FAILED','TELEGRAM_BOT_START_REQUIRED','MAX_BOT_START_REQUIRED'].includes(error.code)){
+          error.details={...error.details,fallbackAvailable:false,linkChannels:providers.filter(p=>!available.includes(p) || startRequiredProviders.has(p)),deliveryFailed:true};
         }
         throw error;
         }
@@ -244,8 +250,22 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       const phone=customerAuth.phone(req.body.phone),policy=await customerAuth.settings(db,tenantId);
       if(!policy[provider])throw new MessengerAuthError('CUSTOMER_CHANNEL_DISABLED',403);
       const customer=await customerAuth.byPhone(db,tenantId,phone);
-      if(customer?.phone_verified_at&&(await getAccountChannels(db,customerScope(tenantId,customer.id),{includePrivate:true})).some(channel=>channel.provider===provider&&channel.verifiedAt))throw new MessengerAuthError('CUSTOMER_CODE_REQUIRED',409);
-      await assertBrowserProviderReady(await getTenantBotConfig(db,tenantId,provider,{customer:true}));
+      const config=await getTenantBotConfig(db,tenantId,provider,{customer:true});
+      if(customer?.phone_verified_at){
+        const linked=(await getAccountChannels(db,customerScope(tenantId,customer.id),{includePrivate:true})).find(channel=>channel.provider===provider&&channel.verifiedAt);
+        if(linked){
+          let startRequired=false;
+          if(provider==='tg'){
+            try{await assertTenantTelegramContact(db,config,linked.providerUserId);}
+            catch(error){if(error.code!=='TELEGRAM_BOT_START_REQUIRED')throw error;startRequired=true;}
+          }else if(provider==='max'){
+            try{await assertTenantMaxContact(db,config,linked.providerUserId);}
+            catch(error){if(error.code!=='MAX_BOT_START_REQUIRED')throw error;startRequired=true;}
+          }
+          if(!startRequired)throw new MessengerAuthError('CUSTOMER_CODE_REQUIRED',409);
+        }
+      }
+      await assertBrowserProviderReady(config);
       const guestToken=str(req.headers['x-customer-token']);
       const guest=guestToken.startsWith('g_')?await customerAuth.getGuest(db,tenantId,guestToken,false,helpers.getStoreId(req)):null;
       if(guestToken.startsWith('g_')&&!guest)throw new MessengerAuthError('UNAUTHORIZED',401);
@@ -263,7 +283,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
             AND purpose='login' AND state IN ('pending','started') AND code_challenge_id IS NULL`,
         [tenantId,provider,crypto.createHash('sha256').update(binding).digest(),guest?.token_hash || null]);
         request=await createBrowserRequest(conn,{tenantId,accountType:'customer',provider,binding,ipAddress:req.ip,
-          purpose:'login',guestSessionHash:guest?.token_hash||null,requestedPhone:phone});
+          purpose:'login',guestSessionHash:guest?.token_hash||null,requestedPhone:phone,completionContext:browserCompletionContext(req)});
         await conn.commit();
       }catch(error){await conn.rollback();throw error;}finally{conn.release();}
       res.json({ok:true,context:'LOGIN',request_id:request.requestId,bot_link:await buildProviderLink(db,tenantId,provider,request.token,{customer:true})});
@@ -647,37 +667,6 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     );
     return Array.isArray(rows) && rows.length ? rows[0] : null;
   }
-  async function syncCustomerOrderMetrics(queryable, tenantId, customerIds) {
-    const ids = [...new Set((Array.isArray(customerIds) ? customerIds : [customerIds])
-      .map((value) => Number(value || 0))
-      .filter((value) => Number.isFinite(value) && value > 0))];
-    if (!ids.length) return;
-
-    const placeholders = ids.map(() => '?').join(',');
-    await queryable.query(
-      `UPDATE cust_customers c
-       LEFT JOIN (
-         SELECT
-           tenant_id,
-           customer_id,
-           COUNT(*) AS total_orders,
-           COALESCE(SUM(COALESCE(total_price, 0)), 0) AS total_spent,
-           MAX(created_at) AS last_order_date
-         FROM order_orders
-         WHERE tenant_id=? AND is_active=1 AND customer_id IN (${placeholders})
-         GROUP BY tenant_id, customer_id
-       ) order_metrics
-         ON order_metrics.tenant_id = c.tenant_id
-        AND order_metrics.customer_id = c.id
-       SET
-         c.total_orders = COALESCE(order_metrics.total_orders, 0),
-         c.total_spent = COALESCE(order_metrics.total_spent, 0),
-         c.last_order_date = order_metrics.last_order_date
-       WHERE c.tenant_id=? AND c.id IN (${placeholders})`,
-      [tenantId, ...ids, tenantId, ...ids]
-    );
-  }
-
   let discountProductConfigColumnReady = false;
   let ensureDiscountProductConfigColumnPromise = null;
   let discountHideInBenefitsColumnReady = false;
@@ -5994,40 +5983,6 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   }
 
-  async function dualWriteSession(connOrDb, payload) {
-    try {
-      if(payload.authStrength==='strong'){
-        const channels=await getAccountChannels(connOrDb,customerScope(Number(payload.tenantId),Number(payload.customerId)));
-        if(!channels.length)throw new MessengerAuthError('CUSTOMER_MESSENGER_REQUIRED',403);
-        payload={...payload,expiresAt:null};
-      }
-      await connOrDb.query(
-        `INSERT INTO cust_customer_sessions
-         (tenant_id, store_id, customer_id, token, expires_at, is_active, user_agent, ip_address, auth_strength)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE
-           expires_at=VALUES(expires_at),
-           is_active=VALUES(is_active),
-           user_agent=COALESCE(VALUES(user_agent), user_agent),
-           ip_address=COALESCE(VALUES(ip_address), ip_address)`,
-        [
-          Number(payload.tenantId),
-          Number(payload.storeId || 1),
-          Number(payload.customerId),
-          String(payload.token),
-          payload.expiresAt || null,
-          Number(payload.isActive == null ? 1 : payload.isActive),
-          payload.userAgent || null,
-          payload.ipAddress || null,
-          payload.authStrength === 'strong' ? 'strong' : 'weak',
-        ]
-      );
-    } catch (err) {
-      console.error('AUTH_DUAL_WRITE_SESSION_FAILED:', err.code || err.name);
-      throw err;
-    }
-  }
-
   async function getActiveStatusIdDefault(tenantId, storeId) {
     // Р С—РЎР‚Р С•Р В±РЎС“Р ВµР С "new", Р ВµРЎРѓР В»Р С‘ Р Р…Р ВµРЎвЂљ РІР‚вЂќ Р С—Р ВµРЎР‚Р Р†РЎвЂ№Р в„– Р В°Р С”РЎвЂљР С‘Р Р†Р Р…РЎвЂ№Р в„– Р С—Р С• sort
     const [r1] = await db.query(
@@ -7650,7 +7605,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           const [[confirmed]]=await conn.query("SELECT public_id,DATE_FORMAT(expires_at,'%Y-%m-%dT%H:%i:%sZ') expires_at FROM auth_browser_requests WHERE tenant_id=? AND guest_session_hash=? AND browser_hash=? AND purpose='profile_link' AND state='confirmed' AND expires_at>NOW() LIMIT 1",[tenantId,guest.token_hash,crypto.createHash('sha256').update(binding).digest()]);
           if(confirmed){await conn.commit();return res.json({ok:true,context:'PROFILE_LINK',request_id:confirmed.public_id,expires_at:confirmed.expires_at});}
           await conn.query("UPDATE auth_browser_requests SET state='cancelled' WHERE tenant_id=? AND guest_session_hash=? AND state IN ('pending','started')",[tenantId,guest.token_hash]);
-          const request=await createBrowserRequest(conn,{tenantId,accountType:'customer',provider,binding,ipAddress:req.ip,purpose:'profile_link',guestSessionHash:guest.token_hash});
+          const request=await createBrowserRequest(conn,{tenantId,accountType:'customer',provider,binding,ipAddress:req.ip,purpose:'profile_link',guestSessionHash:guest.token_hash,completionContext:browserCompletionContext(req)});
           await conn.query('UPDATE auth_browser_requests SET requested_phone=?,expires_at=LEAST(expires_at,COALESCE(?,expires_at)) WHERE public_id=?',[guest.phone,guest.session_expires_at,request.requestId]);
           const [[expiry]]=await conn.query("SELECT DATE_FORMAT(expires_at,'%Y-%m-%dT%H:%i:%sZ') expires_at FROM auth_browser_requests WHERE public_id=?",[request.requestId]);
           const link=await buildProviderLink(conn,tenantId,provider,request.token,{customer:true});

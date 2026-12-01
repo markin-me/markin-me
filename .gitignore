@@ -7,6 +7,7 @@ yarn-error.log*
 db-tools/
 migrations/*
 !migrations/2026-12-01_messenger_bot_welcome.js
+!migrations/2026-12-01_customer_browser_completion.js
 !migrations/005-add-team-rbac.sql
 !migrations/006-add-employee-documents.sql
 !migrations/007-add-navigation-permissions.sql

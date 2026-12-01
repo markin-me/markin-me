@@ -245,6 +245,7 @@
       retryButton.classList.add('hidden');
       methods.classList.remove('hidden');
       buttons.forEach(b=>b.classList.toggle('hidden',result.mode==='code'||!result.channels.includes(b.dataset.provider)));
+      if(result.mode!=='code')buttons.forEach(b=>{b.dataset.codeChannel=String(result.code_channels?.includes(b.dataset.provider)===true);});
       alternative.classList.toggle('hidden',!employee&&(result.mode==='code'||!result.birthday_allowed));if(!employee)guestButton.classList.remove('hidden');
       if(result.mode==='code'){
         codeRequest=result.request_id;codeProvider=result.provider;resendAt=Date.now()+Number(result.resend_after??60)*1000;customerStep('code');
@@ -329,7 +330,7 @@
       methods.append(button);buttons.push(button);
       button.addEventListener('click',async()=>{
         if(disposed)return;
-        if(!recovery&&(customerPhase==='code'||employee&&customerPhase==='methods')&&button.dataset.codeChannel==='true'){
+        if(!recovery&&(customerPhase==='code'||customerPhase==='methods')&&button.dataset.codeChannel==='true'){
           if(busy)return;busy=true;button.disabled=true;button.classList.add('is-loading');
           try{await customerStart(provider);}catch(error){customerError(error);}
           finally{busy=false;button.disabled=false;button.classList.remove('is-loading');}

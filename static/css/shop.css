@@ -29692,7 +29692,12 @@ body.page-shop:not(.page-kso) .app-modal-confirmation .app-modal-confirmation-pa
   }
   html.shop-ios-standalone:has(body.page-shop:not(.page-kso):is(.shop-profile-page-active, .shop-company-messages-root-active)),
   html.shop-ios-standalone body.page-shop:not(.page-kso):is(.shop-profile-page-active, .shop-company-messages-root-active){
+    min-height: var(--shop-pwa-screen-height);
     background-color: var(--color-surface-2);
+  }
+  html.shop-ios-standalone body.page-shop:not(.page-kso):is(.shop-profile-page-active, .shop-company-messages-root-active) > .modal-backdrop{
+    bottom: auto;
+    height: var(--shop-pwa-screen-height);
   }
   html.shop-ios-standalone:has(body.page-shop.shop-company-chat-page-active:not(.shop-company-messages-root-active):not(.page-kso)),
   html.shop-ios-standalone body.page-shop.shop-company-chat-page-active:not(.shop-company-messages-root-active):not(.page-kso){

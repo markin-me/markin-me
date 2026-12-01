@@ -24205,6 +24205,31 @@
 
     const maxConnectionNode = document.getElementById("tenantMaxConnectionStatus");
     const tgConnectionNode = document.getElementById('tenantTelegramConnectionStatus');
+    const tgDescriptionEl = document.getElementById('tenantTelegramDescription');
+    const tgDescriptionStatus = document.getElementById('tenantTelegramDescriptionStatus');
+    const tgDescriptionCounter = document.getElementById('tenantTelegramDescriptionCounter');
+    function syncTelegramDescriptionCounter() {
+      if (tgDescriptionCounter && tgDescriptionEl) tgDescriptionCounter.textContent = 'Осталось ' + Math.max(0,512-Array.from(tgDescriptionEl.value).length) + ' символов';
+    }
+    tgDescriptionEl?.addEventListener('input',syncTelegramDescriptionCounter);
+    let tgDescriptionOriginal = null, tgDescriptionLoading = false;
+    async function refreshTelegramDescription() {
+      if (!tgDescriptionEl || telegramDraftMode || tgDescriptionLoading) return;
+      tgDescriptionLoading = true;
+      try {
+        const response = await authFetch('/api/admin/tenant/telegram-description');
+        const result = await response.json();
+        if (!response.ok || !result.ok) throw new Error(result.error || 'TELEGRAM_DESCRIPTION_UNAVAILABLE');
+        if (!telegramDraftMode) {
+          tgDescriptionOriginal = result.data.description;
+          tgDescriptionEl.value = tgDescriptionOriginal;
+          syncTelegramDescriptionCounter();
+          tgDescriptionStatus.textContent = '';
+        }
+      } catch (error) {
+        tgDescriptionStatus.textContent = 'Не удалось загрузить описание Telegram: ' + error.message;
+      } finally { tgDescriptionLoading = false; }
+    }
     let tgStatusPending = false, tgStatusReadAt = 0;
     async function refreshTelegramConnection(force = false) {
       if (!tgConnectionNode || tgStatusPending || !tgConnectionNode.getClientRects().length) return;
@@ -24224,6 +24249,7 @@
           }
         }
         if (tgBotUsernameLinkBtn) tgBotUsernameLinkBtn.disabled = !result.data.bot_name;
+        if (!telegramDraftMode && result.data.state === 'verified') void refreshTelegramDescription();
       } catch (error) {
         tgConnectionNode.textContent = 'Не удалось проверить состояние подключения';
       } finally { tgStatusPending = false; tgStatusReadAt = Date.now(); }
@@ -25392,6 +25418,11 @@
 
 
       telegramDraftMode = Boolean(enabled);
+      if (tgDescriptionEl) {
+        tgDescriptionEl.disabled = !telegramDraftMode || tgDescriptionOriginal === null;
+        if (!telegramDraftMode && tgDescriptionOriginal !== null) tgDescriptionEl.value = tgDescriptionOriginal;
+        syncTelegramDescriptionCounter();
+      }
       syncCustomerAuthEditState?.();
       if (!telegramDraftMode) void refreshTelegramConnection(true);
 
@@ -25714,6 +25745,16 @@
         applyTelegramFormValues(telegramOriginal);
 
         try {
+          if (tgDescriptionEl && tgDescriptionOriginal !== null && tgDescriptionEl.value !== tgDescriptionOriginal) {
+            const response = await authFetch('/api/admin/tenant/telegram-description', {
+              method:'PUT',headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({description:tgDescriptionEl.value}),
+            });
+            const result = await response.json();
+            if (!response.ok || !result.ok) throw new Error(result.error || 'TELEGRAM_DESCRIPTION_SAVE_FAILED');
+            tgDescriptionOriginal = result.data.description;
+            tgDescriptionStatus.textContent = '';
+          }
         } catch (error) {
           alert("Настройки подключения сохранены, но сообщения Telegram сохранить не удалось.");
           return;

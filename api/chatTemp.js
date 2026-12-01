@@ -3994,17 +3994,18 @@ async function claimVisitorThread(tenantId, token, targetCustomerId, customerTok
   return fromId;
 }
 
-async function claimVisitorAfterAuthorization(conn,tenantId,customerId,customerToken,guestSessionHash,req) {
+async function claimVisitorAfterAuthorization(conn,tenantId,customerId,customerToken,guestSessionHash,req,{afterCommit}={}) {
   const notifications=[];
   const fromId=await claimVisitorThread(tenantId,visitorCredential(req),String(customerId),customerToken,
     {conn,guestSessionHash,notifications});
   if(notifications.length){
     // The response is sent only after the authentication transaction commits.
     // A rolled-back/failed authorization must never publish a merge.
-    req.res.once('finish',()=>{
-      if(req.res.statusCode>=400)return;
+    const publish=()=>{
       for(const notice of notifications)notifyMergedThread(notice.tenantId,notice.fromId,notice.toId,notice.merged);
-    });
+    };
+    if(afterCommit)afterCommit.push(publish);
+    else req.res.once('finish',()=>{if(req.res.statusCode<400)publish();});
   }
   return fromId;
 }

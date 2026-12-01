@@ -660,6 +660,14 @@
               </button>
             </div>
           </div>
+          <div class="settings-site-field settings-telegram-description-field">
+            <div class="settings-telegram-description-heading">
+              <label class="field-label" for="tenantTelegramDescription">ЧТО УМЕЕТ ЭТОТ БОТ?</label>
+              <span class="field-hint" id="tenantTelegramDescriptionCounter">Осталось 512 символов</span>
+            </div>
+            <textarea class="control" id="tenantTelegramDescription" rows="5" maxlength="512" disabled aria-describedby="tenantTelegramDescriptionCounter tenantTelegramDescriptionStatus"></textarea>
+            <span id="tenantTelegramDescriptionStatus" class="field-hint" role="status" aria-live="polite"></span>
+          </div>
 
         </div>
         <div class="panel-footer" id="settingsTelegramFooter">
