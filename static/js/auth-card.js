@@ -269,6 +269,7 @@
       if(result.mode!=='code')buttons.forEach(b=>{b.dataset.codeChannel=String(result.code_channels?.includes(b.dataset.provider)===true);});
       alternative.classList.toggle('hidden',!employee&&(result.mode==='code'||!result.birthday_allowed));if(!employee)guestButton.classList.remove('hidden');
       if(result.mode==='code'){
+        const continueTyping=document.activeElement===phoneInput&&!document.hidden;
         codeRequest=result.request_id;codeProvider=result.provider;resendAt=Date.now()+Number(result.resend_after??60)*1000;customerStep('code');
         resendButton.classList.remove('hidden');switchButton.classList.add('hidden');
         buttons.forEach(button=>{
@@ -282,6 +283,7 @@
         codeProviderLabel.textContent=`Код отправлен в ${providerName}`;
         codeMeta.textContent='';message.textContent='';
         startCodeCountdown(result.expires_in);
+        if(continueTyping&&!codeInputs[0]?.disabled)codeInputs[0]?.focus({preventScroll:true});
       }else{customerStep('methods');root.dataset.existingUnverified=String((employee?result.employee_exists:result.customer_exists)===true);resendButton.classList.add('hidden');switchButton.classList.add('hidden');message.textContent=employee?(result.relink_required?'':'Подтвердите номер в мессенджере.'):'';}
     };
     const remember=()=>{if(recovery)return;try{if(requestId)sessionStorage.setItem(pendingKey(context),JSON.stringify({id:requestId,at:Date.now()}));else sessionStorage.removeItem(pendingKey(context));}catch(error){console.warn('AUTH_PENDING_STORAGE_UNAVAILABLE');}};
