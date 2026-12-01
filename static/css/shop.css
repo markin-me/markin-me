@@ -29678,4 +29678,50 @@ body.page-shop:not(.page-kso) .app-modal-confirmation .app-modal-confirmation-pa
   html.shop-ios-standalone body.page-shop.shop-header-collapsed:not(.page-kso) .shop-category-subcategory-row{
     top: calc(var(--shop-catalog-sticky-category-h) + var(--shop-catalog-sticky-subcategory-gap) + env(safe-area-inset-top, 0px));
   }
+
+  /* Full-display backgrounds and safe content bounds are separate in iOS PWA. */
+  html.shop-ios-standalone{
+    --shop-pwa-screen-height: 100vh;
+  }
+  @supports (height: 100dvh){
+    html.shop-ios-standalone{--shop-pwa-screen-height: 100dvh}
+  }
+  html.shop-ios-standalone:has(body.page-shop:not(.page-kso):is(.shop-profile-page-active, .shop-company-messages-root-active)),
+  html.shop-ios-standalone body.page-shop:not(.page-kso):is(.shop-profile-page-active, .shop-company-messages-root-active){
+    background-color: var(--color-surface-2);
+  }
+  html.shop-ios-standalone:has(body.page-shop.shop-company-chat-page-active:not(.shop-company-messages-root-active):not(.page-kso)),
+  html.shop-ios-standalone body.page-shop.shop-company-chat-page-active:not(.shop-company-messages-root-active):not(.page-kso){
+    background-color: #f0f3eb;
+  }
+  html.shop-ios-standalone body.page-shop.shop-profile-page-active:not(.page-kso) > .shop-profile-page{
+    bottom: auto;
+    height: calc(var(--shop-pwa-screen-height) - env(safe-area-inset-top, 0px));
+    max-height: calc(var(--shop-pwa-screen-height) - env(safe-area-inset-top, 0px));
+  }
+  html.shop-ios-standalone body.page-shop.shop-company-chat-page-active:not(.page-kso) .shop-company-chat-overlay{
+    top: 0;
+    bottom: auto;
+    height: var(--shop-pwa-screen-height);
+    background: var(--color-surface);
+  }
+  html.shop-ios-standalone body.page-shop.shop-company-chat-page-active:not(.page-kso) .shop-company-chat-overlay:not(.is-ios-sheet-locked) .shop-company-chat-modal{
+    top: env(safe-area-inset-top, 0px);
+    bottom: 0;
+    height: auto;
+    min-height: 0;
+    max-height: none;
+  }
+  html.shop-ios-standalone body.page-shop.shop-company-chat-page-active:not(.page-kso) .shop-company-chat-overlay:not(.is-ios-sheet-locked) .shop-company-chat-modal__header{
+    flex: 0 0 64px;
+    height: 64px;
+    min-height: 64px;
+    padding: 0 16px;
+  }
+  html.shop-ios-standalone body.page-shop.shop-company-chat-page-active:not(.page-kso) .shop-company-chat-overlay:not(.is-ios-sheet-locked) :is(.shop-company-chat-modal__back, .shop-company-chat-modal__close){
+    top: 50%;
+  }
+  html.shop-ios-standalone body.page-shop.shop-company-messages-root-active:not(.page-kso) .shop-mobile-bottom-container::before{
+    background: linear-gradient(180deg, rgba(249,250,251,0), rgba(249,250,251,.88) 42%, rgba(249,250,251,.98));
+  }
 }

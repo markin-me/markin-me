@@ -12611,6 +12611,12 @@
       clearIosKeyboardSheetLock();
       return;
     }
+    // Installed iOS apps use the full display when the keyboard is closed.
+    // A visualViewport lock here also constrains the messages home screen.
+    if (window.navigator.standalone === true && !hasFocusedChatTextInput()) {
+      clearIosKeyboardSheetLock();
+      return;
+    }
 
     const opts = options || {};
     const hintedViewportHeight = Number(opts.viewportHeight || 0);
