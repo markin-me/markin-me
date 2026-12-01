@@ -301,6 +301,8 @@
       editCartItemId: 0,
       selectedIndexByBlock: [],
       selectionStateByBlock: [],
+      configuredSelections: new Map(),
+      configurationProductIndex: null,
       view: "main",
       pickerBlockIndex: -1,
       expandedPickerProductIndex: null,
@@ -1126,6 +1128,7 @@
                     </div>
                   `).join("")}
                   ${optionRows.length ? `<div class="new-order-right-cart-combo-section is-separated">${optionRows.map((row) => renderCompositionRowHtml(row)).join("")}</div>` : ""}
+                  ${window.SharedProductDetails.renderPackagingDetails(null, [], qty, { selections: getComboSeedSelectionsFromCartItem(item) })}
                 `
                 : [...compositionRows, ...optionRows].map((row) => renderCompositionRowHtml(row)).join("") +
                   window.SharedProductDetails.renderPackagingDetails(Number(item.product_id), getRightCartPackagingOptions(item), qty);
@@ -16026,6 +16029,8 @@
     state.comboModal.editCartItemId = 0;
     state.comboModal.selectedIndexByBlock = [];
     state.comboModal.selectionStateByBlock = [];
+    state.comboModal.configuredSelections = new Map();
+    state.comboModal.configurationProductIndex = null;
     state.comboModal.view = "main";
     state.comboModal.pickerBlockIndex = -1;
     state.comboModal.expandedPickerProductIndex = null;
@@ -16050,8 +16055,15 @@
     if (!backdrop) return;
     const picker = state.comboModal.view === "picker";
     const block = state.comboModal.combo?.blocks?.[state.comboModal.pickerBlockIndex];
-    const title = picker ? (block?.block_title || "Замена блюда") : (state.comboModal.combo?.title || "Комбо");
+    const title = state.comboModal.view === "product"
+      ? block?.products?.[state.comboModal.configurationProductIndex]?.product_name || "Товар"
+      : picker ? (block?.block_title || "Замена блюда") : (state.comboModal.combo?.title || "Комбо");
     openNewOrderMobileOverlayPage(backdrop, repairUtf8Mojibake(String(title)), closeComboOverlay, () => {
+      if (state.comboModal.view === "product") {
+        state.comboModal.view = "picker";
+        renderComboOverlay();
+        return false;
+      }
       if (state.comboModal.view !== "picker") return true;
       returnToComboMain();
       return false;
@@ -16132,6 +16144,7 @@
         : [];
 
       const next = {
+        ...cloneComboValue(fallback || {}),
         block_index: Number.isFinite(Number(fallback?.block_index)) ? Number(fallback.block_index) : idx,
         block_id: Number(section?.block_id || section?.category_id || fallback?.block_id || 0) || null,
         block_title: String(section?.block_title || section?.category_name || fallback?.block_title || ""),
@@ -16161,11 +16174,110 @@
         ingredients_display: mappedIngredients.length
           ? mappedIngredients
           : (Array.isArray(fallback?.ingredients_display) ? fallback.ingredients_display.map((ing) => cloneComboValue(ing)) : []),
+        option_items: cloneComboValue(section.option_items || fallback?.option_items || []),
       };
       out.push(next);
     }
 
     return out.filter((row) => Number(row?.product_id || 0) > 0);
+  }
+
+  function buildSharedComboProductSelection(productId, configuration) {
+    const passport = window.CatalogRepository.getProductPassport(productId);
+    const chosen = { ...cloneComboValue(passport.defaultConfig), ...cloneComboValue(configuration || {}) };
+    const lockedIds = new Set((passport.optionGroups || passport.options || []).flatMap(group => group.items || [])
+      .filter(item => Number(item.is_locked) === 1).map(item => Number(item.id)));
+    const options = chosen.option_items || [];
+    chosen.option_items = [...options, ...(passport.defaultConfig.option_items || []).filter(option =>
+      lockedIds.has(Number(option.id)) && !options.some(selected => Number(selected.id) === Number(option.id)))];
+    chosen.option_item_ids = chosen.option_items.map(option => Number(option.id));
+    const selection = window.SharedProductDetails.getSelection(productId, chosen);
+    if (!selection) throw new Error("PRODUCT_PASSPORT_UNAVAILABLE");
+    const presentation = window.SharedProductDetails.getSelectionPresentation(productId, selection.configuration);
+    const main = selection.rows.find(row => row.rowKind === "product");
+    const group = main?.variantGroup;
+    const selectedIndex = Number(selection.configuration.variant_value_index ?? group?.default_value_index ?? 0);
+    const price = Number(presentation.price);
+    return {
+      ...cloneComboValue(selection.configuration),
+      product_id: Number(productId),
+      display_title: presentation.title,
+      variant_label: group?.values?.length ? toVariantLabel(group.values[selectedIndex]) : "",
+      variant_group_id: group ? Number(group.id || group.variant_group_id) : null,
+      variant_value_index: group ? selectedIndex : null,
+      variant_group_title: String(group?.title || group?.title_label || ""),
+      variant_unit: getVariantUnitLabel(group),
+      unit_id: Number(group?.unit_id || selection.passport.product.unit_id) || null,
+      option_items: cloneComboValue(window.SharedProductDetails.resolveSelectionOptionPackaging(productId,
+        window.SharedProductDetails.getConfiguredSelectionOptions(productId, selection.configuration))),
+      ingredients_display: (main?.ingredients || []).map(row => ({
+        ...row, name: row.ingredient_name, quantity: row.qty, unit: row.unit_label,
+      })),
+      unit_price_before_discount: roundPrice(price),
+      unit_price_override: roundPrice(comboDiscountedPrice(price, Number(state.comboModal.combo?.discount_percent || 0))),
+    };
+  }
+
+  function applySharedComboProductSelection(blockIndex, productId, configuration) {
+    state.comboModal.selectionStateByBlock[blockIndex] = buildSharedComboProductSelection(productId, configuration);
+  }
+
+  async function openComboProductConfiguration(blockIndex, productIndex) {
+    const generation = comboOverlayRequestGeneration;
+    const product = state.comboModal.combo?.blocks?.[blockIndex]?.products?.[productIndex];
+    const productId = Number(product?.product_id);
+    const { list, backdrop } = getComboOverlayElements();
+    if (!(productId > 0) || !list || !backdrop) return;
+    state.comboModal.view = "product";
+    state.comboModal.configurationProductIndex = productIndex;
+    state.comboModal.pickerBlockIndex = blockIndex;
+    state.comboModal.pickerRenderToken += 1;
+    renderComboOverlay();
+    list.replaceChildren();
+    const host = document.createElement("div");
+    host.className = "new-order-shared-product-host";
+    list.appendChild(host);
+    const isCurrent = () => generation === comboOverlayRequestGeneration
+      && state.comboModal.view === "product" && host.isConnected;
+    const back = () => {
+      if (!isCurrent()) return;
+      state.comboModal.view = "picker";
+      renderComboOverlay();
+    };
+    try {
+      const passports = await getNewOrderSharedPassports([productId]);
+      if (!isCurrent()) return;
+      await window.SharedProductDetails.prepareSelections([productId]);
+      if (!isCurrent()) return;
+      const current = state.comboModal.selectionStateByBlock[blockIndex];
+      const raw = product.configuration_json;
+      const preset = typeof raw === "string" ? JSON.parse(raw) : raw;
+      const initial = Number(current?.product_id) === productId ? current
+        : state.comboModal.configuredSelections.get(`${blockIndex}:${productId}`)
+          || buildSharedComboProductSelection(productId, preset);
+      await window.SharedProductDetails.mount({
+        container: host, productId, product: getProductById(productId), passports,
+        mode: "selection", inlineActions: true, showIngredientControls: false, expandOptions: true,
+        initialValue: { ...cloneComboValue(initial), qty: 1 },
+        saveLabel: "Выбрать для комбо", onBack: back, isCurrent,
+        transformPrice: price => roundPrice(comboDiscountedPrice(price, Number(state.comboModal.combo?.discount_percent || 0))),
+        cartContext: getNewOrderSharedCartContext(Number(state.comboModal.editCartItemId || 0)),
+        onSave: selection => {
+          if (!isCurrent()) return;
+          const next = buildSharedComboProductSelection(productId, selection);
+          const previous = state.comboModal.selectionStateByBlock[blockIndex];
+          if (previous?.product_id) state.comboModal.configuredSelections.set(`${blockIndex}:${previous.product_id}`, cloneComboValue(previous));
+          state.comboModal.selectedIndexByBlock[blockIndex] = productIndex;
+          state.comboModal.selectionStateByBlock[blockIndex] = next;
+          state.comboModal.configuredSelections.set(`${blockIndex}:${productId}`, cloneComboValue(next));
+          returnToComboMain();
+        },
+      });
+    } catch (error) {
+      if (!isCurrent()) return;
+      console.error("Combo product rendering failed", error);
+      host.textContent = "Не удалось загрузить карточку товара";
+    }
   }
 
   async function hydrateComboBlockSelection(blockIndex, opts = {}) {
@@ -16186,6 +16298,19 @@
     if (!(productId > 0)) return;
     const product = await ensureProductById(productId);
     if (generation !== comboOverlayRequestGeneration) return;
+    if (isNewOrderEditorSurface() && !isCheckoutScreenActive()) {
+      await getNewOrderSharedPassports([productId]);
+      await window.SharedProductDetails.prepareSelections([productId]);
+      if (generation !== comboOverlayRequestGeneration) return;
+      const saved = state.comboModal.selectionStateByBlock[blockIndex];
+      const raw = selected.configuration_json;
+      const preset = typeof raw === "string" ? JSON.parse(raw) : raw;
+      const configuration = opts.preferSavedState !== false && Number(saved?.product_id) === productId
+        ? { ...saved, ingredients: saved.ingredients || saved.ingredients_display || [] }
+        : preset;
+      applySharedComboProductSelection(blockIndex, productId, configuration);
+      return;
+    }
     const productLike = product || { id: productId, price: Number(selected?.price || 0) };
     await Promise.all([loadVariantsForProducts([productLike]), loadIngredientsForProducts([productLike])]);
     if (generation !== comboOverlayRequestGeneration) return;
@@ -16403,6 +16528,7 @@
         block_title: String(row?.block?.block_title || "").trim(),
         product_id: Number(row?.selected?.product_id || 0),
         product_name: String(row?.selected?.product_name || "").trim(),
+        display_title: String(row.state.display_title || ""),
         product_description_short: String(row?.selected?.product_description_short || "").trim(),
         product_photo: String(row?.selected?.product_photo || "").trim(),
         unit_price_override: roundPrice(sectionPrice),
@@ -16413,6 +16539,9 @@
         unit_id: row?.state?.unit_id != null ? Number(row.state.unit_id) : null,
         variant_group_title: String(row?.state?.variant_group_title || "").trim(),
         variant_unit: String(row?.state?.variant_unit || "").trim(),
+        option_items: cloneComboValue(row.state.option_items || []),
+        option_item_ids: (row.state.option_items || []).map(option => Number(option.id)),
+        ingredient_price_diff: Number(row.state.ingredient_price_diff || 0),
         ingredients_display: Array.isArray(row?.state?.ingredients_display)
           ? row.state.ingredients_display.map((ing) => ({ ...ing }))
           : [],
@@ -16422,6 +16551,20 @@
 
   function renderComboDetailsLinesHtml(selection) {
     const lineRows = [];
+    if (isNewOrderEditorSurface() && !isCheckoutScreenActive() && Array.isArray(selection?.option_items)) {
+      const productId = Number(selection.product_id);
+      for (const option of selection.option_items) {
+        if (window.SharedProductDetails.isPackagingOption(productId, option)) continue;
+        const title = String(option.title || option.name || "").trim();
+        if (!title) continue;
+        const variant = formatVariantValueWithUnit(String(option.variant_label || ""), String(option.variant_unit || ""));
+        const prefix = variant || String(Number(option.qty ?? option.quantity ?? 1));
+        lineRows.push(`<div class="cart-sub-detail-item">• ${escapeHtml(`${prefix} ${title}`)}</div>`);
+      }
+      const packaging = selection.hidePackaging ? ""
+        : window.SharedProductDetails.renderPackagingDetails(productId, selection.option_items);
+      return `<div class="cart-sub-details">${lineRows.join("")}</div>${packaging}`;
+    }
     const variantLabel = String(selection?.variant_label || "").trim();
     if (variantLabel) {
       const variantUnit = String(selection?.variant_unit || "").trim();
@@ -16469,23 +16612,24 @@
       const photo = resolveMediaUrl(selected?.product_photo || "");
       const detailsHtml = renderComboDetailsLinesHtml({
         ...row,
+        hidePackaging: true,
         product_description_short: String(selected?.product_description_short || ""),
       });
-      return `
-        <div class="cart-row shop-combo-row">
-          ${photo ? `<img class="cart-thumb" src="${escapeHtml(photo)}" alt="" />` : `<div class="cart-thumb">—</div>`}
-          <div class="cart-mid shop-combo-mid">
-            <div class="cart-title">${escapeHtml(name)}</div>
+      const card = window.SharedProductDetails.createComboProductRow({
+        photo, title: row.display_title || name,
+        description: selected?.product_description_short || "",
+      });
+      card.mid.insertAdjacentHTML("beforeend", `
             ${detailsHtml ? `<div class="cart-sub-container">${detailsHtml}</div>` : ""}
             <div class="shop-combo-row-bottom">
               <button type="button" class="shop-combo-replace" data-action="combo-overlay-open-picker" data-block-index="${blockIndex}">Р—Р°РјРµРЅРёС‚СЊ</button>
               ${oldPrice > newPrice ? `<span class="shop-combo-old">${escapeHtml(toMoney(oldPrice))}</span>` : ""}
               <span class="shop-combo-price">${escapeHtml(toMoney(newPrice))}</span>
             </div>
-          </div>
-        </div>
-      `;
+      `);
+      return card.row.outerHTML;
     }).join("");
+    const packagingHtml = window.SharedProductDetails.renderPackagingDetails(null, [], state.comboModal.qty, { selections });
 
     list.innerHTML = `
       <div class="shop-combo-view">
@@ -16499,6 +16643,7 @@
             return lines.length ? `<div class="shop-pd-preorder">${lines.map(line => `<div>${escapeHtml(line)}</div>`).join('')}</div>` : '';
           })()}
           <div class="shop-combo-list">${rowsHtml || `<div class="shop-combo-picker-empty">РќРµС‚ РґРѕСЃС‚СѓРїРЅС‹С… С‚РѕРІР°СЂРѕРІ</div>`}</div>
+          ${packagingHtml}
         </div>
       </div>
     `;
@@ -16519,6 +16664,21 @@
     }
     const loaded = await ensureProductById(productId);
     const product = loaded || { id: productId, price: Number(prod?.price || 0), base_qty: 1 };
+    if (isNewOrderEditorSurface() && !isCheckoutScreenActive()) {
+      await getNewOrderSharedPassports([productId]);
+      await window.SharedProductDetails.prepareSelections([productId]);
+      const raw = prod.configuration_json;
+      const configuration = typeof raw === "string" ? JSON.parse(raw) : raw;
+      const selection = window.SharedProductDetails.getSelection(productId, configuration);
+      return {
+        productId, product,
+        variants: state.productVariants.get(productId) || [],
+        ingredients: state.productIngredients.get(productId) || [],
+        hasConfigurable: selection.rows.some(row => row.hasOptions || row.variantValues?.length > 1
+          || row.ingredients?.some(ingredient => Number(ingredient.qty_max) > Number(ingredient.qty_min))),
+        sharedSelection: buildSharedComboProductSelection(productId, configuration),
+      };
+    }
     await Promise.all([
       loadVariantsForProducts([product]),
       loadIngredientsForProducts([product]),
@@ -16559,13 +16719,19 @@
 
     const currentIndex = Number(state.comboModal.selectedIndexByBlock[blockIndex] || 0);
     const changed = !Number.isFinite(currentIndex) || currentIndex !== productIndex;
+    let restoredSelection = false;
     if (changed) {
+      const current = state.comboModal.selectionStateByBlock[blockIndex];
+      const saved = state.comboModal.configuredSelections;
+      if (current?.product_id && saved) saved.set(`${blockIndex}:${current.product_id}`, cloneComboValue(current));
       state.comboModal.selectedIndexByBlock[blockIndex] = productIndex;
-      state.comboModal.selectionStateByBlock[blockIndex] = makeEmptyComboBlockState();
+      const previous = saved?.get(`${blockIndex}:${products[productIndex].product_id}`);
+      restoredSelection = Boolean(previous);
+      state.comboModal.selectionStateByBlock[blockIndex] = previous ? cloneComboValue(previous) : makeEmptyComboBlockState();
     }
     if (changed || opts?.hydrate !== false) {
       await hydrateComboBlockSelection(blockIndex, {
-        preferSavedState: changed ? false : opts?.preferSavedState !== false,
+        preferSavedState: changed ? restoredSelection : opts?.preferSavedState !== false,
       });
     }
     return generation === comboOverlayRequestGeneration && state.comboModal.view === "picker";
@@ -16644,7 +16810,7 @@
           ? Math.max(0, Math.min(previewValues.length - 1, Number.isFinite(defaultIndex) ? defaultIndex : 0)) : 0;
         const stateRow = isSelected && Number(rowStateRaw?.product_id || 0) === pid
           ? rowStateRaw
-          : {
+          : state.comboModal.configuredSelections?.get(`${blockIndex}:${pid}`) || config.sharedSelection || {
             ...makeEmptyComboBlockState(),
             variant_label: previewValues.length ? toVariantLabel(previewValues[previewIndex]) : "",
             variant_value_index: previewIndex,
@@ -16658,14 +16824,16 @@
           };
         const photo = resolveMediaUrl(prod?.product_photo || "");
         const title = String(prod?.product_name || "РўРѕРІР°СЂ");
-        const oldPrice = isSelected && stateRow.unit_price_before_discount != null
+        const oldPrice = stateRow.unit_price_before_discount != null
           ? roundPrice(Number(stateRow.unit_price_before_discount || 0))
           : roundPrice(Number(prod?.price || 0));
-        const newPrice = isSelected && stateRow.unit_price_override != null
+        const newPrice = stateRow.unit_price_override != null
           ? roundPrice(Number(stateRow.unit_price_override || 0))
           : roundPrice(comboDiscountedPrice(Number(prod?.price || 0), Number(combo?.discount_percent || 0)));
 
         const detailsHtml = renderComboDetailsLinesHtml({
+          ...stateRow,
+          product_id: pid,
           variant_label: String(stateRow?.variant_label || ""),
           variant_unit: String(stateRow?.variant_unit || ""),
           variant_group_title: String(stateRow?.variant_group_title || ""),
@@ -16790,20 +16958,18 @@
           </div>
         ` : "";
 
-        return `
-          <div
-            class="cart-row shop-combo-picker-row ${isSelected ? "is-selected" : ""}"
-            role="button"
-            tabindex="0"
-            data-action="combo-overlay-picker-select"
-            data-block-index="${blockIndex}"
-            data-product-index="${idx}"
-          >
-            ${photo ? `<img class="cart-thumb" src="${escapeHtml(photo)}" alt="" />` : `<div class="cart-thumb">—</div>`}
-            <div class="cart-mid shop-combo-picker-mid">
-              <div class="cart-title">${escapeHtml(title)}</div>
-              ${detailsHtml ? `<div class="cart-sub-container" ${isExpanded ? `style="display:none;"` : ""}>${detailsHtml}</div>` : ""}
-            </div>
+        const card = window.SharedProductDetails.createComboProductRow({
+          photo, title: stateRow.display_title || title,
+          description: prod?.product_description_short || "",
+          picker: true, selected: isSelected,
+        });
+        const sharedPicker = isNewOrderEditorSurface() && !isCheckoutScreenActive();
+        card.row.dataset.action = sharedPicker ? "combo-overlay-picker-open" : "combo-overlay-picker-select";
+        card.row.dataset.blockIndex = String(blockIndex);
+        card.row.dataset.productIndex = String(idx);
+        card.mid.insertAdjacentHTML("beforeend", detailsHtml
+          ? `<div class="cart-sub-container" ${isExpanded ? `style="display:none;"` : ""}>${detailsHtml}</div>` : "");
+        card.row.insertAdjacentHTML("beforeend", `
             <div class="shop-combo-picker-bottom">
               <div class="shop-combo-picker-price">
                 ${oldPrice > newPrice ? `<span class="shop-combo-old">${escapeHtml(toMoney(oldPrice))}</span>` : ""}
@@ -16832,8 +16998,21 @@
               </div>
             </div>
             ${expandedHtml}
-          </div>
-        `;
+        `);
+        if (sharedPicker) {
+          const previousFooter = card.row.querySelector(".shop-combo-picker-bottom");
+          const controls = window.SharedProductDetails.createComboPickerFooter({
+            selected: isSelected,
+            configurationLabel: window.SharedProductDetails.getConfigurationLabel(getNewOrderPresentationProduct(pid), { showIngredientControls: false }),
+            configureButton: previousFooter.querySelector(".shop-combo-picker-gear"),
+            priceNode: previousFooter.querySelector(".shop-combo-picker-price"),
+          });
+          Object.assign(controls.selectButton.dataset, {
+            action: "combo-overlay-picker-radio", blockIndex: String(blockIndex), productIndex: String(idx),
+          });
+          previousFooter.replaceWith(controls.footer);
+        }
+        return card.row.outerHTML;
       }).join("");
 
       if (Number(state.comboModal.pickerRenderToken || 0) !== renderToken) return;
@@ -16860,11 +17039,14 @@
     const combo = state.comboModal.combo;
     if (!combo) return;
     syncComboMobilePage();
+    backdrop.classList.toggle("is-shared-combo", isNewOrderEditorSurface() && !isCheckoutScreenActive());
+    backdrop.classList.toggle("is-shared-product", state.comboModal.view === "product");
     const footer = backdrop.querySelector(".new-order-product-sheet-footer");
     if (footer) {
-      if (state.comboModal.view === "picker") footer.style.setProperty("display", "none", "important");
+      if (state.comboModal.view === "product") footer.style.setProperty("display", "none", "important");
       else footer.style.removeProperty("display");
     }
+    if (state.comboModal.view === "product") return;
     const qty = Math.max(1, Number(state.comboModal.qty || 1));
     state.comboModal.qty = qty;
     if (qtyValue) qtyValue.textContent = String(qty);
@@ -16970,6 +17152,8 @@
           } : null,
         },
         ingredients: ingredients.map((row) => ({ ...row })),
+        option_items: cloneComboValue(sel.option_items || []),
+        option_item_ids: (sel.option_items || []).map(option => Number(option.id)),
       };
     }));
 
@@ -17009,6 +17193,7 @@
     ensureComboOverlay();
     const { backdrop, list } = getComboOverlayElements();
     if (!backdrop) return;
+    backdrop.classList.toggle("is-shared-combo", isNewOrderEditorSurface() && !isCheckoutScreenActive());
     backdrop.classList.remove("hidden");
     if (list) list.textContent = "Загрузка…";
     const { addBtn } = getComboOverlayElements();
@@ -17699,7 +17884,7 @@
         } : null;
         await window.SharedProductDetails.mount({
           container: host, productId: pid, product: getProductById(pid), passports,
-          mode: "admin-order", readOnly: opts.readOnly === true, initialValue: opts.initialValue || initialValue,
+          mode: "admin-order", expandOptions: true, readOnly: opts.readOnly === true, initialValue: opts.initialValue || initialValue,
           onBack,
           isCurrent: () => generation === productOverlayRequestGeneration && host.isConnected,
           cartContext: getNewOrderSharedCartContext(mode === "edit" ? editCartItemId : 0),
@@ -22799,12 +22984,18 @@
       if (!actionNode) return;
       const action = String(actionNode.getAttribute("data-action") || "");
       if (!action.startsWith("combo-overlay-")) return;
+      if (e.target.closest(".shop-packaging-accordion")) return;
       const actionGeneration = comboOverlayRequestGeneration;
       const closePickerToMain = () => {
         returnToComboMain();
       };
 
       if (action === "combo-overlay-back") {
+        if (state.comboModal.view === "product") {
+          state.comboModal.view = "picker";
+          renderComboOverlay();
+          return;
+        }
         if (String(state.comboModal.view || "main") === "picker") {
           returnToComboMain();
           return;
@@ -22832,10 +23023,14 @@
         return;
       }
 
-      if (action === "combo-overlay-picker-gear") {
+      if (action === "combo-overlay-picker-gear" || action === "combo-overlay-picker-open") {
         const blockIndex = Number(actionNode.getAttribute("data-block-index") || 0);
         const productIndex = Number(actionNode.getAttribute("data-product-index") || 0);
         void (async () => {
+          if (isNewOrderEditorSurface() && !isCheckoutScreenActive()) {
+            await openComboProductConfiguration(blockIndex, productIndex);
+            return;
+          }
           const selected = await selectComboPickerProduct(blockIndex, productIndex, {
             hydrate: true,
             preferSavedState: true,

@@ -239,7 +239,7 @@ function updateCatalogMediaPillContent(pill, product, label, preorderContext) {
     pill.innerHTML = `<span class="sp-media-pill__text">${runtime.escapeHtml(label)}${showDays ? ` ${daysHtml}` : ''}</span>${chevron}`;
   }
 
-function getCatalogMediaPillLabel(product, availableForAdd = true, qty = 0, { configurationOnly = false } = {}) {
+function getCatalogMediaPillLabel(product, availableForAdd = true, qty = 0, { configurationOnly = false, showIngredientControls = true } = {}) {
     if (!configurationOnly) {
       const preorder = runtime.getProductPreorderInfo(product);
       if (preorder && !preorder.isOpen) return preorder.label;
@@ -250,7 +250,8 @@ function getCatalogMediaPillLabel(product, availableForAdd = true, qty = 0, { co
     const hasOptions = isCatalogProductBlockVisible(product, "options") && Boolean(Number(product?.has_options || 0) === 1
       || (Array.isArray(product?.options) && product.options.length));
     const hasVariants = isCatalogProductBlockVisible(product, "variants") && Boolean(Number(product?.has_variants) === 1 || product?.default_variant || product?.variants?.length);
-    const hasIngredients = hasConfigurableCatalogIngredients(product);
+    const hasIngredients = showIngredientControls && hasConfigurableCatalogIngredients(product);
+    if (!hasOptions && !hasVariants && !hasIngredients) return "";
     if (hasVariants && hasIngredients && hasOptions) return "Настроить товар";
     if (hasVariants && hasOptions) return "Варианты и опции";
     if (hasIngredients && hasOptions) return "Состав и опции";
@@ -362,11 +363,11 @@ function getProductPreorderDescription(product, configuration = null, preorderCo
   }
 
 function isCatalogProductBlockVisible(product, key) {
-    return !document.body?.matches(".page-shop:not(.page-kso)") || product?.blocks_config?.[key] === true;
+    return !document.body?.matches(".page-shop") || product?.blocks_config?.[key] === true;
   }
 
 function hasConfigurableCatalogIngredients(product) {
-    if (document.body?.matches(".page-shop:not(.page-kso)")) return false;
+    if (document.body?.matches(".page-shop")) return false;
     if (!isCatalogProductBlockVisible(product, "ingredients")) return false;
     return Number(product?.has_ingredients) === 1 ||
       runtime.getConfigurableIngredients(product, product?.ingredients).length > 0;
@@ -726,6 +727,62 @@ function getCatalogComboDiscountBadge(combo) {
     return `-${Math.round(discountPercent)}%`;
   }
 
+function createComboProductRow({ photo, title, description = "", picker = false, selected = false, loading = false }) {
+    const row = document.createElement("div");
+    row.className = picker ? "cart-row shop-combo-picker-row" : "cart-row shop-combo-row";
+    if (picker) {
+      row.setAttribute("role", "button");
+      row.tabIndex = 0;
+      row.classList.toggle("is-selected", selected);
+      if (loading) {
+        row.classList.add("is-loading");
+        row.setAttribute("aria-disabled", "true");
+      }
+    }
+    row.appendChild(runtime.createOptimizedImage(photo || "/static/img/placeholder.png", {
+      type: "cart-thumb", className: "cart-thumb", alt: "", usePicture: true,
+    }));
+    const mid = document.createElement("div");
+    mid.className = picker ? "cart-mid shop-combo-picker-mid" : "cart-mid shop-combo-mid";
+    const titleEl = document.createElement("div");
+    titleEl.className = "cart-title";
+    titleEl.textContent = title;
+    mid.appendChild(titleEl);
+    if (description.trim()) {
+      const sub = document.createElement("div");
+      sub.className = "cart-sub";
+      sub.textContent = description.trim();
+      mid.appendChild(sub);
+    }
+    row.appendChild(mid);
+    return { row, mid, titleEl };
+  }
+
+function createComboPickerFooter({ selected, configurationLabel, configureButton, priceNode, selectButton = null }) {
+    const footer = document.createElement("div");
+    footer.className = "shop-combo-picker-bottom";
+    const select = selectButton || document.createElement("button");
+    select.type = "button";
+    select.className = "control shop-combo-picker-select";
+    select.classList.toggle("is-selected", Boolean(selected));
+    select.textContent = selected ? "Выбрано" : "Выбрать";
+    select.setAttribute("aria-pressed", String(Boolean(selected)));
+    footer.appendChild(select);
+    if (configureButton) {
+      configureButton.querySelector(".shop-combo-picker-config-label")?.remove();
+      configureButton.classList.toggle("has-label", Boolean(configurationLabel));
+      if (configurationLabel) {
+        const label = document.createElement("span");
+        label.className = "shop-combo-picker-config-label";
+        label.textContent = configurationLabel;
+        configureButton.appendChild(label);
+      }
+      footer.appendChild(configureButton);
+    }
+    footer.appendChild(priceNode);
+    return { footer, selectButton: select };
+  }
+
 function createCatalogProductCard(p, overrides = {}) {
     const context = {
       getQty: runtime.cartQty,
@@ -905,5 +962,5 @@ function getCatalogProductTitle(product) {
     return [variantLabel, name].filter(Boolean).join(" ") || name;
   }
 
-  return { getPreorderWeekdaysHtml, startComboGridRotation, createComboGridImageNode, applyCardState, createCatalogMediaPill, getCatalogMediaPillLabel, getProductPreorderInfo, getProductPreorderProducts, getProductPreorderDescription, isCatalogProductConfigurable, syncCatalogUnitPriceLabel, catalogMoneyNoKopeks, catalogCenterHtml, syncCatalogProductDiscountBadge, getCatalogProductDiscountBadge, formatCatalogDiscountBadgeAmount, animateNumber, createCatalogComboCard, getCatalogComboDiscountBadge, createCatalogProductCard, getCatalogProductDefaultLines, getCatalogProductTitle };
+  return { createComboProductRow, createComboPickerFooter, getPreorderWeekdaysHtml, startComboGridRotation, createComboGridImageNode, applyCardState, createCatalogMediaPill, getCatalogMediaPillLabel, getProductPreorderInfo, getProductPreorderProducts, getProductPreorderDescription, isCatalogProductConfigurable, syncCatalogUnitPriceLabel, catalogMoneyNoKopeks, catalogCenterHtml, syncCatalogProductDiscountBadge, getCatalogProductDiscountBadge, formatCatalogDiscountBadgeAmount, animateNumber, createCatalogComboCard, getCatalogComboDiscountBadge, createCatalogProductCard, getCatalogProductDefaultLines, getCatalogProductTitle };
 });

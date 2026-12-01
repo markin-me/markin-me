@@ -26,6 +26,8 @@ function buildProductDetailsContent(
     guardDraftMutation = null,
     getQuantity = () => 1,
     groupPackaging = false,
+    showIngredientControls = true,
+    expandOptions = false,
     getPreorderConfiguration = () => null,
   } = {}
 ) {
@@ -35,7 +37,7 @@ function buildProductDetailsContent(
   const scroll = document.createElement("div");
   scroll.className = "shop-pd-scroll";
 
-  const isStorefront = document.body?.matches(".page-shop:not(.page-kso)");
+  const isStorefront = document.body?.matches(".page-shop");
   const usePackagingAccordion = isStorefront || groupPackaging;
   const canShowProductField = (key) => !isStorefront || product?.[key] == null || Number(product[key]) === 1;
   let refreshPackaging = () => {};
@@ -307,7 +309,7 @@ function buildProductDetailsContent(
 
   function appendProductClientCompositionCard() {
     if (isStorefront) return;
-    if (productBlocksConfig.ingredients !== true || !canShowProductField("show_client_composition")) return;
+    if (product?.blocks_config?.ingredients !== true || !canShowProductField("show_client_composition")) return;
     const text = runtime.str(product?.client_composition || "").trim();
     if (!text) return;
 
@@ -1103,8 +1105,8 @@ function buildProductDetailsContent(
       }
       return `Выберите до ${maxCount} ${getOptionWord(maxCount)}`;
     };
-    const expandedOptionGroups = runtime.renderProductDetailsInto._expandedOptionGroups || new Map();
-    runtime.renderProductDetailsInto._expandedOptionGroups = expandedOptionGroups;
+    const expandedOptionGroups = expandOptions ? new Map() : runtime.renderProductDetailsInto._expandedOptionGroups || new Map();
+    if (!expandOptions) runtime.renderProductDetailsInto._expandedOptionGroups = expandedOptionGroups;
 
     const getOptionVariantContext = (item, groupState, allowVariants) => {
       const itemId = Number(item?.id);
@@ -1410,7 +1412,7 @@ function buildProductDetailsContent(
       }
 
       const groupKey = Number(group?.id || 0) || titleText;
-      const isExpanded = isStorefront || expandedOptionGroups.get(groupKey) === true;
+      const isExpanded = isStorefront || (expandedOptionGroups.has(groupKey) ? expandedOptionGroups.get(groupKey) === true : expandOptions);
       let availableCardCount = 0;
 
       (group.items || []).forEach((item) => {
@@ -1613,7 +1615,7 @@ function buildProductDetailsContent(
     const packagingBlocks = new Map();
     const packagingAccordion = document.createElement("details");
     packagingAccordion.className = "shop-packaging-accordion";
-    packagingAccordion.open = Boolean(isStorefront);
+    packagingAccordion.open = Boolean(isStorefront || expandOptions);
     const packagingSummary = document.createElement("summary");
     packagingSummary.textContent = "\u0423\u043f\u0430\u043a\u043e\u0432\u043a\u0430";
     if (isStorefront) {
@@ -1741,11 +1743,11 @@ function buildProductDetailsContent(
         block.appendChild(titleRow);
 
         const slotWrap = document.createElement("div");
-        slotWrap.className = "shop-pd-option-cards";
+        slotWrap.className = "shop-pd-option-cards" + (expandOptions ? " hidden" : "");
         block.appendChild(slotWrap);
 
         const list = document.createElement("div");
-        list.className = "shop-pd-option-cards hidden";
+        list.className = "shop-pd-option-cards" + (expandOptions ? "" : " hidden");
         block.appendChild(list);
 
         const findSelected = () =>
@@ -3094,7 +3096,7 @@ function buildProductDetailsContent(
   }
 
   /* ================= INGREDIENTS ================= */
-  if (ingredients && ingredients.length > 0) {
+  if (showIngredientControls && ingredients && ingredients.length > 0) {
     const ingredientsWrap = document.createElement("div");
     ingredientsWrap.className = "shop-pd-ingredients";
 

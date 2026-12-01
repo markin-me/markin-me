@@ -448,7 +448,7 @@
         const passport = getPassport(id);
         if (!passport?.product) throw new Error(`PRODUCT_PASSPORT_UNAVAILABLE:${id}`);
         if (!sameSelectionPassport(selectionDetails.get(id)?.passport, passport)) {
-          selectionDetails.set(id, { passport, details: resolveSelectionPassportDetails(passport, getRuntime()) });
+          selectionDetails.set(id, { passport: { ...passport }, details: resolveSelectionPassportDetails(passport, getRuntime()) });
         }
       });
       const relatedIds = normalizeIds(pending.flatMap(id => {
@@ -477,7 +477,7 @@
     if (!passport?.product) return null;
     let cached = selectionDetails.get(Number(id));
     if (!sameSelectionPassport(cached?.passport, passport)) {
-      cached = { passport, details: resolveSelectionPassportDetails(passport, getRuntime()) };
+      cached = { passport: { ...passport }, details: resolveSelectionPassportDetails(passport, getRuntime()) };
       selectionDetails.set(Number(id), cached);
     }
     const details = cached.details;
@@ -545,13 +545,17 @@
   }
 
   function getPackagingItems(productId, options, quantity = 1) {
-    return getRuntime().collectPackagingItems((options || []).map(option => ({
+    const groups = getPassport(productId)?.optionGroups || getPassport(productId)?.options || [];
+    return getRuntime().collectPackagingItems(getRuntime().resolveOptionPackaging(options, groups).map(option => ({
       ...option, is_packaging: isPackagingOption(productId, option),
     })), quantity);
   }
 
-  function renderPackagingDetails(productId, options, quantity = 1) {
-    const items = getPackagingItems(productId, options, quantity);
+  function renderPackagingDetails(productId, options, quantity = 1, { selections = null } = {}) {
+    const items = Array.isArray(selections)
+      ? getRuntime().collectPackagingItems(selections.flatMap(selection =>
+        getPackagingItems(selection.product_id, selection.option_items || []).map(item => ({ ...item, is_packaging: true }))), quantity)
+      : getPackagingItems(productId, options, quantity);
     if (!items.length) return '';
     return '<details class="shop-packaging-accordion new-order-right-cart-packaging"><summary>Упаковка</summary><div class="cart-sub-details">' +
       items.map(item => '<div class="cart-sub-detail-item">&bull; ' + getRuntime().escapeHtml(item.qty + ' ' + (item.title || item.label || item.name || '')) + '</div>').join('') + '</div></details>';
@@ -844,6 +848,10 @@
     getVariantPriceFactor: (product, group, index) => getRuntime().getVariantPriceFactor(product, group, index),
     getOptionPackagingPricing: option => getRuntime().getOptionPackagingPricing(option),
     isPackagingOption, getPackagingItems, renderPackagingDetails,
+    resolveSelectionOptionPackaging: (id, options) => getRuntime().resolveOptionPackaging(options,
+      getPassport(id)?.optionGroups || getPassport(id)?.options || [],
+      (definition, option) => window.SharedProductDetails.getOptionItemDisplayPricing({ ...definition, ...option,
+        configuration_json: definition.configuration_json, is_component: true }, option, false).currentPrice),
     applyProductPromoPricing: (product, current, original) => getRuntime().applyProductPromoPricing(product, current, original),
     getConfiguredBasePrice: (product, group, index) => getRuntime().getVariantUnitPrice({ ...product, pricing_config_json: null }, group ? [group] : [], { selectedIndex: index }),
     getPassport: async id => { await fetchPassports([id]); return getPassport(id); },
@@ -854,6 +862,14 @@
     createCatalogSurface: host => createSurface(host, "shared-product-catalog"),
     createCard: (product, context) => getRuntime().createCatalogProductCard(product, context),
     createComboCard: (combo, context) => getRuntime().createCatalogComboCard(combo, context),
+    createComboProductRow: options => getRuntime().createComboProductRow(options),
+    createComboPickerFooter: options => getRuntime().createComboPickerFooter(options),
+    getConfigurationLabel: (product, { showIngredientControls = true } = {}) => {
+      const passport = getPassport(product?.id);
+      return getRuntime().getCatalogMediaPillLabel({ ...product, ...passport?.product,
+        options: passport?.optionGroups || passport?.options || product?.options, variants: passport?.variants || product?.variants,
+      }, true, 0, { configurationOnly: true, showIngredientControls });
+    },
     syncCard: (card, product, qty, context) => getRuntime().applyCardState(card, product, qty, null, context),
   });
 })();
