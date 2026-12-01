@@ -102,12 +102,10 @@ async function sendPersistentBotWelcome(db, config, userId) {
       : await fetchBotIdentity(config);
     if (!identity.id) throw new Error('BOT_IDENTITY_UNAVAILABLE');
     const { TEMPLATE_DEFINITIONS, renderTemplate } = require('./botContentTemplates');
-    const [[tenant]] = await db.query(`SELECT t.site_name,t.name,s.name store_name FROM ten_tenants t
-      LEFT JOIN ten_stores s ON s.tenant_id=t.id AND s.id=? WHERE t.id=? AND t.is_active=1 LIMIT 1`,
-    [Number(config.storeId || 1), tenantId]);
+    const [[tenant]] = await db.query('SELECT name FROM ten_tenants WHERE id=? AND is_active=1 LIMIT 1', [tenantId]);
     if (!tenant) throw new Error('TENANT_NOT_FOUND');
     const text = renderTemplate(TEMPLATE_DEFINITIONS.find(item => item.key === 'welcome').defaultText,
-      { store_name: tenant.store_name || tenant.site_name || tenant.name || '' });
+      { store_name: tenant.name || '' });
     const scope = [tenantId, provider, identity.id, String(userId)];
     await db.query(`INSERT IGNORE INTO auth_messenger_bot_contacts
       (tenant_id,provider,bot_id,provider_user_id,reachable,confirmed_at,updated_at)
