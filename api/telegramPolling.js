@@ -72,7 +72,7 @@ async function pollingDemand(db, token = null) {
       LEFT JOIN auth_verification_challenges c ON o.source_type='challenge' AND c.public_id=o.source_public_id
         AND c.tenant_id=o.tenant_id AND c.provider=o.provider
       WHERE m.provider='tg' AND m.message_type='service' AND m.status IN ('pending','processing')
-        AND (r.account_type IN ('customer','employee') OR c.account_type IN ('customer','employee'))
+        AND (r.account_type IN ('customer','employee') OR c.account_type IN ('customer','employee') OR o.source_type='interaction')
     ) demand ON demand.tenant_id=t.id AND t.is_active=1
     WHERE TRIM(COALESCE(t.telegram_bot_token,''))<>'' ${token ? 'AND TRIM(t.telegram_bot_token)=?' : ''}`,
   token ? [token] : []);

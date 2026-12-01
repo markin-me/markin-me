@@ -101,9 +101,6 @@ async function sendPersistentBotWelcome(db, config, userId) {
       LEFT JOIN ten_stores s ON s.tenant_id=t.id AND s.id=? WHERE t.id=? AND t.is_active=1 LIMIT 1`,
     [Number(config.storeId || 1), tenantId]);
     if (!tenant) throw new Error('TENANT_NOT_FOUND');
-    const baseUrl = await require('./campaignActions').resolveTenantShopBaseUrl(db, tenantId);
-    if (!baseUrl) throw new Error('TENANT_SHOP_URL_UNAVAILABLE');
-    const siteUrl = new URL('/shop', baseUrl).href;
     const text = renderTemplate(TEMPLATE_DEFINITIONS.find(item => item.key === 'welcome').defaultText,
       { store_name: tenant.store_name || tenant.site_name || tenant.name || '' });
     const scope = [tenantId, provider, identity.id, String(userId)];
@@ -118,7 +115,7 @@ async function sendPersistentBotWelcome(db, config, userId) {
         try {
           await require('./telegramApi').requestTelegramApi(`https://api.telegram.org/bot${config.token}`, 'editMessageReplyMarkup', {
             chat_id:String(userId),message_id:Number(previous.welcome_message_id),
-            reply_markup:{inline_keyboard:[[{text:'Заказ',url:siteUrl}]]},
+            reply_markup:{inline_keyboard:[]},
           });
         } catch (error) {
           if (error.telegramMessageState === 'missing') missing = true;
@@ -147,13 +144,12 @@ async function sendPersistentBotWelcome(db, config, userId) {
       // Permanent greeting deliberately bypasses service-message tracking.
       if (provider === 'tg') {
         const result = await require('./telegramApi').requestTelegramApi(`https://api.telegram.org/bot${config.token}`, 'sendMessage', {
-          chat_id: String(userId), text, reply_markup: { inline_keyboard: [[{ text: 'Заказ', url: siteUrl }]] },
+          chat_id: String(userId), text,
         });
         messageId = result.result?.message_id;
       } else {
         const result = await require('./maxIntegration').sendMaxMessage({db,tenantId,botToken:config.token,maxUserId:String(userId),text,
-          requireMessageConfirmation:true,signal:AbortSignal.timeout(10000),
-          extraPayload:{attachments:[{type:'inline_keyboard',payload:{buttons:[[{type:'link',text:'Заказ',url:siteUrl}]]}}]}});
+          requireMessageConfirmation:true,signal:AbortSignal.timeout(10000)});
         if (result?.ok !== true) throw new Error('MAX_DELIVERY_FAILED');
         messageId = result.data?.message?.body?.mid;
       }

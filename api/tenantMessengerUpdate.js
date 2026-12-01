@@ -225,6 +225,7 @@ async function handleTenantMessengerUpdate(eventDb, helpers, ingressConfig, upda
     };
     await recordMessengerBotContact(eventDb, config, update);
     const plainTelegramStart = provider === 'tg' && /^\/start(?:@\w+)?$/i.test(String(update?.message?.text || '').trim());
+    if (plainTelegramStart) await recordCurrentTelegramUserServiceMessage(update.message,'start');
     if ((rawStart && scopedAccountType !== 'employee') || plainTelegramStart) {
       await sendPersistentBotWelcome(eventDb, config, uid);
     }

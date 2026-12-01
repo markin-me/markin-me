@@ -260,15 +260,19 @@ async function recordCurrentServiceMessage(details) {
 
 async function recordCurrentTelegramUserServiceMessage(message, serviceMessageType) {
   const context = currentOperation();
-  if (!context?.operationId || context.provider !== 'tg'
-      || !['challenge', 'browser'].includes(context.sourceType)
-      || !/^[A-Za-z0-9_-]{43}$/.test(String(context.publicId || ''))) return false;
+  if (!context || context.provider !== 'tg') return false;
   const chatId = String(message?.chat?.id || '');
   const providerUserId = String(message?.from?.id || '');
   const messageId = Number(message?.message_id);
   if (message?.chat?.type !== 'private' || message?.from?.is_bot
       || !/^[1-9][0-9]{0,19}$/.test(chatId) || providerUserId !== chatId
       || !Number.isSafeInteger(messageId) || messageId <= 0) return false;
+
+  if (serviceMessageType === 'start' && /^\/start(?:@\w+)?$/i.test(String(message.text || '').trim())) {
+    return recordCurrentServiceMessage({provider:'tg',chatId,messageId:String(messageId)});
+  }
+  if (!context.operationId || !['challenge', 'browser'].includes(context.sourceType)
+      || !/^[A-Za-z0-9_-]{43}$/.test(String(context.publicId || ''))) return false;
 
   return measureOperationTracking(context, async () => {
     const sourceTable = context.sourceType === 'challenge'
