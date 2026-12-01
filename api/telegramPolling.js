@@ -80,9 +80,15 @@ async function pollingDemand(db, token = null) {
 }
 
 // Only a live CRM token (or an unambiguous contact bound by that token) may
-// choose a tenant. Ordinary /start, old callbacks and unsolicited contacts are ignored.
+// choose an auth tenant. A plain /start may only send the permanent greeting.
 async function resolveTelegramOperation(db, token, update) {
   const text = String(update?.message?.text || '').trim();
+  if (/^\/start(?:@\w+)?$/i.test(text)) {
+    const message = update.message;
+    if (message.chat?.type !== 'private' || message.from?.is_bot || String(message.chat.id) !== String(message.from?.id)) return null;
+    const [tenants] = await db.query('SELECT id FROM ten_tenants WHERE is_active=1 AND TRIM(telegram_bot_token)=? LIMIT 2', [token]);
+    return tenants.length === 1 ? { tenantId: Number(tenants[0].id), token: null, source: { source_type: 'welcome' } } : null;
+  }
   const start = text.match(/^\/start(?:@\w+)?\s+([abl]_[A-Za-z0-9_-]{40})$/i)?.[1];
   const callback = String(update?.callback_query?.data || '').match(/^auth:([bcr]_[A-Za-z0-9_-]{40,43})(?::(?:yes|no))?$/)?.[1];
   const contact = update?.message?.contact;

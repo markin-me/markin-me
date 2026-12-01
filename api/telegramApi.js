@@ -125,6 +125,11 @@ async function requestTelegramApi(apiBase, method, body, options = {}) {
     }
     if (!response.ok || data?.ok === false) {
       diagnostic = apiFailure(httpStatus, data);
+      if (method === 'editMessageReplyMarkup' && httpStatus === 400) {
+        const description = String(data?.description || '').toLowerCase();
+        if (description.includes('message is not modified')) diagnostic.telegramMessageState = 'exists';
+        else if (description.includes('message to edit not found')) diagnostic.telegramMessageState = 'missing';
+      }
       throw deliveryError(diagnostic);
     }
     const validResult = ['answerCallbackQuery', 'deleteWebhook'].includes(method) ? data?.result === true

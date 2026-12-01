@@ -1,7 +1,8 @@
 const { createServiceTextRenderer } = require('./botContentTemplates');
 const { confirmMaxLink, sendMaxMessage, getTenantMaxBotId, fetchMaxApi } = require('./maxIntegration');
 const crypto = require('crypto');
-const { listTemplates, renderTemplate, employeeAuthResponse } = require('./botContentTemplates');
+const { employeeAuthResponse } = require('./botContentTemplates');
+const { sendPersistentBotWelcome } = require('./messengerBotContacts');
 const { keepCurrentOperationPending, markCurrentOperation, recordCurrentServiceMessage } = require('./messengerCleanup');
 
 function normalizeUpdatesPayload(data) {
@@ -768,31 +769,6 @@ async function sendTenantMaxProfileHint(db, tenantId, token, userId, send) {
       : undefined });
 }
 
-async function sendConfiguredMaxWelcome(db, tenantId, storeId, token, userId, send) {
-  const templates = await listTemplates(db, tenantId, Number(storeId || 1), 'max');
-  const welcome = templates.find((item) => item.key === 'welcome');
-  const links = await getTenantReturnLinks(db, tenantId);
-  const [[tenant]] = await db.query('SELECT name,site_name FROM ten_tenants WHERE id=? LIMIT 1', [tenantId]);
-  const text = renderTemplate(welcome?.text || welcome?.default_text || '', {
-    store_name: String(tenant?.site_name || tenant?.name || '').trim(),
-    site_url: links.siteUrl,
-    mini_app_url: links.miniAppUrl,
-  });
-  const buttons = [];
-  const siteUrl = toMaxInlineLinkUrl(links.siteUrl);
-  const miniAppUrl = toMaxInlineLinkUrl(links.miniAppUrl);
-  if (siteUrl && isMaxInlineLinkUrl(siteUrl)) buttons.push([{ type: 'link', text: 'Открыть магазин', url: siteUrl }]);
-  if (miniAppUrl && isMaxInlineLinkUrl(miniAppUrl)) buttons.push([{ type: 'link', text: 'Открыть mini app', url: miniAppUrl }]);
-  await send({
-    db,
-    tenantId,
-    botToken: token,
-    maxUserId: userId,
-    text,
-    extraPayload: buttons.length ? { attachments: [{ type: 'inline_keyboard', payload: { buttons } }] } : undefined,
-  });
-}
-
 async function handleTenantMaxUpdate(db, helpers, { tenantId, storeId = 1, token }, u, options = {}, send = sendTenantMaxMessage) {
   const serviceText = createServiceTextRenderer(db, tenantId, Number(storeId || 1), 'max');
   const customerResult = async (uid,result) => {
@@ -810,12 +786,11 @@ async function handleTenantMaxUpdate(db, helpers, { tenantId, storeId = 1, token
     if(result.silent || result.guestConfirmed)return true;
     if(!result.ok || result.accountType!=='customer' && result.context!=='PROFILE_LINK')return false;
     const linkPrompt=result.purpose==='profile_link' || result.context==='PROFILE_LINK';
-    if(result.linkConfirmation || linkPrompt && (result.contactRequired || result.consentAccepted)){
-      const contact=Boolean(result.contactRequired);
-      const button=contact?{type:'request_contact',text:'Привязать'}:{type:'callback',text:'Привязать',payload:`auth:${result.reference}`};
+    if(linkPrompt && result.contactRequired){
+      const button={type:'request_contact',text:'Привязать'};
       await send({db,tenantId,botToken:token,maxUserId:uid,text:'Для привязки мессенджера нажмите кнопку „Привязать“.',
         extraPayload:{attachments:[{type:'inline_keyboard',payload:{buttons:[[button]]}}]}});
-      await options.onCustomerPrompt?.(result,contact?'contact':'final');
+      await options.onCustomerPrompt?.(result,'contact');
       return true;
     }
     if(result.purpose==='profile_link' || result.context==='PROFILE_LINK')return false;
@@ -938,7 +913,7 @@ async function handleTenantMaxUpdate(db, helpers, { tenantId, storeId = 1, token
   if (startToken) return;
 
   if ((isPlainStartCommand(parsed.text) || parsed.updateType === 'bot_started') && parsed.userId) {
-    await sendConfiguredMaxWelcome(db, tenantId, storeId, token, parsed.userId, send);
+    await sendPersistentBotWelcome(db, {tenantId,storeId,provider:'max',token}, parsed.userId);
     return;
   }
 

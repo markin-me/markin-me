@@ -24036,9 +24036,9 @@ function renderSheetAddressList() {
     })[code] || "Не удалось отправить код";
   }
 
-  function buildLoginContent({ onSuccess, phone, initialPhone, onPhoneSave }) {
+  function buildLoginContent({ onSuccess, onSessionCreated, phone, initialPhone, onPhoneSave }) {
     return window.AuthCard.create({
-      context: "customer", onSuccess, phone: phone || initialPhone, onPhoneSave,
+      context: "customer", onSuccess, onSessionCreated, phone: phone || initialPhone, onPhoneSave,
       dependencies: {
         apiJson, normalizePhone, enforcePhonePrefix, normalizeCompletedCustomerName,
         handleBirthdayInput, isValidBirthday, str, getGuestChatClientIdForAuth,
@@ -24049,22 +24049,29 @@ function renderSheetAddressList() {
     });
   }
 
-  function openLoginSheet({ onSuccess, fromCheckout = false, onCancel = null, phone, skipSheetHistory = false, overCheckout = false } = {}) {
+  function openLoginSheet({ onSuccess, fromCheckout = false, onCancel = null, phone, skipSheetHistory = false, overCheckout = false, activeNav = null, returnNav = null } = {}) {
     if (!window.AppModal) return;
-    const previousNavigation = overCheckout ? { ...sheetNavigationState } : null;
+    const previousNav = activeNav ? returnNav || document.querySelector('.shop-nav-btn.is-active')?.dataset.tab || "menu" : null;
+    const previousNavigation = overCheckout || activeNav ? { ...sheetNavigationState } : null;
     if (overCheckout) {
       setShopModalCloseBehavior("default");
       resetShopModalHeaderUi();
     }
     let completedSuccessfully = false;
+    let successNavigationGeneration = null;
     const wrappedOnSuccess = (...args) => {
       completedSuccessfully = true;
+      if (successNavigationGeneration !== null && successNavigationGeneration !== shopNavigationGeneration) return;
       if (typeof onSuccess === "function") {
         return onSuccess(...args);
       }
       return undefined;
     };
-    const wrap = buildLoginContent({ onSuccess: wrappedOnSuccess, phone });
+    const wrap = buildLoginContent({ onSuccess: wrappedOnSuccess, phone, onSessionCreated: async () => {
+      completedSuccessfully = true;
+      if (window.AppModal?.body?.contains(wrap)) await window.AppModal.close('auth-success');
+      successNavigationGeneration = shopNavigationGeneration;
+    } });
     setAppModalMode("shop");
     window.AppModal.body?.classList.remove("shop-profile-sheet-body", "shop-profile-orders-sheet-body", "shop-profile-return-sheet");
     if (fromCheckout && openCartSheetCtx) {
@@ -24123,6 +24130,9 @@ function renderSheetAddressList() {
         if (!completedSuccessfully && typeof onCancel === "function") {
           onCancel();
         }
+        if (!completedSuccessfully && previousNav && document.querySelector('.shop-nav-btn.is-active')?.dataset.tab === activeNav) {
+          setActiveNav(previousNav);
+        }
         if (fromCheckout && !completedSuccessfully) {
           setTimeout(() => {
             if (!window.AppModal?.isOpen?.()) {
@@ -24133,9 +24143,10 @@ function renderSheetAddressList() {
         sheetNavigationState.type = null;
         sheetNavigationState.screen = null;
         sheetNavigationState.data = null;
-        if (previousNavigation) Object.assign(sheetNavigationState, previousNavigation);
+        if (previousNavigation && (overCheckout || !completedSuccessfully)) Object.assign(sheetNavigationState, previousNavigation);
       },
     });
+    if (activeNav) setActiveNav(activeNav);
   }
 
   function getOrderItemLineTotal(item) {
@@ -27497,12 +27508,16 @@ function renderSheetAddressList() {
 
   function buildProfileContent({ host, me, onLogout, onLoginSuccess, initialTab, ordersOnly = false, sourceScreen = "", settingsPage = false, returnToProfile = false } = {}) {
     if (me?.is_guest) me = { ...me, name: '', photo: null, birthday: null, privacy_restricted: true };
+    async function refreshProfileAfterGuestLogin(fresh) {
+      if (!fresh || fresh.is_guest) return;
+      await openProfileSheet({ initialTab, ordersOnly, sourceScreen, returnToProfile });
+      if (settingsPage) await openProfileSettingsPage(fresh);
+      if (typeof onLoginSuccess === "function") await onLoginSuccess(fresh);
+    }
     async function requestGuestProfileAuthorization() {
       const confirmed = await window.AppModal.confirm({ title: 'Внимание',
         message: 'Чтобы изменить профиль, авторизуйтесь.', cancelText: 'Отмена', saveText: 'Авторизоваться' });
-      if (confirmed) openLoginSheet({ phone: me?.phone || '', onSuccess: fresh => {
-        if (typeof onLoginSuccess === "function") onLoginSuccess(fresh);
-      } });
+      if (confirmed) openLoginSheet({ phone: me?.phone || '', onSuccess: refreshProfileAfterGuestLogin });
     }
     const showProfileWarning=message=>window.AppModal.confirm({appearance:"shop-warning",title:"Внимание",message,showCancel:false,saveText:"Понятно"});
     ensureShopOrdersCacheScope();
@@ -29080,7 +29095,7 @@ function renderSheetAddressList() {
     }
 
     async function openPhoneConfirmation({ chooseProvider = false, confirmationOptions = {} } = {}) {
-      if(me?.is_guest){openLoginSheet({phone:me.phone});return;}
+      if(me?.is_guest){openLoginSheet({phone:me.phone,onSuccess:refreshProfileAfterGuestLogin});return;}
       if(!me?.is_guest&&!settingsPage&&!chooseProvider){void requestPhoneVerifyCode(phoneVerifyProvider === 'tg' ? 'tg' : '');return;}
       if(!await loadSettingsBootstrap()||!phoneVerifyStatusLoaded){
         await showProfileWarning('Не удалось получить статус номера. Повторите попытку.');return;
@@ -29228,6 +29243,37 @@ function renderSheetAddressList() {
       const photoCamera=document.createElement("span");photoCamera.className="shop-profile-photo-camera";photoCamera.setAttribute("aria-hidden","true");
       photoCamera.innerHTML='<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 16h6l3-5h10l3 5h6a5 5 0 0 1 5 5v15a5 5 0 0 1-5 5H19M5 29v-8a5 5 0 0 1 5-5"/><circle cx="25" cy="27" r="8"/><path d="M8 34v12M2 40h12"/></svg>';photo.append(photoCamera);
       let coverTextFrame=0;
+      const syncCoverHeaderColors = () => {
+        if (!top.classList.contains('is-photo-expanded') || !photoImg.naturalWidth) return;
+        const imageRect = photoImg.getBoundingClientRect();
+        if (!imageRect.width || !imageRect.height) return;
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 32;
+        const context = canvas.getContext('2d', { willReadFrequently: true });
+        if (!context) return;
+        const scale = Math.max(imageRect.width / photoImg.naturalWidth, imageRect.height / photoImg.naturalHeight);
+        const width = imageRect.width / scale, height = imageRect.height / scale;
+        try {
+          context.drawImage(photoImg, (photoImg.naturalWidth - width) / 2, (photoImg.naturalHeight - height) / 2, width, height, 0, 0, 32, 32);
+          for (const element of toolbar.children) {
+            const rect = element.getBoundingClientRect();
+            const x = (rect.left + rect.width / 2 - imageRect.left) / imageRect.width;
+            const y = (rect.top + rect.height / 2 - imageRect.top) / imageRect.height;
+            let luminance = 1;
+            if (x >= 0 && x <= 1 && y >= 0 && y <= 1) {
+              const pixels = context.getImageData(Math.min(29, Math.max(0, Math.round(x * 31) - 1)), Math.min(29, Math.max(0, Math.round(y * 31) - 1)), 3, 3).data;
+              luminance = 0;
+              for (let i = 0; i < pixels.length; i += 4) {
+                const linear = [pixels[i], pixels[i + 1], pixels[i + 2]].map(value => value / 255 <= .04045 ? value / 255 / 12.92 : ((value / 255 + .055) / 1.055) ** 2.4);
+                luminance += .2126 * linear[0] + .7152 * linear[1] + .0722 * linear[2];
+              }
+              luminance /= pixels.length / 4;
+            }
+            element.style.setProperty('--profile-cover-foreground', luminance > .179 ? '#000' : '#fff');
+          }
+        } catch (error) { console.warn('PROFILE_COVER_COLOR_UNAVAILABLE', error.name); }
+      };
+      photoImg.addEventListener('load', syncCoverHeaderColors);
       const syncCoverText=()=>{
         if(currentSettingsScreen!=="main"||!wrap.isConnected){
           [nameText,heroPhone].forEach(element=>element.removeAttribute("data-cover-text"));
@@ -29264,6 +29310,7 @@ function renderSheetAddressList() {
           top.style.setProperty("--profile-cover-radius",window.matchMedia('(max-width:768px)').matches?"22px":container?getComputedStyle(container).borderTopLeftRadius:"34px");
         }
         const expanded=top.classList.toggle("is-photo-expanded");
+        if (expanded) syncCoverHeaderColors();
         if(!window.matchMedia('(prefers-reduced-motion: reduce)').matches){
           const textTargets=textFrames.map(frame=>({...frame,target:frame.element.getBoundingClientRect()}));
           const animationStart=document.timeline.currentTime;
@@ -29339,9 +29386,9 @@ function renderSheetAddressList() {
         });
         menu.append(logoutButton);
       }
-      settingsWrap.append(menu, screenHeader, notifications, messengers);
+      settingsWrap.append(menu, notifications, messengers);
       settingsPanel.classList.add("is-active");
-      wrap.appendChild(settingsPanel);
+      wrap.append(screenHeader, settingsPanel);
     }
 
     host.appendChild(wrap);
@@ -30119,7 +30166,7 @@ function renderSheetAddressList() {
           && detailView.isConnected && !detailView.closest('.hidden') && detailView.getClientRects().length > 0
           && (isModalOrderDetails ? window.AppModal?.isOpen?.() && window.AppModal.body?.contains(detailView)
             : document.body.classList.contains('shop-orders-details-active'));
-      }, function () { return detailView.closest('#appModal') || detailView.parentElement; });
+      }, function () { return detailView.closest('#appModal, #shopProfileOrdersPage') || detailView.parentElement; });
     }
 
     function showOrdersList() {
@@ -30907,6 +30954,7 @@ function renderSheetAddressList() {
     syncHeaderProfilePhoto(null);
     if (closeModal && window.AppModal?.isOpen?.()) await window.AppModal.close('logout');
     await refreshAddressState();
+    setActiveNav("menu");
     return true;
   }
 
@@ -30949,7 +30997,7 @@ function renderSheetAddressList() {
       onLoginSuccess,
       onLogout: async () => {
         const loggedOut = await handleProfileLogout();
-        if (loggedOut) await openProfilePanel(null, { forceOpen: true });
+        if (loggedOut) showCartView();
       },
       initialTab,
     });
@@ -31236,21 +31284,24 @@ function renderSheetAddressList() {
 
   async function openProfileSheet({ initialTab, onLoginSuccess, ordersOnly = false, sourceScreen = "", returnToProfile = false, forceModal = false } = {}) {
     const navigationGeneration = shopNavigationGeneration;
+    const returnNav = document.querySelector('.shop-nav-btn.is-active')?.dataset.tab || "menu";
     const isMobile = window.matchMedia("(max-width: 768px)").matches;
     const me=await fetchMeSafe();
     if(navigationGeneration!==shopNavigationGeneration)return;
     if(!me){
-      openLoginSheet({onSuccess:customer=>{
+      openLoginSheet({returnNav, activeNav: ordersOnly && !returnToProfile && sourceScreen !== "profile" ? "orders" : "profile", onSuccess:customer=>{
         if(typeof onLoginSuccess==='function')onLoginSuccess(customer);
         else void openProfileSheet({initialTab,ordersOnly,sourceScreen,returnToProfile,forceModal});
       }});
       return;
     }
 
+    if (window.AppModal?.isOpen?.()) await window.AppModal.close("sheet");
+    resetShopModalHeaderUi();
     document.getElementById("shopCartPage")?.classList.add("hidden");
     document.body.classList.remove("shop-cart-page-active");
     if (!isMobile || forceModal) {
-      setActiveNav("profile");
+      setActiveNav(ordersOnly && !returnToProfile && sourceScreen !== "profile" ? "orders" : "profile");
       return openProfileModal(me, { initialTab, ordersOnly, sourceScreen, returnToProfile, onLoginSuccess });
     }
 
@@ -39349,10 +39400,6 @@ async function initShopLate() {
           if (!isShopPage()) return;
           window.__shopOrdersNavBadgeRead = true;
           elNavOrdersBadge?.classList.add("hidden");
-          document.getElementById("shopCartPage")?.classList.add("hidden");
-          document.body.classList.remove("shop-cart-page-active");
-          closeShopSheetIfOpen();
-          setActiveNav("orders");
           await openProfileSheet({ initialTab: "orders", ordersOnly: true, sourceScreen: "home" });
         });
       }
@@ -39362,7 +39409,6 @@ async function initShopLate() {
             setActiveNav("profile");
             return;
           }
-          closeShopSheetIfOpen();
           void openProfileSheet({});
         });
       }

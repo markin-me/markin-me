@@ -1,7 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
-const { recordMessengerBotContact } = require('./messengerBotContacts');
+const { recordMessengerBotContact, sendPersistentBotWelcome } = require('./messengerBotContacts');
 const { completeLinkChallenge, completeBotLoginRequest, browserBotAction } = require('./messengerAuth');
 const { getTenantBotConfig, getTenantWebhookSecret, recordTenantTelegramContact, deliverCode } = require('./messengerDelivery');
 const { handleTenantTelegramUpdate } = require('./tenantTelegramBot');
@@ -139,7 +139,7 @@ async function handleTenantMessengerUpdate(eventDb, helpers, ingressConfig, upda
           : {ok:false};
         if(result.cancelled)await markCurrentOperation('cancelled');
         else if(!result.ok)await markCurrentOperation('error');
-        if(!confirm&&provider==='tg'&&result.accountType!=='customer')await recordCurrentTelegramUserServiceMessage(update?.message,'start');
+        if(!confirm&&provider==='tg')await recordCurrentTelegramUserServiceMessage(update?.message,'start');
         return result;
       },
       onBrowserContact: async ({providerUserId,phone,name,messageDate})=>{
@@ -153,6 +153,7 @@ async function handleTenantMessengerUpdate(eventDb, helpers, ingressConfig, upda
           }));
           if(result.ok&&!result.contactRequired&&!result.linkConfirmation&&!result.silent)await markCurrentOperation('success');
           else if(!result.ok&&result.matched!==false)await markCurrentOperation('error');
+          if(provider==='tg'&&result.matched!==false)await recordCurrentTelegramUserServiceMessage(update.message,'contact');
           return result.matched===false?{ok:true,silent:true}:{...result,context:'PROFILE_LINK'};
         }
         if(contactOperation?.account_type==='employee' && contactOperation.source_type==='challenge'){
@@ -173,7 +174,7 @@ async function handleTenantMessengerUpdate(eventDb, helpers, ingressConfig, upda
             contactTarget:contactOperation.public_id,employeeOnly:employeeContact})));
         if(contactOperation.account_type==='customer' && result.matched===false)return {ok:true,silent:true};
         if(!result.ok&&result.matched!==false)await markCurrentOperation('error');
-        if(provider==='tg'&&result.matched!==false&&result.accountType!=='customer')await recordCurrentTelegramUserServiceMessage(update?.message,'contact');
+        if(provider==='tg'&&result.matched!==false)await recordCurrentTelegramUserServiceMessage(update?.message,'contact');
         return result;
       },
       customerContactEvent: contactOperation?.account_type==='customer',
@@ -204,7 +205,7 @@ async function handleTenantMessengerUpdate(eventDb, helpers, ingressConfig, upda
           : { ok: false };
         if(result.ok&&!result.contactRequired&&!result.linkConfirmation&&!result.silent)await markCurrentOperation('success');
         else if(!result.ok)await markCurrentOperation('error');
-        if(provider==='tg'&&result.context!=='PROFILE_LINK')await recordCurrentTelegramUserServiceMessage(update?.message,'start');
+        if(provider==='tg')await recordCurrentTelegramUserServiceMessage(update?.message,'start');
         return result;
       },
       onAuthContact: async ({ providerUserId, message }) => {
@@ -223,6 +224,10 @@ async function handleTenantMessengerUpdate(eventDb, helpers, ingressConfig, upda
       },
     };
     await recordMessengerBotContact(eventDb, config, update);
+    const plainTelegramStart = provider === 'tg' && /^\/start(?:@\w+)?$/i.test(String(update?.message?.text || '').trim());
+    if ((rawStart && scopedAccountType !== 'employee') || plainTelegramStart) {
+      await sendPersistentBotWelcome(eventDb, config, uid);
+    }
     if (provider === 'tg') {
       await recordTenantTelegramContact(eventDb, config, update);
       await handleTenantTelegramUpdate(eventDb, helpers, {

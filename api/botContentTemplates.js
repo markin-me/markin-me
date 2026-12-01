@@ -1,7 +1,7 @@
 'use strict';
 
 const TEMPLATE_DEFINITIONS = Object.freeze([
-  { key: 'welcome', title: 'Приветствие', description: 'Обычный /start без параметров', persistent: true, variables: ['store_name', 'site_url', 'mini_app_url'], defaultText: 'Добро пожаловать в {store_name}! Здесь можно открыть магазин, получить помощь и управлять рекламными сообщениями.' },
+  { key: 'welcome', title: 'Приветствие', description: 'Первое обращение к боту', persistent: true, variables: ['store_name', 'site_url', 'mini_app_url'], defaultText: 'Добро пожаловать! Это бот {store_name}. Вы можете оформить свой заказ по кнопке внизу.' },
   { key: 'capabilities', title: 'Что умеет бот', description: 'Описание возможностей клиентского бота', persistent: true, variables: ['store_name', 'site_url', 'mini_app_url'], defaultText: 'Бот {store_name} помогает войти в магазин, открыть каталог и получать выбранные вами уведомления.' },
   { key: 'help', title: 'Помощь', description: 'Инструкция по использованию бота', persistent: true, variables: ['store_name', 'site_url'], defaultText: 'Используйте кнопки ниже. Для входа запускайте сценарий из магазина {site_url}.' },
   { key: 'contact_request', title: 'Запрос контакта', description: 'Сервисная инструкция перед передачей контакта', persistent: false, variables: ['store_name'], defaultText: 'Отправьте только собственный контакт системной кнопкой мессенджера.' },

@@ -87,4 +87,90 @@ async function recordMessengerBotContact(db, config, update) {
   return true;
 }
 
-module.exports = { fetchBotIdentity, recordMessengerBotContact, telegramLegacyBotKey };
+async function sendPersistentBotWelcome(db, config, userId) {
+  if (!/^[1-9][0-9]{0,19}$/.test(String(userId || ''))) return false;
+  let identity;
+  const tenantId = Number(config.tenantId), provider = config.provider;
+  try {
+    identity = provider === 'tg'
+      ? { id: String(config.token).match(/^([1-9][0-9]*):/)?.[1] }
+      : await fetchBotIdentity(config);
+    if (!identity.id) throw new Error('BOT_IDENTITY_UNAVAILABLE');
+    const { TEMPLATE_DEFINITIONS, renderTemplate } = require('./botContentTemplates');
+    const [[tenant]] = await db.query(`SELECT t.site_name,t.name,s.name store_name FROM ten_tenants t
+      LEFT JOIN ten_stores s ON s.tenant_id=t.id AND s.id=? WHERE t.id=? AND t.is_active=1 LIMIT 1`,
+    [Number(config.storeId || 1), tenantId]);
+    if (!tenant) throw new Error('TENANT_NOT_FOUND');
+    const baseUrl = await require('./campaignActions').resolveTenantShopBaseUrl(db, tenantId);
+    if (!baseUrl) throw new Error('TENANT_SHOP_URL_UNAVAILABLE');
+    const siteUrl = new URL('/shop', baseUrl).href;
+    const text = renderTemplate(TEMPLATE_DEFINITIONS.find(item => item.key === 'welcome').defaultText,
+      { store_name: tenant.store_name || tenant.site_name || tenant.name || '' });
+    const scope = [tenantId, provider, identity.id, String(userId)];
+    await db.query(`INSERT IGNORE INTO auth_messenger_bot_contacts
+      (tenant_id,provider,bot_id,provider_user_id,reachable,confirmed_at,updated_at)
+      VALUES (?,?,?,?,1,NOW(),NOW())`, scope);
+    const [[previous]] = await db.query(`SELECT welcome_status,welcome_message_id FROM auth_messenger_bot_contacts
+      WHERE tenant_id=? AND provider=? AND bot_id=? AND provider_user_id=?`, scope);
+    if (previous?.welcome_status === 'sent' && previous.welcome_message_id) {
+      let missing = false;
+      if (provider === 'tg') {
+        try {
+          await require('./telegramApi').requestTelegramApi(`https://api.telegram.org/bot${config.token}`, 'editMessageReplyMarkup', {
+            chat_id:String(userId),message_id:Number(previous.welcome_message_id),
+            reply_markup:{inline_keyboard:[[{text:'Заказ',url:siteUrl}]]},
+          });
+        } catch (error) {
+          if (error.telegramMessageState === 'missing') missing = true;
+          else if (error.telegramMessageState !== 'exists') throw error;
+        }
+      } else {
+        const {fetchMaxApi} = require('./maxIntegration');
+        const base = String(process.env.MAX_API_BASE_URL || 'https://platform-api2.max.ru').replace(/\/+$/, '');
+        const response = await fetchMaxApi(`${base}/messages?message_ids=${encodeURIComponent(previous.welcome_message_id)}`, {
+          headers:{Authorization:config.token},signal:AbortSignal.timeout(10000),
+        });
+        const data = await response.json();
+        if (!response.ok || !Array.isArray(data.messages)) throw new Error('WELCOME_LOOKUP_FAILED');
+        missing = !data.messages.some(message => String(message.body?.mid) === previous.welcome_message_id);
+      }
+      if (!missing) return false;
+      await db.query(`UPDATE auth_messenger_bot_contacts SET welcome_status='pending',welcome_message_id=NULL
+        WHERE tenant_id=? AND provider=? AND bot_id=? AND provider_user_id=? AND welcome_status='sent' AND welcome_message_id=?`,
+      [...scope, previous.welcome_message_id]);
+    }
+    const [claim] = await db.query(`UPDATE auth_messenger_bot_contacts SET welcome_status='sending'
+      WHERE tenant_id=? AND provider=? AND bot_id=? AND provider_user_id=? AND welcome_status='pending'`, scope);
+    if (!claim.affectedRows) return false;
+    let messageId;
+    try {
+      // Permanent greeting deliberately bypasses service-message tracking.
+      if (provider === 'tg') {
+        const result = await require('./telegramApi').requestTelegramApi(`https://api.telegram.org/bot${config.token}`, 'sendMessage', {
+          chat_id: String(userId), text, reply_markup: { inline_keyboard: [[{ text: 'Заказ', url: siteUrl }]] },
+        });
+        messageId = result.result?.message_id;
+      } else {
+        const result = await require('./maxIntegration').sendMaxMessage({db,tenantId,botToken:config.token,maxUserId:String(userId),text,
+          requireMessageConfirmation:true,signal:AbortSignal.timeout(10000),
+          extraPayload:{attachments:[{type:'inline_keyboard',payload:{buttons:[[{type:'link',text:'Заказ',url:siteUrl}]]}}]}});
+        if (result?.ok !== true) throw new Error('MAX_DELIVERY_FAILED');
+        messageId = result.data?.message?.body?.mid;
+      }
+      if (!messageId) throw new Error('WELCOME_DELIVERY_UNKNOWN');
+      await db.query(`UPDATE auth_messenger_bot_contacts SET welcome_status='sent',welcome_message_id=?
+        WHERE tenant_id=? AND provider=? AND bot_id=? AND provider_user_id=?`, [String(messageId), ...scope]);
+      return true;
+    } catch (error) {
+      await db.query(`UPDATE auth_messenger_bot_contacts SET welcome_status='unknown'
+        WHERE tenant_id=? AND provider=? AND bot_id=? AND provider_user_id=? AND welcome_status='sending'`, scope);
+      throw error;
+    }
+  } catch (error) {
+    console.warn('MESSENGER_WELCOME_FAILED', { tenantId, provider,
+      reason: error.code || (/^[A-Z_]+$/.test(error.message || '') ? error.message : error.name) });
+    return false;
+  }
+}
+
+module.exports = { fetchBotIdentity, recordMessengerBotContact, telegramLegacyBotKey, sendPersistentBotWelcome };

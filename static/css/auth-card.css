@@ -176,11 +176,12 @@
   justify-content:center;
   padding:0;
   cursor:pointer;
-  transition:transform var(--dur-fast, 220ms) var(--ease-smooth, cubic-bezier(.2,.8,.2,1)), box-shadow var(--dur-fast, 220ms) var(--ease-smooth, cubic-bezier(.2,.8,.2,1));
+  transition:background var(--dur-fast, 220ms) var(--ease-smooth, cubic-bezier(.2,.8,.2,1)), transform var(--dur-fast, 220ms) var(--ease-smooth, cubic-bezier(.2,.8,.2,1));
 }
 .shop-auth-social-btn:hover:not(:disabled){
   transform:translateY(-1px);
-  box-shadow:0 8px 18px rgba(0,0,0,0.10);
+  box-shadow:none;
+  background:var(--color-surface-2);
 }
 .shop-auth-social-btn:disabled{
   opacity:.7;
@@ -215,7 +216,7 @@
 /* Approved login modal presentation shared by customer and employee authentication. */
 #appModal.app-modal:has(> .app-modal-body > .shop-auth--browser.shop-auth--client-layout){
   inset:auto;top:50%;left:50%;transform:translate(-50%,-50%);
-  width:min(460px,calc(100vw - 24px));height:min(460px,calc(100vw - 24px));
+  width:min(400px,calc(100vw - 24px),calc(100dvh - 24px));height:min(400px,calc(100vw - 24px),calc(100dvh - 24px));
   max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);
   border-radius:36px;background:var(--color-surface);
   transition:height 320ms var(--ease-smooth,ease),transform var(--dur-med) var(--ease-smooth),opacity var(--dur-med) var(--ease-smooth);
@@ -245,11 +246,11 @@
 #appModal .shop-auth--browser.shop-auth--client-layout .btn{font-size:18px;padding:8px 12px;}
 #appModal .shop-auth--browser.shop-auth--client-layout .shop-auth-field{gap:6px;font-size:14px;}
 #appModal .shop-auth--browser.shop-auth--client-layout .control{font-size:22px;letter-spacing:2px;padding:0 18px;}
-#appModal .shop-auth--browser.shop-auth--client-layout .shop-auth-methods{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
+#appModal .shop-auth--browser.shop-auth--client-layout .shop-auth-methods{grid-template-columns:minmax(0,1fr);gap:8px;}
 #appModal .shop-auth--browser.shop-auth--client-layout .shop-auth-methods > .btn{grid-column:1/-1;}
 #appModal .shop-auth--browser.shop-auth--client-layout .shop-auth-method{font-size:clamp(11px,2.8vw,14px);font-weight:600;line-height:1.2;gap:8px;padding:6px;border-radius:999px;white-space:nowrap;}
 #appModal .shop-auth--browser.shop-auth--client-layout .shop-auth-method img{width:32px;height:32px;flex-shrink:0;}
-#appModal .shop-auth--browser.shop-auth--client-layout .shop-auth-method-label{display:grid;gap:2px;text-align:center;line-height:1.15;}
+#appModal .shop-auth--browser.shop-auth--client-layout .shop-auth-method-label{display:flex;align-items:center;gap:4px;white-space:nowrap;text-align:center;font-size:18px;font-weight:700;line-height:1.2;}
 #appModal .shop-auth--browser.shop-auth--client-layout .shop-auth-method.is-loading{opacity:1;}
 #appModal .shop-auth--browser.shop-auth--client-layout .shop-auth-method.is-loading img{display:none;}
 #appModal .shop-auth--browser.shop-auth--client-layout .shop-auth-method.is-loading::before{content:"";width:20px;height:20px;flex-shrink:0;border:2px solid var(--color-border);border-top-color:var(--color-primary);border-radius:50%;animation:customer-auth-opening-spin .8s linear infinite;}
@@ -264,7 +265,7 @@
 #appModal .shop-auth--code[data-auth-context="customer"] .shop-auth-guest-hint{font-size:clamp(9px,2.4vw,10px);}
 
 /* Shared OTP screen: provider and code follow the rounded phone field. */
-#appModal.app-modal:has(> .app-modal-body > .shop-auth--client-layout.shop-auth--code){height:min(420px,calc(100dvh - 24px));min-height:0;}
+#appModal.app-modal:has(> .app-modal-body > .shop-auth--client-layout.shop-auth--code){height:min(400px,calc(100vw - 24px),calc(100dvh - 24px));min-height:0;}
 #appModal > .app-modal-body:has(> .shop-auth--client-layout.shop-auth--code){display:flex;flex-direction:column;padding-bottom:0;}
 #appModal .shop-auth--client-layout.shop-auth--code{flex:1;height:auto;gap:0;justify-content:flex-start;}
 #appModal .shop-auth--client-layout.shop-auth--code .shop-auth-customer-header{gap:12px;}
@@ -285,12 +286,12 @@
 #appModal .shop-auth--client-layout.shop-auth--code .shop-auth-code-cell{width:48px;height:48px;min-height:48px;border-radius:18px;border:1px solid var(--color-border);font-size:22px;box-shadow:none;}
 #appModal .shop-auth--client-layout.shop-auth--code .shop-auth-code-cell:focus{border-color:var(--color-primary);outline:none;}
 #appModal .shop-auth--client-layout.shop-auth--code .shop-auth-code-meta{font-size:14px;}
-.shop-auth--code[data-auth-context="customer"]:not(.shop-auth--alternative-methods) .shop-auth-methods{display:none!important;}
-.shop-auth--code.shop-auth--alternative-methods[data-auth-context="customer"] .shop-auth-form{display:none!important;}
-#appModal .shop-auth--browser.shop-auth--client-layout :is(.shop-auth-other-methods,.shop-auth-return-code){justify-self:center;align-self:center;width:240px;max-width:100%;min-height:36px;padding:8px 16px;font-size:14px;font-weight:400;line-height:1.3;}
-#appModal .shop-auth--code.shop-auth--alternative-methods[data-auth-context="customer"] .shop-auth-methods{grid-template-columns:minmax(0,1fr);gap:10px;width:280px;max-width:100%;align-self:center;}
-#appModal .shop-auth--code.shop-auth--alternative-methods[data-auth-context="customer"] .shop-auth-method-label{display:flex;align-items:center;gap:4px;white-space:nowrap;}
-#appModal .shop-auth--code.shop-auth--alternative-methods[data-auth-context="customer"] .shop-auth-methods > :is(.shop-auth-method,.shop-auth-guest){font-family:inherit;font-size:18px;font-weight:700;}
+.shop-auth--code:not(.shop-auth--alternative-methods) .shop-auth-methods{display:none!important;}
+.shop-auth--code.shop-auth--alternative-methods .shop-auth-form{display:none!important;}
+#appModal .shop-auth--browser.shop-auth--client-layout :is(.shop-auth-other-methods,.shop-auth-return-code){justify-self:center;align-self:center;width:280px;max-width:100%;min-height:36px;padding:8px 16px;font-size:14px;font-weight:400;line-height:1.3;}
+#appModal .shop-auth--code.shop-auth--alternative-methods .shop-auth-methods{grid-template-columns:minmax(0,1fr);gap:10px;width:280px;max-width:100%;align-self:center;}
+#appModal .shop-auth--code.shop-auth--alternative-methods .shop-auth-method-label{display:flex;align-items:center;gap:4px;white-space:nowrap;}
+#appModal .shop-auth--code.shop-auth--alternative-methods .shop-auth-methods > :is(.shop-auth-method,.shop-auth-guest){font-family:inherit;font-size:18px;font-weight:700;}
 html.shop-auth-code-morph{--auth-code-shift:10px;}
 html.shop-auth-code-morph-back{--auth-code-shift:-10px;}
 html.shop-auth-code-morph::view-transition-group(shop-auth-code-methods){animation-duration:420ms;animation-timing-function:cubic-bezier(.22,1,.36,1);}
@@ -303,3 +304,35 @@ html.shop-auth-code-morph::view-transition-new(shop-auth-code-methods){animation
 html.shop-auth-code-morph::view-transition-group(root),
 html.shop-auth-code-morph::view-transition-new(root){animation:none;}
 html.shop-auth-code-morph::view-transition-old(root){animation:none;opacity:0;}
+#appModal .shop-auth--client-layout[data-auth-context="customer"][data-auth-phase="methods"]{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:1fr auto 1fr;align-items:start;}
+#appModal .shop-auth--client-layout[data-auth-context="customer"][data-auth-phase="methods"] .shop-auth-customer-header{grid-column:1 / -1;grid-row:1;padding-top:0;}
+#appModal .shop-auth--client-layout[data-auth-context="customer"][data-auth-phase="methods"] .shop-auth-customer-content,
+#appModal .shop-auth--client-layout[data-auth-context="customer"][data-auth-phase="methods"] .shop-auth-methods{display:contents;}
+#appModal .shop-auth--client-layout[data-auth-context="customer"][data-auth-phase="methods"] .shop-auth-methods > .shop-auth-method{grid-row:2;}
+#appModal .shop-auth--client-layout[data-auth-context="customer"][data-auth-phase="methods"] .shop-auth-methods > .btn:not(.shop-auth-guest){grid-row:3;align-self:start;}
+#appModal .shop-auth--client-layout[data-auth-context="customer"][data-auth-phase="methods"] .shop-auth-methods > .shop-auth-guest{grid-column:1 / -1;grid-row:3;align-self:end;justify-self:center;width:280px;max-width:100%;margin-bottom:4px;}
+#appModal .shop-auth--client-layout[data-auth-context="customer"][data-auth-phase="methods"]:has(.shop-auth-methods > .btn:not(.shop-auth-guest):not(.hidden)){grid-template-rows:1fr auto auto 1fr;}
+#appModal .shop-auth--client-layout[data-auth-context="customer"][data-auth-phase="methods"]:has(.shop-auth-methods > .btn:not(.shop-auth-guest):not(.hidden)) .shop-auth-guest{grid-row:4;}
+#appModal .shop-auth--client-layout[data-auth-context="customer"][data-auth-phase="methods"]:has(.shop-auth-methods > [data-provider="max"]:not(.hidden)):has(.shop-auth-methods > [data-provider="tg"]:not(.hidden)){grid-template-rows:1fr auto auto 1fr;}
+#appModal .shop-auth--client-layout[data-auth-context="customer"][data-auth-phase="methods"]:has(.shop-auth-methods > [data-provider="max"]:not(.hidden)) .shop-auth-methods > [data-provider="tg"]{grid-row:3;}
+#appModal .shop-auth--client-layout[data-auth-context="customer"][data-auth-phase="methods"]:has(.shop-auth-methods > [data-provider="max"]:not(.hidden)):has(.shop-auth-methods > [data-provider="tg"]:not(.hidden)) .shop-auth-guest{grid-row:4;}
+#appModal .shop-auth--client-layout[data-auth-context="customer"][data-auth-phase="methods"]:has(.shop-auth-methods > [data-provider="max"]:not(.hidden)):has(.shop-auth-methods > [data-provider="tg"]:not(.hidden)):has(.shop-auth-methods > .btn:not(.shop-auth-guest):not(.hidden)){grid-template-rows:1fr auto auto auto 1fr;}
+#appModal .shop-auth--client-layout[data-auth-context="customer"][data-auth-phase="methods"]:has(.shop-auth-methods > [data-provider="max"]:not(.hidden)):has(.shop-auth-methods > [data-provider="tg"]:not(.hidden)) .shop-auth-methods > .btn:not(.shop-auth-guest){grid-row:4;}
+#appModal .shop-auth--client-layout[data-auth-context="customer"][data-auth-phase="methods"]:has(.shop-auth-methods > [data-provider="max"]:not(.hidden)):has(.shop-auth-methods > [data-provider="tg"]:not(.hidden)):has(.shop-auth-methods > .btn:not(.shop-auth-guest):not(.hidden)) .shop-auth-guest{grid-row:5;}
+#appModal .shop-auth--browser.shop-auth--client-layout .shop-auth-customer-header > .shop-auth-field:has(.shop-auth-phone),
+#appModal .shop-auth--browser.shop-auth--client-layout .shop-auth-customer-header > .btn,
+#appModal .shop-auth--browser.shop-auth--client-layout .shop-auth-methods > :is(.shop-auth-method,.btn){
+  grid-column:1 / -1;
+  justify-self:center;
+  width:280px;
+  max-width:100%;
+}
+#appModal .shop-auth--browser.shop-auth--client-layout input.shop-auth-phone{width:100%;box-sizing:border-box;}
+.shop-auth input.control.shop-auth-phone,
+#appModal .shop-auth--browser.shop-auth--client-layout input.control.shop-auth-phone{
+  font-family:var(--font-main,system-ui,sans-serif);
+  font-size:22px;
+  font-weight:600;
+  line-height:1.2;
+  letter-spacing:normal;
+}

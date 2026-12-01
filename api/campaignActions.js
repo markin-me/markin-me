@@ -115,4 +115,4 @@ async function prepareCampaignAction(db, { tenantId, storeId, message }) {
   };
 }
 
-module.exports = { prepareCampaignAction };
+module.exports = { prepareCampaignAction, resolveTenantShopBaseUrl };

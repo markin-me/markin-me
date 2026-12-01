@@ -463,6 +463,10 @@ async function completeLinkChallenge(db, rawProvider, providerUserId, rawToken, 
     }
     if(scope.accountType==='customer'){
       if(!(await require('./helpers/customerAuth').settings(conn,scope.tenantId))[provider])throw new MessengerAuthError('CUSTOMER_CHANNEL_DISABLED',403);
+      if (contact && !contactTarget) {
+        await conn.rollback();
+        return {matched:true,ok:true,silent:true,context};
+      }
       if (provider==='tg' && contact
           && (!contactTarget || !challenge.customer_prompt_at || challenge.customer_contact_phone
             || !Number.isFinite(Number(contact.date))
@@ -483,14 +487,13 @@ async function completeLinkChallenge(db, rawProvider, providerUserId, rawToken, 
         confirmedPhone=challenge.customer_contact_phone;
         if(!confirmedPhone || challenge.delivery_status!=='pending')throw new MessengerAuthError('REQUEST_NOT_STARTED');
       }else if(!contact){
-        const fenced=await activateCustomerOperation(conn,{tenantId:scope.tenantId,provider,uid:normalizedProviderUserId,challengeId:challenge.public_id});
-        if(challenge.delivery_status!=='pending'){
-          await conn.query('UPDATE auth_verification_challenges SET customer_contact_fenced=? WHERE id=?',[fenced?1:0,challenge.id]);
-        }else{
+        await activateCustomerOperation(conn,{tenantId:scope.tenantId,provider,uid:normalizedProviderUserId,challengeId:challenge.public_id});
+        if(challenge.delivery_status==='pending' && challenge.customer_contact_phone){
+          confirmedPhone=challenge.customer_contact_phone;
+        }else if(challenge.delivery_status==='pending'){
           await conn.commit();
           if(challenge.customer_prompt_at)return {matched:true,ok:true,silent:true,context};
-          return {matched:true,ok:true,context,contactRequired:!challenge.customer_contact_phone,
-            linkConfirmation:Boolean(challenge.customer_contact_phone),reference:`c_${challenge.public_id}`};
+          return {matched:true,ok:true,context,contactRequired:true,reference:`c_${challenge.public_id}`};
         }
       }
     }
@@ -513,7 +516,7 @@ async function completeLinkChallenge(db, rawProvider, providerUserId, rawToken, 
       if (!roles.length) throw new MessengerAuthError('ROLE_NOT_ASSIGNED', 403);
     }
     const account = await loadAccountLink(conn, scope, true);
-    if ((scope.accountType === 'customer' || scope.accountType === 'employee' || provider === 'tg' && options.requireContact) && !contact && !reference) {
+    if ((scope.accountType === 'customer' || scope.accountType === 'employee' || provider === 'tg' && options.requireContact) && !contact && !reference && !(scope.accountType==='customer' && confirmedPhone)) {
       const [proof] = await conn.query(
         `SELECT c.id FROM auth_account_links a
          JOIN auth_account_messenger_links m ON m.account_link_id=a.id AND m.provider=?
@@ -548,13 +551,6 @@ async function completeLinkChallenge(db, rawProvider, providerUserId, rawToken, 
       if (customers.some(row => Number(row.id) !== scope.accountId || (row.phone && row.phone !== confirmedPhone))) {
         throw new MessengerAuthError('PHONE_OWNERSHIP_REVIEW_REQUIRED', 409);
       }
-    }
-    if(contact && scope.accountType==='customer' && Number(challenge.customer_contact_fenced)===1){
-      if(challenge.customer_contact_phone && challenge.customer_contact_phone!==confirmedPhone)throw new MessengerAuthError('CONTACT_CONFLICT');
-      if(!challenge.customer_contact_phone)await conn.query('UPDATE auth_verification_challenges SET customer_contact_phone=?,customer_prompt_at=NULL WHERE id=?',[confirmedPhone,challenge.id]);
-      await conn.commit();
-      return {matched:true,ok:true,context,linkConfirmation:true,reference:`c_${challenge.public_id}`,
-        silent:Boolean(challenge.customer_contact_phone && challenge.customer_prompt_at)};
     }
     const [channelRows] = await conn.query(
       `SELECT id, person_id, revoked_at FROM auth_messenger_channels
@@ -1265,6 +1261,9 @@ async function browserBotAction(db, { tenantId, provider, token, providerUserId,
     if (contact && rows.length !== 1) throw new MessengerAuthError('CONTACT_REQUEST_AMBIGUOUS');
     const r = rows[0], uid = String(providerUserId);
     customerAction=r?.account_type==='customer';
+    if (customerAction && contact && !contactTarget) {
+      await conn.rollback();return {ok:true,silent:true,accountType:'customer'};
+    }
     if(r?.account_type==='employee')employeeRequestId=r.public_id;
     if(r?.purpose==='profile_link')guestRequestId=r.public_id;
     if(r?.account_type==='employee'&&phoneChoice)throw new MessengerAuthError('REQUEST_NOT_STARTED');
@@ -1326,11 +1325,7 @@ async function browserBotAction(db, { tenantId, provider, token, providerUserId,
       await conn.rollback();return {ok:true,silent:true,accountType:'customer'};
     }
     if(customerAction && !confirm && r.state==='pending'){
-      const fenced=await activateCustomerOperation(conn,{tenantId,provider,uid,browserId:r.public_id});
-      if(fenced && !customerLogin){
-        await conn.query('UPDATE auth_browser_requests SET contact_confirmation_required=1 WHERE public_id=?',[r.public_id]);
-        r.contact_confirmation_required=1;
-      }
+      await activateCustomerOperation(conn,{tenantId,provider,uid,browserId:r.public_id});
     }
     if (customerAction && r.state === 'confirmed') { await conn.commit(); return {ok:true,silent:true,accountType:'customer'}; }
     if (customerLogin && r.contact_verified_at && r.requested_phone && r.requested_phone !== r.contact_phone) {
@@ -1362,11 +1357,6 @@ async function browserBotAction(db, { tenantId, provider, token, providerUserId,
       // The operation-bound Yes callback is the final consent to use this phone.
 
     } else if (phoneChoice) { await conn.rollback();return {ok:true,silent:true,accountType:'customer'}; }
-    if(customerAction && !customerLogin && contact && Number(r.contact_confirmation_required)===1){
-      await conn.commit();
-      return {ok:true,consentAccepted:true,purpose:r.purpose,accountType:'customer',reference:`r_${r.public_id}`,
-        silent:Boolean(r.customer_final_prompt_at)};
-    }
     if (!confirm) {
       if(customerAction && r.state==='started'){
         await conn.commit();

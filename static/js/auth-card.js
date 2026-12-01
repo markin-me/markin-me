@@ -1,5 +1,17 @@
 (function () {
   "use strict";
+  function formatAuthPhone(value) {
+    let digits = String(value || '').replace(/\D/g, '');
+    if (digits.startsWith('8')) digits = '7' + digits.slice(1);
+    if (!digits.startsWith('7')) digits = '7' + digits;
+    const rest = digits.slice(1, 11);
+    let formatted = '+7';
+    if (rest.length) formatted += ' (' + rest.slice(0, 3);
+    if (rest.length >= 4) formatted += ') ' + rest.slice(3, 6);
+    if (rest.length >= 7) formatted += '-' + rest.slice(6, 8);
+    if (rest.length >= 9) formatted += '-' + rest.slice(8, 10);
+    return formatted;
+  }
   const pendingKey=context=>`messenger-auth:${context}:${document.querySelector('meta[name="tenant_id"]')?.content||'host'}`;
   function pendingRequest(context){
     try{const r=JSON.parse(sessionStorage.getItem(pendingKey(context))||'null');return r&&/^[A-Za-z0-9_-]{43}$/.test(r.id)&&Date.now()-r.at<(context==='customer'?600000:180000)?r:null;}
@@ -38,25 +50,35 @@
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', cancel);
-      window.removeEventListener('blur', cancel);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
       if (cancelProviderLaunch === cancel) cancelProviderLaunch = null;
     };
     const onVisibility = () => { if (document.hidden) cancel(); };
+    const openWeb = () => {
+      if (document.hidden) { cancel(); return; }
+      if (!document.hasFocus()) return;
+      cancel();
+      window.open(links.web, '_blank', 'noopener,noreferrer');
+    };
+    const onBlur = () => { clearTimeout(timer); };
+    const onFocus = () => {
+      clearTimeout(timer);
+      timer = setTimeout(openWeb, 400);
+    };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', cancel, { once: true });
-    // An OS permission prompt must not open a second tab behind the prompt.
-    window.addEventListener('blur', cancel, { once: true });
+    // Pause while the protocol permission dialog owns focus; resume when it closes.
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
     cancelProviderLaunch = cancel;
-    timer = setTimeout(() => {
-      cancel();
-      if (!document.hidden) window.open(links.web, '_blank', 'noopener,noreferrer');
-    }, 2200);
+    timer = setTimeout(openWeb, 2200);
     try { window.location.assign(links.app); }
     catch (error) { cancel(); window.open(links.web, '_blank', 'noopener,noreferrer'); }
     return true;
   }
   function create(options = {}) {
-    const {context='customer',onSuccess,dependencies:d={}}=options;
+    const {context='customer',onSuccess,onSessionCreated,dependencies:d={}}=options;
     if(context==='customer'&&document.body.classList.contains('page-kso'))return createRecoveryCard(options);
     if(!['customer','employee'].includes(context))throw new Error('INVALID_AUTH_CONTEXT');
     const employee=context==='employee',recovery=employee&&options.purpose==='password_reset',api=d.apiJson;
@@ -132,6 +154,8 @@
     let phoneTimer=null,phoneController=null,lastPhone='',lastCode='',observedPhone='7',lookupInFlight=false;
     const retryButton=document.createElement('button');retryButton.type='button';retryButton.className=recovery?'btn hidden':'btn btn-primary';retryButton.textContent='Продолжить';retryButton.disabled=employee?!/^7\d{10}$/.test(employeePhone.value.replace(/\D/g,'')):!/^7\d{10}$/.test(identity.value.replace(/\D/g,''));root.insertBefore(retryButton,form);
     const phoneInput=employee?employeePhone:identity;
+    if (!recovery) phoneInput.classList.add('shop-auth-phone');
+    if (!recovery) phoneInput.value = formatAuthPhone(phoneInput.value);
     const customerError=error=>{
       if (employee && !recovery && error.message === 'EMPLOYEE_TENANT_AMBIGUOUS') {
         customerStep('methods');
@@ -164,13 +188,13 @@
       methods.classList.remove('hidden');
       if(!employee)guestButton.classList.remove('hidden');
       if(error.payload?.delivery_failed){
-        customerStep('methods');root.classList.add('shop-auth--code','shop-auth--alternative-methods');retryButton.classList.add('hidden');
+        customerStep('methods');retryButton.classList.add('hidden');
         alternative.classList.add('hidden');resendButton.classList.add('hidden');switchButton.classList.add('hidden');
         buttons.forEach(button=>{
           button.classList.toggle('hidden',!error.payload.link_channels?.includes(button.dataset.provider));
           button.disabled=false;button.dataset.codeChannel='false';
         });
-        message.textContent='Не удалось отправить код. Подтвердите номер через другой мессенджер или войдите как гость.';
+        message.textContent='';
         return;
       }
       if(customerPhase==='phone'){
@@ -179,16 +203,18 @@
         alternative.classList.add('hidden');resendButton.classList.add('hidden');switchButton.classList.add('hidden');
       }
       message.textContent=({PHONE_REQUIRED:'Введите номер телефона.',CODE_INVALID:'Неверный четырёхзначный код.',CODE_EXPIRED:'Код истёк. Запросите новый.',CODE_ALREADY_USED:'Этот код уже использован.',CODE_ATTEMPTS_EXCEEDED:'Лимит попыток исчерпан. Запросите новый код.',CODE_DELIVERY_FAILED:'Код не доставлен. Повторите отправку или выберите другой доступный канал.',TELEGRAM_BOT_START_REQUIRED:'Откройте Telegram-бота магазина и нажмите Start, затем повторите отправку.',CUSTOMER_CODE_REQUIRED:'Для подтверждённого номера нужен код. Начните вход заново.',CONTACT_PHONE_MISMATCH:'Поделитесь контактом с тем же номером, который указан в карточке входа.'})[error.message]||errorText(error.message);
+      if (!employee && customerPhase === 'methods' && message.textContent === 'Не удалось выполнить вход. Попробуйте снова.') message.textContent = '';
       if(error.payload?.fallback_available){methods.classList.remove('hidden');buttons.forEach(b=>b.classList.add('hidden'));alternative.classList.add('hidden');switchButton.classList.remove('hidden');switchButton.dataset.provider='tg';switchButton.textContent='Отправить в Telegram';}
     };
     const customerStep=phase=>{
       stopCodeCountdown();
+      root.dataset.authPhase=phase;
       root.classList.toggle('shop-auth--code',phase==='code');
       customerPhase=phase;form.classList.toggle('hidden',!['code','birthday','credentials'].includes(phase));
       root.classList.remove('shop-auth--code-expired');codeExpired.classList.add('hidden');
       codeInputs.forEach(cell=>cell.disabled=false);
       root.classList.remove('shop-auth--alternative-methods');
-      otherMethodsButton.classList.toggle('hidden',employee||phase!=='code');
+      otherMethodsButton.classList.toggle('hidden',phase!=='code');
       returnCodeButton.classList.add('hidden');
       if(phase==='phone'||phase==='code')delete root.dataset.existingUnverified;
       if(employee){employeePhoneWrap.classList.toggle('hidden',phase==='credentials');retryButton.classList.toggle('hidden',phase!=='phone');}
@@ -234,7 +260,7 @@
         codeProviderLabel.textContent=`Код отправлен в ${providerName}`;
         codeMeta.textContent='';message.textContent='';codeInputs[0]?.focus();
         startCodeCountdown(result.expires_in);
-      }else{customerStep('methods');root.dataset.existingUnverified=String((employee?result.employee_exists:result.customer_exists)===true);resendButton.classList.add('hidden');switchButton.classList.add('hidden');message.textContent=employee?(result.relink_required?'':'Подтвердите номер в мессенджере.'):'Подтвердите номер в мессенджере или продолжите как гость.';}
+      }else{customerStep('methods');root.dataset.existingUnverified=String((employee?result.employee_exists:result.customer_exists)===true);resendButton.classList.add('hidden');switchButton.classList.add('hidden');message.textContent=employee?(result.relink_required?'':'Подтвердите номер в мессенджере.'):'';}
     };
     const remember=()=>{if(recovery)return;try{if(requestId)sessionStorage.setItem(pendingKey(context),JSON.stringify({id:requestId,at:Date.now()}));else sessionStorage.removeItem(pendingKey(context));}catch(error){console.warn('AUTH_PENDING_STORAGE_UNAVAILABLE');}};
     const endpoint=employee?'/api/auth/messenger-browser':'/api/public/auth/messenger-browser';
@@ -247,11 +273,12 @@
       if(employee){onSuccess?.(result);return;}
       if(result.token){d.setCustomerToken(result.token);d.markCustomerTokenVerified(String(result.token));}
       if(result.customer)d.setCustomerCache(result.customer);
+      await onSessionCreated?.();
       await d.refreshAddressState?.({force:true});
       if(typeof window.refreshShopHomeBonusConfigUi==='function'){
         await window.refreshShopHomeBonusConfigUi({skipPendingModal:true});
       }
-      if(disposed)return;
+      if(disposed&&!onSessionCreated)return;
       await onSuccess?.(result.customer || await d.fetchMeSafe?.());
       if(window.AppModal?.body?.contains(root))window.AppModal.close('auth-success');
     };
@@ -279,11 +306,11 @@
           message.textContent=requestId?'':result.state==='expired'?errorText('REQUEST_EXPIRED'):'Авторизация отменена.';
         }
         else if(result.required_action){
-          progress.textContent=!employee?({choose_phone_in_bot:'Выберите в мессенджере, авторизоваться ли под другим номером.',confirm_in_bot:'Подтвердите авторизацию в мессенджере.',share_contact:'Нажмите «Авторизоваться» в мессенджере.'})[result.required_action] || '':({share_contact:'В боте поделитесь собственным контактом системной кнопкой. На компьютере можно открыть ту же ссылку на телефоне, не закрывая эту вкладку.',confirm_in_bot:'Подтвердите этот запрос кнопкой «Авторизоваться» в боте.'})[result.required_action] || '';
+          progress.textContent=recovery?({share_contact:'В боте поделитесь собственным контактом системной кнопкой. На компьютере можно открыть ту же ссылку на телефоне, не закрывая эту вкладку.',confirm_in_bot:'Подтвердите этот запрос кнопкой «Авторизоваться» в боте.'})[result.required_action] || '':'';
         }
       }catch(e){
         if(disposed || requestId!==checkedId)return;
-        if(['TypeError','TimeoutError','AbortError'].includes(e.name)||e.httpStatus>=500&&['DB_ERROR','MESSENGER_AUTH_ERROR','REQUEST_FAILED'].includes(e.message)){message.textContent='CRM пока не завершила проверку. Повторим запрос; вход ещё не завершён.';}
+        if(['TypeError','TimeoutError','AbortError'].includes(e.name)||e.httpStatus>=500&&['DB_ERROR','MESSENGER_AUTH_ERROR','REQUEST_FAILED'].includes(e.message)){message.textContent=recovery?'CRM пока не завершила проверку. Повторим запрос; вход ещё не завершён.':'';}
         else{message.textContent=e.message==='CUSTOMER_PHONE_CONFLICT'?'Найден конфликт карточек с одним номером. Нужна проверка владельца магазина.':errorText(e.message);cancel();if(employee&&!recovery)form.classList.add('hidden');}
       }
       finally{checking=false;if(!disposed&&requestId)timer=setTimeout(check,2000);}
@@ -323,9 +350,8 @@
           if(recovery){opened=openProviderWindow(url.href);}
           else{opened=openCustomerProvider(url.href);activeProviderLink={provider,url:url.href};}
           message.replaceChildren(document.createTextNode(recovery?'Подтвердите свой номер системной кнопкой в боте, затем вернитесь сюда. ':''));
-          const link=createProviderWebLink(url.href);link.className='btn shop-auth-open-provider';
-          message.append(link);timer=setTimeout(check,1500);
-        }catch(e){if(disposed||!employee&&run!==customerRun)return;cancel();if(employee){if(recovery)message.textContent=errorText(e.message);else customerError(e);}else{customerStep('methods');customerError(e);}}finally{busy=false;buttons.forEach(b=>b.disabled=false);button.classList.remove('is-loading');button.removeAttribute('aria-busy');if(label){label.replaceChildren(...labelParts);if(requestId&&activeProviderLink?.provider===provider)label.textContent=provider==='tg'?'Открыть Telegram':'Открыть MAX';}}
+          timer=setTimeout(check,1500);
+        }catch(e){if(disposed||!employee&&run!==customerRun)return;cancel();if(employee){if(recovery)message.textContent=errorText(e.message);else customerError(e);}else{customerStep('methods');customerError(e);}}finally{busy=false;buttons.forEach(b=>b.disabled=false);button.classList.remove('is-loading');button.removeAttribute('aria-busy');if(label)label.replaceChildren(...labelParts);}
       });
     }
     const alternative=document.createElement('button');alternative.type='button';alternative.className=employee&&!recovery?'btn shop-auth-guest':'btn btn-primary';alternative.textContent=recovery?'Задать новый пароль':employee?'По логину и паролю':'По телефону';
@@ -356,7 +382,7 @@
     if(!recovery)methods.insertBefore(switchButton,employee?alternative:guestButton);
     resendButton.classList.add('shop-auth-resend');
     resendButton.textContent='Повторить отправку';switchButton.textContent='Использовать другой канал';
-    if (!employee) root.append(otherMethodsButton,returnCodeButton);
+    if (!recovery) root.append(otherMethodsButton,returnCodeButton);
     let codeViewTransition=null;
     const switchCodeView=async (showMethods,expire=false)=>{
       if((busy&&!expire)||disposed||customerPhase!=='code')return;
@@ -370,8 +396,8 @@
         if(disposed||customerPhase!=='code')return;
         root.classList.toggle('shop-auth--alternative-methods',showMethods);
         if(expire){root.classList.add('shop-auth--code-expired');codeExpired.classList.remove('hidden');codeInputs.forEach(cell=>cell.disabled=true);}
-        otherMethodsButton.classList.toggle('hidden',employee||showMethods);
-        returnCodeButton.classList.toggle('hidden',employee||!showMethods);
+        otherMethodsButton.classList.toggle('hidden',showMethods);
+        returnCodeButton.classList.toggle('hidden',!showMethods);
       };
       const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
       if(!reduced&&typeof document.startViewTransition==='function'){
@@ -422,6 +448,8 @@
     if(!recovery){
       phoneInput.addEventListener('input',()=>{
         d.enforcePhonePrefix?.(phoneInput);
+        const formattedPhone = formatAuthPhone(phoneInput.value);
+        if (formattedPhone !== phoneInput.value) phoneInput.value = formattedPhone;
         const digits=phoneInput.value.replace(/\D/g,'');if(digits===observedPhone)return;observedPhone=digits;
         clearTimeout(phoneTimer);phoneController?.abort();cancel();codeRequest='';lastPhone='';lastCode='';lookupInFlight=false;
         customerStep('phone');methods.classList.add('hidden');retryButton.textContent='Продолжить';retryButton.classList.remove('hidden');retryButton.disabled=!/^7\d{10}$/.test(digits);message.textContent='';
@@ -495,7 +523,11 @@
       showToast, messengerErrorText
     } = dependencies;
     if (typeof apiJson !== "function") throw new Error("AUTH_CARD_API_REQUIRED");
-    const enforcePhonePrefix = input => enforceCustomerPhonePrefix(input);
+    const enforcePhonePrefix = input => {
+      enforceCustomerPhonePrefix(input);
+      const formattedPhone = formatAuthPhone(input.value);
+      if (formattedPhone !== input.value) input.value = formattedPhone;
+    };
     let disposed = false;
     const isKsoAuth = !isEmployee && Boolean(document.body?.classList?.contains("page-kso"));
     const wrap = document.createElement("div");
@@ -516,7 +548,7 @@
     phoneLabel.className = "field-label";
     phoneLabel.textContent = "Телефон";
     const phone = document.createElement("input");
-    phone.className = "control";
+    phone.className = "control shop-auth-phone";
     phone.type = "tel";
     phone.name = "shop-login-phone";
     phone.autocomplete = "off";
@@ -526,7 +558,7 @@
     phone.spellcheck = false;
     phone.setAttribute("data-lpignore", "true");
     phone.setAttribute("data-form-type", "other");
-    phone.value = initialPhone || "+7";
+    phone.value = formatAuthPhone(initialPhone || "+7");
     phone.placeholder = "+7 (999) 999-99-99";
     phone.setAttribute("aria-label", phoneLabel.textContent);
     form.appendChild(phoneLabel);

@@ -14769,6 +14769,7 @@
   mobileOpenBtn?.closest(".shop-nav")?.addEventListener("click", function (event) {
     if (!isCompanyChatPageMode() || !event.target.closest("#shopNavMenu, #shopNavCart, #shopNavProfile, #shopNavOrders")) return;
     if (!overlay.classList.contains("is-open")) return;
+    if (!getCustomerToken() && event.target.closest("#shopNavProfile, #shopNavOrders")) return;
     closeCompanyChat({ fromHistory: true, afterAnimation: true });
   }, { capture: true });
 
@@ -14972,6 +14973,12 @@
   // Same-tab customer auth/profile updates do not fire window.storage.
   let orderCardsCustomerToken=getCustomerToken();
   window.addEventListener("shop:customer-profile-changed", function () {
+    if (!orderCardsCustomerToken && getCustomerToken()
+      && overlay.classList.contains("is-open")
+      && document.querySelector('#shopNavProfile.is-active, #shopNavOrders.is-active')
+      && window.AppModal?.body?.querySelector('.shop-auth')) {
+      closeCompanyChat({ fromHistory: true, afterAnimation: true });
+    }
     if (!isAdminClientChatMode && orderCardsCustomerToken!==getCustomerToken()) {
       orderCardsCustomerToken=getCustomerToken();
       hotQuestionOrderCardsCache.clear();
