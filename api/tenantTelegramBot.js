@@ -58,11 +58,6 @@ async function handleTenantTelegramUpdate(db, helpers, tenantBot, upd, options =
       await send(chatId,text,extra);
       await options.onCustomerPrompt?.(result,phase);
     };
-    if(result.linkConfirmation || result.purpose==='profile_link' && result.consentAccepted){
-      await sendPrompt('final','Для привязки мессенджера нажмите кнопку „Привязать“.',
-        {reply_markup:{inline_keyboard:[[{text:'Привязать',callback_data:`auth:${result.reference}`}]]}});
-      return true;
-    }
     if((result.purpose==='profile_link' || result.context==='PROFILE_LINK') && result.contactRequired){
       await sendPrompt('contact','Для привязки мессенджера нажмите кнопку „Привязать“.',
         {reply_markup:{keyboard:[[{text:'Привязать',request_contact:true}]],resize_keyboard:true,one_time_keyboard:true}});return true;
