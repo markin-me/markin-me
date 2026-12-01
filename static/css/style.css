@@ -12045,6 +12045,27 @@ body.page-cash #ordersRightPane .orders-info > #cashPaymentFooter{
   padding-inline:16px;
 }
 
+.panel-footer.new-order-right-footer [data-action="right-cart-checkout"]{
+  height:52px;
+  border-radius:999px;
+  border:1px solid var(--shop-buy);
+  background:var(--shop-buy);
+  color:var(--shop-buy-text);
+  font:inherit;
+  font-weight:800;
+  cursor:pointer;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:2px;
+}
+
+.panel-footer.new-order-right-footer [data-action="right-cart-checkout"]:hover{
+  background:var(--shop-buy-hover);
+  border-color:var(--shop-buy-hover);
+}
+
 .panel-footer.new-order-right-footer .new-order-right-footer-benefits-btn{
   width:52px;
   height:52px;
@@ -15596,6 +15617,26 @@ body.page-cash #ordersRightPane .orders-info > #cashPaymentFooter{
   width:42px;
   height:42px;
 }
+
+#newOrderComboOverlay.is-shared-combo .new-order-option-sheet-head{
+  flex:0 0 auto;
+  box-sizing:border-box;
+  min-height:64px;
+  padding:12px;
+  border-bottom:1px solid var(--color-border);
+}
+#newOrderComboOverlay.is-shared-combo .new-order-option-sheet-back{
+  flex:0 0 40px;
+  width:40px;
+  height:40px;
+  appearance:none;
+  border:0;
+  border-radius:50%;
+  background:var(--color-surface-2);
+  color:var(--color-text-muted);
+}
+#newOrderComboOverlay.is-shared-combo .shop-sheet-discount-badge,
+#newOrderComboOverlay.is-shared-combo .shop-combo-detail--picker > .shop-pd-meta{display:none}
 
 .new-order-product-sheet .shop-pd-option-edit{
   appearance:none;
@@ -36287,9 +36328,9 @@ body:is(.page-new-order,.new-order-editor-active) #newOrderProductsGrid.is-share
 .new-order-cart-preorder-badge{display:inline-flex;align-items:center;margin-top:4px;padding:4px 8px;border-radius:999px;background:linear-gradient(135deg,var(--shop-buy,#ff7415),#ffb15a);color:var(--shop-buy-text,#fff);font-size:11px;font-weight:800;line-height:1.2;white-space:nowrap}
 .new-order-cart-preorder-badge.has-preorder-weekdays{display:inline-block;max-width:100%;box-sizing:border-box;white-space:normal;font-weight:400}
 .new-order-cart-preorder-badge.has-preorder-weekdays strong{font-weight:800}
-#newOrderProductOverlay.is-shared-product .new-order-product-sheet-list{padding:0;display:block;overflow:hidden;flex:1 1 0;min-height:0}
-#newOrderProductOverlay.is-shared-product .new-order-shared-product-host{height:100%;min-height:0}
-#newOrderProductOverlay.is-shared-product .new-order-product-sheet-footer{display:none}
+:is(#newOrderProductOverlay,#newOrderComboOverlay).is-shared-product .new-order-product-sheet-list{padding:0;display:block;overflow:hidden;flex:1 1 0;min-height:0}
+:is(#newOrderProductOverlay,#newOrderComboOverlay).is-shared-product .new-order-shared-product-host{height:100%;min-height:0}
+:is(#newOrderProductOverlay,#newOrderComboOverlay).is-shared-product .new-order-product-sheet-footer{display:none}
 #newOrderRightAddressOverlay[data-address-page="list"] #newOrderRightAddressListWrap{display:grid!important}
 #newOrderRightAddressOverlay[data-address-page="list"] #newOrderRightAddressBody > :not(#newOrderRightAddressListWrap){display:none!important}
 #newOrderRightAddressOverlay[data-address-page="form"] #newOrderRightAddressListWrap{display:none!important}

@@ -108,7 +108,7 @@ SharedProductRuntime.register(function (runtime) {
   "use strict";
 
   function getConfigurableIngredients(product, ingredients) {
-    if (document.body?.matches(".page-shop:not(.page-kso)")) {
+    if (document.body?.matches(".page-shop")) {
       return [];
     }
     return (Array.isArray(ingredients) ? ingredients : []).filter(row => row.is_variable == null || row.is_variable === true || Number(row.is_variable) === 1);
@@ -1023,6 +1023,23 @@ function getStandaloneOptionPackaging(groups, product) {
     }));
   }
 
+function resolveOptionPackaging(options, optionGroups, getComponentPrice = null) {
+  if (!Array.isArray(options)) return [];
+  const groups = new Map((optionGroups || []).flatMap(group => (group.items || []).map(item => [Number(item.id), group])));
+  return options.map(option => {
+    const group = groups.get(Number(option.id));
+    const isPackaging = Number(group?.is_packaging) === 1;
+    const isComponent = Boolean(group) && !isPackaging && Number(group.is_component ?? group.is_component_default) === 1;
+    if (!isComponent && !(isPackaging && option.packaging_items?.length)) return option;
+    const { packaging_items, ...resolved } = option;
+    if (isComponent) {
+      resolved.is_component = true;
+      if (getComponentPrice) resolved.price = getComponentPrice(group.items.find(item => Number(item.id) === Number(option.id)), option);
+    }
+    return resolved;
+  });
+}
+
 function collectPackagingItems(options, quantity = 1) {
   const grouped = new Map();
   const add = (item, multiplier) => {
@@ -1390,5 +1407,5 @@ function preloadImageOnce(url, opts = {}) {
     }
   }
 
-  return { collectPackagingItems, getConfigurableIngredients, createOptimizedImage, setOptimizedImageTemplate, getOptimizedImageTemplate, waitForComboGridImage, preloadComboGridImage, rememberComboGridImageReady, str, preloadComboGridImagesInBackground, normalizeComboGridPhotoUrls, normalizeComboVariantList, buildProductOptionGroupsFromBatch, normalizeOptionItemForDisplay, getOptionItemPhotos, safePhotos, makeCartKey, getAutoAddConfigurationKey, retainPaidAutoAddItem, cloneCartState, buildFavoriteSnapshotFromResolvedItem, extractVariantValueForOrder, normalizeFavoriteIngredientsFromCart, toFiniteNumberOrNull, normalizeFavoriteOptionItemsFromCart, createProductBuyXGetYActionCard, renderOptionItemPrice, escapeHtml, money, moneyNoSign, decorateOptionItemThumb, createCatalogBuyXGetYBadge, getCatalogBuyXGetYBadgeText, getOptionGroupUiType, buildOptionItemVariantState, getStandaloneOptionPackaging, collectSelectedOptionItems, buildStockCheckItemsPayloadFromResolved, syncProductHeroBadges, createCatalogDiscountBadge, createQtyPill, normalizeProductOptionGroups, preloadImageOnce };
+  return { resolveOptionPackaging, collectPackagingItems, getConfigurableIngredients, createOptimizedImage, setOptimizedImageTemplate, getOptimizedImageTemplate, waitForComboGridImage, preloadComboGridImage, rememberComboGridImageReady, str, preloadComboGridImagesInBackground, normalizeComboGridPhotoUrls, normalizeComboVariantList, buildProductOptionGroupsFromBatch, normalizeOptionItemForDisplay, getOptionItemPhotos, safePhotos, makeCartKey, getAutoAddConfigurationKey, retainPaidAutoAddItem, cloneCartState, buildFavoriteSnapshotFromResolvedItem, extractVariantValueForOrder, normalizeFavoriteIngredientsFromCart, toFiniteNumberOrNull, normalizeFavoriteOptionItemsFromCart, createProductBuyXGetYActionCard, renderOptionItemPrice, escapeHtml, money, moneyNoSign, decorateOptionItemThumb, createCatalogBuyXGetYBadge, getCatalogBuyXGetYBadgeText, getOptionGroupUiType, buildOptionItemVariantState, getStandaloneOptionPackaging, collectSelectedOptionItems, buildStockCheckItemsPayloadFromResolved, syncProductHeroBadges, createCatalogDiscountBadge, createQtyPill, normalizeProductOptionGroups, preloadImageOnce };
 });

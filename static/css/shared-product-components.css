@@ -3641,7 +3641,7 @@ body.page-shop .shop-cart-sheet .shop-product-content .shop-combo-detail-scroll:
 @media (max-width:768px){
 
 body.page-kso .sp-card{
-  aspect-ratio: 9 / 16 !important;
+  aspect-ratio: auto !important;
   width: 100%;
   height: auto !important;
   min-height: 0;
@@ -3851,6 +3851,8 @@ body.page-kso .page-col-center .sp-card .sp-bottom{
   flex: 0 0 82px !important;
   min-height: 82px !important;
   padding-top: 8px !important;
+  margin-top:0;
+  align-items:flex-end;
 }
 
 body.page-kso .page-col-center .sp-card .qty-pill{
@@ -3858,9 +3860,16 @@ body.page-kso .page-col-center .sp-card .qty-pill{
   --qty-pill-side: 54px !important;
   height: 60px !important;
   gap: 6px !important;
+  display:grid;
+  grid-template-columns:54px minmax(0,1fr) 54px;
+  align-items:flex-end;
 }
 
 body.page-kso .page-col-center .sp-card .qty-pill__center{
+  grid-column:2;
+  grid-row:1;
+  justify-content:center;
+  text-align:center;
   height: 60px !important;
   min-height: 60px !important;
   padding: 0 4px !important;
@@ -3869,6 +3878,8 @@ body.page-kso .page-col-center .sp-card .qty-pill__center{
   min-width: 0 !important;
   flex: 1 1 auto !important;
 }
+body.page-kso .page-col-center .sp-card .qty-pill__btn--minus{grid-column:1;grid-row:1}
+body.page-kso .page-col-center .sp-card .qty-pill__btn--plus{grid-column:3;grid-row:1}
 
 body.page-kso .page-col-center .sp-card .qty-pill__btn{
   width: 54px !important;
@@ -3943,36 +3954,32 @@ body.page-kso .page-col-center .sp-card .sp-unit-price-label{
 }
 
 body.page-kso .page-col-center .sp-card{
-  aspect-ratio: 9 / 16 !important;
-  width: 100% !important;
-  height: auto !important;
-  min-height: 0 !important;
-  max-height: none !important;
-  display:flex !important;
-  flex-direction:column !important;
-  overflow:hidden !important;
+  --sp-title-size:24px;
+  --sp-sub-size:20px;
+  --sp-title-line-height:1.25;
+  --sp-sub-line-height:1.35;
+  --sp-action-row-height:82px;
+  --qty-pill-h:60px;
+  align-content:start;
+}
+
+body.page-kso .page-col-center .shop-products-grid > .sp-card > .sp-info{
+  align-content:start;
+  gap:6px;
+  padding:12px;
 }
 
 body.page-kso .page-col-center .sp-card .sp-title{
   font-size:24px !important;
   line-height:1.25;
-  height:auto;
-  max-height:none;
-  -webkit-line-clamp:unset;
-  line-clamp:unset;
 }
 
 body.page-kso .page-col-center .sp-card .sp-sub{
   font-size:20px !important;
   line-height:1.35;
-  height:auto;
-  max-height:none;
-  -webkit-line-clamp:unset;
-  line-clamp:unset;
-  margin-top:4px !important;
+  margin-top:0 !important;
 }
 /* Touch typography shared by KSO catalog, product details and cart. */
-body.page-kso .page-col-center .sp-card .sp-sub-line{white-space:normal;overflow:visible}
 body.page-kso :is(.shop-pd-title,.shop-pd-section-title,.shop-pd-info-card-title,.cart-title){
   font-size:24px;
   line-height:1.25;

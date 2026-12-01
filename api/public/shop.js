@@ -16769,7 +16769,10 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     for (const id of ids) {
       const key = keys.get(id), cached = getPublicCache(key);
       if (cached) ready.set(id, cached);
-      else if (publicResponseInflight.has(key)) waiting.set(id, publicResponseInflight.get(key));
+      else if (publicResponseInflight.has(key)
+          && !(options.priority && publicResponseInflight.get(key).productCount > 1)) {
+        waiting.set(id, publicResponseInflight.get(key));
+      }
       else missing.push(id);
     }
     if (missing.length) {
@@ -16783,6 +16786,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         }).finally(() => {
           if (publicResponseInflight.get(key) === task) publicResponseInflight.delete(key);
         });
+        task.productCount = missing.length;
         publicResponseInflight.set(key, task);
         waiting.set(id, task);
       }
@@ -16969,7 +16973,9 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       if (ids.length > 300) return res.status(400).json({ ok: false, error: 'TOO_MANY' });
       const started = process.hrtime.bigint();
       const timings = [];
-      const result = await buildFullProductPassportsPayload(tenantId, storeId, ids, { fresh: req.body?.fresh === true, timings });
+      const result = await buildFullProductPassportsPayload(tenantId, storeId, ids, {
+        fresh: req.body?.fresh === true, priority: ids.length === 1 && req.body?.priority === true, timings,
+      });
       appendCatalogTiming(res, 'passport_build_or_wait', started);
       for (const timing of timings) res.append('Server-Timing', timing);
       res.set('x-public-cache', result.cacheStatus);
@@ -24607,7 +24613,8 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       if (!ids.length && !hasCombos) return res.status(400).json({ ok: false, error: 'BAD_ITEMS' });
 
       // availability check for products (stock + ingredients) РІР‚вЂќ РЎвЂљР С•Р В»РЎРЉР С”Р С• Р ВµРЎРѓР В»Р С‘ Р Р† Р В·Р В°Р С”Р В°Р В·Р Вµ Р ВµРЎРѓРЎвЂљРЎРЉ Р С•Р В±РЎвЂ№РЎвЂЎР Р…РЎвЂ№Р Вµ РЎвЂљР С•Р Р†Р В°РЎР‚РЎвЂ№
-      if (ids.length) {
+      // KSO uses the normalized selection's transactional stock check below.
+      if (ids.length && !isKsoOrder) {
         const [availability] = await db.query(
           `SELECT p.id,
               CASE
@@ -25084,7 +25091,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           [storeId, storeId, storeId, storeId, tenantId, ...allOptionItemIds]
         );
 
-        if (optionRows.some((row) => Number(row.is_available || 0) !== 1)) {
+        if (!isKsoOrder && optionRows.some((row) => Number(row.is_available || 0) !== 1)) {
           return res.status(409).json({ ok: false, error: 'OUT_OF_STOCK' });
         }
 

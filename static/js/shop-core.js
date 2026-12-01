@@ -466,9 +466,8 @@
   const CHECKOUT_DRAFT_KEY = `shop_checkout_draft_t${tenantId}`;
   const ADDRESS_DRAFT_KEY = `shop_address_draft_t${tenantId}`;
   const AUTO_ADD_DISMISSED_KEY = `shop_auto_add_dismissed_t${tenantId}_s${getActiveStoreId()}`;
-  const CATALOG_SNAPSHOT_VERSION = document.body.classList.contains('page-kso') ? 2 : 5;
+  const CATALOG_SNAPSHOT_VERSION = document.body.classList.contains('page-kso') ? 3 : 5;
   const isKsoCatalogCache = document.body.classList.contains('page-kso');
-  const CATALOG_SNAPSHOT_MAX_AGE_MS = (isKsoCatalogCache ? 7 * 24 : 6) * 60 * 60 * 1000;
   const CATALOG_SNAPSHOT_KEY = `shop_catalog_snapshot_v${CATALOG_SNAPSHOT_VERSION}_t${tenantId}_s${getActiveStoreId()}`;
   let catalogSnapshotSaveTimer = null;
   let catalogLastScrollAt = 0;
@@ -499,7 +498,7 @@
   function ksoCatalogResourceKey(url, opts) {
     if (!isKsoCatalogCache || catalogCacheScope() !== catalogInitialScope || (opts.method || 'GET') !== 'GET') return null;
     // Public catalog data only; customer, order and payment responses must never enter this cache.
-    return /^\/api\/public\/(?:shop\/bootstrap\?kso=1|categories|unit-conversions|auto-add|cart-upsell|combos\/\d+)$/.test(url) ? url : null;
+    return /^\/api\/public\/(?:shop\/bootstrap\?kso=1|categories|unit-conversions|auto-add|cart-upsell|combos\/\d+\?product_options=1)$/.test(url) ? url : null;
   }
 
   function waitForKsoCatalogIdle() {
@@ -5062,7 +5061,7 @@
   window.submitShopOrder = submitShopOrder;
 
   async function apiJson(url, opts = {}) {
-    if (!isKsoCatalogCache && url === '/api/public/products/batch/default-cart-config' && opts.method === 'POST') {
+    if (url === '/api/public/products/batch/default-cart-config' && opts.method === 'POST') {
       return requestEffectiveConfigs(opts.body?.ids || []);
     }
     const key = ksoCatalogResourceKey(url, opts);
@@ -5070,6 +5069,7 @@
     if (catalogResources.has(key)) return clonePassportValue(catalogResources.get(key));
     if (catalogResourceInflight.has(key)) return clonePassportValue(await catalogResourceInflight.get(key));
     const generation = catalogGeneration;
+    const resourceScope = catalogCacheScope();
     const task = fetchShopJson(url, opts).then(json => {
       if (generation !== catalogGeneration) throw new Error('CATALOG_CHANGED_DURING_REQUEST');
       catalogResources.set(key, clonePassportValue(json));
@@ -5079,6 +5079,14 @@
     });
     catalogResourceInflight.set(key, task);
     try { return clonePassportValue(await task); }
+    catch (error) {
+      if (error.message === 'CATALOG_CHANGED_DURING_REQUEST'
+          && generation !== catalogGeneration && resourceScope === catalogCacheScope()) {
+        if (catalogResourceInflight.get(key) === task) catalogResourceInflight.delete(key);
+        return apiJson(url, opts);
+      }
+      throw error;
+    }
     finally { if (catalogResourceInflight.get(key) === task) catalogResourceInflight.delete(key); }
   }
 
@@ -5119,8 +5127,9 @@
       throw error;
     } finally { clearTimeout(timer); }
 
-    if (isKsoCatalogCache && /^\/api\/public\/(?:products(?:\/|\?)|options\/|combos\/)/.test(url)) await waitForKsoCatalogIdle();
-    if (isKsoCatalogCache && /^\/api\/public\/(?:products(?:\/|\?)|options\/|combos\/)/.test(url)
+    // Effective stock calculations have per-product generations in requestEffectiveConfigs.
+    if (isKsoCatalogCache && url !== '/api/public/products/batch/default-cart-config'
+      && /^\/api\/public\/(?:products(?:\/|\?)|options\/|combos\/)/.test(url)
       && catalogRequestGeneration !== catalogGeneration) throw new Error('CATALOG_CHANGED_DURING_REQUEST');
     if (!isKsoCatalogCache && (requestScope !== checkoutSettingsScope() || token !== getCustomerToken())) throw new Error('STOREFRONT_SCOPE_CHANGED');
     if (tracksLoad && !opts.signal?.aborted && (res.status >= 500 || (res.ok && !json))) reportShopConnection('load-failed', url);
@@ -5305,7 +5314,8 @@
   const effectiveConfigRequests = new Map();
   let effectiveConfigScope = '';
 
-  async function requestEffectiveConfigs(productIds) {
+
+  async function requestEffectiveConfigs(productIds, { force = false } = {}) {
     const scope = storefrontCatalogScope();
     if (effectiveConfigScope !== scope) {
       effectiveConfigRequests.clear();
@@ -5314,12 +5324,15 @@
     const ids = [...new Set(productIds.map(Number).filter(id => Number.isFinite(id) && id > 0))];
     const missing = ids.filter(id => {
       const entry = effectiveConfigRequests.get(id);
-      return !entry || entry.generation !== getStockConfigGeneration(id)
+      return !entry || entry.generation !== getStockConfigGeneration(id) || (force && entry.settled)
         || (entry.settled && (!stockEventsSource || stockEventsSource.readyState !== WebSocket.OPEN) && Date.now() - entry.ts > 30000);
     });
     if (missing.length) {
       const generations = new Map(missing.map(id => [id, getStockConfigGeneration(id)]));
-      const request = fetchShopJson('/api/public/products/batch/default-cart-config', { method: 'POST', body: { ids: missing } })
+      const chunks = Array.from({ length: Math.ceil(missing.length / 100) }, (_, index) => missing.slice(index * 100, (index + 1) * 100));
+      const request = Promise.all(chunks.map(ids => fetchShopJson('/api/public/products/batch/default-cart-config', {
+        method: 'POST', body: { ids },
+      }))).then(responses => ({ ok: true, data: Object.assign({}, ...responses.map(json => json.data || {})) }))
         .then(json => {
           if (scope !== storefrontCatalogScope()) throw new Error('EFFECTIVE_CONFIG_SCOPE_CHANGED');
           return json;
@@ -5687,6 +5700,7 @@
     ids.forEach((id) => stockAvailabilityBatchActiveIds.add(id));
     const requestGenerations = new Map(ids.map((id) => [id, getStockConfigGeneration(id)]));
     stockAvailabilityBatchInFlight = true;
+    let retryDelayMs = 80;
     try {
       if (isKsoCatalogCache) {
         await refreshKsoEffectiveConfigs(ids);
@@ -5704,11 +5718,15 @@
       updateCartBadge();
     } catch (err) {
       console.warn("Product stock availability refresh failed:", reason, err);
+      if (!isKsoCatalogCache) {
+        ids.forEach(id => stockAvailabilityBatchPendingIds.add(id));
+        retryDelayMs = 15000;
+      }
     } finally {
       ids.forEach((id) => stockAvailabilityBatchActiveIds.delete(id));
       stockAvailabilityBatchInFlight = false;
       if (stockAvailabilityBatchPendingIds.size) {
-        queueProductStockAvailabilityRefresh([], { reason: `${reason}_pending`, delayMs: 80 });
+        queueProductStockAvailabilityRefresh([], { reason: `${reason}_pending`, delayMs: retryDelayMs });
       }
     }
   }
@@ -5923,20 +5941,18 @@
     const url = `${protocol}//${location.host}/api/stock-ws?tenant_id=${encodeURIComponent(tenantId)}&store_id=${encodeURIComponent(currentStoreId)}`;
     const socket = new WebSocket(url);
     stockEventsSource = socket;
-    if (!isKsoCatalogCache) {
-      stockEventsLastReplyAt = Date.now();
-      stockEventsHealthTimer = setInterval(() => {
-        if (stockEventsSource !== socket || document.visibilityState !== 'visible') return;
-        if (Date.now() >= stockEventsHealthNotBefore && Date.now() - stockEventsLastReplyAt > 90000) {
-          reportShopConnection('disconnected');
-          // Detach first: a stalled CONNECTING socket must not block the next attempt.
-          closeStockEventsSource();
-          stockEventsReconnectTimer = setTimeout(ensurePublicStockEventsConnection, 1000);
-        } else if (socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({ type: 'ping' }));
-        }
-      }, 30000);
-    }
+    stockEventsLastReplyAt = Date.now();
+    stockEventsHealthTimer = setInterval(() => {
+      if (stockEventsSource !== socket || document.visibilityState !== 'visible') return;
+      if (Date.now() >= stockEventsHealthNotBefore && Date.now() - stockEventsLastReplyAt > 90000) {
+        reportShopConnection('disconnected');
+        // Detach first: a stalled CONNECTING socket must not block the next attempt.
+        closeStockEventsSource();
+        stockEventsReconnectTimer = setTimeout(ensurePublicStockEventsConnection, 1000);
+      } else if (socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: 'ping' }));
+      }
+    }, 30000);
     socket.addEventListener("open", () => {
       if (stockEventsSource !== socket) return;
       if (stockEventsReconnectTimer) clearTimeout(stockEventsReconnectTimer);
@@ -6014,7 +6030,11 @@
             if (socket === stockEventsSource) requestStorefrontCatalogSync(socket);
           }, 15000);
         });
-        if (payload.type === "stock.changed" && !isKsoCatalogCache) void applyStockChangedEvent(payload);
+        if (payload.type === "stock.changed") {
+          if (isKsoCatalogCache) requestKsoCatalogSync();
+          void applyStockChangedEvent(payload)
+            .catch(error => console.error('Shop stock event application failed:', error));
+        }
         if (payload.type === "stock.resync") {
           if (isKsoCatalogCache) { requestKsoCatalogSync(); return; }
           const visibleIds = collectVisibleProductIdsForStock();
@@ -6081,6 +6101,19 @@
     const stockLevels = extractStockLevelsFromPayload(data);
     if (stockLevels.length) {
       mergeStockLevels(stockLevels, "stock_event_raw");
+      if (isKsoCatalogCache) for (const row of stockLevels) {
+        const id = Number(row.product_id || row.productId || row.id);
+        const product = state.productCache.get(id);
+        const qty = normalizeStockQty(row.stock_qty !== undefined ? row.stock_qty : row.qty);
+        if (product?.fulfillment_mode !== 'stock' || product.sale_mode !== 'order'
+            || qty == null || qty > 0) continue;
+        applyStockAvailabilityRow({ product_id: id, stock_qty: qty, is_available: false }, 'stock_event_raw');
+        const config = getProductPassport(id)?.defaultConfig;
+        if (config) mergeProductPassport(id, { defaultConfig: {
+          ...config, stock_qty: qty, is_available: false, is_fulfillable: false,
+        } });
+        scheduleSyncAllProductCardsFromCart([id]);
+      }
     }
 
     const sourceIds = Array.isArray(data.affected_product_ids)
@@ -6102,7 +6135,8 @@
       upsellDefaultConfigCache.delete(id);
       refreshIds.push(id);
     });
-    queueProductStockAvailabilityRefresh(refreshIds, { reason: "stock_event_ids", delayMs: 0 });
+    if (isKsoCatalogCache) await refreshKsoEffectiveConfigs(refreshIds, { force: true });
+    else queueProductStockAvailabilityRefresh(refreshIds, { reason: "stock_event_ids", delayMs: 0 });
   }
 
   function shouldWatchPublicChangesLoop() {
@@ -7327,6 +7361,7 @@
   }
 
   function loadCart() {
+    if (isKsoCatalogCache) return [];
     try {
       const raw = localStorage.getItem(CART_KEY);
       const parsed = raw ? JSON.parse(raw) : null;
@@ -7338,6 +7373,7 @@
   function saveCart() {
     markCartUiDirty();
     if (typeof syncAutoAddGiftBenefitCards === 'function') syncAutoAddGiftBenefitCards();
+    if (isKsoCatalogCache) return;
     try {
       const saved = isKsoCatalogCache ? state.cart : state.cart.map(item => item.type === 'combo' ? item : ({
         ...item,
@@ -8087,23 +8123,9 @@
   }
 
   function resolveCartOptionPackaging(productId, options) {
-    if (!Array.isArray(options)) return [];
-    const groups = getCartOptionGroupsByItemId(productId);
-    return options.map(option => {
-      const group = groups.get(Number(option.id));
-      const isComponent = group && Number(group.is_packaging) !== 1
-        && Number(group.is_component ?? group.is_component_default) === 1;
-      if (isComponent) {
-        const definition = group.items.find(item => Number(item.id) === Number(option.id));
-        const pricing = window.SharedProductDetails.getOptionItemDisplayPricing({ ...definition, ...option,
-          configuration_json: definition.configuration_json, is_component: true }, option, false);
-        const { packaging_items, ...component } = option;
-        return { ...component, is_component: true, price: pricing.currentPrice };
-      }
-      if (!option.packaging_items?.length || !usesParentPackaging(group)) return option;
-      const { packaging_items, ...component } = option;
-      return component;
-    });
+    return getSharedShopProductRuntime().resolveOptionPackaging(options, getProductPassport(productId)?.optionGroups || [],
+      (definition, option) => window.SharedProductDetails.getOptionItemDisplayPricing({ ...definition, ...option,
+        configuration_json: definition.configuration_json, is_component: true }, option, false).currentPrice);
   }
 
   function cartItemsResolved(sourceCart = state.cart, opts = {}) {
@@ -8997,7 +9019,7 @@
   }
 
   function formatIngredientLineForOrder() {
-    if (document.body?.matches(".page-shop:not(.page-kso)")) return "";
+    if (document.body?.matches(".page-shop")) return "";
     return getSharedShopProductRuntime().formatIngredientLineForOrder(...arguments);
   }
 
@@ -14547,6 +14569,7 @@ async function initAddresses() {
   const INITIAL_CATALOG_SKELETON_CATEGORIES = 10;
   const INITIAL_CATALOG_PREFETCH_PRODUCTS = 14;
   const INITIAL_CATALOG_PREFETCH_COMBOS = 6;
+  const CATALOG_PASSPORT_WARM_BATCH_SIZE = 6;
   const INITIAL_CATALOG_WARM_TIMEOUT_MS = 1400;
 
   function renderCategoriesSkeleton(count = INITIAL_CATALOG_SKELETON_CATEGORIES) {
@@ -14679,7 +14702,6 @@ async function initAddresses() {
   }
 
   async function warmInitialCatalogInteractionData(opts = {}) {
-    if (isKsoCatalogCache) return;
     const categoryIds = Array.isArray(opts.categoryIds) ? opts.categoryIds : [state.activeCategoryId];
     const categoryProductCount = categoryIds.reduce((count, id) => count + (state.productsByCategory.get(Number(id))?.length || 0), 0);
     const productLimit = Math.max(1, Number(opts.productLimit || INITIAL_CATALOG_PREFETCH_PRODUCTS), categoryProductCount);
@@ -14707,6 +14729,10 @@ async function initAddresses() {
           comboLimit,
         });
         if (productIds.length) {
+          if (isKsoCatalogCache) {
+            await refreshKsoEffectiveConfigs(productIds);
+            return;
+          }
           const productsById = new Map();
           productIds.forEach((id) => {
             const product = state.productCache.get(Number(id));
@@ -15298,7 +15324,7 @@ async function initAddresses() {
   }
 
   function applyCompactShopCartRowLayout({ row, title, titleText, badges, center, qtyLabel, priceGroup, priceHost, qty }) {
-    if (!isShopPage() || document.body.classList.contains("page-kso")) return;
+    if (!isShopPage()) return;
     row.classList.add("cart-row--compact");
     const heading = document.createElement("div");
     heading.className = "cart-heading";
@@ -15675,7 +15701,7 @@ async function initAddresses() {
 
         const subContainer = document.createElement("div");
         subContainer.className = "cart-sub-container cart-combo-details";
-        const comboPackaging = document.body.matches('.page-shop:not(.page-kso)')
+        const comboPackaging = document.body.matches('.page-shop')
           ? createCartPackagingAccordion(null, [], qty, { selections: selections || [] }) : null;
         (selections || []).forEach((sel) => {
           const productName = String(sel.product_name || "").trim();
@@ -16017,7 +16043,7 @@ async function initAddresses() {
       // ????????? ???????? ? ?????????? ???????: ???????? ? ??????????? ? ?????
       const ingredientParts = [];
       const optionParts = [];
-      const storefrontPackaging = document.body.matches(".page-shop:not(.page-kso)")
+      const storefrontPackaging = document.body.matches(".page-shop")
         ? createCartPackagingAccordion(product.id, optionItems, qty) : null;
       const optionGroupsForPackaging = storefrontPackaging ? getCartOptionGroupsByItemId(product.id) : null;
       
@@ -17313,7 +17339,7 @@ function removeFromCartByKey(cartKey, productId) {
         if (window.AppModal?.isOpen?.()) window.AppModal.close("kso-idle");
       } catch {}
       try {
-        await clearCartAll();
+        await clearCartAll({ restoreGiftRewards: false, resetSession: true });
       } catch {}
       try {
         if (typeof clearCustomer === "function") clearCustomer({ fullReset: true });
@@ -17444,7 +17470,7 @@ function updateCartBadge() {
       }
       if(document.body?.classList.contains('page-kso'))window.clearKsoBonusRecipient?.();
       clearAllAutoAddDismissed();
-      applyAutoAddRules();
+      if (!options?.resetSession) applyAutoAddRules();
       saveCart();
 
       if (restoredGiftRewards.length && typeof window.applyCheckoutBenefitGiftRestoredLocally === "function") {
@@ -17997,7 +18023,7 @@ function updateCartBadge() {
 
     const wasEmpty = cartCountTotal() === 0;
     const p = state.productCache.get(pid);
-    if (qtyDelta > 0 && !isKsoPage() && Number(p?.standalone_purchase_disabled) === 1) {
+    if (qtyDelta > 0 && Number(p?.standalone_purchase_disabled) === 1) {
       showToast("Этот товар нельзя купить отдельно");
       return Number(cartQty(pid) || 0);
     }
@@ -18294,15 +18320,8 @@ function updateCartBadge() {
     ids.forEach(id => {
       advanceStockConfigGeneration(id);
       upsellDefaultConfigCache.delete(id);
-      state.productOptionsCache.delete(id);
-      productIngredientRequirementsCache.delete(id);
-      const passport = getProductPassport(id);
-      if (passport) {
-        ['ingredients', 'variants', 'optionAssignments', 'optionGroups', 'defaultConfig'].forEach(key => { passport[key] = null; });
-        catalogDirtyPassports.add(id);
-      }
     });
-    if (ids.length) state.optionGroupCache.clear();
+    // Keep the complete working selection until its replacement has arrived.
     window.dispatchEvent(new CustomEvent('shop:kso-catalog-invalidated', { detail: { productIds: ids } }));
   }
 
@@ -18323,6 +18342,7 @@ function updateCartBadge() {
       }
       const changes = (Array.isArray(page.changes) ? page.changes : []).filter(change => change.entity_type !== 'checkout_settings');
       const reset = page.reset_required === true;
+      const stockOnly = !reset && changes.length > 0 && changes.every(change => change.operation === 'stock');
       if (reset || changes.length) {
         catalogGeneration += 1;
         const productIds = new Set();
@@ -18339,10 +18359,23 @@ function updateCartBadge() {
           else if (change.entity_type === 'combo' || change.entity_type === 'combo-block') combosChanged = true;
           else referencesChanged = true;
         });
+        // A component or packaging update also invalidates every dependent passport.
+        let dependenciesAdded;
+        do {
+          dependenciesAdded = false;
+          state.productPassports.forEach((passport, id) => {
+            if (!productIds.has(id) && (passport.dependency_ids || []).some(dependencyId => productIds.has(Number(dependencyId)))) {
+              productIds.add(id);
+              dependenciesAdded = true;
+            }
+          });
+        } while (dependenciesAdded);
         if (reset || referencesChanged) state.productCache.forEach((_, id) => productIds.add(id));
         const ids = [...productIds];
         let enhancersChanged = reset || referencesChanged;
-        if (ids.length || structureChanged || referencesChanged || combosChanged) invalidateKsoProductData(ids);
+        if (ids.length || structureChanged || referencesChanged || combosChanged) {
+          invalidateKsoProductData(ids);
+        }
         invalidateKsoCatalogResources((key, value) => {
           if (reset || referencesChanged) return true;
           if (structureChanged && (key.includes('/bootstrap') || key.endsWith('/categories'))) return true;
@@ -18361,9 +18394,11 @@ function updateCartBadge() {
           await loadShopBootstrap();
           await loadProductsByCategory({ force: true });
         }
-        for (let offset = 0; offset < ids.length; offset += 24) {
+        for (let offset = 0; offset < ids.length; offset += CATALOG_PASSPORT_WARM_BATCH_SIZE) {
           await waitForKsoCatalogIdle();
-          membershipChanged = (await refreshCatalogPassportBatch(ids.slice(offset, offset + 24))) || membershipChanged;
+          const batch = ids.slice(offset, offset + CATALOG_PASSPORT_WARM_BATCH_SIZE);
+          if (stockOnly) await refreshKsoEffectiveConfigs(batch, { force: true });
+          else membershipChanged = (await refreshCatalogPassportBatch(batch)) || membershipChanged;
         }
         if (enhancersChanged) {
           if (!(structureChanged || referencesChanged || combosChanged)) autoAddLoaded = false;
@@ -18408,19 +18443,18 @@ function updateCartBadge() {
     }
   }
 
-  async function refreshKsoEffectiveConfigs(productIds) {
+  async function refreshKsoEffectiveConfigs(productIds, { force = false } = {}) {
+    const needsRefresh = id => force || getProductPassport(id)?.defaultConfig?.is_fulfillable == null;
     const ids = [...new Set(productIds)].filter(id => state.productCache.has(id)
       && Number(state.productCache.get(id)?.site_visibility) !== 0
-      && getProductPassport(id)?.defaultConfig?.is_fulfillable == null);
-    const pending = [...new Set(ids.map(id => catalogEffectiveInflight.get(id)).filter(Boolean))];
+      && needsRefresh(id));
+    const pending = force ? [] : [...new Set(ids.map(id => catalogEffectiveInflight.get(id)).filter(Boolean))];
     if (pending.length) await Promise.all(pending);
-    const missing = ids.filter(id => getProductPassport(id)?.defaultConfig?.is_fulfillable == null);
+    const missing = ids.filter(needsRefresh);
     if (!missing.length) return;
     const generations = new Map(missing.map(id => [id, getStockConfigGeneration(id)]));
     const task = (async () => {
-      const json = await apiJson('/api/public/products/batch/default-cart-config', {
-        method: 'POST', body: { ids: missing },
-      });
+      const json = await requestEffectiveConfigs(missing, { force });
       await waitForKsoCatalogIdle();
       await forEachKsoCatalogChunk(missing, id => {
         const config = json?.data?.[id];
@@ -18433,73 +18467,73 @@ function updateCartBadge() {
     finally { missing.forEach(id => { if (catalogEffectiveInflight.get(id) === task) catalogEffectiveInflight.delete(id); }); }
   }
 
-  function warmMissingKsoCatalogData() {
+  function warmMissingKsoCatalogData({ refreshAvailability = true } = {}) {
     if (!isKsoCatalogCache || catalogWarmupPromise) return catalogWarmupPromise;
-    if (catalogWarmupCompleteGeneration === catalogGeneration) return;
+    if (catalogWarmupCompleteGeneration === catalogGeneration) return Promise.resolve(true);
     const generation = catalogGeneration;
     catalogWarmupPromise = (async () => {
       let warmed = false;
       await waitForKsoCatalogIdle();
       await ensureShopLateLoaded();
+      await window.SharedProductDetails.ensureDetails();
+      const priorityIds = new Set(state.cart.map(item => Number(item.product_id)));
+      const priorityComboIds = new Set();
+      elProductsGrid?.querySelectorAll('.sp-card[data-product-id], .sp-card[data-combo-id]').forEach(card => {
+        const rect = card.getBoundingClientRect();
+        if (rect.bottom > 0 && rect.top < window.innerHeight) {
+          if (card.dataset.comboId) priorityComboIds.add(Number(card.dataset.comboId));
+          else priorityIds.add(Number(card.dataset.productId));
+        }
+      });
+      for (const id of priorityComboIds) {
+        await waitForKsoCatalogIdle();
+        if (catalogSyncApplying) return;
+        const json = await apiJson('/api/public/combos/' + id + '?product_options=1');
+        await warmStorefrontCatalogPassports(collectComboProductIds(json.data));
+        warmed = true;
+      }
       const ids = [...state.productCache.keys()].filter(id => {
         const p = getProductPassport(id);
-        return p?.product && Number(p.product.site_visibility) !== 0 && (!Array.isArray(p.ingredients) || !Array.isArray(p.variants)
-          || !Array.isArray(p.optionAssignments) || !Array.isArray(p.optionGroups) || !p.defaultConfig);
-      });
-      for (let offset = 0; offset < ids.length; offset += 24) {
+        return p?.product && Number(p.product.site_visibility) !== 0;
+      }).sort((a, b) => Number(priorityIds.has(b)) - Number(priorityIds.has(a)));
+      for (let offset = 0; offset < ids.length; offset += CATALOG_PASSPORT_WARM_BATCH_SIZE) {
         await waitForKsoCatalogIdle();
         if (catalogSyncApplying) return;
         warmed = true;
-        await window.preloadProductPassportsBatch(ids.slice(offset, offset + 24), { details: true });
+        await warmStorefrontCatalogPassports(ids.slice(offset, offset + CATALOG_PASSPORT_WARM_BATCH_SIZE));
+        if (refreshAvailability) await refreshKsoEffectiveConfigs(ids.slice(offset, offset + CATALOG_PASSPORT_WARM_BATCH_SIZE));
       }
-      const effectiveIds = [...state.productCache.keys()].filter(id => Number(state.productCache.get(id)?.site_visibility) !== 0
-        && getProductPassport(id)?.defaultConfig?.is_fulfillable == null);
-      for (let offset = 0; offset < effectiveIds.length; offset += 24) {
+      const effectiveIds = refreshAvailability ? [...state.productCache.keys()].filter(id => Number(state.productCache.get(id)?.site_visibility) !== 0
+        && getProductPassport(id)?.defaultConfig?.is_fulfillable == null) : [];
+      for (let offset = 0; offset < effectiveIds.length; offset += CATALOG_PASSPORT_WARM_BATCH_SIZE) {
         await waitForKsoCatalogIdle();
         if (catalogSyncApplying) return;
         warmed = true;
-        await refreshKsoEffectiveConfigs(effectiveIds.slice(offset, offset + 24));
+        await refreshKsoEffectiveConfigs(effectiveIds.slice(offset, offset + CATALOG_PASSPORT_WARM_BATCH_SIZE));
       }
       const comboIds = new Set();
       state.combosByCategory.forEach(list => list.forEach(combo => comboIds.add(Number(combo.id))));
       for (const id of comboIds) {
-        if (!(id > 0) || catalogResources.has('/api/public/combos/' + id)) continue;
+        if (!(id > 0)) continue;
         await waitForKsoCatalogIdle();
         if (catalogSyncApplying) return;
         warmed = true;
-        await apiJson('/api/public/combos/' + id);
+        const json = await apiJson('/api/public/combos/' + id + '?product_options=1', { background: true });
+        await warmStorefrontCatalogPassports(collectComboProductIds(json.data));
       }
-      // Options/ingredients and combo replacements can reference products outside the visible catalog.
-      const references = new Set();
-      const collectReferences = passport => {
-        (passport?.ingredients || []).forEach(row => references.add(Number(row.ingredient_id)));
-        (passport?.optionGroups || []).forEach(group => (group.items || []).forEach(row => {
-          references.add(Number(row.target_product_id || row.product_id));
-        }));
-      };
-      state.productPassports.forEach(collectReferences);
-      if (typeof collectComboProductIds === 'function') catalogResources.forEach((value, key) => {
-        if (key.includes('/combos/')) collectComboProductIds(value?.data).forEach(id => references.add(id));
-      });
-      const visited = new Set();
-      while (references.size) {
-        const batch = [...references].filter(id => id > 0 && !visited.has(id)).slice(0, 24);
-        if (!batch.length) break;
-        batch.forEach(id => { references.delete(id); visited.add(id); });
+      // Recipe and packaging data are embedded; configured components use the shared passport queue.
+      if (ids.some(id => !productPassportHasDetails(id))) throw new Error('KSO_CATALOG_DETAILS_INCOMPLETE');
+      while (catalogCacheWriting || catalogDirtyCategories.size || catalogDirtyPassports.size || catalogDirtyResources.size) {
         await waitForKsoCatalogIdle();
-        if (catalogSyncApplying) return;
-        if (batch.some(id => {
-          const p = getProductPassport(id);
-          return !p?.product || !Array.isArray(p.ingredients) || !Array.isArray(p.variants)
-            || !Array.isArray(p.optionAssignments) || !Array.isArray(p.optionGroups) || !p.defaultConfig;
-        })) warmed = true;
-        await window.preloadProductPassportsBatch(batch, { details: true });
-        batch.forEach(id => collectReferences(getProductPassport(id)));
-        await refreshKsoEffectiveConfigs(batch);
+        if (catalogCacheScope() !== catalogInitialScope) throw new Error('CATALOG_SCOPE_CHANGED');
+        if (generation !== catalogGeneration) return false;
+        if (catalogCacheWriting) { await new Promise(resolve => setTimeout(resolve, 10)); continue; }
+        if (await persistKsoCatalogCache() === false) throw new Error('KSO_CATALOG_PERSIST_FAILED');
       }
       if (warmed) scheduleSyncAllProductCardsFromCart();
-      catalogWarmupCompleteGeneration = generation;
-    })().catch(error => console.error('KSO missing catalog data load failed:', error))
+      if (refreshAvailability) catalogWarmupCompleteGeneration = generation;
+      return true;
+    })().catch(error => { console.error('KSO missing catalog data load failed:', error); return false; })
       .finally(() => {
         catalogWarmupPromise = null;
         if (generation !== catalogGeneration && !catalogSyncApplying) void warmMissingKsoCatalogData();
@@ -18539,17 +18573,18 @@ function updateCartBadge() {
       categoryIds.forEach(id=>catalogDirtyCategories.add(id));passportIds.forEach(id=>catalogDirtyPassports.add(id));
       console.error('KSO catalog cache write failed:',error);
       resourceKeys.forEach(key=>catalogDirtyResources.add(key));
-      return;
+      return false;
     }finally{catalogCacheWriting=false;}
     if(catalogDirtyCategories.size||catalogDirtyPassports.size||catalogDirtyResources.size||catalogPersistedRevision!==catalogRevision)scheduleCatalogSnapshotSave();
+    return true;
   }
 
   async function readKsoCatalogCache() {
     const scope=catalogCacheScope(),db=await checkoutSettingsDb();
     const records=await new Promise((resolve,reject)=>{
-      const tx=db.transaction('catalog','readwrite'),store=tx.objectStore('catalog'),rows=[];
+      const tx=db.transaction('catalog','readonly'),store=tx.objectStore('catalog'),rows=[];
       const request=store.openCursor(IDBKeyRange.bound(scope,scope+'\uffff'));
-      request.onsuccess=()=>{const cursor=request.result;if(!cursor)return;const value=cursor.value;if(Date.now()-Number(value?.ts||0)>CATALOG_SNAPSHOT_MAX_AGE_MS)cursor.delete();else rows.push({key:cursor.key,value});cursor.continue();};
+      request.onsuccess=()=>{const cursor=request.result;if(!cursor)return;rows.push({key:cursor.key,value:cursor.value});cursor.continue();};
       tx.oncomplete=()=>resolve(rows);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('CATALOG_CACHE_ABORTED'));
     });
     if(scope!==catalogCacheScope())return null;
@@ -18574,7 +18609,6 @@ function updateCartBadge() {
       if (Number(parsed.v) !== Number(CATALOG_SNAPSHOT_VERSION)) return null;
       const ts = Number(parsed.ts || 0);
       if (!Number.isFinite(ts) || ts <= 0) return null;
-      if (isKsoCatalogCache && Date.now() - ts > CATALOG_SNAPSHOT_MAX_AGE_MS) return null;
       return parsed;
     } catch {
       return null;
@@ -18640,6 +18674,15 @@ function updateCartBadge() {
       }
       mergeProductPassport(pid, {
         product,
+        ...(isKsoCatalogCache ? {
+          nestedIngredients: entry.nestedIngredients || null,
+          dependencies_included: entry.dependencies_included,
+          dependency_ids: entry.dependency_ids,
+          relatedProducts: entry.relatedProducts,
+          component_assignments_included: entry.component_assignments_included,
+          packaging_assignments_included: entry.packaging_assignments_included,
+          preorder_options_included: entry.preorder_options_included,
+        } : {}),
         ingredients: Array.isArray(entry.ingredients) ? entry.ingredients : null,
         variants: Array.isArray(entry.variants) ? entry.variants : null,
         optionAssignments: Array.isArray(entry.optionAssignments) ? entry.optionAssignments : null,
@@ -18647,11 +18690,16 @@ function updateCartBadge() {
         defaultConfig: entry.defaultConfig || null,
         updated_at: entry.updated_at || null,
       });
+      if (isKsoCatalogCache) for (const [id, related] of Object.entries(entry.relatedProducts || {})) {
+        if (!state.productCache.has(Number(id))) mergeProductIntoCache(related, 'snapshot_dependency_restore');
+      }
       if (isKsoCatalogCache && entry.defaultConfig) {
-        window.cacheUpsellDefaultConfig(pid, entry.defaultConfig);
-        if (entry.defaultConfig.is_fulfillable != null) productIngredientRequirementsCache.set(pid, {
-          status: 'ready', requirements: buildIngredientRequirementsMap(entry.defaultConfig.ingredients || []),
-        });
+        if (entry.defaultConfig.is_fulfillable != null) {
+          applyEffectiveStockConfigRow(pid, entry.defaultConfig);
+          effectiveConfigScope = storefrontCatalogScope();
+          effectiveConfigRequests.set(pid, { generation: getStockConfigGeneration(pid), data: entry.defaultConfig,
+            promise: Promise.resolve(entry.defaultConfig), settled: true, ts: Date.now() });
+        } else window.cacheUpsellDefaultConfig(pid, entry.defaultConfig);
       }
     });
 
@@ -18675,6 +18723,18 @@ function updateCartBadge() {
       if (elCategoryTitle) elCategoryTitle.textContent = state.activeCategoryTitle;
     }
 
+    if (isKsoCatalogCache) {
+      const incompleteIds = [...new Set([...state.productsByCategory.values()].flat().map(product => Number(product.id)))].filter(id => {
+        const passport = getProductPassport(id);
+        return !Array.isArray(passport?.optionGroups) || !Array.isArray(passport?.ingredients)
+          || !Array.isArray(passport?.variants) || !passport.defaultConfig;
+      });
+      if (incompleteIds.length) {
+        catalogCacheRestoring = false;
+        await ensureShopLateLoaded();
+        await warmStorefrontCatalogPassports(incompleteIds);
+      }
+    }
     renderCategories();
     renderCategoryChips();
     renderProducts();
@@ -18689,12 +18749,15 @@ function updateCartBadge() {
       ? Array.from(new Set(ids.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0)))
       : [];
     if (!productIds.length) return;
-    const json = await apiJson('/api/public/products/batch/passports', {
-      method: 'POST',
-      body: { ids: productIds },
-    });
-    const data = json?.data && typeof json.data === "object" ? json.data : {};
-    if (isKsoCatalogCache) await waitForKsoCatalogIdle();
+    let data;
+    if (isKsoCatalogCache) {
+      await ensureShopLateLoaded();
+      await window.preloadProductPassportsBatch(productIds, { details: true, force: true, background: true });
+      data = Object.fromEntries(productIds.map(id => [id, getProductPassport(id)]));
+    } else {
+      const json = await apiJson('/api/public/products/batch/passports', { method: 'POST', body: { ids: productIds } });
+      data = json?.data && typeof json.data === 'object' ? json.data : {};
+    }
     const changedCategories = new Set();
     const applyPassport = (id) => {
       const payload = data[id] || data[String(id)] || null;
@@ -18715,23 +18778,25 @@ function updateCartBadge() {
       }
       const product = payload.product && typeof payload.product === "object" ? payload.product : null;
       if (!product) return;
-      if (!Array.isArray(product.photos)) product.photos = safePhotos(product);
-      cacheStockFromProductPayload(product, "passport_background_refresh");
-      product.is_available = isProductAvailable(product);
-      const mergedProduct = mergeProductIntoCache(product, "passport_background_refresh");
-      const patch = {
-        product: mergedProduct || product,
-        updated_at: payload.updated_at || product.updated_at || null,
-      };
-      if (Array.isArray(payload.ingredients)) patch.ingredients = payload.ingredients;
-      if (Array.isArray(payload.variants)) patch.variants = payload.variants;
-      if (Array.isArray(payload.optionAssignments)) patch.optionAssignments = payload.optionAssignments;
-      if (Array.isArray(payload.optionGroups)) patch.optionGroups = payload.optionGroups;
-      if (payload.defaultConfig && typeof payload.defaultConfig === "object") {
-        patch.defaultConfig = payload.defaultConfig;
-        window.cacheUpsellDefaultConfig(id, payload.defaultConfig);
+      if (!isKsoCatalogCache) {
+        if (!Array.isArray(product.photos)) product.photos = safePhotos(product);
+        cacheStockFromProductPayload(product, "passport_background_refresh");
+        product.is_available = isProductAvailable(product);
+        const mergedProduct = mergeProductIntoCache(product, "passport_background_refresh");
+        const patch = {
+          product: mergedProduct || product,
+          updated_at: payload.updated_at || product.updated_at || null,
+        };
+        if (Array.isArray(payload.ingredients)) patch.ingredients = payload.ingredients;
+        if (Array.isArray(payload.variants)) patch.variants = payload.variants;
+        if (Array.isArray(payload.optionAssignments)) patch.optionAssignments = payload.optionAssignments;
+        if (Array.isArray(payload.optionGroups)) patch.optionGroups = payload.optionGroups;
+        if (payload.defaultConfig && typeof payload.defaultConfig === "object") {
+          patch.defaultConfig = payload.defaultConfig;
+          window.cacheUpsellDefaultConfig(id, payload.defaultConfig);
+        }
+        mergeProductPassport(id, patch);
       }
-      mergeProductPassport(id, patch);
       if (isKsoCatalogCache) {
         const memberships = new Set((product.category_ids || []).map(Number));
         state.productsByCategory.forEach((list, cid) => {
@@ -18747,9 +18812,6 @@ function updateCartBadge() {
     if (isKsoCatalogCache) await forEachKsoCatalogChunk(productIds, applyPassport);
     else productIds.forEach(applyPassport);
     if (isKsoCatalogCache) {
-      await forEachKsoCatalogChunk(productIds, id => {
-        if (data[id]) window.__applySharedProductPassportPayloads?.({ [id]: data[id] });
-      });
       await refreshKsoEffectiveConfigs(productIds);
       if (changedCategories.size) await loadProductsByCategory({ categoryIds: [...changedCategories] });
       return changedCategories.size > 0;
@@ -18765,7 +18827,13 @@ function updateCartBadge() {
     }else snapshot=loadCatalogSnapshotFromStorage();
     if (!snapshot) return false;
     catalogCacheRestoring=true;
-    try{return await applyCatalogSnapshot(snapshot);}finally{
+    try{
+      if (isKsoCatalogCache) {
+        const bootstrap = catalogResources.get('/api/public/shop/bootstrap?kso=1')?.data;
+        if (bootstrap) applyShopBootstrapData(bootstrap);
+      }
+      return await applyCatalogSnapshot(snapshot);
+    }finally{
       catalogCacheRestoring=false;
       if(catalogCacheMigrating){for(const id of state.productsByCategory.keys())catalogDirtyCategories.add(id);for(const id of state.productPassports.keys())catalogDirtyPassports.add(id);scheduleCatalogSnapshotSave();}
     }
@@ -19138,7 +19206,10 @@ function updateCartBadge() {
           if (upsellDefaultConfigCache.get(pid)?.promise === promise) upsellDefaultConfigCache.delete(pid);
           return warmUpsellDefaultConfig(pid, state.productCache.get(pid) || sourceProduct);
         }
-        applyEffectiveStockConfigRow(pid, cfg, requestGeneration);
+        window.cacheUpsellDefaultConfig(pid, cfg);
+        if (cfg?.is_fulfillable != null || cfg?.is_available != null) {
+          applyEffectiveStockConfigRow(pid, cfg, requestGeneration);
+        }
         if (typeof mergeProductPassport === "function") {
           mergeProductPassport(pid, { defaultConfig: cfg });
         }
@@ -19160,6 +19231,16 @@ function updateCartBadge() {
     const pid = Number(productId || 0);
     if (!(pid > 0)) return Promise.resolve(null);
     const cached = getUpsellDefaultConfigCacheEntry(pid);
+    if (isKsoCatalogCache && cached?.data?.is_fulfillable == null) {
+      const generation = getStockConfigGeneration(pid);
+      return requestEffectiveConfigs([pid]).then(json => {
+        if (generation !== getStockConfigGeneration(pid)) return window.ensureFreshEffectiveStockConfig(pid);
+        const config = json.data?.[pid];
+        if (!config) throw new Error('KSO_EFFECTIVE_CONFIG_MISSING:' + pid);
+        applyEffectiveStockConfigRow(pid, config, generation);
+        return config;
+      });
+    }
     if (cached?.data) return Promise.resolve(cached.data);
     return Promise.resolve(warmUpsellDefaultConfig(pid, state.productCache.get(pid) || null));
   };
@@ -20354,6 +20435,7 @@ function updateCartBadge() {
       const cfg = json?.data?.[productId];
       if (cfg && typeof cfg === "object") {
         return {
+          ...cfg,
           option_item_ids: Array.isArray(cfg.option_item_ids) ? cfg.option_item_ids : [],
           option_items: Array.isArray(cfg.option_items) ? cfg.option_items : [],
           ingredients: Array.isArray(cfg.ingredients) ? cfg.ingredients : [],
@@ -20541,7 +20623,7 @@ function updateCartBadge() {
   }
 
   async function addUpsellToCart(p, listEl) {
-    if (!isKsoPage() && Number(p?.standalone_purchase_disabled) === 1) {
+    if (Number(p?.standalone_purchase_disabled) === 1) {
       showToast("Этот товар нельзя купить отдельно");
       return;
     }
@@ -20566,7 +20648,8 @@ function updateCartBadge() {
       ? captureRenderedCartRowsByKey(openCartSheetCtx.listEl)
       : new Map();
 
-    const cachedDefaults = getUpsellDefaultConfigCacheEntry(pid);
+    const savedDefaults = isKsoCatalogCache ? getProductPassport(pid)?.defaultConfig : null;
+    const cachedDefaults = getUpsellDefaultConfigCacheEntry(pid) || (savedDefaults ? { data: savedDefaults } : null);
     let defaults = buildImmediateUpsellDefaults(effectiveProduct, cachedDefaults);
     if (!cachedDefaults?.data) {
       const defaultsPromise = warmUpsellDefaultConfig(pid, effectiveProduct);
@@ -20858,6 +20941,7 @@ function updateCartBadge() {
     });
 
     state.productsByCategory = isKsoCatalogCache ? new Map([...state.productsByCategory, ...entries]) : new Map(entries);
+    if (isKsoCatalogCache && refreshedCategoryIds.size) catalogWarmupCompleteGeneration = -1;
     if (refreshedCategoryIds.size) saveCatalogSnapshotFromState();
     if (!isKsoCatalogCache && categoryIds.some(id => !refreshedCategoryIds.has(Number(id)))) {
       throw new Error('STOREFRONT_CATALOG_CATEGORIES_INCOMPLETE');
@@ -21143,13 +21227,48 @@ function updateCartBadge() {
 // -----------------------------
 // Init (core)
 // -----------------------------
-const SHOP_SPLASH_MIN_VISIBLE_MS = document.body.classList.contains('page-kso') ? 1500 : 0;
-const SHOP_SPLASH_INTERACTION_READY_MIN_MS = document.body.classList.contains('page-kso') ? 2500 : 0;
+const SHOP_SPLASH_MIN_VISIBLE_MS = document.body.classList.contains('page-shop') && !document.body.classList.contains('page-kso') ? 1500 : 0;
+const SHOP_SPLASH_INTERACTION_READY_MIN_MS = SHOP_SPLASH_MIN_VISIBLE_MS;
 const SHOP_SPLASH_PRODUCTS_READY_MAX_MS = 4500;
 const SHOP_SPLASH_FADE_OUT_MS = 350;
-const __shopSplashStartedAt = Date.now();
+const __shopSplashStartedAt = Number(window.__SHOP_INLINE_SPLASH_STARTED_AT__) || Date.now();
 let __shopSplashHideScheduled = false;
 let __shopSplashHidden = false;
+let __shopSplashStockReady = null;
+
+function prepareShopFirstScreenAvailability() {
+  if (__shopSplashStockReady) return __shopSplashStockReady;
+  __shopSplashStockReady = (async () => {
+    if (navigator.onLine === false) return;
+    const scope = storefrontCatalogScope();
+    await ensureStorefrontCatalogValidated();
+    if (scope !== storefrontCatalogScope()) throw new Error('STOREFRONT_SCOPE_CHANGED');
+    const ids = new Set();
+    const height = window.innerHeight;
+    const width = window.innerWidth;
+    elProductsGrid?.querySelectorAll('.sp-card[data-product-id]').forEach(card => {
+      const rect = card.getBoundingClientRect();
+      if (rect.bottom > 0 && rect.top < height && rect.right > 0 && rect.left < width) ids.add(Number(card.dataset.productId));
+    });
+    for (const item of state.cart) {
+      if (item.type === 'combo') collectComboCartAffectedProductIds(item).forEach(id => ids.add(Number(id)));
+      else ids.add(Number(item.product_id || item.id));
+    }
+    const priorityIds = [...ids].filter(id => id > 0);
+    for (let offset = 0; offset < priorityIds.length; offset += 20) {
+      const batch = priorityIds.slice(offset, offset + 20);
+      const json = await requestEffectiveConfigs(batch);
+      if (scope !== storefrontCatalogScope()) throw new Error('STOREFRONT_SCOPE_CHANGED');
+      for (const id of batch) {
+        const config = json.data?.[id];
+        if (config) applyEffectiveStockConfigRow(id, config, effectiveConfigRequests.get(id)?.generation);
+      }
+    }
+    renderCart(true);
+    updateCartBadge();
+  })().catch(error => console.error('Initial availability check failed:', error));
+  return __shopSplashStockReady;
+}
 
 function scheduleHideShopSplash(minVisibleMs = SHOP_SPLASH_MIN_VISIBLE_MS) {
   if (__shopSplashHidden || __shopSplashHideScheduled) return;
@@ -21163,7 +21282,9 @@ function scheduleHideShopSplash(minVisibleMs = SHOP_SPLASH_MIN_VISIBLE_MS) {
   const elapsedMs = Date.now() - __shopSplashStartedAt;
   const waitMs = Math.max(0, Number(minVisibleMs || 0) - elapsedMs);
 
-  setTimeout(() => {
+  const availabilityReady = isKsoCatalogCache || !document.body.classList.contains('page-shop')
+    ? Promise.resolve() : withShopSplashTimeout(prepareShopFirstScreenAvailability(), 4500);
+  Promise.all([new Promise(resolve => setTimeout(resolve, waitMs)), availabilityReady]).then(() => {
     const el = document.getElementById("shopSplash");
     if (!el) {
       __shopSplashHidden = true;
@@ -21175,7 +21296,7 @@ function scheduleHideShopSplash(minVisibleMs = SHOP_SPLASH_MIN_VISIBLE_MS) {
       try { el.remove(); } catch {}
       __shopSplashHidden = true;
     }, SHOP_SPLASH_FADE_OUT_MS);
-  }, waitMs);
+  });
 }
 
 function withShopSplashTimeout(promise, timeoutMs) {
@@ -21187,7 +21308,7 @@ function withShopSplashTimeout(promise, timeoutMs) {
 }
 
 function scheduleAllProductIngredientBatch() {
-  if (isKsoCatalogCache) return; // Full missing passports are loaded once by the KSO cache warmup.
+  if (isKsoCatalogCache) return; // The complete KSO catalog is prepared by warmMissingKsoCatalogData.
   void warmInitialCatalogInteractionData({ categoryIds: [Number(state.activeCategoryId)] })
     .catch(error => console.error("Storefront catalog passport warmup failed:", error));
   const allProductIds = [];
@@ -21220,6 +21341,12 @@ async function initCore() {
     // Restore local UI before starting network synchronization.
     if (!isKsoCatalogCache) reportShopConnection('load-pending', 'startup');
     const hasSnapshotPaint = await restoreCatalogSnapshotForFastPaint();
+    let ksoMethodGateInitialized = false;
+    // A restored, prepared catalog can replay changes before background startup completes.
+    if (isKsoCatalogCache) {
+      catalogStartupReady = hasSnapshotPaint;
+      startStockSync();
+    }
     if (!isKsoCatalogCache) for (const item of state.cart) {
       const product = item.product_snapshot;
       if (Number(item.product_snapshot_store_id) === Number(getActiveStoreId())
@@ -21234,6 +21361,18 @@ async function initCore() {
       } catch {}
       try { prioritizeAboveFoldCardImages(); } catch {}
       reportShopConnection('saved');
+      if (isKsoCatalogCache) {
+        void ensureShopLateLoaded().then(() => window.SharedProductDetails.ensureDetails())
+          .catch(error => console.error('KSO product interface preload failed:', error));
+        void refreshKsoEffectiveConfigs([...state.productsByCategory.values()].flat().map(product => Number(product.id)), { force: true })
+          .catch(error => console.error('KSO saved catalog availability refresh failed:', error));
+        scheduleAllProductIngredientBatch();
+        if (getShopOrderConfigSnapshot()) {
+          initKsoMethodGate();
+          ksoMethodGateInitialized = true;
+        }
+        scheduleHideShopSplash();
+      }
     } else {
       renderCategoriesSkeleton();
       renderProductsSkeleton();
@@ -21260,7 +21399,7 @@ async function initCore() {
         if (typeof updateStoreStatus === "function") if (typeof updateStoreStatus === "function") updateStoreStatus();
 
         const visibleCategories = getVisibleCategories();
-        const first = (!isKsoCatalogCache && visibleCategories.find(category => Number(category.id) === Number(state.activeCategoryId))) || visibleCategories[0] || null;
+        const first = ((!isKsoCatalogCache || hasSnapshotPaint) && visibleCategories.find(category => Number(category.id) === Number(state.activeCategoryId))) || visibleCategories[0] || null;
         if (first) {
           setActiveCategory(first.id, first.title, { scroll: false });
         } else {
@@ -21281,12 +21420,15 @@ async function initCore() {
         productsLoadPromise = Promise.resolve(true);
         if (visibleCategories.length) {
           productsLoadPromise = loadProductsByCategory()
-            .then(() => true)
+            .then(async () => {
+              if (isKsoCatalogCache && !hasSnapshotPaint && !await warmMissingKsoCatalogData()) throw new Error('KSO_CATALOG_PREPARATION_FAILED');
+              return true;
+            })
             .catch((err) => {
               console.warn("loadProductsByCategory: initial load failed", err);
               return false;
             });
-          productsReadyForFirstPaint = await withShopSplashTimeout(
+          productsReadyForFirstPaint = isKsoCatalogCache ? await productsLoadPromise : await withShopSplashTimeout(
             productsLoadPromise,
             SHOP_SPLASH_PRODUCTS_READY_MAX_MS
           );
@@ -21296,7 +21438,7 @@ async function initCore() {
         }
 
         await orderConfigBootstrapPromise;
-        if (typeof initKsoMethodGate === "function") initKsoMethodGate();
+        if (!ksoMethodGateInitialized && typeof initKsoMethodGate === "function") initKsoMethodGate();
 
         if (productsReadyForFirstPaint) {
           if (hasSnapshotPaint && elProductsGrid?.querySelector(".sp-card[data-product-id]")
@@ -21332,7 +21474,7 @@ async function initCore() {
         }).catch(() => {});
 
         // Убираем loader — контент готов
-        if (isKsoCatalogCache || hasSnapshotPaint || productsReadyForFirstPaint) scheduleHideShopSplash(SHOP_SPLASH_INTERACTION_READY_MIN_MS);
+        if (hasSnapshotPaint || productsReadyForFirstPaint) scheduleHideShopSplash(SHOP_SPLASH_INTERACTION_READY_MIN_MS);
 
         void addressPromise;
         if (!isKsoCatalogCache && !await productsLoadPromise) throw new Error('STOREFRONT_STARTUP_PRODUCTS_INCOMPLETE');
@@ -21355,7 +21497,11 @@ async function initCore() {
         storefrontStartupRetryTimer = setTimeout(() => { void storefrontStartupSync(); }, 15000);
       }
     };
-    if (isKsoCatalogCache) await refreshStartup();
+    let ksoStartupPromise = null;
+    if (isKsoCatalogCache) {
+      ksoStartupPromise = refreshStartup();
+      if (!hasSnapshotPaint) await ksoStartupPromise;
+    }
     else {
       let startupInFlight = false;
       storefrontStartupSync = async () => {
@@ -21393,13 +21539,15 @@ async function initCore() {
     bindShopWarmups();
     bindShopPullToRefresh();
     syncStorefrontChatWidgetStateOnBoot().catch(function () {});
-    startStockSync();
+    if (!isKsoCatalogCache) startStockSync();
     if (isKsoCatalogCache) {
       // Do not race startup fetches with change replay, even if the splash timed out.
-      void productsLoadPromise.then(() => {
+      void ksoStartupPromise.then(() => productsLoadPromise).then(loaded => {
+        if (!loaded) return;
         catalogStartupReady = true;
+        void warmMissingKsoCatalogData();
         requestKsoCatalogSync();
-      });
+      }).catch(error => console.error('KSO startup synchronization failed:', error));
     }
 
   } catch (e) {

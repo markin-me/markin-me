@@ -33,6 +33,7 @@
       try {
         var t = 'light'; // временно принудительно светлая тема
         document.documentElement.setAttribute('data-theme', t);
+        if (window.navigator.standalone === true) document.documentElement.classList.add('shop-ios-standalone');
         var m = document.getElementById('themeColorMeta');
         if (m) m.content = t === 'dark' ? '#1a1a1a' : '#ffffff';
       } catch (e) {}
@@ -100,6 +101,7 @@
     </style>
   </div>
   <script>
+    window.__SHOP_INLINE_SPLASH_STARTED_AT__ = Date.now();
     (function () {
       var splash = document.getElementById('shopSplash');
       var photo = document.getElementById('shopSplashPhoto');

@@ -2,10 +2,11 @@
 SharedProductRuntime.register(function (runtime) {
   "use strict";
 
-async function renderProductDetailsInto(container, product, { onBack, cartKey, prefillItem, readOnly, favoriteButton, mode, onSave, cartContext, configurationOnly = false, giftQuantity = null, saveLabel = 'Сохранить', inlineActions = false, transformPrice = null } = {}) {
-  if (!container) return;
+async function renderProductDetailsInto(container, product, { onBack, cartKey, prefillItem, readOnly, favoriteButton, mode, onSave, cartContext, configurationOnly = false, showIngredientControls = true, expandOptions = false, giftQuantity = null, saveLabel = 'Сохранить', inlineActions = false, transformPrice = null, isCurrent } = {}) {
+  if (!container || (isCurrent && !isCurrent())) return;
   const renderGeneration = Number(container.__shopProductRenderGeneration || 0) + 1;
   container.__shopProductRenderGeneration = renderGeneration;
+  const isRenderCurrent = () => Number(container.__shopProductRenderGeneration || 0) === renderGeneration && (!isCurrent || isCurrent());
   const isSelectionMode = mode === 'selection';
   const isSubscriptionMode = mode === 'subscription' || isSelectionMode;
   const isAdminOrderMode = mode === 'admin-order';
@@ -39,8 +40,8 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
   if (!['order', 'preorder'].includes(product.sale_mode)) product = await runtime.ensureProduct(product.id);
   if (!product || !['order', 'preorder'].includes(product.sale_mode)) throw new Error('PREORDER_SETTINGS_INVALID');
   const productDetailsConfig = await runtime.resolveProductDetailsConfig(product.id);
-  if (Number(container.__shopProductRenderGeneration || 0) !== renderGeneration) return;
-  if (document.body?.matches(".page-shop:not(.page-kso)")) {
+  if (!isRenderCurrent()) return;
+  if (document.body?.matches(".page-shop")) {
     product = productDetailsConfig.product ?? runtime.getProductPassport?.(product.id)?.product ?? product;
   }
   let optionGroups = configurationOnly ? [] : runtime.normalizeProductOptionGroups(productDetailsConfig?.optionGroups);
@@ -51,7 +52,7 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
     .filter((id) => id > 0 && !runtime.state.productCache.has(id));
   const optionTargetProductIds = optionGroups
     .flatMap((group) => !group.is_packaging && Array.isArray(group.items) ? group.items : [])
-    .filter((item) => !document.body?.matches(".page-shop:not(.page-kso)") ||
+    .filter((item) => !document.body?.matches(".page-shop") ||
       !['order', 'preorder'].includes(item.product_sale_mode))
     .map((item) => Number(item?.target_product_id || item?.product_id || 0))
     .filter((id) => id > 0 && !['order', 'preorder'].includes(runtime.state.productCache.get(id)?.sale_mode));
@@ -62,13 +63,13 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
     await Promise.all(optionTargetProductIds.map((optionPid) => runtime.ensureProduct(optionPid)));
     optionGroups = runtime.normalizeProductOptionGroups(optionGroups);
   }
-  if (Number(container.__shopProductRenderGeneration || 0) !== renderGeneration) return;
+  if (!isRenderCurrent()) return;
   const separateTargets = [...new Set(optionGroups
     .filter(group => !group.is_packaging && Number(group.is_component ?? group.is_component_default) !== 1)
     .flatMap(group => group.items.filter(item => !Array.isArray(item.packaging_groups))
       .map(item => Number(item.target_product_id || item.product_id)))
     .filter(id => id > 0 && id !== Number(product.id)))];
-  const componentTargets = document.body?.matches(".page-shop:not(.page-kso)") ? [...new Set(optionGroups
+  const componentTargets = document.body?.matches(".page-shop") ? [...new Set(optionGroups
     .filter(group => !group.is_packaging && Number(group.is_component ?? group.is_component_default) === 1)
     .flatMap(group => group.items.filter(item => {
       const config = typeof item.configuration_json === 'string' ? JSON.parse(item.configuration_json) : item.configuration_json;
@@ -82,12 +83,12 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
   if (componentTargets.length) {
     await window.SharedProductDetails.prepareSelections(componentTargets, { pricingOnly: true });
   }
-  if (Number(container.__shopProductRenderGeneration || 0) !== renderGeneration) return;
+  if (!isRenderCurrent()) return;
   const packagingByProduct = new Map(await Promise.all(separateTargets.map(async id => {
     const details = await runtime.resolveProductDetailsConfig(id);
     return [id, runtime.getStandaloneOptionPackaging(details?.optionGroups, runtime.state.productCache.get(id))];
   })));
-  if (Number(container.__shopProductRenderGeneration || 0) !== renderGeneration) return;
+  if (!isRenderCurrent()) return;
   optionGroups = optionGroups.flatMap(group => {
     if (!group.is_packaging && Number(group.is_component ?? group.is_component_default) !== 1) {
       group = { ...group, items: group.items.map(item => ({
@@ -118,7 +119,7 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
       ...locked.map(item => ({
         ...group,
         id: `locked:${group.id}:${item.id}`,
-        title: document.body?.matches(".page-shop:not(.page-kso)") ? group.title : group.title + " · Закреплено",
+        title: document.body?.matches(".page-shop") ? group.title : group.title + " · Закреплено",
         selection_type: "single",
         is_required: true,
         min_select: 1,
@@ -242,7 +243,7 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
     typeof runtime.isProductBlockedByIngredientRequirements === "function"
       ? runtime.isProductBlockedByIngredientRequirements(productId)
       : false;
-  const standalonePurchaseBlocked = document.body.matches('.page-shop:not(.page-kso)')
+  const standalonePurchaseBlocked = document.body.matches('.page-shop')
     && Number(product.standalone_purchase_disabled) === 1;
   const baseAvailable = configurationOnly || isSelectionMode || (!standalonePurchaseBlocked && stockAvailable && !unavailableRequiredOption && !blockedByProductStockLimit && !blockedByIngredientRequirements);
   let available = baseAvailable;
@@ -499,7 +500,7 @@ optionGroups.forEach((group) => {
   let refreshPackagingUi = () => {};
   let refreshPreorderUi = () => {};
   let updateActionText = () => {
-    if (Number(container.__shopProductRenderGeneration || 0) !== renderGeneration || !container.isConnected) return;
+    if (!isRenderCurrent() || !container.isConnected) return;
     refreshPackagingUi();
     selectedPreorderInfo = runtime.getProductPreorderInfo(product, { option_items: runtime.collectSelectedOptionItems(optionGroups, selectionState) });
     available = baseAvailable && (configurationOnly || isSelectionMode || selectedPreorderInfo?.isOpen !== false);
@@ -1126,7 +1127,7 @@ optionGroups.forEach((group) => {
       if (giftQuantity?.editable && qty > Number(giftQuantity.minimum)) { qty--; updateQtyUi(); }
       return;
     }
-    if (!configurationOnly && !isSelectionMode && document.body.matches('.page-shop:not(.page-kso)')
+    if (!configurationOnly && !isSelectionMode && document.body.matches('.page-shop')
       && Number(runtime.state.productCache.get(productId)?.standalone_purchase_disabled) === 1) {
       runtime.showToast('Этот товар нельзя купить отдельно');
       return;
@@ -1197,6 +1198,8 @@ optionGroups.forEach((group) => {
       guardDraftMutation,
       getQuantity: () => qty,
       groupPackaging: isAdminOrderMode,
+      showIngredientControls,
+      expandOptions,
       getPreorderConfiguration: () => ({ option_items: runtime.collectSelectedOptionItems(optionGroups, selectionState) }),
     }
   );
@@ -1261,7 +1264,7 @@ optionGroups.forEach((group) => {
     // Обновляем функцию updateActionText для синхронизации с мобильной кнопкой
     const originalUpdateActionText = updateActionText;
     updateActionText = () => {
-      if (Number(container.__shopProductRenderGeneration || 0) !== renderGeneration || !container.isConnected) return;
+      if (!isRenderCurrent() || !container.isConnected) return;
       originalUpdateActionText();
       if (runtime.elMobileProductPrice && runtime.elMobileProductLabel) {
         if (!available) {
@@ -1478,6 +1481,7 @@ optionGroups.forEach((group) => {
     );
   }
 
+  if (!isRenderCurrent()) return;
   container.appendChild(wrap);
 
   actionBtn.addEventListener("click", async () => {
@@ -1847,6 +1851,7 @@ optionGroups.forEach((group) => {
 
   runtime.openProductCtx = {
     productId: product.id,
+    isCurrent,
     onBack: typeof onBack === "function" ? onBack : null,
     readOnly: isReadOnlyView,
     container,
