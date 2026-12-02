@@ -140,12 +140,27 @@
     const codeProviderRow=document.createElement('div');codeProviderRow.className='shop-auth-code-provider';codeProviderRow.append(codeProviderIcon,codeProviderLabel);
     codeIntro.append(codeProviderRow);
     const codeInputs=[];
+    const codeEntry=document.createElement('input');
+    codeEntry.type='text';codeEntry.inputMode='numeric';codeEntry.maxLength=4;
+    codeEntry.autocomplete='one-time-code';codeEntry.className='shop-auth-code-entry';
+    codeEntry.setAttribute('aria-label','Код подтверждения, 4 цифры');
+    const updateCodeCursor=()=>{
+      const position=document.activeElement===codeEntry?Math.min(3,codeEntry.selectionEnd??codeEntry.value.length):-1;
+      codeInputs.forEach((cell,index)=>cell.classList.toggle('is-active',index===position));
+    };
+    const setCodeValue=(value='')=>{
+      codeEntry.value=value;
+      codeInputs.forEach((cell,index)=>{cell.value=value[index]||'';});
+      updateCodeCursor();
+    };
     if(!recovery){
       for(let i=0;i<4;i++){
         const cell=document.createElement('input');cell.type='text';cell.inputMode='numeric';cell.maxLength=4;
-        cell.className='shop-auth-code-cell';cell.autocomplete=i===0?'one-time-code':'off';cell.setAttribute('aria-label',`Цифра ${i+1} кода`);
+        cell.className='shop-auth-code-cell';cell.autocomplete='one-time-code';cell.setAttribute('aria-label',`Цифра ${i+1} кода`);
+        cell.readOnly=true;cell.tabIndex=-1;cell.setAttribute('aria-hidden','true');
         codeInputs.push(cell);codeWrap.append(cell);
       }
+      codeWrap.append(codeEntry);
       form.insertBefore(codeWrap,submit);
       form.insertBefore(codeIntro,codeWrap);
       form.insertBefore(codeMeta,submit);
@@ -233,7 +248,7 @@
       root.classList.toggle('shop-auth--code',phase==='code');
       customerPhase=phase;form.classList.toggle('hidden',!['code','birthday','credentials'].includes(phase));
       root.classList.remove('shop-auth--code-expired');codeExpired.classList.add('hidden');
-      codeInputs.forEach(cell=>cell.disabled=false);
+      codeEntry.disabled=false;codeInputs.forEach(cell=>cell.disabled=false);
       root.classList.remove('shop-auth--alternative-methods');
       otherMethodsButton.classList.toggle('hidden',phase!=='code');
       returnCodeButton.classList.add('hidden');
@@ -242,7 +257,7 @@
       identity.parentElement.classList.toggle('hidden',employee&&phase!=='credentials');
       if(employee)identity.required=phase==='credentials';
       secret.parentElement.classList.toggle('hidden',phase!=='birthday'&&phase!=='credentials');secret.required=phase==='birthday'||phase==='credentials';
-      codeWrap.classList.toggle('hidden',phase!=='code');codeInputs.forEach(cell=>{cell.value='';});lastCode='';
+      codeWrap.classList.toggle('hidden',phase!=='code');setCodeValue();lastCode='';
       codeIntro.classList.toggle('hidden',phase!=='code');
       codeWrap.classList.remove('is-verifying');
       codeMeta.classList.toggle('hidden',phase!=='code');
@@ -283,7 +298,7 @@
         codeProviderLabel.textContent=`Код отправлен в ${providerName}`;
         codeMeta.textContent='';message.textContent='';
         startCodeCountdown(result.expires_in);
-        if(continueTyping&&!codeInputs[0]?.disabled)codeInputs[0]?.focus({preventScroll:true});
+        if(continueTyping&&!codeEntry.disabled)codeEntry.focus({preventScroll:true});
       }else{customerStep('methods');root.dataset.existingUnverified=String((employee?result.employee_exists:result.customer_exists)===true);resendButton.classList.add('hidden');switchButton.classList.add('hidden');message.textContent=employee?(result.relink_required?'':'Подтвердите номер в мессенджере.'):'';}
     };
     const remember=()=>{if(recovery)return;try{if(requestId)sessionStorage.setItem(pendingKey(context),JSON.stringify({id:requestId,at:Date.now()}));else sessionStorage.removeItem(pendingKey(context));}catch(error){console.warn('AUTH_PENDING_STORAGE_UNAVAILABLE');}};
@@ -368,7 +383,7 @@
         const label=button.querySelector('.shop-auth-method-label'),labelParts=label?[...label.childNodes]:[];
         if(!recovery){button.setAttribute('aria-busy','true');label.textContent=provider==='tg'?'Открываем Telegram…':'Открываем MAX…';}
         message.textContent=recovery?'Создаём запрос входа…':'';
-        try{const result=await api(endpoint+'/start',{method:'POST',body:{provider,phone:employee?employeePhone.value:identity.value,purpose:recovery?'password_reset':'login'},signal:AbortSignal.timeout(15000)});if(disposed||!employee&&run!==customerRun){return;}
+        try{const result=await api(endpoint+'/start',{method:'POST',body:{provider,phone:employee?employeePhone.value:identity.value,purpose:recovery?'password_reset':'login'},signal:AbortSignal.timeout(15000)});if(!employee&&run!==customerRun)return;if(disposed){if(!employee){requestId=result.request_id;remember();}return;}
           requestId=result.request_id;deadlineAt=Date.now()+180000;remember();const url=new URL(result.bot_link);
           if(url.protocol!=='https:' || !['t.me','max.ru'].includes(url.hostname))throw new Error('BOT_LINK_INVALID');
           if(recovery){opened=openProviderWindow(url.href);}
@@ -391,7 +406,7 @@
       identity.value='';secret.value='';customerStep(previous.phase);message.textContent=previous.message;progress.textContent=previous.progress;
       methods.classList.toggle('hidden',previous.phase==='phone');
       if(previous.phase==='code'){
-        previous.code.forEach((value,index)=>{if(codeInputs[index])codeInputs[index].value=value;});
+        setCodeValue(previous.code.join(''));
         secret.value=previous.code.join('');codeMeta.textContent='';startCodeCountdown(Math.max(0,Math.ceil((previous.expiresAt-Date.now())/1000)));
       }else if(previous.phase==='methods')methods.querySelector('button:not(.hidden):not([disabled])')?.focus();
     });
@@ -418,7 +433,7 @@
       const update=()=>{
         if(disposed||customerPhase!=='code')return;
         root.classList.toggle('shop-auth--alternative-methods',showMethods);
-        if(expire){root.classList.add('shop-auth--code-expired');codeExpired.classList.remove('hidden');codeInputs.forEach(cell=>cell.disabled=true);}
+        if(expire){root.classList.add('shop-auth--code-expired');codeExpired.classList.remove('hidden');codeEntry.disabled=true;codeInputs.forEach(cell=>cell.disabled=true);}
         otherMethodsButton.classList.toggle('hidden',showMethods);
         returnCodeButton.classList.toggle('hidden',!showMethods);
       };
@@ -483,24 +498,28 @@
         const code=codeInputs.map(cell=>cell.value).join('');
         if(customerPhase==='code'&&code.length===4&&!busy&&code!==lastCode){lastCode=code;secret.value=code;form.requestSubmit();}
       };
-      codeInputs.forEach((cell,index)=>{
-        cell.addEventListener('input',()=>{
-          const digits=cell.value.replace(/\D/g,'').slice(0,4);
-          if(digits.length>1){for(let i=0;i<digits.length&&index+i<4;i++)codeInputs[index+i].value=digits[i];codeInputs[Math.min(3,index+digits.length)]?.focus();}
-          else{cell.value=digits;if(digits&&index<3)codeInputs[index+1].focus();}
-          enterCode();
+      codeEntry.addEventListener('input',()=>{
+        const value=codeEntry.value.replace(/\D/g,'').slice(0,4);
+        const position=codeEntry.selectionEnd;
+        if(value!==codeEntry.value)codeEntry.value=value;
+        codeInputs.forEach((cell,index)=>{cell.value=value[index]||'';});
+        if(position!=null)codeEntry.setSelectionRange(Math.min(position,value.length),Math.min(position,value.length));
+        updateCodeCursor();enterCode();
+      });
+      codeEntry.addEventListener('paste',event=>{
+        const digits=event.clipboardData?.getData('text').replace(/\D/g,'').slice(0,4);
+        if(!digits)return;
+        event.preventDefault();setCodeValue(digits);enterCode();
+      });
+      for(const event of ['focus','blur','keyup','select'])codeEntry.addEventListener(event,updateCodeCursor);
+      codeEntry.addEventListener('click',event=>{
+        let nearest=0,distance=Infinity;
+        codeInputs.forEach((cell,index)=>{
+          const rect=cell.getBoundingClientRect(),delta=Math.abs(event.clientX-(rect.left+rect.width/2));
+          if(delta<distance){distance=delta;nearest=index;}
         });
-        cell.addEventListener('paste',event=>{
-          const digits=event.clipboardData?.getData('text').replace(/\D/g,'').slice(0,4);if(!digits)return;
-          event.preventDefault();const start=digits.length===4?0:index;
-          for(let i=0;i<digits.length&&start+i<4;i++)codeInputs[start+i].value=digits[i];
-          codeInputs[Math.min(3,start+digits.length)].focus();enterCode();
-        });
-        cell.addEventListener('keydown',event=>{
-          if(event.key==='Backspace'&&!cell.value&&index>0){event.preventDefault();codeInputs[index-1].value='';codeInputs[index-1].focus();}
-          if(event.key==='ArrowLeft'&&index>0){event.preventDefault();codeInputs[index-1].focus();}
-          if(event.key==='ArrowRight'&&index<3){event.preventDefault();codeInputs[index+1].focus();}
-        });
+        const index=Math.min(codeEntry.value.length,nearest);
+        codeEntry.setSelectionRange(index,index);updateCodeCursor();
       });
     }
     form.addEventListener('submit',async event=>{event.preventDefault();if(recovery){message.textContent='Выберите Telegram или MAX для подтверждения смены пароля.';return;}if(busy||customerPhase==='code'&&codeExpiresAt<=Date.now())return;busy=true;submit.disabled=true;message.textContent='Выполняем вход…';
@@ -509,7 +528,7 @@
       if(customerPhase!=='birthday'&&customerPhase!=='credentials'){
         const run=customerRun;
         if(customerPhase==='code'){codeWrap.classList.add('is-verifying');message.textContent='Выполняем вход…';}
-        codeInputs.forEach(cell=>cell.disabled=true);
+        codeEntry.disabled=true;codeInputs.forEach(cell=>cell.disabled=true);
         try{
           if(customerPhase==='code'){
             const result=await api(employee?'/api/auth/phone-flow/verify':'/api/public/auth/phone-flow/verify',{method:'POST',body:{request_id:codeRequest,code:secret.value}});
@@ -517,7 +536,7 @@
           }
           else if(customerPhase==='methods'){customerStep('phone');methods.classList.add('hidden');message.textContent='';}
           else await customerStart();
-        }catch(e){if(!disposed&&run===customerRun){customerError(e);secret.value='';codeInputs.forEach(cell=>cell.value='');lastCode='';}}finally{busy=false;submit.disabled=false;codeInputs.forEach(cell=>cell.disabled=false);if(run===customerRun)codeWrap.classList.remove('is-verifying');}return;
+        }catch(e){if(!disposed&&run===customerRun){customerError(e);secret.value='';setCodeValue();lastCode='';}}finally{busy=false;submit.disabled=false;codeEntry.disabled=false;codeInputs.forEach(cell=>cell.disabled=false);if(run===customerRun)codeWrap.classList.remove('is-verifying');}return;
       }
       try{const result=await api(employee?'/api/auth/login':'/api/public/auth/login',{method:'POST',signal:AbortSignal.timeout(15000),body:employee?{login:identity.value.trim(),password:secret.value,messenger_request_id:proofRequestId||undefined}:{phone:identity.value,birthday:secret.value,chat_guest_client_id:d.getGuestChatClientIdForAuth?.()}});
         if(disposed || !employee&&submitRun!==customerRun || proofRequestId&&requestId!==proofRequestId)return;
@@ -526,7 +545,7 @@
       catch(e){if(!disposed&&(employee||submitRun===customerRun))message.textContent=errorText(e.message);}finally{busy=false;submit.disabled=false;}
     });
     const resume=()=>{if(!document.hidden)void check();};document.addEventListener('visibilitychange',resume);window.addEventListener('focus',resume);
-    root.dispose=()=>{disposed=true;codeViewTransition?.skipTransition();stopCodeCountdown();clearTimeout(phoneTimer);phoneController?.abort();cancel();root.querySelectorAll('button,input').forEach(el=>el.disabled=true);document.removeEventListener('visibilitychange',resume);window.removeEventListener('focus',resume);};
+    root.dispose=()=>{disposed=true;codeViewTransition?.skipTransition();stopCodeCountdown();clearTimeout(phoneTimer);phoneController?.abort();if(employee)cancel();else{stop();remember();}root.querySelectorAll('button,input').forEach(el=>el.disabled=true);document.removeEventListener('visibilitychange',resume);window.removeEventListener('focus',resume);};
     if(!recovery&&!options.phone){const pending=pendingRequest(context);if(pending){requestId=pending.id;deadlineAt=pending.at+180000;message.textContent='Проверяем ранее начатый вход…';timer=setTimeout(check,0);}}
     if(!recovery){
       const header=document.createElement('div');header.className='shop-auth-customer-header';
@@ -695,7 +714,7 @@
       codeCell.maxLength = 1;
       codeCell.className = "shop-auth-code-cell";
       codeCell.setAttribute("aria-label", `Цифра ${i + 1} из 4`);
-      codeCell.autocomplete = i === 0 ? "one-time-code" : "off";
+      codeCell.autocomplete = "one-time-code";
       codeInputs.push(codeCell);
       codeWrap.appendChild(codeCell);
     }
@@ -765,7 +784,7 @@
     const getCodeValue = () => codeInputs.map((cell) => String(cell.value || "").replace(/\D/g, "")).join("");
     const focusCodeIndex = (index) => {
       const safe = Math.max(0, Math.min(codeInputs.length - 1, Number(index) || 0));
-      if (codeInputs[safe]) codeInputs[safe].focus();
+      if (codeInputs[safe]) codeInputs[safe].focus({preventScroll:true});
     };
     const setNameError = (msg) => {
       nameError.textContent = msg || "";

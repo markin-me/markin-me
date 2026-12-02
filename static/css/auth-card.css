@@ -285,6 +285,21 @@
 #appModal .shop-auth--client-layout.shop-auth--code .shop-auth-code-wrap{justify-content:center;gap:9px;}
 #appModal .shop-auth--client-layout.shop-auth--code .shop-auth-code-cell{width:48px;height:48px;min-height:48px;border-radius:18px;border:1px solid var(--color-border);font-size:22px;box-shadow:none;}
 #appModal .shop-auth--client-layout.shop-auth--code .shop-auth-code-cell:focus{border-color:var(--color-primary);outline:none;}
+.shop-auth--browser .shop-auth-code-wrap{position:relative;}
+.shop-auth--browser .shop-auth-code-cell[readonly]{pointer-events:none;}
+.shop-auth--browser .shop-auth-code-entry{
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  min-width:0;
+  padding:0;
+  border:0;
+  opacity:0;
+  font-size:22px;
+  cursor:text;
+}
+#appModal .shop-auth--client-layout.shop-auth--code .shop-auth-code-cell.is-active{border-color:var(--color-primary);outline:none;}
 #appModal .shop-auth--client-layout.shop-auth--code .shop-auth-code-meta{font-size:14px;}
 .shop-auth--code:not(.shop-auth--alternative-methods) .shop-auth-methods{display:none!important;}
 .shop-auth--code.shop-auth--alternative-methods .shop-auth-form{display:none!important;}
@@ -335,4 +350,35 @@ html.shop-auth-code-morph::view-transition-old(root){animation:none;opacity:0;}
   font-weight:600;
   line-height:1.2;
   letter-spacing:normal;
+}
+
+/* Preserve the entire approved card while fitting above the mobile browser keyboard. */
+html.app-modal-auth-scroll-locked,
+html.app-modal-auth-scroll-locked body{
+  overflow:hidden;
+  overscroll-behavior:none;
+}
+html.app-modal-auth-scroll-locked body{
+  position:fixed;
+  top:var(--auth-page-scroll-top);
+  left:var(--auth-page-scroll-left);
+  width:100%;
+}
+#appModal.app-modal.app-modal-auth-viewport:has(> .app-modal-body > .shop-auth--browser.shop-auth--client-layout){
+  position:fixed;
+  inset:auto;
+  top:var(--auth-viewport-top);
+  left:var(--auth-viewport-left);
+  width:var(--auth-viewport-side);
+  height:var(--auth-viewport-side);
+  min-width:0;
+  min-height:0;
+  max-width:none;
+  max-height:none;
+  transform:translate(-50%,-50%) scale(var(--auth-viewport-scale));
+  transform-origin:center;
+  transition:transform 280ms cubic-bezier(.22,1,.36,1),top 280ms cubic-bezier(.22,1,.36,1),left 280ms cubic-bezier(.22,1,.36,1),width 280ms cubic-bezier(.22,1,.36,1),height 280ms cubic-bezier(.22,1,.36,1),opacity var(--dur-med) var(--ease-smooth);
+}
+@media(prefers-reduced-motion:reduce){
+  #appModal.app-modal.app-modal-auth-viewport:has(> .app-modal-body > .shop-auth--browser.shop-auth--client-layout){transition:none;}
 }

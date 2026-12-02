@@ -26,6 +26,57 @@
   const closingAnimations = new WeakMap();
   let pendingClose = null;
   let dismissHighlight = null;
+  let releaseAuthViewport = null;
+
+  function fitMobileAuthViewport() {
+    releaseAuthViewport?.();
+    releaseAuthViewport = null;
+    if (!bodyEl.querySelector(':scope > .shop-auth--browser.shop-auth--client-layout')
+        || !window.matchMedia('(hover: none) and (pointer: coarse)').matches) return;
+    const viewport = window.visualViewport;
+    const scrollX = window.scrollX, scrollY = window.scrollY;
+    const page = document.documentElement;
+    page.style.setProperty('--auth-page-scroll-top', `${-scrollY}px`);
+    page.style.setProperty('--auth-page-scroll-left', `${-scrollX}px`);
+    page.classList.add('app-modal-auth-scroll-locked');
+    const preventScroll = event => { if (event.cancelable) event.preventDefault(); };
+    document.addEventListener('touchmove', preventScroll, { passive: false });
+    document.addEventListener('wheel', preventScroll, { passive: false });
+    let frame = 0, previous = '';
+    const properties = ['--auth-viewport-side', '--auth-viewport-scale', '--auth-viewport-top', '--auth-viewport-left'];
+    const update = () => {
+      frame = 0;
+      const width = viewport?.width ?? window.innerWidth, height = viewport?.height ?? window.innerHeight;
+      if (width <= 0 || height <= 0) return;
+      const side = Math.min(400, Math.max(1, document.documentElement.clientWidth - 24));
+      const scale = Math.min(1, Math.max(1, width - 24) / side, Math.max(1, height - 24) / side);
+      const values = [`${side}px`, String(scale), `${(viewport?.offsetTop ?? 0) + height / 2}px`, `${(viewport?.offsetLeft ?? 0) + width / 2}px`];
+      const signature = values.join('|');
+      if (signature === previous) return;
+      previous = signature;
+      properties.forEach((property, index) => modal.style.setProperty(property, values[index]));
+      modal.classList.add('app-modal-auth-viewport');
+    };
+    const queue = () => { if (!frame) frame = requestAnimationFrame(update); };
+    viewport?.addEventListener('resize', queue);
+    viewport?.addEventListener('scroll', queue);
+    window.addEventListener('resize', queue);
+    update();
+    releaseAuthViewport = () => {
+      cancelAnimationFrame(frame);
+      viewport?.removeEventListener('resize', queue);
+      viewport?.removeEventListener('scroll', queue);
+      window.removeEventListener('resize', queue);
+      document.removeEventListener('touchmove', preventScroll);
+      document.removeEventListener('wheel', preventScroll);
+      modal.classList.remove('app-modal-auth-viewport');
+      properties.forEach(property => modal.style.removeProperty(property));
+      page.classList.remove('app-modal-auth-scroll-locked');
+      page.style.removeProperty('--auth-page-scroll-top');
+      page.style.removeProperty('--auth-page-scroll-left');
+      window.scrollTo({ left: scrollX, top: scrollY, behavior: 'instant' });
+    };
+  }
 
   function canAnimate(target) {
     return target && document.body.matches(".page-shop:not(.page-kso)")
@@ -221,6 +272,8 @@
   }
 
   function setContent(content) {
+    releaseAuthViewport?.();
+    releaseAuthViewport = null;
     clearBody();
 
     // 1) selector на <template>
@@ -324,7 +377,8 @@
     modal.classList.remove("hidden");
     backdrop.classList.add("is-active");
     modal.classList.add("is-open");
-    animateOpen(modal, { backdrop });
+    fitMobileAuthViewport();
+    animateOpen(modal, { backdrop, scale: !modal.classList.contains('app-modal-auth-viewport') });
     backdrop.setAttribute("aria-hidden", "false");
     modal.setAttribute("aria-hidden", "false");
 
@@ -342,6 +396,7 @@
       const completion = new Promise(resolve => { resolveClose = resolve; });
       if (animateClose(modal, {
         backdrop,
+        scale: !modal.classList.contains('app-modal-auth-viewport'),
         onFinish: () => {
           pendingClose = null;
           modal.classList.add("hidden");
@@ -362,6 +417,8 @@
 
     backdrop.classList.remove("is-active");
     modal.classList.remove("is-open");
+    releaseAuthViewport?.();
+    releaseAuthViewport = null;
     cancelOpenAnimation(modal);
     cancelOpenAnimation(backdrop);
     backdrop.setAttribute("aria-hidden", "true");

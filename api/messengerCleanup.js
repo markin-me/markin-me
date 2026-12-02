@@ -478,16 +478,32 @@ async function clearTelegramControls(db, token, row, leaseToken) {
         AND o.status='pending' AND o.expires_at>UTC_TIMESTAMP(6) AND TRIM(t.telegram_bot_token)=? LIMIT 1`,
     [row.chat_id, row.id, token]);
     if (!newer.length) {
-      const [[operation]]=await db.query(`SELECT o.status,o.operation_kind,COALESCE(r.account_type,c.account_type) account_type
+      const [[operation]]=await db.query(`SELECT o.status,o.operation_kind,o.source_type,COALESCE(r.account_type,c.account_type) account_type,
+        r.state request_state,r.expires_at>NOW() request_valid,r.login_notified_at
         FROM auth_service_operations o
         LEFT JOIN auth_browser_requests r ON o.source_type='browser' AND r.public_id=o.source_public_id AND r.tenant_id=o.tenant_id
         LEFT JOIN auth_verification_challenges c ON o.source_type='challenge' AND c.public_id=o.source_public_id AND c.tenant_id=o.tenant_id
         WHERE o.operation_id=?`,[row.operation_id]);
+      if(operation?.account_type==='customer' && operation.source_type==='browser'){
+        if(operation.request_state==='consumed'){
+          // Only the terminal notifier owns the success message and keyboard removal.
+          if(!operation.login_notified_at)throw deletionError('AUTH_SUCCESS_NOTICE_PENDING',false,30);
+          await db.query('UPDATE auth_service_messages SET controls_cleared_at=UTC_TIMESTAMP(6) WHERE id=? AND lease_token=?',[row.id,leaseToken]);
+          return;
+        }
+        if(['pending','started','confirmed'].includes(operation.request_state) && Number(operation.request_valid)===1)
+          throw deletionError('AUTH_SESSION_COMPLETION_PENDING',false,30);
+      }
       const text=operation?.account_type==='employee'
         ? operation.status==='expired' ? 'Авторизация прервана. Время ожидания истекло.'
           : operation.status==='success' ? operation.operation_kind==='link' ? 'Telegram успешно привязан.' : 'Вы успешно авторизовались.'
           : 'Авторизация отменена.'
-        : 'Запрос завершён.';
+        : operation?.account_type==='customer'
+          ? operation.request_state==='cancelled' || operation.status==='cancelled' ? 'Авторизация отменена.'
+            : operation.source_type==='browser' || operation.status==='expired' ? 'Авторизация прервана. Время ожидания истекло.'
+            : operation.status==='success' && operation.operation_kind==='link' ? 'Telegram успешно привязан.'
+            : 'Запрос завершён.'
+          : 'Запрос завершён.';
       const sent = await requestTelegramApi(`https://api.telegram.org/bot${token}`, 'sendMessage', {
         chat_id: row.chat_id, text, reply_markup: { remove_keyboard: true },
       });
