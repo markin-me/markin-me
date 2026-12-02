@@ -71,6 +71,15 @@ async function assertTenantTelegramContact(db, config, providerUserId) {
   if (Number(rows[0]?.reachable) !== 1) throw new MessengerAuthError('TELEGRAM_BOT_START_REQUIRED', 409);
 }
 
+async function assertTenantMaxContact(db, config, providerUserId) {
+  const identity=await require('./messengerBotContacts').fetchBotIdentity(config);
+  const [[contact]]=await db.query(`SELECT reachable FROM auth_messenger_bot_contacts
+    WHERE tenant_id=? AND provider='max' AND bot_id=? AND provider_user_id=? LIMIT 1`,
+  [config.tenantId,identity.id,String(providerUserId)]);
+  if(Number(contact?.reachable)!==1)throw new MessengerAuthError('MAX_BOT_START_REQUIRED',409);
+  return identity;
+}
+
 async function getTenantBotConfig(db, tenantId, provider, options = {}) {
   if (!['max', 'tg'].includes(provider) || !Number.isSafeInteger(Number(tenantId)) || Number(tenantId) <= 0) {
     throw new MessengerAuthError('INVALID_BOT_SCOPE', 400);
@@ -197,6 +206,7 @@ async function deliverCode(db, { tenantId, accountType, provider, providerUserId
   const config = await getTenantBotConfig(db, tenantId, provider,options);
   const { token } = config;
   if (provider === 'tg') await assertTenantTelegramContact(db, config, providerUserId);
+  const maxIdentity=provider==='max' && customer ? await assertTenantMaxContact(db,config,providerUserId) : null;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(provider === 'tg'
     ? new DOMException('Telegram API deadline exceeded', 'TimeoutError') : undefined), DELIVERY_TIMEOUT_MS);
@@ -233,6 +243,20 @@ async function deliverCode(db, { tenantId, accountType, provider, providerUserId
       chatId: message?.chat?.id || providerUserId,
       messageId: message?.message_id,
     });
+  } catch(error) {
+    if(customer && provider==='tg' && error.code==='TELEGRAM_BOT_BLOCKED'){
+      await db.query(`UPDATE auth_telegram_bot_contacts SET reachable=0,updated_at=NOW()
+        WHERE tenant_id=? AND bot_key=? AND provider_user_id=?`,
+      [config.tenantId,telegramBotKey(config.token),String(providerUserId)]);
+      throw new MessengerAuthError('TELEGRAM_BOT_START_REQUIRED',409);
+    }
+    if(customer && provider==='max' && error.code==='MAX_BOT_BLOCKED'){
+      await db.query(`UPDATE auth_messenger_bot_contacts SET reachable=0,unavailable_reason='blocked',updated_at=NOW()
+        WHERE tenant_id=? AND provider='max' AND bot_id=? AND provider_user_id=?`,
+      [config.tenantId,maxIdentity.id,String(providerUserId)]);
+      throw new MessengerAuthError('MAX_BOT_START_REQUIRED',409);
+    }
+    throw error;
   } finally {
     clearTimeout(timeout);
   }
@@ -240,7 +264,7 @@ async function deliverCode(db, { tenantId, accountType, provider, providerUserId
 
 module.exports = {
   loadMessengerProfilePhoto,
-  assertTenantTelegramContact, sendTelegramText, telegramBotKey,
+  assertTenantTelegramContact, assertTenantMaxContact, sendTelegramText, telegramBotKey,
   assertBrowserProviderReady,
   recordTenantTelegramContact,
   buildProviderLink,

@@ -956,7 +956,7 @@ async function issueCodeChallengeLocked(db, options) {
       [Number(result.insertId)]
     );
     await markOperation(db, cleanupId, 'error');
-    const needsStart = error.code === 'TELEGRAM_BOT_START_REQUIRED';
+    const needsStart = ['TELEGRAM_BOT_START_REQUIRED','MAX_BOT_START_REQUIRED'].includes(error.code);
     const wrapped = new MessengerAuthError(needsStart ? error.code : 'CODE_DELIVERY_FAILED', needsStart ? 409 : 503, {
       provider: channel.provider,
       fallbackAvailable: channel.provider === 'max' && channels.some((item) => item.provider === 'tg'),
@@ -1217,7 +1217,7 @@ async function restoreVerifiedBrowserContact(conn, request, uid) {
   request.contact_verified_at = true;
 }
 
-async function createBrowserRequest(db, { tenantId, accountType, provider, binding, ipAddress, purpose='login', guestSessionHash=null, requestedPhone=null }) {
+async function createBrowserRequest(db, { tenantId, accountType, provider, binding, ipAddress, purpose='login', guestSessionHash=null, requestedPhone=null, completionContext=null }) {
   await assertBrowserSchema(db);
   if (!['customer','employee'].includes(accountType)) throw new MessengerAuthError('INVALID_ACCOUNT_SCOPE');
   if(!['login','password_reset','profile_link'].includes(purpose)||(accountType==='customer'&&purpose==='password_reset')
@@ -1233,6 +1233,9 @@ async function createBrowserRequest(db, { tenantId, accountType, provider, bindi
     (public_id,token_hash,browser_hash,ip_hash,tenant_id,account_type,provider,purpose,guest_session_hash,requested_phone,expires_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,DATE_ADD(NOW(),INTERVAL ? MINUTE))`,
   [publicId,tokenHash(token),tokenHash(binding),hash,tenantId,accountType,provider,purpose,guestSessionHash,requestedPhone,expiresMinutes]);
+  if(accountType==='customer' && completionContext)await db.query(
+    'UPDATE auth_browser_requests SET completion_context=? WHERE public_id=? AND tenant_id=? AND account_type=\'customer\'',
+    [JSON.stringify(completionContext),publicId,tenantId]);
   await ensureBrowserOperation(db, {
     publicId, tenantId, provider, purpose, expiresInSeconds: expiresMinutes * 60,
   });
@@ -1541,6 +1544,54 @@ async function proveBrowserEmployee(db,{tenantId,accountId,requestId,binding,pas
   }catch(error){await conn.rollback();throw error;}finally{conn.release();}
 }
 
+async function assertBrowserAccountBinding(conn,r) {
+  const tenantId=Number(r.tenant_id),accountType=r.account_type;
+  await assertAccountActive(conn,{tenantId,accountType,accountId:r.account_id});
+  const [links]=await conn.query(`SELECT c.id FROM auth_account_links a
+    JOIN auth_account_messenger_links m ON m.account_link_id=a.id
+    JOIN auth_messenger_channels c ON c.id=m.channel_id AND c.person_id=a.person_id AND c.revoked_at IS NULL
+    WHERE a.tenant_id=? AND a.account_type=? AND a.account_id=? AND c.provider=? AND c.provider_user_id=? LIMIT 1`,
+    [tenantId,accountType,r.account_id,r.provider,r.provider_user_id]);
+  if(!links.length)throw new MessengerAuthError('MESSENGER_NOT_LINKED',403);
+}
+
+async function finalizeCustomerBrowserRequest(db,{tenantId,requestId}) {
+  const chat=require('./chatTemp');
+  await chat.prepareVisitorThreadClaim();
+  const conn=await db.getConnection(),afterCommit=[];
+  let completed=false;
+  try{
+    await conn.beginTransaction();
+    await conn.query('SELECT id FROM ten_tenants WHERE id=? FOR UPDATE',[tenantId]);
+    const [[r]]=await conn.query(`SELECT *,expires_at>NOW() valid FROM auth_browser_requests
+      WHERE tenant_id=? AND public_id=? AND account_type='customer' FOR UPDATE`,[tenantId,requestId]);
+    if(!r || r.state!=='confirmed' || !Number(r.valid) || !r.completion_context || r.code_challenge_id){
+      await conn.commit();return false;
+    }
+    await assertBrowserAccountBinding(conn,r);
+    const customerAuth=require('./helpers/customerAuth');
+    if(!(await customerAuth.settings(conn,tenantId))[r.provider])throw new MessengerAuthError('CUSTOMER_CHANNEL_DISABLED',403);
+    await require('./messengerDelivery').getTenantBotConfig(conn,tenantId,r.provider,{customer:true});
+    const [[owner]]=await conn.query('SELECT phone FROM cust_customers WHERE tenant_id=? AND id=? FOR UPDATE',[tenantId,r.account_id]);
+    if(!r.contact_verified_at || customerAuth.phone(owner?.phone)!==customerAuth.phone(r.contact_phone))
+      throw new MessengerAuthError('CONTACT_PHONE_MISMATCH',403);
+    const context=typeof r.completion_context==='string'?JSON.parse(r.completion_context):r.completion_context;
+    const sessions=require('./helpers/customerBrowserSession');
+    const req=sessions.requestFromCompletionContext(context);
+    const value=await sessions.customerBrowserSession(conn,r,req,afterCommit);
+    const [[session]]=await conn.query(`SELECT id FROM cust_customer_sessions
+      WHERE tenant_id=? AND customer_id=? AND token=? AND is_active=1 AND revoked_at IS NULL`,[tenantId,r.account_id,value.token]);
+    if(!session)throw new MessengerAuthError('REQUEST_INVALID',403);
+    await conn.query("UPDATE auth_browser_requests SET state='consumed',result_session_id=?,completion_context=NULL WHERE public_id=?",[session.id,requestId]);
+    await conn.commit();completed=true;
+  }catch(error){await conn.rollback();throw error;}finally{conn.release();}
+  if(completed){
+    for(const publish of afterCommit)publish();
+    await markOperation(db,cleanupOperationId('browser',requestId),'success');
+  }
+  return completed;
+}
+
 async function consumeBrowserRequest(db, { tenantId, accountType, requestId, binding, guestToken, storeId=1, cancel, onVerified }) {
   const conn=await db.getConnection();
   let cleanupOutcome = null;
@@ -1558,6 +1609,9 @@ async function consumeBrowserRequest(db, { tenantId, accountType, requestId, bin
         const guest=await require('./helpers/customerAuth').getGuest(conn,tenantId,guestToken,true,storeId);
         if(!guest || !safeEqual(r.guest_session_hash,guest.token_hash))throw new MessengerAuthError('GUEST_SESSION_MISMATCH',403);
       }
+    }
+    if(cancel && accountType==='customer' && r.state==='consumed' && r.result_session_id){
+      await conn.commit();return {ok:true,state:'consumed'};
     }
     if (cancel) {
       await conn.query("UPDATE auth_browser_requests SET state='cancelled' WHERE public_id=? AND state IN ('pending','started','confirmed') AND (account_type<>'customer' OR expires_at>NOW() OR phone_choice_at IS NULL OR phone_consent_at IS NOT NULL)",[requestId]);
@@ -1590,18 +1644,12 @@ async function consumeBrowserRequest(db, { tenantId, accountType, requestId, bin
       }
       await conn.commit();return {ok:true,state:'pending',required_action:requiredAction};
     }
-    await assertAccountActive(conn,{tenantId,accountType,accountId:r.account_id});
-    const [currentLinks]=await conn.query(`SELECT c.id FROM auth_account_links a
-      JOIN auth_account_messenger_links m ON m.account_link_id=a.id
-      JOIN auth_messenger_channels c ON c.id=m.channel_id AND c.person_id=a.person_id AND c.revoked_at IS NULL
-      WHERE a.tenant_id=? AND a.account_type=? AND a.account_id=? AND c.provider=? AND c.provider_user_id=? LIMIT 1`,
-      [tenantId,accountType,r.account_id,r.provider,r.provider_user_id]);
-    if(!currentLinks.length)throw new MessengerAuthError('MESSENGER_NOT_LINKED',403);
+    await assertBrowserAccountBinding(conn,r);
     const value=await onVerified(conn,r);
     if(accountType==='customer' && !r.result_session_id){
       const [[session]]=await conn.query('SELECT id FROM cust_customer_sessions WHERE tenant_id=? AND customer_id=? AND token=? AND is_active=1 AND revoked_at IS NULL',[tenantId,r.account_id,value.token]);
       if(!session)throw new MessengerAuthError('REQUEST_INVALID',403);
-      await conn.query("UPDATE auth_browser_requests SET state='consumed',result_session_id=? WHERE public_id=?",[session.id,requestId]);
+      await conn.query("UPDATE auth_browser_requests SET state='consumed',result_session_id=?,completion_context=NULL WHERE public_id=?",[session.id,requestId]);
     }else await conn.query("UPDATE auth_browser_requests SET state='consumed' WHERE public_id=?",[requestId]);
     await conn.commit();
     cleanupOutcome = 'success';
@@ -1660,6 +1708,7 @@ async function verifyEmployeeBrowserCode(db,options){
 }
 
 module.exports = {
+  finalizeCustomerBrowserRequest,
   verifyCustomerBrowserCode,
   verifyEmployeeBrowserCode,
   resolveEmployeeBrowserTenant,

@@ -226,7 +226,7 @@ async function handleTenantMessengerUpdate(eventDb, helpers, ingressConfig, upda
     await recordMessengerBotContact(eventDb, config, update);
     const plainTelegramStart = provider === 'tg' && /^\/start(?:@\w+)?$/i.test(String(update?.message?.text || '').trim());
     if (plainTelegramStart) await recordCurrentTelegramUserServiceMessage(update.message,'start');
-    if ((rawStart && scopedAccountType !== 'employee') || plainTelegramStart) {
+    if (rawStart || plainTelegramStart) {
       await sendPersistentBotWelcome(eventDb, config, uid);
     }
     if (provider === 'tg') {
@@ -256,7 +256,11 @@ async function recordTelegramMembership(db, token, update) {
     JOIN auth_telegram_bot_contacts c ON c.tenant_id=t.id AND c.bot_key=? AND c.provider_user_id=?
     WHERE t.is_active=1 AND TRIM(t.telegram_bot_token)=?`,
   [botKey(token), String(update.my_chat_member?.chat?.id || ''), token]);
-  for (const tenant of tenants) await recordTenantTelegramContact(db, { tenantId: Number(tenant.id), token }, update);
+  for (const tenant of tenants) {
+    const config={tenantId:Number(tenant.id),provider:'tg',token};
+    await recordMessengerBotContact(db, config, update);
+    await recordTenantTelegramContact(db, config, update);
+  }
 }
 
 module.exports = { handleTenantMessengerUpdate, telegramLegacyNamespaces, recordTelegramMembership };

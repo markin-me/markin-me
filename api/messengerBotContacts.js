@@ -19,7 +19,7 @@ async function fetchBotIdentity(config) {
 
   const response = provider === 'tg'
     ? await fetch(`https://api.telegram.org/bot${token}/getMe`, { signal: AbortSignal.timeout(10000) })
-    : await fetch(`${String(process.env.MAX_API_BASE_URL || 'https://platform-api2.max.ru').replace(/\/+$/, '')}/me`, {
+    : await require('./maxIntegration').fetchMaxApi(`${String(process.env.MAX_API_BASE_URL || 'https://platform-api2.max.ru').replace(/\/+$/, '')}/me`, {
       headers: { Authorization: token },
       signal: AbortSignal.timeout(10000),
     });
@@ -64,7 +64,10 @@ async function recordMessengerBotContact(db, config, update) {
   if (!event) return false;
   let identity;
   try {
-    identity = await fetchBotIdentity(config);
+    identity = config.provider === 'tg'
+      ? {id:String(config.token || '').match(/^([1-9][0-9]*):/)?.[1]}
+      : await fetchBotIdentity(config);
+    if (!identity.id) throw Object.assign(new Error('BOT_IDENTITY_UNAVAILABLE'),{code:'BOT_IDENTITY_UNAVAILABLE'});
   } catch (error) {
     console.warn('MESSENGER_BOT_IDENTITY_NOT_RECORDED', {
       tenantId: Number(config?.tenantId || 0),
@@ -78,6 +81,8 @@ async function recordMessengerBotContact(db, config, update) {
        (tenant_id,provider,bot_id,provider_user_id,reachable,unavailable_reason,confirmed_at,updated_at)
      VALUES (?,?,?,?,?,?,NOW(),NOW())
      ON DUPLICATE KEY UPDATE
+       welcome_status=IF(VALUES(reachable)=0,'pending',welcome_status),
+       welcome_message_id=IF(VALUES(reachable)=0,NULL,welcome_message_id),
        reachable=VALUES(reachable),
        unavailable_reason=VALUES(unavailable_reason),
        confirmed_at=IF(VALUES(reachable)=1,NOW(),confirmed_at),
@@ -97,12 +102,10 @@ async function sendPersistentBotWelcome(db, config, userId) {
       : await fetchBotIdentity(config);
     if (!identity.id) throw new Error('BOT_IDENTITY_UNAVAILABLE');
     const { TEMPLATE_DEFINITIONS, renderTemplate } = require('./botContentTemplates');
-    const [[tenant]] = await db.query(`SELECT t.site_name,t.name,s.name store_name FROM ten_tenants t
-      LEFT JOIN ten_stores s ON s.tenant_id=t.id AND s.id=? WHERE t.id=? AND t.is_active=1 LIMIT 1`,
-    [Number(config.storeId || 1), tenantId]);
+    const [[tenant]] = await db.query('SELECT name FROM ten_tenants WHERE id=? AND is_active=1 LIMIT 1', [tenantId]);
     if (!tenant) throw new Error('TENANT_NOT_FOUND');
     const text = renderTemplate(TEMPLATE_DEFINITIONS.find(item => item.key === 'welcome').defaultText,
-      { store_name: tenant.store_name || tenant.site_name || tenant.name || '' });
+      { store_name: tenant.name || '' });
     const scope = [tenantId, provider, identity.id, String(userId)];
     await db.query(`INSERT IGNORE INTO auth_messenger_bot_contacts
       (tenant_id,provider,bot_id,provider_user_id,reachable,confirmed_at,updated_at)
@@ -158,8 +161,9 @@ async function sendPersistentBotWelcome(db, config, userId) {
         WHERE tenant_id=? AND provider=? AND bot_id=? AND provider_user_id=?`, [String(messageId), ...scope]);
       return true;
     } catch (error) {
-      await db.query(`UPDATE auth_messenger_bot_contacts SET welcome_status='unknown'
-        WHERE tenant_id=? AND provider=? AND bot_id=? AND provider_user_id=? AND welcome_status='sending'`, scope);
+      const status = ['not_sent','rejected'].includes(error.deliveryOutcome) ? 'pending' : 'unknown';
+      await db.query(`UPDATE auth_messenger_bot_contacts SET welcome_status=?
+        WHERE tenant_id=? AND provider=? AND bot_id=? AND provider_user_id=? AND welcome_status='sending'`, [status,...scope]);
       throw error;
     }
   } catch (error) {

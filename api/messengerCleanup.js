@@ -589,7 +589,28 @@ function createMessengerCleanupWorker(db) {
     }
   }
 
+  async function finalizeCustomers() {
+    // Finalize verified customer operations even while their browser is suspended.
+    // The request lock is shared with browser consumption and cancellation.
+    const [confirmed]=await db.query(`SELECT public_id,tenant_id FROM auth_browser_requests
+      WHERE account_type='customer' AND state='confirmed' AND code_challenge_id IS NULL
+        AND completion_context IS NOT NULL AND expires_at>NOW()
+        AND (completion_retry_at IS NULL OR completion_retry_at<=NOW())
+      ORDER BY created_at LIMIT 5`);
+    for(const request of confirmed){
+      try{await require('./messengerAuth').finalizeCustomerBrowserRequest(db,{tenantId:request.tenant_id,requestId:request.public_id});}
+      catch(error){
+        await db.query(`UPDATE auth_browser_requests SET completion_retry_at=DATE_ADD(NOW(),INTERVAL 30 SECOND)
+          WHERE public_id=? AND tenant_id=? AND state='confirmed'`,[request.public_id,request.tenant_id]);
+        logTrackingError('customer_browser_completion',error);
+      }
+    }
+    await db.query(`UPDATE auth_browser_requests SET completion_context=NULL,completion_retry_at=NULL
+      WHERE account_type='customer' AND completion_context IS NOT NULL AND (state IN ('consumed','cancelled') OR expires_at<=NOW())`);
+  }
+
   async function tick() {
+    try { await finalizeCustomers(); } catch(error) { logTrackingError('customer_browser_completion',error); }
     try { await notifyCustomerTerminal(); } catch(error) { logTrackingError('customer_terminal_notice',error); }
     // Browser completion/cancellation can happen without another incoming update.
     const [finished] = await db.query(`SELECT o.operation_id,

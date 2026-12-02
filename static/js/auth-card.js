@@ -12,6 +12,26 @@
     if (rest.length >= 9) formatted += '-' + rest.slice(8, 10);
     return formatted;
   }
+  function protectPhonePrefix(input) {
+    const clampSelection = () => {
+      if (!input.value.startsWith('+7') || input.selectionStart == null) return;
+      const start = Math.max(2, input.selectionStart), end = Math.max(2, input.selectionEnd);
+      if (start !== input.selectionStart || end !== input.selectionEnd) input.setSelectionRange(start, end);
+    };
+    for (const event of ['focus', 'click', 'select', 'keyup']) input.addEventListener(event, clampSelection);
+    input.addEventListener('keydown', event => {
+      if (!input.value.startsWith('+7')) return;
+      if (event.key === 'Home' && !event.shiftKey) {
+        event.preventDefault(); input.setSelectionRange(2, 2);
+      } else if (event.key === 'Backspace' && input.selectionStart === input.selectionEnd && input.selectionStart <= 2) {
+        event.preventDefault();
+      }
+    });
+    input.addEventListener('beforeinput', event => {
+      clampSelection();
+      if (event.inputType === 'deleteContentBackward' && input.selectionStart === 2 && input.selectionEnd === 2) event.preventDefault();
+    });
+  }
   const pendingKey=context=>`messenger-auth:${context}:${document.querySelector('meta[name="tenant_id"]')?.content||'host'}`;
   function pendingRequest(context){
     try{const r=JSON.parse(sessionStorage.getItem(pendingKey(context))||'null');return r&&/^[A-Za-z0-9_-]{43}$/.test(r.id)&&Date.now()-r.at<(context==='customer'?600000:180000)?r:null;}
@@ -156,6 +176,7 @@
     const phoneInput=employee?employeePhone:identity;
     if (!recovery) phoneInput.classList.add('shop-auth-phone');
     if (!recovery) phoneInput.value = formatAuthPhone(phoneInput.value);
+    if (!recovery) protectPhonePrefix(phoneInput);
     const customerError=error=>{
       if (employee && !recovery && error.message === 'EMPLOYEE_TENANT_AMBIGUOUS') {
         customerStep('methods');
@@ -245,6 +266,7 @@
       retryButton.classList.add('hidden');
       methods.classList.remove('hidden');
       buttons.forEach(b=>b.classList.toggle('hidden',result.mode==='code'||!result.channels.includes(b.dataset.provider)));
+      if(result.mode!=='code')buttons.forEach(b=>{b.dataset.codeChannel=String(result.code_channels?.includes(b.dataset.provider)===true);});
       alternative.classList.toggle('hidden',!employee&&(result.mode==='code'||!result.birthday_allowed));if(!employee)guestButton.classList.remove('hidden');
       if(result.mode==='code'){
         codeRequest=result.request_id;codeProvider=result.provider;resendAt=Date.now()+Number(result.resend_after??60)*1000;customerStep('code');
@@ -258,7 +280,7 @@
         const providerName=result.provider==='max'?'MAX':'Telegram';
         codeProviderIcon.src='/static/uploads/auth/'+(result.provider==='max'?'max':'telegram')+'-auth.png';
         codeProviderLabel.textContent=`Код отправлен в ${providerName}`;
-        codeMeta.textContent='';message.textContent='';codeInputs[0]?.focus();
+        codeMeta.textContent='';message.textContent='';
         startCodeCountdown(result.expires_in);
       }else{customerStep('methods');root.dataset.existingUnverified=String((employee?result.employee_exists:result.customer_exists)===true);resendButton.classList.add('hidden');switchButton.classList.add('hidden');message.textContent=employee?(result.relink_required?'':'Подтвердите номер в мессенджере.'):'';}
     };
@@ -329,7 +351,7 @@
       methods.append(button);buttons.push(button);
       button.addEventListener('click',async()=>{
         if(disposed)return;
-        if(!recovery&&(customerPhase==='code'||employee&&customerPhase==='methods')&&button.dataset.codeChannel==='true'){
+        if(!recovery&&(customerPhase==='code'||customerPhase==='methods')&&button.dataset.codeChannel==='true'){
           if(busy)return;busy=true;button.disabled=true;button.classList.add('is-loading');
           try{await customerStart(provider);}catch(error){customerError(error);}
           finally{busy=false;button.disabled=false;button.classList.remove('is-loading');}
@@ -357,9 +379,9 @@
     const alternative=document.createElement('button');alternative.type='button';alternative.className=employee&&!recovery?'btn shop-auth-guest':'btn btn-primary';alternative.textContent=recovery?'Задать новый пароль':employee?'По логину и паролю':'По телефону';
     methods.append(alternative);
     alternative.addEventListener('click',()=>{
-      if(!employee){cancel();message.textContent='';progress.textContent='';customerStep('birthday');secret.focus();return;}
+      if(!employee){cancel();message.textContent='';progress.textContent='';customerStep('birthday');return;}
       credentialReturnState={phase:customerPhase,code:codeInputs.map(cell=>cell.value),message:message.textContent,progress:progress.textContent,expiresAt:codeExpiresAt};
-      message.textContent='';progress.textContent='';customerStep('credentials');methods.classList.add('hidden');identity.focus();
+      message.textContent='';progress.textContent='';customerStep('credentials');methods.classList.add('hidden');
     });
     credentialCancel.addEventListener('click',async()=>{
       if(!employee||busy)return;
@@ -368,9 +390,8 @@
       methods.classList.toggle('hidden',previous.phase==='phone');
       if(previous.phase==='code'){
         previous.code.forEach((value,index)=>{if(codeInputs[index])codeInputs[index].value=value;});
-        secret.value=previous.code.join('');codeMeta.textContent='';startCodeCountdown(Math.max(0,Math.ceil((previous.expiresAt-Date.now())/1000)));codeInputs.find(cell=>!cell.value)?.focus()||codeInputs[0]?.focus();
+        secret.value=previous.code.join('');codeMeta.textContent='';startCodeCountdown(Math.max(0,Math.ceil((previous.expiresAt-Date.now())/1000)));
       }else if(previous.phase==='methods')methods.querySelector('button:not(.hidden):not([disabled])')?.focus();
-      else phoneInput.focus();
     });
     const guestButton=document.createElement('button');guestButton.type='button';guestButton.className='btn shop-auth-guest';
     const guestTitle=document.createElement('span');guestTitle.textContent='Войти как гость';
@@ -423,7 +444,8 @@
         }
       }
       if(disposed||customerPhase!=='code')return;
-      (showMethods?methods.querySelector('button:not(.hidden):not(:disabled)'):root.classList.contains('shop-auth--code-expired')?newCodeButton:(codeInputs.find(cell=>!cell.value)||codeInputs[0]))?.focus({preventScroll:true});
+      if(showMethods)methods.querySelector('button:not(.hidden):not(:disabled)')?.focus({preventScroll:true});
+      else if(root.classList.contains('shop-auth--code-expired'))newCodeButton.focus({preventScroll:true});
     };
     otherMethodsButton.addEventListener('click',()=>void switchCodeView(true));
     returnCodeButton.addEventListener('click',()=>void switchCodeView(false));
@@ -493,7 +515,7 @@
           }
           else if(customerPhase==='methods'){customerStep('phone');methods.classList.add('hidden');message.textContent='';}
           else await customerStart();
-        }catch(e){if(!disposed&&run===customerRun){customerError(e);secret.value='';codeInputs.forEach(cell=>cell.value='');lastCode='';codeInputs[0]?.focus();}}finally{busy=false;submit.disabled=false;codeInputs.forEach(cell=>cell.disabled=false);if(run===customerRun)codeWrap.classList.remove('is-verifying');if(!disposed&&run===customerRun&&customerPhase==='code')codeInputs.find(cell=>!cell.value)?.focus();}return;
+        }catch(e){if(!disposed&&run===customerRun){customerError(e);secret.value='';codeInputs.forEach(cell=>cell.value='');lastCode='';}}finally{busy=false;submit.disabled=false;codeInputs.forEach(cell=>cell.disabled=false);if(run===customerRun)codeWrap.classList.remove('is-verifying');}return;
       }
       try{const result=await api(employee?'/api/auth/login':'/api/public/auth/login',{method:'POST',signal:AbortSignal.timeout(15000),body:employee?{login:identity.value.trim(),password:secret.value,messenger_request_id:proofRequestId||undefined}:{phone:identity.value,birthday:secret.value,chat_guest_client_id:d.getGuestChatClientIdForAuth?.()}});
         if(disposed || !employee&&submitRun!==customerRun || proofRequestId&&requestId!==proofRequestId)return;
@@ -838,6 +860,7 @@
         autoContinueLockPhone = "";
       }
     });
+    protectPhonePrefix(phone);
     phone.addEventListener("focus", () => enforcePhonePrefix(phone));
     ksoKeypad.addEventListener("click", (event) => {
       const btn = event.target?.closest?.(".shop-auth-kso-key");
@@ -1003,7 +1026,6 @@
         }
         startMessengerResendCountdown(json.resend_after);
         clearCodeInputs();
-        focusCodeIndex(0);
         return true;
       } catch (error) {
 

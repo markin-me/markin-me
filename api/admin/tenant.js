@@ -77,6 +77,32 @@ module.exports = function makeAdminTenantRouter({ db, helpers, ordersEvents, can
     });
     next();
   });
+  router.get('/telegram-description', async (req, res) => {
+    if (!await requireTenantPermissions(req,res,['settings.site.read'])) return;
+    try {
+      const config=await getTenantBotConfig(db,helpers.getTenantId(req),'tg',{allowDisabled:true});
+      const base=`https://api.telegram.org/bot${config.token}`;
+      const localized=await requestTelegramApi(base,'getMyDescription',{language_code:'ru'});
+      const data=localized.result.description ? localized : await requestTelegramApi(base,'getMyDescription',{});
+      res.json({ok:true,data:{description:data.result.description}});
+    } catch(error) {
+      res.status(error.status || 502).json({ok:false,error:error.code || 'TELEGRAM_DESCRIPTION_UNAVAILABLE'});
+    }
+  });
+  router.put('/telegram-description', async (req, res) => {
+    if (!await requireTenantPermissions(req,res,['settings.system.integrations'])) return;
+    const description=req.body?.description;
+    if(typeof description!=='string' || Array.from(description).length>512)return res.status(400).json({ok:false,error:'TELEGRAM_DESCRIPTION_INVALID'});
+    try {
+      const config=await getTenantBotConfig(db,helpers.getTenantId(req),'tg',{allowDisabled:true});
+      const base=`https://api.telegram.org/bot${config.token}`;
+      await requestTelegramApi(base,'setMyDescription',{description});
+      await requestTelegramApi(base,'setMyDescription',{description,language_code:'ru'});
+      res.json({ok:true,data:{description}});
+    } catch(error) {
+      res.status(error.status || 502).json({ok:false,error:error.code || 'TELEGRAM_DESCRIPTION_SAVE_FAILED'});
+    }
+  });
   router.get('/bot-content/:provider', async (req, res, next) => {
     try {
       if (!await requireTenantPermissions(req, res, ['settings.site.read'])) return;

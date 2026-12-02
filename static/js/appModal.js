@@ -248,6 +248,12 @@
   }
 
   function focusFirstControl() {
+    const auth = bodyEl.querySelector('.shop-auth');
+    if (auth) {
+      auth.tabIndex = -1;
+      auth.focus({ preventScroll: true });
+      return;
+    }
     const el = bodyEl.querySelector(
       "input:not([type='hidden']):not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled])"
     );
