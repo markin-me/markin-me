@@ -11511,20 +11511,37 @@ body.page-shop .shop-toolbar-cart{
 /* Р‘Р°РЅРЅРµСЂ РѕРЅР»Р°Р№РЅ/РѕС„Р»Р°Р№РЅ (РІРёС‚СЂРёРЅР°) */
 .shop-connection-banner{
   position: fixed;
-  left: 0;
-  right: 0;
-  top: var(--header-height, 56px);
+  left: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   z-index: 900;
-  padding: 10px 14px;
-  text-align: center;
-  font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 15px;
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-radius: 14px;
+  font-size: 13px;
   font-weight: 600;
-  box-shadow: 0 2px 8px var(--overlay-bg);
-  transition: transform 0.2s ease, opacity 0.2s ease;
+  box-shadow: 0 4px 18px #00000018;
+}
+.shop-connection-banner__spinner{
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  border: 2px solid #ff790033;
+  border-top-color: var(--color-primary);
+  border-radius: 50%;
+  animation: shop-connection-spin 0.9s linear infinite;
+}
+@keyframes shop-connection-spin{ to { transform: rotate(360deg); } }
+@media (max-width: 768px){
+  body.page-shop .shop-connection-banner{
+    bottom: calc(var(--shop-bottomnav-h, 68px) + 16px + env(safe-area-inset-bottom, 0px));
+  }
 }
 .shop-connection-banner--offline{
-  background: var(--color-primary);
-  color: var(--color-white);
+  background: var(--color-white, #fff);
+  color: var(--color-text, #202938);
 }
 .shop-connection-banner--online{
   background: var(--color-primary);
@@ -29721,14 +29738,61 @@ body.page-shop:not(.page-kso) .app-modal-confirmation .app-modal-confirmation-pa
     min-height: 0;
     max-height: none;
   }
-  html.shop-ios-standalone body.page-shop.shop-company-chat-page-active:not(.page-kso) .shop-company-chat-overlay:not(.is-ios-sheet-locked) .shop-company-chat-modal__header{
+  html.shop-ios-standalone body.page-shop.shop-company-chat-page-active:not(.page-kso) .shop-company-chat-overlay .shop-company-chat-modal__header{
     flex: 0 0 64px;
     height: 64px;
     min-height: 64px;
     padding: 0 16px;
   }
-  html.shop-ios-standalone body.page-shop.shop-company-chat-page-active:not(.page-kso) .shop-company-chat-overlay:not(.is-ios-sheet-locked) :is(.shop-company-chat-modal__back, .shop-company-chat-modal__close){
+  html.shop-ios-standalone body.page-shop.shop-company-chat-page-active:not(.page-kso) .shop-company-chat-overlay :is(.shop-company-chat-modal__back, .shop-company-chat-modal__close){
     top: 50%;
+  }
+  html.shop-ios-standalone body.page-shop.shop-company-chat-page-active:not(.page-kso) .shop-company-chat-overlay.is-ios-sheet-locked .shop-company-chat-modal{
+    top: env(safe-area-inset-top, 0px);
+    bottom: auto;
+  }
+  html.shop-ios-standalone body.page-shop:not(.page-kso) > #shopProfileSettingsPage:not(.hidden){
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 0;
+  }
+  html.shop-ios-standalone body.page-shop:not(.page-kso) > #shopProfileSettingsPage > .shop-profile-settings-page-content{
+    flex: 1 1 0;
+    height: auto;
+    min-height: 0;
+    padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px));
+  }
+  html.shop-ios-standalone body.page-shop:not(.page-kso) > #shopProfileSettingsPage:has(> .shop-profile-settings-page-footer:not(.hidden)) > .shop-profile-settings-page-content{
+    padding-bottom: 32px;
+  }
+  html.shop-ios-standalone body.page-shop:not(.page-kso) > #shopProfileSettingsPage > .shop-profile-settings-page-footer{
+    position: relative;
+    inset: auto;
+    flex: 0 0 auto;
+  }
+  /* Nested profile, tasks, benefits and address screens share AppModal's existing shell. */
+  html.shop-ios-standalone body.page-shop:not(.page-kso) #appModal:has(> .app-modal-body:is(
+    .shop-cart-sheet-body, .shop-profile-sheet-body, .shop-profile-return-sheet,
+    .shop-profile-orders-sheet-body, .shop-favorites-sheet-body, .shop-active-order-details-sheet-body
+  )){
+    top: env(safe-area-inset-top, 0px);
+    bottom: 0;
+    height: auto;
+    min-height: 0;
+    max-height: none;
+  }
+  html.shop-ios-standalone body.page-shop:not(.page-kso) #appModal:has(> .app-modal-body:is(.shop-cart-sheet-body, .shop-profile-sheet-body, .shop-profile-return-sheet, .shop-profile-orders-sheet-body, .shop-favorites-sheet-body, .shop-active-order-details-sheet-body)) > :is(.app-modal-header, .app-modal-footer){
+    flex-shrink: 0;
+  }
+  html.shop-ios-standalone body.page-shop:not(.page-kso) #appModal:has(> .app-modal-body:is(.shop-cart-sheet-body, .shop-profile-sheet-body, .shop-profile-return-sheet, .shop-profile-orders-sheet-body, .shop-favorites-sheet-body, .shop-active-order-details-sheet-body)) > .app-modal-body{
+    min-height: 0;
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+  html.shop-ios-standalone body.page-shop:not(.page-kso) #appModal:has(> .app-modal-body:is(.shop-cart-sheet-body, .shop-profile-sheet-body, .shop-profile-return-sheet, .shop-profile-orders-sheet-body, .shop-favorites-sheet-body, .shop-active-order-details-sheet-body)):not(.app-modal-footer-hidden):has(> .app-modal-footer:not(.hidden)) > .app-modal-body{
+    padding-bottom: 12px;
+  }
+  html.shop-ios-standalone body.page-shop:not(.page-kso) #appModal:has(> .app-modal-body:is(.shop-cart-sheet-body, .shop-profile-sheet-body, .shop-profile-return-sheet, .shop-profile-orders-sheet-body, .shop-favorites-sheet-body, .shop-active-order-details-sheet-body)) > .app-modal-footer{
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   }
   html.shop-ios-standalone body.page-shop.shop-company-messages-root-active:not(.page-kso) .shop-mobile-bottom-container::before{
     background: linear-gradient(180deg, rgba(249,250,251,0), rgba(249,250,251,.88) 42%, rgba(249,250,251,.98));
