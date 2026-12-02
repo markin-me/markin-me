@@ -12632,7 +12632,10 @@
       : Math.max(prevBaseHeight || 0, viewportHeight);
     if (!Number.isFinite(nextBaseHeight) || nextBaseHeight <= 0) return;
 
-    const topOffset = getMobileChatSheetTopOffsetPx();
+    const installedPage = window.navigator.standalone === true && document.body.classList.contains('shop-company-chat-page-active');
+    const topOffset = installedPage
+      ? Math.max(0, parseCssLengthPx(window.getComputedStyle(modal).top))
+      : getMobileChatSheetTopOffsetPx();
     const nextHeight = Math.max(0, Math.round(nextBaseHeight - topOffset));
     if (nextHeight <= 0) return;
 

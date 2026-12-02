@@ -92,8 +92,8 @@
       #shopSplash.is-done{opacity:0;pointer-events:none}
       html.shop-splash-photo{
         background-image:var(--shop-splash-photo);
-        background-position:center;
-        background-size:cover;
+        background-position:var(--shop-splash-photo-position);
+        background-size:var(--shop-splash-photo-size);
         background-repeat:no-repeat;
       }
       html.shop-splash-photo body{background:transparent}
@@ -114,9 +114,34 @@
       var objectUrl = null;
       var root = document.documentElement;
       var standalone = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches || window.matchMedia('(display-mode: fullscreen)').matches;
+      var frameWidth = 0;
+      var frameHeight = 0;
+      function sizePhotoFrame() {
+        if (!standalone) return;
+        var shortEdge = Math.min(window.screen.width, window.screen.height);
+        var longEdge = Math.max(window.screen.width, window.screen.height);
+        var iosFullDisplay = window.navigator.standalone === true;
+        frameWidth = iosFullDisplay ? Math.max(window.innerWidth, portrait.matches ? shortEdge : longEdge) : window.innerWidth;
+        frameHeight = iosFullDisplay ? Math.max(window.innerHeight, portrait.matches ? longEdge : shortEdge) : window.innerHeight;
+        splash.style.inset = '0 auto auto 0';
+        splash.style.width = frameWidth + 'px';
+        splash.style.height = frameHeight + 'px';
+      }
+      function syncPhotoBackdrop() {
+        if (!standalone || !objectUrl || !photo.naturalWidth || !photo.naturalHeight) return;
+        var scale = Math.max(frameWidth / photo.naturalWidth, frameHeight / photo.naturalHeight);
+        var width = photo.naturalWidth * scale;
+        var height = photo.naturalHeight * scale;
+        root.style.setProperty('--shop-splash-photo-size', width + 'px ' + height + 'px');
+        root.style.setProperty('--shop-splash-photo-position', ((frameWidth - width) / 2) + 'px ' + ((frameHeight - height) / 2) + 'px');
+        root.style.setProperty('--shop-splash-photo', 'url("' + objectUrl + '")');
+        root.classList.add('shop-splash-photo');
+      }
       function clearPhotoBackdrop() {
         root.classList.remove('shop-splash-photo');
         root.style.removeProperty('--shop-splash-photo');
+        root.style.removeProperty('--shop-splash-photo-size');
+        root.style.removeProperty('--shop-splash-photo-position');
       }
       var generation = 0;
       var stopped = false;
@@ -160,33 +185,53 @@
       function show(blob, token) {
         if (stopped || token !== generation) return;
         var next = URL.createObjectURL(blob);
-        photo.src = next;
-        photo.style.display = 'block';
-        if (standalone) {
-          root.style.setProperty('--shop-splash-photo', 'url("' + next + '")');
-          root.classList.add('shop-splash-photo');
-        }
-        if (objectUrl) URL.revokeObjectURL(objectUrl);
-        objectUrl = next;
+        var readyPhoto = photo.cloneNode(false);
+        var loaded = new Promise(function (resolve, reject) {
+          readyPhoto.onload = resolve;
+          readyPhoto.onerror = function () { reject(new Error('SPLASH_IMAGE_DECODE_FAILED')); };
+        });
+        readyPhoto.src = next;
+        var decoded = typeof readyPhoto.decode === 'function' ? readyPhoto.decode() : loaded;
+        // The load promise is only used on browsers without Image.decode().
+        if (typeof readyPhoto.decode === 'function') loaded.catch(function () {});
+        return decoded.then(function () {
+          readyPhoto.onload = readyPhoto.onerror = null;
+          if (stopped || token !== generation) { URL.revokeObjectURL(next); return; }
+          readyPhoto.style.display = 'block';
+          photo.replaceWith(readyPhoto);
+          photo = readyPhoto;
+          var previous = objectUrl;
+          objectUrl = next;
+          syncPhotoBackdrop();
+          if (previous) URL.revokeObjectURL(previous);
+        }).catch(function (error) {
+          URL.revokeObjectURL(next);
+          throw error;
+        });
       }
       function loadPhoto() {
         var token = ++generation;
         if (controller) controller.abort();
         var key = portrait.matches ? 'mobile' : 'desktop';
         var url = urls[key];
-        photo.style.display = 'none';
-        photo.removeAttribute('src');
-        clearPhotoBackdrop();
+        sizePhotoFrame();
+        syncPhotoBackdrop();
         splash.style.backgroundColor = url ? '#dca36c' : '#fff';
         if (url) splash.setAttribute('data-theme-color', '#dca36c');
         else splash.removeAttribute('data-theme-color');
         if (themeMeta) themeMeta.content = url ? '#dca36c' : previousTheme;
-        if (!url) return;
+        if (!url) {
+          photo.style.display = 'none';
+          photo.removeAttribute('src');
+          clearPhotoBackdrop();
+          if (objectUrl) URL.revokeObjectURL(objectUrl);
+          objectUrl = null;
+          return;
+        }
         cached.then(function (record) {
           if (stopped || token !== generation) return;
           if (record[key] && record[key].url === url && record[key].blob instanceof Blob) {
-            show(record[key].blob, token);
-            return;
+            return show(record[key].blob, token);
           }
           controller = new AbortController();
           return fetch(url, { signal: controller.signal, cache: 'no-store' }).then(function (response) {
@@ -194,9 +239,10 @@
             return response.blob();
           }).then(function (blob) {
             if (!/^image\//.test(blob.type)) throw new Error('SPLASH_IMAGE_TYPE_INVALID');
-            show(blob, token);
-            record[key] = { url: url, blob: blob };
-            return storage('readwrite', record);
+            return Promise.resolve(show(blob, token)).then(function () {
+              record[key] = { url: url, blob: blob };
+              return storage('readwrite', record);
+            });
           });
         }).catch(function (error) {
           if (error.name !== 'AbortError') console.error('Splash image load/save failed:', error);
@@ -226,6 +272,7 @@
   <%- include('../partials/header', { logoHref: '/shop', hideBurger: true, showCitySelector: true }) %>
 
   <div id="shopConnectionBanner" class="shop-connection-banner hidden" aria-live="polite" role="status">
+    <span class="shop-connection-banner__spinner" aria-hidden="true"></span>
     <span class="shop-connection-banner__text"></span>
     <% if (typeof pageClass === 'string' && pageClass.split(/\s+/).includes('page-shop')) { %>
       <button type="button" class="shop-connection-banner__retry hidden">Повторить загрузку</button>
@@ -361,42 +408,44 @@
       var splash = document.getElementById('shopSplash');
       var pageReady = !splash || splash.classList.contains('is-done');
       var connected = false;
-      var connectionLost = false;
+      var connectionLost = navigator.onLine === false;
       var retryButton = banner.querySelector('.shop-connection-banner__retry');
       var failedLoads = new Set();
+      var recoveringLoads = new Set();
       var failedImages = new Map();
       var hadInterruption = navigator.onLine === false;
       var connectionRecovered = false;
       var renderedState = '';
       function render() {
         failedImages.forEach(function (node, key) {
-          if (!node.isConnected || 'asset:' + (node.currentSrc || node.src) !== key) {
+          if (![...node].some(function (img) { return img.isConnected && !(img.complete && img.naturalWidth > 0) && 'asset:' + (img.currentSrc || img.src) === key; })) {
             failedImages.delete(key);
             failedLoads.delete(key);
           }
         });
         var incomplete = !!retryButton && !connectionLost && navigator.onLine !== false
-          && connectionRecovered && failedLoads.size > 0;
-        var state = !pageReady ? 'hidden' : connectionLost ? 'offline' : incomplete ? 'incomplete' : 'hidden';
+          && connectionRecovered && (recoveringLoads.size > 0 || failedImages.size > 0);
+        var state = connectionLost ? 'offline' : incomplete ? 'incomplete' : 'hidden';
         if (state === renderedState) return;
         renderedState = state;
         var show = state !== 'hidden';
         banner.classList.toggle('hidden', !show);
         banner.classList.remove('shop-connection-banner--online');
         banner.classList.toggle('shop-connection-banner--offline', show);
-        textEl.textContent = state === 'incomplete' ? 'Не всё загрузилось' : 'Нет соединения';
-        if (retryButton) retryButton.classList.toggle('hidden', state !== 'incomplete');
+        textEl.textContent = state === 'incomplete' ? '\u041e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0435' : '\u0421\u043e\u0435\u0434\u0438\u043d\u0435\u043d\u0438\u0435';
+        if (retryButton) retryButton.classList.add('hidden');
       }
       textEl.textContent = '\u041d\u0435\u0442 \u0441\u043e\u0435\u0434\u0438\u043d\u0435\u043d\u0438\u044f';
       if (splash && !pageReady) {
         splash.addEventListener('shop:splash-hidden', function () {
           pageReady = true;
-          // Startup failures do not become a warning when the splash disappears.
-          connectionLost = false;
+          if (navigator.onLine === false) connectionLost = true;
           render();
         }, { once: true });
       }
       window.updateShopConnection = function (kind, resource) {
+        if (kind === 'recovery-pending') recoveringLoads.add(resource);
+        if (kind === 'recovery-ready') recoveringLoads.delete(resource);
         if (resource && (kind === 'load-failed' || kind === 'load-pending')) failedLoads.add(resource);
         if (resource && kind === 'load-ready') failedLoads.delete(resource);
         if (kind === 'startup-ready') {
@@ -405,25 +454,105 @@
                 || key === '/api/public/products/batch/categories' || key.indexOf('/api/public/products?category_id=') === 0) failedLoads.delete(key);
           });
         }
-        if (kind === 'offline' || (kind === 'disconnected' && connected)) {
+        if (kind === 'offline' || kind === 'request-error' || (kind === 'disconnected' && connected)) {
           hadInterruption = true;
           connectionRecovered = false;
         }
         if ((kind === 'socket' || kind === 'http') && navigator.onLine !== false) {
           connected = true;
           connectionLost = false;
-          if (hadInterruption) connectionRecovered = true;
-        } else if ((kind === 'offline' || kind === 'disconnected') && pageReady && connected) {
+          if (hadInterruption && !connectionRecovered) {
+            connectionRecovered = true;
+            clearTimeout(recoveryTimer);
+            recoveryTimer = setTimeout(recoverLoads, 0);
+          }
+        } else if (kind === 'offline' || kind === 'request-error' || (kind === 'disconnected' && connected)) {
           connectionLost = true;
         }
         render();
       };
       window.addEventListener('offline', function () { window.updateShopConnection('offline'); });
-      window.addEventListener('online', function () { window.updateShopConnection('connecting'); });
+      window.addEventListener('online', recoverLoads);
+      var recoveryTimer;
+      function recoverLoads() {
+        clearTimeout(recoveryTimer);
+        if (navigator.onLine === false) return;
+        connectionLost = false;
+        connectionRecovered = hadInterruption;
+        render();
+        retryImages();
+        if (failedLoads.has('/api/public/order-config') && window.ensureShopCheckoutSettings) {
+          recoveringLoads.add('/api/public/order-config');
+          render();
+          window.ensureShopCheckoutSettings({refresh:true}).finally(function () { recoveringLoads.delete('/api/public/order-config'); render(); }).catch(function (error) { console.error('Checkout recovery failed:', error); recoveryTimer = setTimeout(recoverLoads, 15000); });
+        }
+        if (failedLoads.has('shop-late') && window.ensureShopLateLoaded) {
+          recoveringLoads.add('shop-late');
+          render();
+          window.ensureShopLateLoaded().finally(function () { recoveringLoads.delete('shop-late'); render(); }).catch(function (error) { console.error('Interface recovery failed:', error); recoveryTimer = setTimeout(recoverLoads, 15000); });
+        }
+      }
+      var imageRetryTimer;
+      var imageRequests = new Set();
+      function retryImages() {
+        clearTimeout(imageRetryTimer);
+        imageRetryTimer = null;
+        if (navigator.onLine === false) return;
+        render();
+        failedImages.forEach(function (nodes, key) {
+          if (imageRequests.has(key)) return;
+          imageRequests.add(key);
+          var url = key.slice(6);
+          var controller = new AbortController();
+          var requestTimer = setTimeout(function () { controller.abort(); }, 15000);
+          fetch(url, { cache: 'reload', signal: controller.signal }).then(async function (response) {
+            if (response.status === 404 || response.status === 410) {
+              console.error('Image unavailable (' + response.status + '):', url);
+              failedImages.delete(key);
+              failedLoads.delete(key);
+              return;
+            }
+            if (!response.ok) throw new Error('IMAGE_HTTP_' + response.status);
+            if (!/^image\//i.test(response.headers.get('content-type') || '')) {
+              console.error('Image URL returned non-image content:', url, response.headers.get('content-type'));
+              failedImages.delete(key);
+              failedLoads.delete(key);
+              return;
+            }
+            var blob = await response.blob();
+            var probe = new Image();
+            var objectUrl = URL.createObjectURL(blob);
+            try {
+              probe.src = objectUrl;
+              await probe.decode();
+            } catch (error) {
+              console.error('Image decoding failed:', url, error);
+              failedImages.delete(key);
+              failedLoads.delete(key);
+              return;
+            } finally { URL.revokeObjectURL(objectUrl); }
+            nodes.forEach(function (node) {
+              if (node.isConnected && 'asset:' + (node.currentSrc || node.src) === key) {
+                node.src = url;
+              }
+            });
+          }).catch(function (error) {
+            console.error('Image recovery failed:', url, error);
+          }).finally(function () {
+            clearTimeout(requestTimer);
+            imageRequests.delete(key);
+            render();
+            if (failedImages.size && !imageRetryTimer) imageRetryTimer = setTimeout(retryImages, 15000);
+          });
+        });
+      }
       if (retryButton) {
         function clearPreviousScopeFailures() {
           failedLoads.clear();
+          recoveringLoads.clear();
           failedImages.clear();
+          clearTimeout(imageRetryTimer);
+          clearTimeout(recoveryTimer);
           render();
         }
         window.addEventListener('tenantStoreChanged', clearPreviousScopeFailures);
@@ -433,26 +562,38 @@
           if (event.key === 'activeStoreId' || String(event.key || '').indexOf('shop_customer_token') === 0) clearPreviousScopeFailures();
         });
         retryButton.addEventListener('click', function () {
-          retryButton.disabled = true;
-          window.location.reload();
+          retryImages();
         });
         function resourceKey(event) {
           var node = event.target;
           if (!node || !/^(IMG|SCRIPT|LINK)$/.test(node.tagName) || node.closest('#shopSplash')) return '';
           if (node.tagName === 'LINK' && node.rel !== 'stylesheet') return '';
+          if (node.tagName === 'IMG' && !node.currentSrc && !node.getAttribute('src')) return '';
           var url = node.currentSrc || node.src || node.href;
           return url && !/^(?:blob:|data:)/.test(url) ? 'asset:' + url : '';
         }
         window.addEventListener('error', function (event) {
           var key = resourceKey(event);
           if (key) {
-            if (event.target.tagName === 'IMG') failedImages.set(key, event.target);
+            if (event.target.tagName === 'IMG') {
+              if (!failedImages.has(key)) failedImages.set(key, new Set());
+              failedImages.get(key).add(event.target);
+            }
             window.updateShopConnection('load-failed', key);
+            if (event.target.tagName === 'IMG' && !imageRetryTimer) imageRetryTimer = setTimeout(retryImages, 15000);
           }
         }, true);
         window.addEventListener('load', function (event) {
           var key = resourceKey(event);
           if (key) {
+            var nodes = failedImages.get(key);
+            if (nodes) {
+              nodes.delete(event.target);
+              nodes.forEach(function (img) {
+                if (!img.isConnected || (img.complete && img.naturalWidth > 0) || 'asset:' + (img.currentSrc || img.src) !== key) nodes.delete(img);
+              });
+              if (nodes.size) return;
+            }
             failedImages.delete(key);
             window.updateShopConnection('load-ready', key);
           }

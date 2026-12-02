@@ -5091,6 +5091,43 @@
   }
 
   async function fetchShopJson(url, opts = {}) {
+    if (isKsoCatalogCache) return fetchShopJsonAttempt(url, opts);
+    const scope = checkoutSettingsScope();
+    const token = getCustomerToken();
+    const canRetry = (!opts.method || opts.method === 'GET')
+      || url === '/api/public/products/batch/categories';
+    let delay = 1000;
+    const recovery = {};
+    try {
+    for (;;) {
+      try { return await fetchShopJsonAttempt(url, opts); }
+      catch (error) {
+        if (!canRetry || opts.signal?.aborted || scope !== checkoutSettingsScope()
+            || token !== getCustomerToken() || (error.httpStatus && error.httpStatus < 500)
+            || (error.message && /SCOPE_CHANGED|CATALOG_CHANGED/.test(error.message))) throw error;
+        // Keep the original consumer awaiting its data; never replay mutations.
+        if (!(error instanceof TypeError) && error.name !== 'AbortError' && !(error.httpStatus >= 500)) throw error;
+        reportShopConnection('recovery-pending', recovery);
+        await new Promise(resolve => {
+          let timer;
+          const resume = () => {
+            clearTimeout(timer);
+            window.removeEventListener('online', resume);
+            opts.signal?.removeEventListener('abort', resume);
+            resolve();
+          };
+          window.addEventListener('online', resume, { once: true });
+          opts.signal?.addEventListener('abort', resume, { once: true });
+          if (navigator.onLine !== false) timer = setTimeout(resume, delay);
+        });
+        if (opts.signal?.aborted || scope !== checkoutSettingsScope() || token !== getCustomerToken()) throw error;
+        delay = Math.min(delay * 2, 15000);
+      }
+    }
+    } finally { reportShopConnection('recovery-ready', recovery); }
+  }
+
+  async function fetchShopJsonAttempt(url, opts = {}) {
     const requestScope = checkoutSettingsScope();
     const catalogRequestGeneration = catalogGeneration;
     const token = getCustomerToken();
@@ -14389,6 +14426,7 @@ async function initAddresses() {
   window.ensureShopChatLoaded = ensureShopChatLoaded;
 
   let __shopLatePromise = null;
+  window.ensureShopLateLoaded = ensureShopLateLoaded;
   function ensureShopLateLoaded() {
     if (__shopLatePromise) return __shopLatePromise;
     __shopLatePromise = new Promise((resolve, reject) => {
