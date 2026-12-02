@@ -272,10 +272,12 @@
   <%- include('../partials/header', { logoHref: '/shop', hideBurger: true, showCitySelector: true }) %>
 
   <div id="shopConnectionBanner" class="shop-connection-banner hidden" aria-live="polite" role="status">
-    <span class="shop-connection-banner__spinner" aria-hidden="true"></span>
-    <span class="shop-connection-banner__text"></span>
+    <button type="button" class="shop-connection-banner__toggle" aria-expanded="false" aria-controls="shopConnectionReload">
+      <span class="shop-connection-banner__spinner" aria-hidden="true"></span>
+      <span class="shop-connection-banner__text"></span>
+    </button>
     <% if (typeof pageClass === 'string' && pageClass.split(/\s+/).includes('page-shop')) { %>
-      <button type="button" class="shop-connection-banner__retry hidden">Повторить загрузку</button>
+      <button type="button" id="shopConnectionReload" class="shop-connection-banner__retry hidden">&#1054;&#1073;&#1085;&#1086;&#1074;&#1080;&#1090;&#1100; &#1089;&#1090;&#1088;&#1072;&#1085;&#1080;&#1094;&#1091;</button>
     <% } %>
   </div>
 
@@ -410,6 +412,15 @@
       var connected = false;
       var connectionLost = navigator.onLine === false;
       var retryButton = banner.querySelector('.shop-connection-banner__retry');
+      var toggleButton = banner.querySelector('.shop-connection-banner__toggle');
+      var expanded = false;
+      function setExpanded(value) {
+        expanded = value && !!retryButton;
+        banner.classList.toggle('is-expanded', expanded);
+        toggleButton.setAttribute('aria-expanded', String(expanded));
+        if (retryButton) retryButton.classList.toggle('hidden', !expanded);
+      }
+      toggleButton.addEventListener('click', function () { setExpanded(!expanded); });
       var failedLoads = new Set();
       var recoveringLoads = new Set();
       var failedImages = new Map();
@@ -433,7 +444,7 @@
         banner.classList.remove('shop-connection-banner--online');
         banner.classList.toggle('shop-connection-banner--offline', show);
         textEl.textContent = state === 'incomplete' ? '\u041e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0435' : '\u0421\u043e\u0435\u0434\u0438\u043d\u0435\u043d\u0438\u0435';
-        if (retryButton) retryButton.classList.add('hidden');
+        if (!show) setExpanded(false);
       }
       textEl.textContent = '\u041d\u0435\u0442 \u0441\u043e\u0435\u0434\u0438\u043d\u0435\u043d\u0438\u044f';
       if (splash && !pageReady) {
@@ -562,7 +573,7 @@
           if (event.key === 'activeStoreId' || String(event.key || '').indexOf('shop_customer_token') === 0) clearPreviousScopeFailures();
         });
         retryButton.addEventListener('click', function () {
-          retryImages();
+          window.location.reload();
         });
         function resourceKey(event) {
           var node = event.target;
