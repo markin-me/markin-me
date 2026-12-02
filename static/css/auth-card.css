@@ -358,7 +358,7 @@ html.app-modal-auth-scroll-locked body{
   overflow:hidden;
   overscroll-behavior:none;
 }
-html.app-modal-auth-scroll-locked body{
+html.app-modal-auth-scroll-locked:not(.shop-ios-standalone) body{
   position:fixed;
   top:var(--auth-page-scroll-top);
   left:var(--auth-page-scroll-left);

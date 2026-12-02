@@ -29727,6 +29727,8 @@ body.page-shop:not(.page-kso) .app-modal-confirmation .app-modal-confirmation-pa
   /* Full-display backgrounds and safe content bounds are separate in iOS PWA. */
   html.shop-ios-standalone{
     --shop-pwa-screen-height: 100vh;
+    --shop-pwa-safe-top: env(safe-area-inset-top, 0px);
+    --shop-pwa-safe-bottom: env(safe-area-inset-bottom, 0px);
   }
   @supports (height: 100dvh){
     html.shop-ios-standalone{--shop-pwa-screen-height: 100dvh}
@@ -29779,15 +29781,19 @@ body.page-shop:not(.page-kso) .app-modal-confirmation .app-modal-confirmation-pa
     display: flex;
     flex-direction: column;
     padding-bottom: 0;
+    bottom: auto;
+    height: calc(var(--shop-pwa-screen-height) - var(--shop-pwa-safe-top));
+    max-height: calc(var(--shop-pwa-screen-height) - var(--shop-pwa-safe-top));
   }
   html.shop-ios-standalone body.page-shop:not(.page-kso) > #shopProfileSettingsPage > .shop-profile-settings-page-content{
     flex: 1 1 0;
     height: auto;
     min-height: 0;
-    padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: 16px;
+    scroll-padding-bottom: var(--shop-pwa-safe-bottom);
   }
   html.shop-ios-standalone body.page-shop:not(.page-kso) > #shopProfileSettingsPage:has(> .shop-profile-settings-page-footer:not(.hidden)) > .shop-profile-settings-page-content{
-    padding-bottom: 32px;
+    padding-bottom: 16px;
   }
   html.shop-ios-standalone body.page-shop:not(.page-kso) > #shopProfileSettingsPage > .shop-profile-settings-page-footer{
     position: relative;
@@ -29820,5 +29826,11 @@ body.page-shop:not(.page-kso) .app-modal-confirmation .app-modal-confirmation-pa
   }
   html.shop-ios-standalone body.page-shop.shop-company-messages-root-active:not(.page-kso) .shop-mobile-bottom-container::before{
     background: linear-gradient(180deg, rgba(249,250,251,0), rgba(249,250,251,.88) 42%, rgba(249,250,251,.98));
+  }
+  html.shop-ios-standalone body.page-shop:not(.page-kso) > #shopProfileSettingsPage .shop-profile-settings-redesign{
+    padding-bottom: 0;
+  }
+  html.shop-ios-standalone body.page-shop.shop-company-chat-page-active:not(.page-kso) .shop-company-chat-overlay{
+    --shop-chat-mobile-footer-lift: 0px;
   }
 }
