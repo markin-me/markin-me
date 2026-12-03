@@ -8673,7 +8673,7 @@
         <div class="settings-site-field important-editor-audience">
           <label class="field-label">ПОЛУЧАТЕЛИ</label>
           <div class="important-action-type-row">
-            ${['storefront', 'telegram', 'max'].map((channel) => `<button type="button" class="shop-chip-btn${state.importantRecipientChannel === channel ? ' is-active' : ''}" data-important-recipient-channel="${channel}">${channel === 'storefront' ? 'Сайт' : channel === 'telegram' ? 'Telegram' : 'MAX'}</button>`).join('')}
+            ${['storefront', 'telegram', 'max'].map((channel) => `<button type="button" class="shop-chip-btn important-recipient-mode-btn${state.importantRecipientChannel === channel ? ' is-active' : ''}" data-important-recipient-channel="${channel}" aria-pressed="${state.importantRecipientChannel === channel}">${channel === 'storefront' ? 'Сайт' : channel === 'telegram' ? 'Telegram' : 'MAX'}</button>`).join('')}
           </div>
           <div class="important-action-type-row">
             <button type="button" class="shop-chip-btn important-recipient-mode-btn${recipientMode === 'all' ? ' is-active' : ''}" data-important-recipient-mode="all">Все подходящие</button>
@@ -29452,7 +29452,19 @@
       if (recipientChannelBtn) {
         syncImportantMessageDraftFromForm();
         state.importantRecipientChannel = recipientChannelBtn.dataset.importantRecipientChannel;
-        renderImportantMessages();
+        const field = recipientChannelBtn.closest('.settings-site-field');
+        const audience = getImportantChannelAudience(ensureImportantMessageDraft(), state.importantRecipientChannel);
+        field.querySelectorAll('[data-important-recipient-channel]').forEach((button) => {
+          const selected = button.dataset.importantRecipientChannel === state.importantRecipientChannel;
+          button.classList.toggle('is-active', selected);
+          button.setAttribute('aria-pressed', String(selected));
+        });
+        field.querySelector('[data-important-recipient-mode="all"]')?.classList.toggle('is-active', audience.recipient_mode !== 'selected');
+        const picker = field.querySelector('[data-important-action="recipient-picker"]');
+        if (picker) {
+          picker.classList.toggle('is-active', audience.recipient_mode === 'selected');
+          picker.textContent = `Выбрать клиентов${audience.recipient_ids.length ? ` (${audience.recipient_ids.length})` : ''}`;
+        }
         return;
       }
       const recipientModeBtn = event.target.closest?.('[data-important-recipient-mode]');
