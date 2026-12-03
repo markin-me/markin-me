@@ -7061,6 +7061,12 @@
     const bodyStyle = document.body.style;
     const docEl = document.documentElement;
     const htmlStyle = docEl ? docEl.style : null;
+    if (chatBodyScrollLockState.overflowOnly) {
+      bodyStyle.overflow = 'hidden';
+      bodyStyle.overscrollBehavior = 'none';
+      if (htmlStyle) { htmlStyle.overflow = 'hidden'; htmlStyle.overscrollBehavior = 'none'; }
+      return true;
+    }
     const expectedTop = "-" + String(lockedY) + "px";
 
     if (bodyStyle.position !== "fixed") bodyStyle.position = "fixed";
@@ -7144,6 +7150,7 @@
   }
 
   function repairLockedPageScrollForChat() {
+    if (chatBodyScrollLockState?.overflowOnly) return false;
     if (!chatBodyScrollLockState || !overlay.classList.contains("is-open") || !isIOSMobileBrowser()) return false;
     const expectedY = Math.max(0, Number(chatBodyScrollLockY || 0));
     const currentY = Math.max(
@@ -7163,6 +7170,7 @@
   }
 
   function hasLockedPageScrollDriftForChat() {
+    if (chatBodyScrollLockState?.overflowOnly) return false;
     if (!chatBodyScrollLockState || !overlay.classList.contains("is-open") || !isIOSMobileBrowser()) {
       return false;
     }
@@ -7191,6 +7199,7 @@
   }
 
   function shouldRunLockedPageScrollRepair() {
+    if (chatBodyScrollLockState?.overflowOnly) return false;
     if (!chatBodyScrollLockState || !overlay.classList.contains("is-open") || !isIOSMobileBrowser()) {
       return false;
     }
@@ -7287,6 +7296,7 @@
       Number(window.pageYOffset || window.scrollY || document.documentElement.scrollTop || 0)
     );
     chatBodyScrollLockState = {
+      overflowOnly: window.navigator.standalone === true && document.body.matches('.page-shop:not(.page-kso)'),
       position: String(bodyStyle.position || ""),
       top: String(bodyStyle.top || ""),
       left: String(bodyStyle.left || ""),
@@ -7300,23 +7310,11 @@
       htmlHeight: String(htmlStyle && htmlStyle.height || ""),
     };
 
-    bodyStyle.position = "fixed";
-    bodyStyle.top = "-" + String(chatBodyScrollLockY) + "px";
-    bodyStyle.left = "0";
-    bodyStyle.right = "0";
-    bodyStyle.width = "100%";
-    bodyStyle.height = "100%";
-    bodyStyle.overflow = "hidden";
-    bodyStyle.overscrollBehavior = "none";
-    if (htmlStyle) {
-      htmlStyle.overflow = "hidden";
-      htmlStyle.overscrollBehavior = "none";
-      htmlStyle.height = "100%";
-    }
     restoreLockedPageScrollForChat();
   }
 
   function unlockBackgroundPageScrollForChat() {
+    unbindMobileKeyboardViewportSync();
     if (!chatBodyScrollLockState) return;
     const bodyStyle = document.body.style;
     const docEl = document.documentElement;

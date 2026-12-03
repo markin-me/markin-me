@@ -29674,12 +29674,26 @@ body.page-shop:not(.page-kso) .app-modal-confirmation .app-modal-confirmation-pa
   animation: none;
 }
 
+/* Background-only layers cover the full installed display, independently of the active page or keyboard. */
+html.shop-ios-standalone{
+  --shop-pwa-backdrop-height: 100vh;
+}
+@supports (height: 100lvh){
+  html.shop-ios-standalone{--shop-pwa-backdrop-height: 100lvh}
+}
+html.shop-ios-standalone body.page-shop:not(.page-kso) :is(.modal-backdrop, .sheet-backdrop, .inline-backdrop){
+  top: 0;
+  bottom: auto;
+  height: var(--shop-pwa-backdrop-height);
+  min-height: 100%;
+}
+
 /* The splash covers the display; installed iOS storefront controls stay below the status bar. */
-@media (max-width: 768px){
+@media (max-width: 768px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse){
   html.shop-ios-standalone body.page-shop:not(.page-kso){
     padding-top: env(safe-area-inset-top, 0px);
   }
-  html.shop-ios-standalone body.page-shop:not(.page-kso):is(.shop-profile-page-active, .shop-company-messages-root-active){
+  html.shop-ios-standalone body.page-shop:not(.page-kso):is(.shop-profile-page-active, .shop-profile-settings-page-active, .shop-company-messages-root-active){
     background: var(--color-surface-2);
   }
   html.shop-ios-standalone body.page-shop:not(.page-kso)::before{
@@ -29733,14 +29747,10 @@ body.page-shop:not(.page-kso) .app-modal-confirmation .app-modal-confirmation-pa
   @supports (height: 100dvh){
     html.shop-ios-standalone{--shop-pwa-screen-height: 100dvh}
   }
-  html.shop-ios-standalone:has(body.page-shop:not(.page-kso):is(.shop-profile-page-active, .shop-company-messages-root-active)),
-  html.shop-ios-standalone body.page-shop:not(.page-kso):is(.shop-profile-page-active, .shop-company-messages-root-active){
+  html.shop-ios-standalone:has(body.page-shop:not(.page-kso):is(.shop-profile-page-active, .shop-profile-settings-page-active, .shop-company-messages-root-active)),
+  html.shop-ios-standalone body.page-shop:not(.page-kso):is(.shop-profile-page-active, .shop-profile-settings-page-active, .shop-company-messages-root-active){
     min-height: var(--shop-pwa-screen-height);
     background-color: var(--color-surface-2);
-  }
-  html.shop-ios-standalone body.page-shop:not(.page-kso):is(.shop-profile-page-active, .shop-company-messages-root-active) > .modal-backdrop{
-    bottom: auto;
-    height: var(--shop-pwa-screen-height);
   }
   html.shop-ios-standalone:has(body.page-shop.shop-company-chat-page-active:not(.shop-company-messages-root-active):not(.page-kso)),
   html.shop-ios-standalone body.page-shop.shop-company-chat-page-active:not(.shop-company-messages-root-active):not(.page-kso){
@@ -29789,7 +29799,7 @@ body.page-shop:not(.page-kso) .app-modal-confirmation .app-modal-confirmation-pa
     flex: 1 1 0;
     height: auto;
     min-height: 0;
-    padding-bottom: 16px;
+    padding-bottom: calc(16px + var(--shop-pwa-safe-bottom));
     scroll-padding-bottom: var(--shop-pwa-safe-bottom);
   }
   html.shop-ios-standalone body.page-shop:not(.page-kso) > #shopProfileSettingsPage:has(> .shop-profile-settings-page-footer:not(.hidden)) > .shop-profile-settings-page-content{
@@ -29799,6 +29809,18 @@ body.page-shop:not(.page-kso) .app-modal-confirmation .app-modal-confirmation-pa
     position: relative;
     inset: auto;
     flex: 0 0 auto;
+  }
+  html.shop-ios-standalone body.page-shop:not(.page-kso) > #shopBonusProgramPage > .shop-bonus-program-page-content{
+    padding-bottom: calc(12px + var(--shop-pwa-safe-bottom));
+    scroll-padding-bottom: var(--shop-pwa-safe-bottom);
+  }
+  html.shop-ios-standalone body.page-shop:not(.page-kso) > #shopBonusProgramPage:has(> .shop-bonus-program-page-footer:not(.hidden)) > .shop-bonus-program-page-content{
+    padding-bottom: 12px;
+  }
+  /* Keep the story canvas and its controls inside the safe display bounds. */
+  html.shop-ios-standalone body.page-shop:not(.page-kso) .shop-subscription-story-page-active .shop-subscription-story-viewer{
+    box-sizing: border-box;
+    padding: var(--shop-pwa-safe-top) env(safe-area-inset-right, 0px) var(--shop-pwa-safe-bottom) env(safe-area-inset-left, 0px);
   }
   /* Nested profile, tasks, benefits and address screens share AppModal's existing shell. */
   html.shop-ios-standalone body.page-shop:not(.page-kso) #appModal:has(> .app-modal-body:is(
