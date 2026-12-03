@@ -323,17 +323,32 @@ window.addEventListener("shop:storefront-catalog-changed", event => {
     await preloadProductPassportsBatch(refresh, { details: true, force: true });
     if (refresh.length && (isKsoCatalogCache || isStorefrontCartVisible())) await warmupCartProducts();
     const refreshed = new Set(refresh);
+    let membershipChanged = false;
     for (const [categoryId, products] of state.productsByCategory) {
       state.productsByCategory.set(categoryId, products.flatMap(product => {
         const id = Number(product.id);
         if (!refreshed.has(id)) return [product];
         const next = state.productCache.get(id);
         const categories = next?.category_ids;
-        return next && (!Array.isArray(categories) || categories.includes(Number(categoryId))) ? [next] : [];
+        const belongs = next && Number(next.site_visibility) !== 0
+          && (!Array.isArray(categories) || categories.includes(Number(categoryId)));
+        if (!belongs) membershipChanged = true;
+        return belongs ? [next] : [];
       }));
     }
-    if (reset || ids.some(id => !refreshed.has(id))) await loadProductsByCategory();
-    renderProducts();
+    const reloadCategories = reset || ids.some(id => !refreshed.has(id))
+      || refresh.some(id => {
+        const product = state.productCache.get(id);
+        return Number(product?.site_visibility) !== 0 && (product?.category_ids || []).some(categoryId =>
+          state.productsByCategory.has(Number(categoryId))
+          && !state.productsByCategory.get(Number(categoryId)).some(row => Number(row.id) === id));
+      });
+    if (reloadCategories) await loadProductsByCategory();
+    if (reloadCategories || membershipChanged) renderProducts();
+    else {
+      scheduleSyncAllProductCardsFromCart(refresh);
+      queueProductStockAvailabilityRefresh(refresh, { reason: "catalog_product_updated", delayMs: 0 });
+    }
     const ctx = openProductCtx;
     if (ctx?.container?.isConnected && refreshed.has(Number(ctx.productId))) {
       const product = state.productCache.get(Number(ctx.productId));
@@ -406,16 +421,12 @@ function applyProductPassportPayload(productId, payload, { effectiveGeneration =
   defaultPriceCache.delete(pid);
   if (Array.isArray(payload.unitConversions)) state.unitConversions = payload.unitConversions;
 
-  const product = payload.product && typeof payload.product === "object" ? payload.product : null;
+  let product = payload.product && typeof payload.product === "object" ? payload.product : null;
   if (product) {
     relatedProductData.set(pid, product);
     if (!Array.isArray(product.photos)) product.photos = safePhotos(product);
-    if (typeof cacheStockFromProductPayload === "function") {
-      cacheStockFromProductPayload(product, "product_passport_batch");
-    }
-    product.is_available = isProductAvailable(product);
     if (typeof mergeProductIntoCache === "function") {
-      mergeProductIntoCache(product, "product_passport_batch");
+      product = mergeProductIntoCache(product, "product_passport_batch", effectiveGeneration);
     } else {
       state.productCache.set(pid, product);
     }
@@ -443,8 +454,10 @@ function applyProductPassportPayload(productId, payload, { effectiveGeneration =
       payload.option_groups
     );
   }
-  if (payload.defaultConfig && typeof payload.defaultConfig === "object") patch.defaultConfig = payload.defaultConfig;
-  if (payload.default_config && typeof payload.default_config === "object") patch.defaultConfig = payload.default_config;
+  if (isKsoCatalogCache || effectiveGeneration === null || effectiveGeneration === getStockConfigGeneration(pid)) {
+    if (payload.defaultConfig && typeof payload.defaultConfig === "object") patch.defaultConfig = payload.defaultConfig;
+    if (payload.default_config && typeof payload.default_config === "object") patch.defaultConfig = payload.default_config;
+  }
   if (payload.updated_at != null) patch.updated_at = payload.updated_at;
 
   if (typeof mergeProductPassport === "function") {

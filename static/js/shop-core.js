@@ -6197,7 +6197,7 @@
     const refreshIds = [];
     productIds.forEach((id) => {
       const isCatchupDuplicate = !stockLevels.length
-        && (stockAvailabilityBatchPendingIds.has(id) || stockAvailabilityBatchActiveIds.has(id));
+        && stockAvailabilityBatchPendingIds.has(id);
       if (isCatchupDuplicate) return;
       advanceStockConfigGeneration(id);
       upsellDefaultConfigCache.delete(id);
@@ -9456,8 +9456,8 @@
     const merged = current && typeof current === "object"
       ? { ...current, ...product }
       : { ...product };
-    if (!isKsoCatalogCache && current && expectedStockGeneration != null
-        && expectedStockGeneration !== getStockConfigGeneration(pid)) {
+    if (!isKsoCatalogCache && current && (stockSource === "passport_dependency"
+        || (expectedStockGeneration != null && expectedStockGeneration !== getStockConfigGeneration(pid)))) {
       for (const field of ['stock_qty', 'is_available', 'display_price', 'catalog_original_price', 'default_variant', 'catalog_default_lines']) {
         if (Object.prototype.hasOwnProperty.call(current, field)) merged[field] = current[field];
         else delete merged[field];
@@ -17720,7 +17720,7 @@ function updateCartBadge() {
     }
   }
 
-  function syncAllProductCardsFromCart() {
+  function syncAllProductCardsFromCart(productIds = null) {
     if (isKsoCatalogCache) {
       scheduleSyncAllProductCardsFromCart();
       return;
@@ -17729,7 +17729,7 @@ function updateCartBadge() {
     const cards = elProductsGrid.querySelectorAll(".sp-card[data-product-id]");
     cards.forEach((card) => {
       const pid = Number(card.getAttribute("data-product-id"));
-      if (!Number.isFinite(pid)) return;
+      if (!Number.isFinite(pid) || (productIds && !productIds.has(pid))) return;
       const p = state.productCache.get(pid);
       if (!p) return;
       syncProductCardStaticContent(card, p);
@@ -17737,6 +17737,8 @@ function updateCartBadge() {
     });
   }
 
+  const storefrontPendingCardIds = new Set();
+  let storefrontSyncAllCards = false;
   const ksoPendingCardIds = new Set();
   let ksoSyncAllCards = false;
   let ksoCardSyncRunning = false;
@@ -17773,12 +17775,20 @@ function updateCartBadge() {
       if (productIds == null) ksoSyncAllCards = true;
       else productIds.forEach(id => ksoPendingCardIds.add(Number(id)));
       if (ksoCardSyncRunning) return;
+    } else {
+      if (productIds == null) storefrontSyncAllCards = true;
+      else productIds.forEach(id => storefrontPendingCardIds.add(Number(id)));
     }
     if (__syncAllCardsTimer) return;
     __syncAllCardsTimer = setTimeout(() => {
       __syncAllCardsTimer = null;
       if (isKsoCatalogCache) void flushKsoProductCardSync();
-      else syncAllProductCardsFromCart();
+      else {
+        const ids = storefrontSyncAllCards ? null : new Set(storefrontPendingCardIds);
+        storefrontSyncAllCards = false;
+        storefrontPendingCardIds.clear();
+        syncAllProductCardsFromCart(ids);
+      }
     }, isKsoCatalogCache ? (catalogTouchActive ? 200 : Math.max(0, 650 - (Date.now() - catalogLastScrollAt))) : 0);
   }
 
@@ -18888,7 +18898,7 @@ function updateCartBadge() {
       if (changedCategories.size) await loadProductsByCategory({ categoryIds: [...changedCategories] });
       return changedCategories.size > 0;
     }
-    scheduleSyncAllProductCardsFromCart();
+    scheduleSyncAllProductCardsFromCart(productIds);
   }
 
   async function restoreCatalogSnapshotForFastPaint() {
