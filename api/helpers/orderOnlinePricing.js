@@ -196,7 +196,7 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
     }
     {
       const [groups]=await db.query(`SELECT g.id,g.is_required,COALESCE(a.min_select,g.min_select) AS minimum,
-        COALESCE(a.max_select,g.max_select) AS maximum,COALESCE(a.selection_type,g.selection_type) AS selection_type
+        COALESCE(a.max_select,g.max_select) AS maximum,g.selection_type
         FROM prod_option_assignments a JOIN prod_option_groups g ON g.tenant_id=a.tenant_id AND g.id=a.group_id AND g.is_active=1
         WHERE a.tenant_id=? AND a.assign_type='product' AND a.assign_id=? AND a.is_active=1 AND g.is_packaging=0`,[tenantId,id]);
       for(const group of groups){const count=groupCounts.get(Number(group.id)) || 0;
@@ -543,7 +543,7 @@ async function normalizeProductConfiguration(conn, tenantId, productId, configur
       if (!lockedIds.has(id)) counts.set(Number(option.group_id), (counts.get(Number(option.group_id)) || 0) + 1);
     }
     const [groups] = await conn.query(`SELECT g.id,g.is_required,COALESCE(a.min_select,g.min_select) AS minimum,
-      COALESCE(a.max_select,g.max_select) AS maximum,COALESCE(a.selection_type,g.selection_type) AS selection_type
+      COALESCE(a.max_select,g.max_select) AS maximum,g.selection_type
       FROM prod_option_assignments a JOIN prod_option_groups g ON g.tenant_id=a.tenant_id AND g.id=a.group_id AND g.is_active=1
       WHERE a.tenant_id=? AND a.assign_type='product' AND a.assign_id=? AND a.is_active=1 AND g.is_packaging=0`, [tenantId, productId]);
     if (lockedRows.some(row => Number(row.is_packaging) !== 1 && !selectedIds.has(Number(row.option_item_id)))) fail();
