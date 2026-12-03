@@ -16866,6 +16866,9 @@ const isViewMode = state.comboPanel.mode === "view";
             ui.priceConfigTrigger?.focus();
             return false;
           }
+          if (automaticPricing) {
+            draft.pricingConfig = { ...draft.pricingConfig, mode: "auto", sources: pricingSources };
+          }
           const useComposition = automaticPricing && pricingSources.includes("composition");
           if (useComposition && ui.normMarginInput && !ui.normMarginInput.checkValidity()) {
             ui.normMarginInput.reportValidity();
@@ -19236,7 +19239,6 @@ const isViewMode = state.comboPanel.mode === "view";
             if (!Number.isFinite(id)) return;
             toggleProductOptionGroup(optionPickerSelection, id);
             renderList();
-            if (applyBtn) applyBtn.textContent = "Добавить";
           });
         });
       }
