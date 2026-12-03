@@ -219,7 +219,20 @@
         customerStep('methods');methods.classList.remove('hidden');
         buttons.forEach(button=>button.classList.add('hidden'));
         alternative.classList.remove('hidden');resendButton.classList.add('hidden');switchButton.classList.add('hidden');
-        message.textContent='Вход через мессенджеры сейчас недоступен. Используйте логин и пароль.';return;
+        const reasons={
+          REQUEST_INVALID:'Запрос входа не принадлежит этой вкладке или браузеру. Начните вход заново на этом устройстве.',
+          REQUEST_EXPIRED:'Запрос входа истёк. Запросите новый код на этом устройстве.',
+          CODE_NOT_REQUESTED:'Для этого запроса нет отправленного кода. Запросите новый код на этом устройстве.',
+          MESSENGER_NOT_LINKED:'Сервер не нашёл действующую привязку мессенджера у сотрудника.',
+          CONTACT_PHONE_MISMATCH:'Номер в запросе входа не совпадает с номером в профиле сотрудника.',
+          AUTH_CODE_PEPPER_REQUIRED:'На сервере не настроен секрет для кодов входа.',
+          ROLE_NOT_ASSIGNED:'Сотруднику не назначена роль для входа в CRM.',
+        };
+        const reason=error.name==='AbortError'?'Сервер не ответил за отведённое время. Повторите вход.'
+          : error instanceof TypeError?'Не удалось связаться с сервером. Проверьте соединение.'
+            : reasons[error.message]||'Вход через мессенджеры сейчас недоступен. Используйте логин и пароль.';
+        const code=/^[A-Z][A-Z0-9_]{1,79}$/.test(error.message)?` Код ошибки: ${error.message}.`:'';
+        message.textContent=reason+code;return;
       }
       methods.classList.remove('hidden');
       if(!employee)guestButton.classList.remove('hidden');

@@ -793,7 +793,7 @@
 
         // Загрузить точки при открытии страницы
         window.AdminAccessContextPromise = loadAccessContext();
-        loadStores();
+        window.AdminAccessContextPromise.then(loadStores);
 
         // Проверка авторизации для страниц dashboard
         if (window.location.pathname.startsWith('/dashboard/')) {

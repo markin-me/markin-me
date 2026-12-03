@@ -449,7 +449,9 @@
                     else fetch('/api/auth/me', {headers:{'Authorization':'Bearer '+token}})
                         .then(async response => ({response, result:await response.json().catch(()=>({}))}))
                         .then(({response, result}) => {
+                            if (localStorage.getItem('authToken') !== token) return;
                             if (response.ok && result.ok) {
+                                saveAuth(result);
                                 if (!result.active_role && result.roles?.length > 1) return showRoleSelection(result.roles);
                                 window.location.href = result.active_role?.start_route || '/dashboard/products';
                                 return;
