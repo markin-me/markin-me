@@ -669,6 +669,7 @@
   let storefrontCatalogRevision = "0";
   let storefrontCatalogSocketScope = "";
   let storefrontCatalogPending = false;
+  let storefrontCatalogReplyTimer = null;
   let storefrontCatalogSyncAgain = false;
   let storefrontCatalogReset = false;
   let storefrontCatalogGeneration = 0;
@@ -795,6 +796,13 @@
     void storefrontCheckpointReady.then(() => {
       if (socket === stockEventsSource && socket.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({ type: "catalog.sync", since: storefrontCatalogRevision }));
+        clearTimeout(storefrontCatalogReplyTimer);
+        storefrontCatalogReplyTimer = setTimeout(() => {
+          if (socket !== stockEventsSource) return;
+          reportShopConnection("disconnected");
+          closeStockEventsSource();
+          ensurePublicStockEventsConnection();
+        }, 15000);
       } else storefrontCatalogPending = false;
     }).catch(error => { storefrontCatalogPending = false; console.error('Catalog sync start failed:', error); });
   }
@@ -5093,7 +5101,7 @@
   async function fetchShopJson(url, opts = {}) {
     if (isKsoCatalogCache) return fetchShopJsonAttempt(url, opts);
     const scope = checkoutSettingsScope();
-    const token = getCustomerToken();
+    let token = getCustomerToken();
     const canRetry = (!opts.method || opts.method === 'GET')
       || url === '/api/public/products/batch/categories';
     let delay = 1000;
@@ -5102,6 +5110,13 @@
     for (;;) {
       try { return await fetchShopJsonAttempt(url, opts); }
       catch (error) {
+        if (error.message === "STOREFRONT_SCOPE_CHANGED" && !opts.signal?.aborted
+            && scope === checkoutSettingsScope() && token !== getCustomerToken()
+            && !opts.headers?.["x-customer-token"]
+            && (canRetry || url === "/api/public/products/batch/default-cart-config")) {
+          token = getCustomerToken();
+          continue;
+        }
         if (!canRetry || opts.signal?.aborted || scope !== checkoutSettingsScope()
             || token !== getCustomerToken() || (error.httpStatus && error.httpStatus < 500)
             || (error.message && /SCOPE_CHANGED|CATALOG_CHANGED/.test(error.message))) throw error;
@@ -5722,8 +5737,13 @@
     }, delayMs);
   }
 
-  function queueVisibleProductStockRefresh(reason = "visible_stock", delayMs = 60) {
-    queueProductStockAvailabilityRefresh(collectVisibleProductIdsForStock(), { reason, delayMs });
+  function queueVisibleProductStockRefresh(reason = "visible_stock", delayMs = 60, invalidate = false) {
+    const ids = collectVisibleProductIdsForStock();
+    if (invalidate) ids.forEach(id => {
+      advanceStockConfigGeneration(id);
+      upsellDefaultConfigCache.delete(id);
+    });
+    queueProductStockAvailabilityRefresh(ids, { reason, delayMs });
   }
 
   async function flushProductStockAvailabilityRefresh(reason = "priority_stock") {
@@ -5786,6 +5806,10 @@
   }
 
   function closeStockEventsSource() {
+    clearTimeout(storefrontCatalogReplyTimer);
+    storefrontCatalogReplyTimer = null;
+    storefrontCatalogPending = false;
+    storefrontCatalogSyncAgain = false;
     clearInterval(stockEventsHealthTimer);
     stockEventsHealthTimer = null;
     rejectShopRealtimeRequests();
@@ -6013,6 +6037,7 @@
             storefrontValidatedScope = '';
             storefrontCatalogPending = false;
             requestStorefrontCatalogSync(socket);
+            queueVisibleProductStockRefresh("stock_ws_ready", 200, true);
           }
         }
         if (payload.type === "customer.ready") shopRealtimeCustomerReady = true;
@@ -6059,14 +6084,18 @@
         if (isKsoCatalogCache && payload.type === 'catalog.changes') {
           void applyKsoCatalogChanges(payload, socket);
         }
-        if (!isKsoCatalogCache && payload.type === "catalog.changes") void applyStorefrontCatalogChanges(payload, socket).catch(error => {
-          storefrontCatalogPending = false;
-          storefrontValidatedScope = '';
-          console.error('Catalog changes failed:', error);
-          setTimeout(() => {
-            if (socket === stockEventsSource) requestStorefrontCatalogSync(socket);
-          }, 15000);
-        });
+        if (!isKsoCatalogCache && payload.type === "catalog.changes") {
+          clearTimeout(storefrontCatalogReplyTimer);
+          storefrontCatalogReplyTimer = null;
+          void applyStorefrontCatalogChanges(payload, socket).catch(error => {
+            storefrontCatalogPending = false;
+            storefrontValidatedScope = '';
+            console.error('Catalog changes failed:', error);
+            setTimeout(() => {
+              if (socket === stockEventsSource) requestStorefrontCatalogSync(socket);
+            }, 15000);
+          });
+        }
         if (payload.type === "stock.changed") {
           if (isKsoCatalogCache) requestKsoCatalogSync();
           void applyStockChangedEvent(payload)
@@ -6085,11 +6114,8 @@
     });
     socket.addEventListener("close", () => {
       if (stockEventsSource !== socket) return;
-      clearInterval(stockEventsHealthTimer);
-      stockEventsHealthTimer = null;
-      stockEventsSource = null;
+      closeStockEventsSource();
       reportShopConnection('disconnected');
-      rejectShopRealtimeRequests();
       if (stockEventsReconnectTimer) clearTimeout(stockEventsReconnectTimer);
       stockEventsReconnectTimer = setTimeout(ensurePublicStockEventsConnection, Math.min(15000, 1000 * (2 ** stockReconnectAttempt++)) + Math.floor(Math.random() * 500));
     });
@@ -6249,7 +6275,10 @@
         requestStorefrontCatalogSync(stockEventsSource);
       }
       if (isKsoCatalogCache) requestKsoCatalogSync();
-      else queueStockAvailabilityRefresh("stock_sync_wakeup", 200);
+      else {
+        queueVisibleProductStockRefresh("stock_sync_wakeup", 200, true);
+        queueStockAvailabilityRefresh("stock_sync_wakeup", 200);
+      }
     };
 
     document.addEventListener("visibilitychange", () => {
