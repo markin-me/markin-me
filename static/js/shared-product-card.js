@@ -706,8 +706,12 @@ function createCatalogComboCard(combo, options = {}) {
     });
     card.addEventListener("click", (e) => {
       if (!e.target.closest(".qty-pill")) {
+        if (document.body.matches(".page-shop:not(.page-kso)")) {
+          onOpen(comboId);
+          return;
+        }
         syncPreorderState();
-      if (canOrder) onOpen(comboId);
+        if (canOrder) onOpen(comboId);
       }
     });
     const warmComboDetailsOnIntent = () => {
