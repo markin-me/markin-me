@@ -34,20 +34,20 @@ function usesProductPriceSource(product, source) {
 async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,roundPrice,variantPrice,conversion,availability,validateAvailability=true}) {
   const prices=new Map(),products=new Map(),giftQuantities=new Map();
   const packagedIds = new Set();
-  const fail=()=>{const error=new Error("BAD_ITEMS");error.code="BAD_ITEMS";error.status=422;throw error;};
-  const quantity=value=>{const n=Number(value ?? 1);if(!Number.isInteger(n)||n<1||n>10000)fail();return n;};
+  const fail=(reason,context={})=>{const error=new Error("BAD_ITEMS");error.code="BAD_ITEMS";error.status=422;if(reason)error.pricingContext={reason,...context};throw error;};
+  const quantity=value=>{const n=Number(value ?? 1);if(!Number.isInteger(n)||n<1||n>10000)fail('INVALID_QUANTITY',{quantity:value});return n;};
   async function product(id, allowHidden = false) {
-    id=Number(id);if(!Number.isInteger(id)||id<1)fail();
+    id=Number(id);if(!Number.isInteger(id)||id<1)fail('INVALID_PRODUCT_ID',{product_id:id});
     if(products.has(id)) {
       const cached = products.get(id);
-      if (!allowHidden && Number(cached.site_visibility) !== 1) fail();
+      if (!allowHidden && Number(cached.site_visibility) !== 1) fail('PRODUCT_HIDDEN',{product_id:id});
       return cached;
     }
     const [rows]=await db.query("SELECT * FROM prod_products WHERE tenant_id=? AND id=? AND is_active=1",[tenantId,id]);
-    if(!rows.length || (!allowHidden && Number(rows[0].site_visibility) !== 1))fail();products.set(id,rows[0]);return rows[0];
+    if(!rows.length || (!allowHidden && Number(rows[0].site_visibility) !== 1))fail('PRODUCT_UNAVAILABLE',{product_id:id});products.set(id,rows[0]);return rows[0];
   }
   async function configuredPrice(id,selection,depth=0,includePackaging=true,allowHidden=false,costing=false,respectSources=false,storedConfiguration=false,marginBaseOnly=false) {
-    if(depth>4)fail();const p=await product(id,allowHidden);
+    if(depth>4)fail('CONFIGURATION_DEPTH_LIMIT',{product_id:id,depth});const p=await product(id,allowHidden);
     const config = typeof p.pricing_config_json === 'string' ? JSON.parse(p.pricing_config_json) : p.pricing_config_json;
     if (includePackaging) packagedIds.add(Number(id));
     let price=Number(costing ? (!respectSources || usesProductPriceSource(p, "composition") ? p.cost_price : 0) : p.price || 0);
@@ -57,11 +57,11 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
       const [groups]=await db.query(`SELECT vg.*,va.default_value_index FROM prod_variant_assignments va
         JOIN prod_variant_groups vg ON vg.tenant_id=va.tenant_id AND vg.id=va.variant_group_id
         WHERE va.tenant_id=? AND va.product_id=? AND va.variant_group_id=? AND va.is_active=1 AND vg.is_active=1`,[tenantId,id,selection.variant_group_id]);
-      if(!groups.length)fail();const group=groups[0],values=typeof group.values==="string"?JSON.parse(group.values):group.values;
+      if(!groups.length)fail('VARIANT_NOT_ASSIGNED',{product_id:id,variant_group_id:selection.variant_group_id});const group=groups[0],values=typeof group.values==="string"?JSON.parse(group.values):group.values;
       const index=Number(selection.variant_value_index);
-      if(!Number.isInteger(index)||index<0||index>=values.length)fail();
+      if(!Number.isInteger(index)||index<0||index>=values.length)fail('INVALID_VARIANT_INDEX',{product_id:id,variant_group_id:group.id,variant_value_index:index});
       const [excluded]=await db.query("SELECT value_index FROM prod_variant_value_exclusions WHERE tenant_id=? AND product_id=? AND variant_group_id=? AND value_index=?",[tenantId,id,group.id,index]);
-      if(excluded.length)fail();
+      if(excluded.length)fail('VARIANT_EXCLUDED',{product_id:id,variant_group_id:group.id,variant_value_index:index});
       const [tiers]=await db.query("SELECT * FROM prod_variant_discount_tiers WHERE tenant_id=? AND variant_group_id=? ORDER BY sort_order",[tenantId,group.id]);
       if (!costing && usesProductPriceSource(p, "variants")) {
         const match = String(values[index]).replace(',', '.').match(/-?\d+(?:\.\d+)?/);
@@ -81,7 +81,7 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
     const requested=selection.ingredients_display || selection.ingredients;
     if (storedConfiguration && !costing) {
       const delta = Number(selection.ingredient_price_diff || 0);
-      if (!Number.isFinite(delta)) fail();
+      if (!Number.isFinite(delta)) fail('INVALID_INGREDIENT_PRICE_DIFF',{product_id:id});
       if (usesProductPriceSource(p, "composition")) { price += delta; originalPrice += delta; }
     } else if(Array.isArray(requested) && requested.length) {
       const [rows]=await db.query(`SELECT i.*,p.price AS ingredient_price,p.cost_price AS ingredient_cost_price,p.old_price AS ingredient_old_price,p.base_qty AS ingredient_base_qty,p.base_unit_id AS ingredient_base_unit_id
@@ -92,16 +92,16 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
         // Stored option configurations reference the current recipe; only variable quantities are overrides.
         const ingredient=rows.find(row=>Number(row.ingredient_id)===key);
         if(storedConfiguration && (!ingredient || Number(ingredient.is_variable)!==1))continue;
-        if(selected.has(key))fail();
+        if(selected.has(key))fail('DUPLICATE_INGREDIENT',{product_id:id,ingredient_id:key});
         const quantity = Number(entry.qty ?? entry.quantity);
         selected.set(key, storedConfiguration ? normalizeStoredIngredientQuantity(ingredient, quantity) : quantity);
       }
-      if([...selected.keys()].some(key=>!rows.some(row=>Number(row.ingredient_id)===key)))fail();
+      if([...selected.keys()].some(key=>!rows.some(row=>Number(row.ingredient_id)===key)))fail('INGREDIENT_NOT_ASSIGNED',{product_id:id});
       for(const row of rows){
         const base=Number(row.quantity || 0),qty=selected.has(Number(row.ingredient_id))?selected.get(Number(row.ingredient_id)):base;
         if(!Number.isFinite(qty)||qty<0|| (Number(row.is_variable)!==1 && qty!==base)
-          || (row.quantity_min!=null && qty<Number(row.quantity_min)) || (row.quantity_max!=null && qty>Number(row.quantity_max)))fail();
-        const factor=await conversion(row.unit_id,row.ingredient_base_unit_id);if(factor==null && qty!==base)fail();
+          || (row.quantity_min!=null && qty<Number(row.quantity_min)) || (row.quantity_max!=null && qty>Number(row.quantity_max)))fail('INVALID_INGREDIENT_QUANTITY',{product_id:id,ingredient_id:row.ingredient_id,quantity:qty,base_quantity:base,minimum:row.quantity_min,maximum:row.quantity_max,is_variable:row.is_variable});
+        const factor=await conversion(row.unit_id,row.ingredient_base_unit_id);if(factor==null && qty!==base)fail('INGREDIENT_CONVERSION_MISSING',{product_id:id,ingredient_id:row.ingredient_id});
         const perUnit=costing?Number(row.ingredient_cost_price || 0)/Number(row.ingredient_base_qty || 1):row.price_override!=null?Number(row.price_override):Number(row.ingredient_price || 0)/Number(row.ingredient_base_qty || 1);
         if ((costing && !respectSources) || usesProductPriceSource(p, "composition")) price+=perUnit*(qty-base)*(factor ?? 1);
         const originalPerUnit=row.price_override!=null?Number(row.price_override):Math.max(Number(row.ingredient_price || 0),Number(row.ingredient_old_price || 0))/Number(row.ingredient_base_qty || 1);
@@ -112,7 +112,7 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
     let packagingCost = 0, chargedPackagingCost = 0, chargedPackagingPrice = 0, originalPackagingPrice = 0, hasPackaging = false, packagingAddSeparately = false;
     let extraOptionPrice = 0, extraOptionOriginalPrice = 0;
     const optionSelections=Array.isArray(selection.option_items)?selection.option_items:[];
-    const options=new Map();for(const value of optionSelections){const key=Number(value.id);if(options.has(key))fail();options.set(key,value);}
+    const options=new Map();for(const value of optionSelections){const key=Number(value.id);if(options.has(key))fail('DUPLICATE_OPTION',{product_id:id,option_item_id:key});options.set(key,value);}
     for(const id of selection.option_item_ids || [])if(!options.has(Number(id)))options.set(Number(id),{id:Number(id)});
     const [lockedRows] = await db.query(lockedOptionItemsSql, [tenantId,id]);
     const effectiveLockedRows = lockedRows.filter(row => includePackaging || Number(row.is_packaging) !== 1);
@@ -129,7 +129,7 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
     }
     const lockedIds = new Set(effectiveLockedRows.map(row => Number(row.option_item_id)));
     const lockedGroupIds = new Set(effectiveLockedRows.map(row => Number(row.group_id)));
-    if (effectiveLockedRows.some(row => !options.has(Number(row.option_item_id)))) fail();
+    if (effectiveLockedRows.some(row => !options.has(Number(row.option_item_id)))) fail('LOCKED_OPTION_MISSING',{product_id:id,option_item_ids:effectiveLockedRows.filter(row=>!options.has(Number(row.option_item_id))).map(row=>Number(row.option_item_id))});
     const groupCounts=new Map();
     for(const [optionId,value] of options){
       const [rows]=await db.query(`SELECT oi.*, og.is_packaging, og.packaging_add_separately, COALESCE(oa.is_component, og.is_component_default) AS is_component_default,
@@ -138,21 +138,21 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
         JOIN prod_option_assignments oa ON oa.tenant_id=og.tenant_id AND oa.group_id=og.id AND oa.is_active=1
         LEFT JOIN prod_option_item_product_settings s ON s.tenant_id=oi.tenant_id AND s.option_item_id=oi.id AND s.product_id=oa.assign_id AND s.group_id=oi.group_id
         WHERE oi.tenant_id=? AND oi.id=? AND oi.is_active=1 AND oa.assign_type='product' AND oa.assign_id=?`,[tenantId,optionId,id]);
-      if(!rows.length)fail();const option=rows[0];let optionPrice=Number(option.price_value || 0), originalOptionPrice=optionPrice;
+      if(!rows.length)fail('OPTION_NOT_ASSIGNED',{product_id:id,option_item_id:optionId});const option=rows[0];let optionPrice=Number(option.price_value || 0), originalOptionPrice=optionPrice;
       if (!lockedIds.has(optionId)) groupCounts.set(Number(option.group_id),(groupCounts.get(Number(option.group_id)) || 0)+1);
       const [excluded]=await db.query("SELECT id FROM prod_option_item_exclusions WHERE tenant_id=? AND product_id=? AND group_id=? AND option_item_id=? LIMIT 1",[tenantId,id,option.group_id,optionId]);
-      if(excluded.length && !Number(option.is_packaging))fail();
+      if(excluded.length && !Number(option.is_packaging))fail('OPTION_EXCLUDED',{product_id:id,group_id:option.group_id,option_item_id:optionId});
       if (Number(option.is_packaging) && option.default_variant_group_id != null
           && (Number(value.variant_group_id) !== Number(option.default_variant_group_id)
-            || Number(value.variant_value_index ?? -1) !== Number(option.default_variant_value_index))) fail();
+            || Number(value.variant_value_index ?? -1) !== Number(option.default_variant_value_index))) fail('PACKAGING_VARIANT_MISMATCH',{product_id:id,option_item_id:optionId});
       const optionQty=quantity(value.qty ?? value.quantity);
-      if (lockedIds.has(optionId) && optionQty !== Math.max(1, Number(option.qty_min || 1))) fail();
-      if(optionQty<Number(option.qty_min || 0) || optionQty>Number(option.qty_max))fail();
+      if (lockedIds.has(optionId) && optionQty !== Math.max(1, Number(option.qty_min || 1))) fail('LOCKED_OPTION_QUANTITY',{product_id:id,option_item_id:optionId,quantity:optionQty,expected_quantity:Math.max(1,Number(option.qty_min||1))});
+      if(optionQty<Number(option.qty_min || 0) || optionQty>Number(option.qty_max))fail('OPTION_QUANTITY_LIMIT',{product_id:id,option_item_id:optionId,quantity:optionQty,minimum:option.qty_min,maximum:option.qty_max});
       let targetId=option.target_product_id;
       if(option.target_type==='category_pick'){
         targetId=Number(value.target_product_id || value.product_id);
         const [assigned]=await db.query("SELECT product_id FROM prod_product_categories WHERE tenant_id=? AND category_id=? AND product_id=?",[tenantId,option.target_category_id,targetId]);
-        if(!assigned.length)fail();
+        if(!assigned.length)fail('OPTION_TARGET_NOT_IN_CATEGORY',{product_id:id,option_item_id:optionId,target_product_id:targetId});
       }
       if(targetId){
         const target=await product(targetId, Number(option.is_packaging) === 1);
@@ -176,9 +176,9 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
         else if(option.price_mode==='from_target')optionPrice=selectedPrice;
         else if(option.price_mode==='delta')optionPrice=selectedPrice+Number(option.price_value || 0);
         else if(option.price_mode==='fixed')optionPrice+=selectedPrice-Number(target.price || 0);
-        else fail();
+        else fail('INVALID_OPTION_PRICE_MODE',{product_id:id,option_item_id:optionId,price_mode:option.price_mode});
         originalOptionPrice=option.price_mode==='fixed'?Math.max(optionPrice,Number(option.price_value || 0)):selectedPricing.originalPrice+(option.price_mode==='delta'?Number(option.price_value || 0):0);
-      } else if(option.price_mode!=='fixed')fail();
+      } else if(option.price_mode!=='fixed')fail('OPTION_TARGET_MISSING',{product_id:id,option_item_id:optionId});
       else if(costing)optionPrice=0;
       if (((costing && !respectSources) || usesProductPriceSource(p, "options")) && (!marginBaseOnly || Number(option.is_packaging) === 1)) {
         if (!costing && Number(option.is_packaging) !== 1) {
@@ -201,11 +201,11 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
         WHERE a.tenant_id=? AND a.assign_type='product' AND a.assign_id=? AND a.is_active=1 AND g.is_packaging=0`,[tenantId,id]);
       for(const group of groups){const count=groupCounts.get(Number(group.id)) || 0;
         const minimum=Math.max(Number(group.minimum || 0),Number(group.is_required)===1 && !lockedGroupIds.has(Number(group.id))?1:0);
-        if(count<minimum || (group.selection_type==='single' && count>1) || (group.maximum!=null && count>Number(group.maximum)))fail();}
+        if(count<minimum || (group.selection_type==='single' && count>1) || (group.maximum!=null && count>Number(group.maximum)))fail('OPTION_GROUP_SELECTION',{product_id:id,group_id:group.id,count,minimum,maximum:group.maximum,selection_type:group.selection_type});}
     }
     if(costing) {
       if (hasPackaging && !packagingAddSeparately && config?.saved_packaging && (!respectSources || usesProductPriceSource(p, "options"))) price += config.saved_packaging.cost - chargedPackagingCost;
-      if(!Number.isFinite(price) || price < 0)fail();
+      if(!Number.isFinite(price) || price < 0)fail('INVALID_COST',{product_id:id});
       return {price,originalPrice:price};
     }
     if (hasPackaging && !packagingAddSeparately && config?.saved_packaging && usesProductPriceSource(p, "options") && config.target_margin == null) {
@@ -214,13 +214,13 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
     }
     if(config?.mode === 'auto' && config.target_margin != null) {
       const margin = Number(config.target_margin);
-      if(!Number.isFinite(margin) || margin >= 100)fail();
+      if(!Number.isFinite(margin) || margin >= 100)fail('INVALID_TARGET_MARGIN',{product_id:id,target_margin:config.target_margin});
       const packagingPrice = hasPackaging && usesProductPriceSource(p, "options")
         ? (packagingAddSeparately ? chargedPackagingPrice : (config.saved_packaging?.price ?? packagingCost / (1 - margin / 100)) * variantAdjustment) : 0;
       price = savedBasePrice + packagingPrice + extraOptionPrice;
       originalPrice = price - extraOptionPrice + extraOptionOriginalPrice;
     }
-    if(!Number.isFinite(price)||price<0||!Number.isFinite(originalPrice))fail();return {price:applyProductPromoPricing(p,price,config?.mode === 'auto' && config.target_margin != null ? price : originalPrice,roundPrice),originalPrice:roundPrice(Math.max(price,originalPrice))};
+    if(!Number.isFinite(price)||price<0||!Number.isFinite(originalPrice))fail('INVALID_PRICE',{product_id:id});return {price:applyProductPromoPricing(p,price,config?.mode === 'auto' && config.target_margin != null ? price : originalPrice,roundPrice),originalPrice:roundPrice(Math.max(price,originalPrice))};
   }
   for(const item of items){
     const qty=quantity(item.qty ?? item.quantity);

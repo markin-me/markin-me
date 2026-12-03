@@ -5156,7 +5156,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     return rawIndex;
   }
 
-  function getDefaultOptionGroupItems(items, selectionType, minSelect, requiredSingle, packaging, maxSelect = null) {
+  function getDefaultOptionGroupItems(items, selectionType, minSelect, requiredSingle, packaging) {
     if (packaging) return items;
     const locked = items.filter(item => item.is_locked);
     const choices = items.filter(item => !item.is_locked);
@@ -5168,8 +5168,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       if (defaults.length >= Math.max(0, minSelect)) break;
       if (!defaults.includes(item)) defaults.push(item);
     }
-    const selected = maxSelect == null ? defaults : defaults.slice(0, Math.max(0, Number(maxSelect)));
-    return [...locked, ...selected];
+    return [...locked, ...defaults];
   }
 
   async function computeOptionItemResolvedDefaultPrice(optionItem, getConversionFactor, roundPrice, original = false) {
@@ -5304,10 +5303,15 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     const results = await Promise.all(items.map(async item => {
       const key = makePublicCacheKey('configured-catalog-price-v2', { tenantId, storeId, revision, rounding, item });
       const { payload } = await loadPublicCachedPayload(key, PUBLIC_CACHE_TTL_MS.productsBatchPassports, async () => {
-        const prices = await buildOnlineItemPrices({ db: pricingDb, tenantId, storeId,
-          items: [item], roundPrice, variantPrice: computeDisplayPriceForProduct,
-          conversion, validateAvailability: false });
-        return prices.get(item);
+        try {
+          const prices = await buildOnlineItemPrices({ db: pricingDb, tenantId, storeId,
+            items: [item], roundPrice, variantPrice: computeDisplayPriceForProduct,
+            conversion, validateAvailability: false });
+          return prices.get(item);
+        } catch (error) {
+          if (error.code === 'BAD_ITEMS') error.catalogProductId = Number(item.product_id);
+          throw error;
+        }
       });
       return [item, payload];
     }));
@@ -5410,7 +5414,6 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
          a.group_id,
          a.selection_type AS assignment_selection_type,
          a.min_select AS assignment_min_select,
-         COALESCE(a.max_select, g.max_select) AS max_select,
          g.selection_type AS group_selection_type,
          g.min_select AS group_min_select,
          g.is_required
@@ -5434,7 +5437,6 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         group_id: Number(row.group_id),
         selection_type: row.assignment_selection_type || row.group_selection_type || 'single',
         min_select: row.assignment_min_select ?? row.group_min_select ?? 0,
-        max_select: row.max_select,
         is_required: Number(row.is_required ?? 0) === 1,
       });
       optionGroupIds.add(Number(row.group_id));
@@ -5696,7 +5698,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         const selectionType = str(groupMeta.selection_type || assignment.selection_type || 'single').trim().toLowerCase() || 'single';
         const minSelect = Number(groupMeta.min_select ?? assignment.min_select ?? 0);
         const requiredSingle = selectionType === 'single' && (Number(groupMeta.is_required || 0) === 1 || minSelect > 0);
-        const selected = getDefaultOptionGroupItems(items, selectionType, minSelect, requiredSingle, groupMeta.is_packaging, assignment.max_select);
+        const selected = getDefaultOptionGroupItems(items, selectionType, minSelect, requiredSingle, groupMeta.is_packaging);
         for (const defaultItem of selected) {
           const qty = Math.max(1, Number(defaultItem.qty_min || 1));
           if (usesProductPriceSource(row, "options")) {
@@ -15233,6 +15235,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         ok: false, error: 'DB_ERROR',
         code: String(e?.code || e?.name || 'CATALOG_LOAD_FAILED'),
         message: String(e?.sqlMessage || e?.message || 'Catalog load failed').slice(0, 1000),
+        context: e?.pricingContext ? { catalog_product_id: e.catalogProductId, ...e.pricingContext } : undefined,
       });
     }
   });
@@ -16039,7 +16042,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           selectedOptionItems.push(out);
         };
 
-        getDefaultOptionGroupItems(items, selectionType, minSelect, requiredSingle, group.is_packaging, group.max_select)
+        getDefaultOptionGroupItems(items, selectionType, minSelect, requiredSingle, group.is_packaging)
           .forEach(item => addDefaultOptionItem(item, item.qty_min));
       });
 
@@ -16927,6 +16930,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         ok: false, error: 'DB_ERROR',
         code: String(e?.code || e?.name || 'CATALOG_LOAD_FAILED'),
         message: String(e?.sqlMessage || e?.message || 'Catalog load failed').slice(0, 1000),
+        context: e?.pricingContext ? { catalog_product_id: e.catalogProductId, ...e.pricingContext } : undefined,
       });
     }
   });
@@ -18452,7 +18456,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
             selectedOptionItems.push({ ...out, is_packaging: Boolean(groupMeta.is_packaging) });
           };
 
-          getDefaultOptionGroupItems(items, selectionType, minSelect, requiredSingle, groupMeta.is_packaging, assignment.max_select)
+          getDefaultOptionGroupItems(items, selectionType, minSelect, requiredSingle, groupMeta.is_packaging)
             .forEach(item => addDefaultOptionItem(item, item.qty_min));
         });
 
