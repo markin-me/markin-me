@@ -300,7 +300,7 @@ window.addEventListener('shop:kso-catalog-invalidated', event => {
 });
 
 window.addEventListener("shop:storefront-catalog-changed", event => {
-  const { ids, reset } = event.detail;
+  const { ids, reset, revision, scope } = event.detail;
   if (reset) resetFavoritesCache();
   if (reset) relatedProductData.clear();
   else ids.forEach(id => relatedProductData.delete(Number(id)));
@@ -319,10 +319,19 @@ window.addEventListener("shop:storefront-catalog-changed", event => {
     productDetailsConfigCache.delete(id);
     defaultPriceCache.delete(id);
   }
-  queueProductStockAvailabilityRefresh(refresh, { reason: "catalog_product_changed", delayMs: 0 });
   void (async () => {
     await preloadProductPassportsBatch(refresh, { details: true, force: true });
+    if (scope !== storefrontCatalogScope()) return;
+    const stockIds = refresh.filter(id => state.productCache.has(id));
+    const stockConfigs = await requestEffectiveConfigs(stockIds);
+    if (scope !== storefrontCatalogScope()) return;
+    for (const id of stockIds) {
+      const config = stockConfigs.data?.[id];
+      if (!config) throw new Error(`EFFECTIVE_CONFIG_MISSING:${id}`);
+      applyEffectiveStockConfigRow(id, config, effectiveConfigRequests.get(id)?.generation);
+    }
     if (refresh.length && (isKsoCatalogCache || isStorefrontCartVisible())) await warmupCartProducts();
+    if (scope !== storefrontCatalogScope()) return;
     const refreshed = new Set(refresh);
     let membershipChanged = false;
     for (const [categoryId, products] of state.productsByCategory) {
@@ -348,7 +357,6 @@ window.addEventListener("shop:storefront-catalog-changed", event => {
     if (reloadCategories || membershipChanged) renderProducts();
     else {
       scheduleSyncAllProductCardsFromCart(refresh);
-      queueProductStockAvailabilityRefresh(refresh, { reason: "catalog_product_updated", delayMs: 0 });
     }
     const ctx = openProductCtx;
     if (ctx?.container?.isConnected && refreshed.has(Number(ctx.productId))) {
@@ -360,7 +368,15 @@ window.addEventListener("shop:storefront-catalog-changed", event => {
       }
     }
     renderCart();
-  })().catch(error => console.error("Storefront catalog refresh failed", error));
+    await acknowledgeStorefrontChanges(scope, "pendingProducts", new Map(ids.map(id => [id, revision])));
+    if (reset) await acknowledgeStorefrontChanges(scope, "pendingReset", new Map([["all", revision]]));
+  })().catch(error => {
+    if (scope === storefrontCatalogScope()) {
+      ids.forEach(id => { if (storefrontProductRefreshVersions.get(id) === revision) storefrontProductRefreshVersions.delete(id); });
+      if (reset && storefrontResetRefreshRevision === revision) storefrontResetRefreshRevision = null;
+    }
+    console.error("Storefront catalog refresh failed", error);
+  });
 });
 
 function normalizeProductDetailIds(productIds, limit = 0) {
