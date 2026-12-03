@@ -39,6 +39,11 @@
         || !Array.isArray(passport.ingredients) || !Array.isArray(passport.variants)
         || (nativeRuntime() && (passport.packaging_assignments_included !== true || passport.component_assignments_included !== true));
     });
+    if (document.body.matches(".page-shop:not(.page-kso)")) {
+      if (incomplete.length) await window.preloadProductPassportsBatch(incomplete, { details: true });
+      ids.forEach(id => { if (!getPassport(id)) throw new Error(`PRODUCT_PASSPORT_UNAVAILABLE:${id}`); });
+      return;
+    }
     const missing = incomplete.filter(id => !passportRequests.has(id));
     if (missing.length) {
       const task = (async () => {

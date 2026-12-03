@@ -314,6 +314,12 @@ window.addEventListener("shop:storefront-catalog-changed", event => {
       || passport?.ingredients?.some(item => changed.has(Number(item.ingredient_id)))
       || passport?.optionGroups?.some(group => group.items?.some(item => changed.has(Number(item.target_product_id || item.product_id))));
   });
+  const refreshedComboProducts = new Set(refresh);
+  for (const [comboId, cached] of comboDetailsCache) {
+    if (reset || !cached.data || collectComboProductIds(cached.data).some(id => refreshedComboProducts.has(id))) {
+      comboDetailsCache.delete(comboId);
+    }
+  }
   for (const id of refresh) {
     upsellDefaultConfigCache.delete(id);
     productDetailsConfigCache.delete(id);
@@ -586,7 +592,8 @@ async function preloadProductPassportsBatch(productIds, opts = {}) {
   const waitingIds = new Set(ids.filter(id => {
     const existing = productPassportInflightById.get(id);
     if (isKsoCatalogCache && opts.force && !(opts.background && existing?.fresh && !existing.background)) return false;
-    if (!isKsoCatalogCache && !opts.background && ids.length === 1 && existing?.productCount > 1) return false;
+    if (!isKsoCatalogCache && !opts.background && existing
+        && (existing.background || existing.productCount > ids.length)) return false;
     return existing && (isKsoCatalogCache
       ? (existing.catalogGeneration === catalogGeneration &&
         (opts.background || (!existing.background && (ids.length !== 1 || existing.productCount === 1))))
@@ -612,7 +619,7 @@ async function preloadProductPassportsBatch(productIds, opts = {}) {
   const task = (async () => {
     if (!isKsoCatalogCache) syncStorefrontCatalogScope();
     if (!isKsoCatalogCache) {
-      await ensureStorefrontCatalogValidated();
+      await storefrontCheckpointReady;
       task.generation = storefrontCatalogGeneration;
     }
     const scope = storefrontCatalogScope();
@@ -625,7 +632,7 @@ async function preloadProductPassportsBatch(productIds, opts = {}) {
       generation = storefrontCatalogGeneration;
       const revision = storefrontCatalogRevision;
       const cached = !isKsoCatalogCache && !opts.force
-        ? await storefrontPassportStorage(ids, null, scope, revision).catch(error => {
+        ? await storefrontPassportStorage(ids, null, scope, revision, { validate: false }).catch(error => {
           console.warn('Storefront passport cache read failed:', error);
           return {};
         }) : {};
@@ -642,7 +649,7 @@ async function preloadProductPassportsBatch(productIds, opts = {}) {
       const endpoint = '/api/public/products/batch/full-passports';
       const responses = await Promise.all(chunks.map(chunk => apiJson(endpoint, {
         method: 'POST', background: Boolean(opts.background), body: { ids: chunk, fresh,
-          ...(!opts.background && ids.length === 1 ? { priority: true } : {}),
+          ...(!opts.background && (!isKsoCatalogCache || ids.length === 1) ? { priority: true } : {}),
           known_related_ids: isKsoCatalogCache ? [] : [...relatedProductData.keys()] },
       })));
       if (!isKsoCatalogCache && scope !== storefrontCatalogScope()) return;
@@ -864,7 +871,7 @@ function getSharedComboBlockPreviewWarm(cacheKey) {
   if (!key) return null;
   const entry = comboBlockPreviewWarmCache.get(key);
   if (!entry) return null;
-  if (Number(entry.expiresAt || 0) <= Date.now()) {
+  if (!document.body.matches(".page-shop:not(.page-kso)") && Number(entry.expiresAt || 0) <= Date.now()) {
     comboBlockPreviewWarmCache.delete(key);
     return null;
   }
@@ -885,7 +892,7 @@ function getSharedComboBlockPreviewResolved(cacheKey) {
   if (!key) return null;
   const entry = comboBlockPreviewResolvedCache.get(key);
   if (!entry) return null;
-  if (Number(entry.expiresAt || 0) <= Date.now()) {
+  if (!document.body.matches(".page-shop:not(.page-kso)") && Number(entry.expiresAt || 0) <= Date.now()) {
     comboBlockPreviewResolvedCache.delete(key);
     return null;
   }
@@ -1004,19 +1011,23 @@ async function resolveComboDetails(comboId, { force = false } = {}) {
   if (!Number.isFinite(safeComboId) || safeComboId <= 0) return null;
 
   const now = Date.now();
+  const storefront = document.body.matches(".page-shop:not(.page-kso)");
+  const scope = storefrontCatalogScope();
   const cached = comboDetailsCache.get(safeComboId);
-  if (!force && cached && cached.promise && Number(cached.expiresAt || 0) > now) {
+  if (!force && cached?.promise && (storefront ? cached.scope === scope : Number(cached.expiresAt || 0) > now)) {
     return cached.promise;
   }
 
   const promise = (async () => {
     const json = await apiJson("/api/public/combos/" + encodeURIComponent(safeComboId)
       + (document.body.matches(".page-shop") ? "?product_options=1" : ""));
+    if (storefront && scope !== storefrontCatalogScope()) throw new Error("STOREFRONT_SCOPE_CHANGED");
+    if (storefront && comboDetailsCache.get(safeComboId)?.promise !== promise) return resolveComboDetails(safeComboId);
     const data = json?.data || null;
     seedComboPreviewCachesFromComboData(data);
     const cachedEntry = comboDetailsCache.get(safeComboId);
     if (cachedEntry) cachedEntry.data = data;
-    if (data && typeof window.queueProductStockAvailabilityRefresh === "function") {
+    if (data && !storefront && typeof window.queueProductStockAvailabilityRefresh === "function") {
       window.queueProductStockAvailabilityRefresh(collectComboProductIds(data), {
         reason: "combo_details",
         delayMs: 0,
@@ -1026,17 +1037,17 @@ async function resolveComboDetails(comboId, { force = false } = {}) {
   })();
 
   comboDetailsCache.set(safeComboId, {
-    promise,
+    scope, promise,
     expiresAt: now + COMBO_DETAILS_CACHE_TTL_MS,
     ts: now,
   });
 
   try {
     const data = await promise;
-    if (!data) comboDetailsCache.delete(safeComboId);
+    if (!data && comboDetailsCache.get(safeComboId)?.promise === promise) comboDetailsCache.delete(safeComboId);
     return data;
   } catch (e) {
-    comboDetailsCache.delete(safeComboId);
+    if (comboDetailsCache.get(safeComboId)?.promise === promise) comboDetailsCache.delete(safeComboId);
     throw e;
   }
 }
@@ -1045,7 +1056,9 @@ async function warmComboDetailsData(comboData, opts = {}) {
   const ids = collectComboProductIds(comboData);
   if (!ids.length) return;
   if (document.body.matches(".page-shop")) {
-    await preloadProductPassportsBatch(ids, { details: true });
+    await preloadProductPassportsBatch(ids, { details: true,
+      ...(!isKsoCatalogCache && opts.background !== false ? { background: true } : {}),
+    });
     return;
   }
   const hasEmbeddedPreviews = Array.isArray(comboData?.blocks)
@@ -2070,7 +2083,6 @@ async function mountProductDetails(options = {}) {
     await preloadProductPassportsBatch([productId], { details: true });
     if (options.isCurrent && !options.isCurrent()) return null;
     if (!productPassportHasDetails(productId)) throw new Error('PRODUCT_PASSPORT_INCOMPLETE');
-    if (!isKsoCatalogCache && navigator.onLine !== false) await window.ensureFreshEffectiveStockConfig(productId);
     options = { ...options, product: getProductPassport(productId).product };
   }
   let initialValue = options.initialValue || options.prefillItem || null;
@@ -4268,7 +4280,7 @@ async function mountProductDetails(options = {}) {
           onBack: renderMainView,
         });
       }
-      if (typeof window.queueProductStockAvailabilityRefresh === "function") {
+      if (isKsoCatalogCache && typeof window.queueProductStockAvailabilityRefresh === "function") {
         window.queueProductStockAvailabilityRefresh(
           block.products.map((prod) => Number(prod?.product_id || 0)).filter((id) => Number.isFinite(id) && id > 0),
           { reason: "combo_picker", delayMs: 0 }

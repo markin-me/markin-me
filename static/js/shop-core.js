@@ -820,10 +820,10 @@
     }
   });
 
-  async function storefrontPassportStorage(ids, payload = null, scope = storefrontCatalogScope(), revision = storefrontCatalogRevision) {
+  async function storefrontPassportStorage(ids, payload = null, scope = storefrontCatalogScope(), revision = storefrontCatalogRevision, { validate = true } = {}) {
     await storefrontStorageUpdate;
     if (!payload) {
-      await ensureStorefrontCatalogValidated();
+      if (validate) await ensureStorefrontCatalogValidated();
       if (scope !== storefrontCatalogScope()) throw new Error('STOREFRONT_SCOPE_CHANGED');
       revision = storefrontCatalogRevision;
     }
@@ -13897,6 +13897,7 @@ async function initAddresses() {
 
   function updateStickySubcategoryRows() {
     if (!elProductsGrid) return;
+    if (!isKsoCatalogCache && document.body.classList.contains("shop-details-page-active")) return;
     if(isKsoCatalogCache&&!isMobileViewport())return;
     const rows = Array.from(elProductsGrid.querySelectorAll(".shop-category-subcategory-row"));
     if (!rows.length) return;
@@ -13954,6 +13955,7 @@ async function initAddresses() {
   }
 
   function updateActiveCategoryFromScroll() {
+    if (!isKsoCatalogCache && document.body.classList.contains("shop-details-page-active")) return;
     if (!categoryHeaders.length) return;
     if (isProgrammaticCategoryScroll) return;
     const isKsoPage = document.body?.classList.contains("page-kso");
@@ -14660,7 +14662,8 @@ async function initAddresses() {
 
       runWhenIdle(() => {
         try {
-          if (state.activeCategoryId != null) {
+          if (state.activeCategoryId != null
+              && (isKsoCatalogCache || !document.body.classList.contains("shop-details-page-active"))) {
             ensureCategoryLoaded(state.activeCategoryId, { limit: 200 });
           }
         } catch {}
@@ -14920,18 +14923,7 @@ async function initAddresses() {
           productLimit,
           comboLimit,
         });
-        if (productIds.length) {
-          if (isKsoCatalogCache) {
-            await refreshKsoEffectiveConfigs(productIds);
-            return;
-          }
-          const productsById = new Map();
-          productIds.forEach((id) => {
-            const product = state.productCache.get(Number(id));
-            if (product) productsById.set(Number(id), product);
-          });
-          await warmUpsellDefaultConfigBatch(productIds, productsById);
-        }
+        if (productIds.length && isKsoCatalogCache) await refreshKsoEffectiveConfigs(productIds);
         return;
       }
 
@@ -14949,7 +14941,7 @@ async function initAddresses() {
           eager: true,
         });
       }
-      if (productIds.length) {
+      if (productIds.length && isKsoCatalogCache) {
         const productsById = new Map();
         productIds.forEach((id) => {
           const product = state.productCache.get(Number(id));
