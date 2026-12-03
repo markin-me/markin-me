@@ -3833,10 +3833,6 @@ router.post('/admin/options/group-bundle', async (req, res) => {
         items.some(item => Number(item.qty_min ?? 1) !== Number(item.qty_max ?? 1)))) {
       throw new Error('INVALID_PACKAGING_CONFIGURATION');
     }
-    if ((selectionType === 'single' && selectedCount > 1) ||
-        (selectionType === 'multiple' && maxSelect != null && selectedCount > maxSelect)) {
-      throw new Error('INVALID_DEFAULT_COUNT');
-    }
     const variantGroupIds = [...new Set(items.map((item) => Number(item.default_variant_group_id))
       .filter((id) => Number.isInteger(id) && id > 0))];
     const allowedVariants = new Map();
@@ -4135,10 +4131,6 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
           (helpers.toBool(groupInput.is_active, true) && assignments.length && !selectedCount) ||
           items.some(item => Number(item.qty_min ?? 1) !== Number(item.qty_max ?? 1)))) {
         throw new Error('INVALID_PACKAGING_CONFIGURATION');
-      }
-      if ((selectionType === 'single' && selectedCount > 1) ||
-          (selectionType === 'multiple' && maxSelect != null && selectedCount > maxSelect)) {
-        throw new Error('INVALID_DEFAULT_COUNT');
       }
       const requestedVariantGroups = [...new Set(items
         .map((item) => Number(item.default_variant_group_id))
@@ -6574,19 +6566,6 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
         if (locked.some(setting => excludedItemIds.includes(Number(setting.option_item_id)))) {
           await conn.rollback();
           return res.status(400).json({ ok: false, error: 'INVALID_LOCKED_OPTION' });
-        }
-        const settingsById = new Map(itemSettings.map((setting) => [Number(setting.option_item_id), setting]));
-        const selectedCount = groupItemRows.filter((item) => {
-          if (excludedItemIds.includes(Number(item.id))) return false;
-          const setting = settingsById.get(Number(item.id));
-          if (helpers.toBool(setting?.is_locked, false)) return false;
-          const own = setting?.default_selected;
-          return own == null ? Boolean(item.default_selected) : helpers.toBool(own, false);
-        }).length;
-        if ((group?.selection_type === 'single' && selectedCount > 1) ||
-            (group?.selection_type === 'multiple' && group.max_select != null && selectedCount > Number(group.max_select))) {
-          await conn.rollback();
-          return res.status(400).json({ ok: false, error: 'INVALID_DEFAULT_COUNT' });
         }
         const variantGroupIds = [...new Set(itemSettings.map((setting) => Number(setting.default_variant_group_id))
           .filter((id) => Number.isInteger(id) && id > 0))];

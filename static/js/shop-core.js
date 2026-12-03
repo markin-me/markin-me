@@ -5876,6 +5876,7 @@
         if (state.productCache.has(productId) && pendingRevisions.get(productId)) completed.set(productId, pendingRevisions.get(productId));
       });
       await acknowledgeStorefrontChanges(requestScope, "pendingStock", completed);
+      if (completed.size) scheduleCatalogSnapshotSave();
       stockAvailabilityRetryDelay = 0;
       }
       pruneUnavailableCartItems();
@@ -9652,7 +9653,7 @@
     if (patch.updated_at != null) entry.updated_at = patch.updated_at;
     entry.ts = Date.now();
     if(isKsoCatalogCache&&!catalogCacheRestoring)catalogDirtyPassports.add(Number(productId));
-    if (typeof scheduleCatalogSnapshotSave === "function") scheduleCatalogSnapshotSave();
+    if (isKsoCatalogCache && typeof scheduleCatalogSnapshotSave === "function") scheduleCatalogSnapshotSave();
     return entry;
   }
 
@@ -14894,7 +14895,8 @@ async function initAddresses() {
   async function warmInitialCatalogInteractionData(opts = {}) {
     const categoryIds = Array.isArray(opts.categoryIds) ? opts.categoryIds : [state.activeCategoryId];
     const categoryProductCount = categoryIds.reduce((count, id) => count + (state.productsByCategory.get(Number(id))?.length || 0), 0);
-    const productLimit = Math.max(1, Number(opts.productLimit || INITIAL_CATALOG_PREFETCH_PRODUCTS), categoryProductCount);
+    const productLimit = Math.max(1, Number(opts.productLimit || INITIAL_CATALOG_PREFETCH_PRODUCTS),
+      isKsoCatalogCache ? categoryProductCount : 0);
     const comboLimit = Math.max(0, Number(opts.comboLimit || INITIAL_CATALOG_PREFETCH_COMBOS));
     const { productIds, comboIds } = collectInitialCatalogWarmIds({
       categoryIds: opts.categoryIds,

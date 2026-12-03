@@ -586,6 +586,7 @@ async function preloadProductPassportsBatch(productIds, opts = {}) {
   const waitingIds = new Set(ids.filter(id => {
     const existing = productPassportInflightById.get(id);
     if (isKsoCatalogCache && opts.force && !(opts.background && existing?.fresh && !existing.background)) return false;
+    if (!isKsoCatalogCache && !opts.background && ids.length === 1 && existing?.productCount > 1) return false;
     return existing && (isKsoCatalogCache
       ? (existing.catalogGeneration === catalogGeneration &&
         (opts.background || (!existing.background && (ids.length !== 1 || existing.productCount === 1))))
@@ -641,7 +642,7 @@ async function preloadProductPassportsBatch(productIds, opts = {}) {
       const endpoint = '/api/public/products/batch/full-passports';
       const responses = await Promise.all(chunks.map(chunk => apiJson(endpoint, {
         method: 'POST', background: Boolean(opts.background), body: { ids: chunk, fresh,
-          ...(isKsoCatalogCache && !opts.background && ids.length === 1 ? { priority: true } : {}),
+          ...(!opts.background && ids.length === 1 ? { priority: true } : {}),
           known_related_ids: isKsoCatalogCache ? [] : [...relatedProductData.keys()] },
       })));
       if (!isKsoCatalogCache && scope !== storefrontCatalogScope()) return;
@@ -2308,6 +2309,7 @@ async function mountProductDetails(options = {}) {
       onBack,
       returnTarget,
     });
+    standaloneDetailsContent.innerHTML = '<div class="shop-combo-picker-expand-loading">\u0417\u0430\u0433\u0440\u0443\u0437\u043a\u0430\u2026</div>';
     await mountProductDetails({ container: standaloneDetailsContent, product, productId: product?.id, mode: cartKey ? 'cart-edit' : 'cart',
       onBack: closeStandaloneDetailsPage,
       cartKey,

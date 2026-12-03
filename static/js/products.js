@@ -9724,22 +9724,9 @@ function updateOptionGroupSelectionUi() {
           String(row.tempId ?? row.id ?? row.target_product_id) === input.dataset.optionDefault
         );
         if (!item) return;
-        if (input.checked && getOptionGroupSelectionType() === "multiple_group") {
-          const max = Number(optionGroupMaxInput?.value || 0);
-          const selectedCount = state.optionDraft.items.filter((row) => Boolean(row.default_selected)).length;
-          if (max > 0 && selectedCount >= max) {
-            input.checked = false;
-            showToast(`Можно выбрать не больше ${max} пунктов по умолчанию.`);
-            return;
-          }
-        }
-        if (input.checked && getOptionGroupSelectionType() === "single") {
-          state.optionDraft.items.forEach((row) => { row.default_selected = 0; });
-        }
         item.default_selected = input.checked ? 1 : 0;
         state.optionPanel.itemsDirty = true;
         optionItemsList.querySelectorAll("[data-option-default]").forEach(checkbox => {
-          if (checkbox !== input && input.checked && selectionType === "single") checkbox.checked = false;
           checkbox.closest(".option-item-row").classList.toggle("is-default", checkbox.checked);
         });
       });
@@ -19571,22 +19558,7 @@ const isViewMode = state.comboPanel.mode === "view";
             renderProductOptionPickerList(overlay);
             return;
           }
-          if (input.checked && picker.selectionType === "single") {
-            picker.settings.forEach((setting, id) => { setting.default_selected = id === itemId ? 1 : 0; });
-          } else {
-            if (input.checked && picker.maxSelect != null) {
-              const count = picker.items.filter((item) => picker.selection.has(Number(item.id)) &&
-                !picker.settings.get(Number(item.id))?.is_locked &&
-                (picker.settings.get(Number(item.id))?.default_selected == null
-                  ? Boolean(item.default_selected) : Boolean(picker.settings.get(Number(item.id)).default_selected))).length;
-              if (count >= picker.maxSelect) {
-                input.checked = false;
-                showToast(`Можно выбрать не больше ${picker.maxSelect} пунктов по умолчанию.`);
-                return;
-              }
-            }
-            picker.settings.get(itemId).default_selected = input.checked ? 1 : 0;
-          }
+          picker.settings.get(itemId).default_selected = input.checked ? 1 : 0;
           renderProductOptionPickerList(overlay);
         });
       });
@@ -21023,24 +20995,7 @@ const isViewMode = state.comboPanel.mode === "view";
             input.checked = Boolean(settings.get(itemId).default_selected);
             return;
           }
-          if (input.checked && group.selection_type === "multiple" && group.max_select != null) {
-            const max = Number(group.max_select);
-            const selectedCount = (details?.items || []).filter((item) => {
-              if (Number(item.id) === itemId || item.is_excluded_for_product || settings.get(Number(item.id))?.is_locked) return false;
-              const own = settings.get(Number(item.id))?.default_selected;
-              return own == null ? Boolean(item.default_selected) : Boolean(own);
-            }).length;
-            if (selectedCount >= max) {
-              input.checked = false;
-              showToast(`Можно выбрать не больше ${max} пунктов по умолчанию.`);
-              return;
-            }
-          }
-          if (input.checked && group.selection_type === "single") {
-            settings.forEach((setting, id) => { setting.default_selected = id === itemId ? 1 : 0; });
-          } else {
-            settings.get(itemId).default_selected = input.checked ? 1 : 0;
-          }
+          settings.get(itemId).default_selected = input.checked ? 1 : 0;
           dirtyOptionSettingGroups.add(groupId);
           const groupElement = input.closest(".acc-item");
           groupElement?.querySelectorAll("[data-option-default]").forEach((checkbox) => {
@@ -27090,14 +27045,6 @@ const isViewMode = state.comboPanel.mode === "view";
     if (optionGroupSelectionInput) {
       optionGroupSelectionInput.addEventListener("change", () => {
         syncOptionDraftGroupFromForm();
-        if (getOptionGroupSelectionType() === "single" && state.optionDraft?.items) {
-          let firstSelected = false;
-          state.optionDraft.items.forEach((item) => {
-            if (!item.default_selected) return;
-            if (firstSelected) item.default_selected = 0;
-            else firstSelected = true;
-          });
-        }
         updateOptionGroupSelectionUi();
         // show qty controls immediately for selection type switch
         renderOptionItems(getOptionItemsSource());
