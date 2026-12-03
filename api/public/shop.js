@@ -16514,46 +16514,13 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     for (const product of Array.isArray(rows) ? rows : []) {
       const productId = Number(product?.id || 0);
       if (!(productId > 0)) continue;
-      try {
-        const availability = await buildStockAvailabilityForOrderItems({
-          db,
-          tenantId,
-          storeId,
-          items: [buildPublicFullProductDefaultStockItem(product, details)],
-        });
-        map.set(productId, availability);
-      } catch (e) {
-        map.set(productId, {
-          product_id: productId,
-          productId,
-          is_available: false,
-          isAvailable: false,
-          is_unlimited: false,
-          isUnlimited: false,
-          max_qty: 0,
-          maxQty: 0,
-          remaining_qty: 0,
-          remainingQty: 0,
-          requirements: [{
-            product_id: productId,
-            productId,
-            product_name: str(product?.name || ''),
-            productName: str(product?.name || ''),
-            required_qty: 1,
-            requiredQty: 1,
-            available_qty: 0,
-            availableQty: 0,
-            remaining_qty: 0,
-            remainingQty: 0,
-            is_unlimited: false,
-            isUnlimited: false,
-            can_fulfill: false,
-            canFulfill: false,
-            error: 'AVAILABILITY_CALC_FAILED',
-          }],
-          error: 'AVAILABILITY_CALC_FAILED',
-        });
-      }
+      const availability = await buildStockAvailabilityForOrderItems({
+        db,
+        tenantId,
+        storeId,
+        items: [buildPublicFullProductDefaultStockItem(product, details)],
+      });
+      map.set(productId, availability);
     }
     return map;
   }

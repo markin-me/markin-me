@@ -5103,7 +5103,7 @@
     const scope = checkoutSettingsScope();
     let token = getCustomerToken();
     const canRetry = (!opts.method || opts.method === 'GET')
-      || url === '/api/public/products/batch/categories';
+      || ['/api/public/products/batch/categories', '/api/public/products/batch/full-passports'].includes(url);
     let delay = 1000;
     const recovery = {};
     try {
@@ -5157,7 +5157,8 @@
     };
 
     const boundedRead = !isKsoCatalogCache && !opts.signal &&
-      ((!opts.method || opts.method === 'GET') || url === '/api/public/products/batch/categories');
+      ((!opts.method || opts.method === 'GET') || ['/api/public/products/batch/categories',
+        '/api/public/products/batch/full-passports', '/api/public/products/batch/default-cart-config'].includes(url));
     const tracksLoad = !isKsoCatalogCache && ((!opts.method || opts.method === 'GET')
       || /^\/api\/public\/(?:products|options|combos)\//.test(url));
     const controller = boundedRead ? new AbortController() : null;
@@ -5367,6 +5368,11 @@
   let effectiveConfigScope = '';
 
 
+  function isEffectiveStockConfig(config) {
+    return config && typeof config === "object" && typeof config.is_fulfillable === "boolean"
+      && Object.prototype.hasOwnProperty.call(config, "stock_qty");
+  }
+
   async function requestEffectiveConfigs(productIds, { force = false } = {}) {
     const scope = storefrontCatalogScope();
     if (effectiveConfigScope !== scope) {
@@ -5377,6 +5383,7 @@
     const missing = ids.filter(id => {
       const entry = effectiveConfigRequests.get(id);
       return !entry || entry.generation !== getStockConfigGeneration(id) || (force && entry.settled)
+        || (entry.settled && !isEffectiveStockConfig(entry.data))
         || (entry.settled && (!stockEventsSource || stockEventsSource.readyState !== WebSocket.OPEN) && Date.now() - entry.ts > 30000);
     });
     if (missing.length) {
@@ -5395,6 +5402,7 @@
           entry.settled = true;
           entry.ts = Date.now();
           entry.data = json.data?.[id];
+          if (entry.data && !isEffectiveStockConfig(entry.data)) throw new Error(`INVALID_EFFECTIVE_STOCK_CONFIG:${id}`);
           if (!entry.data && effectiveConfigRequests.get(id) === entry) effectiveConfigRequests.delete(id);
           return entry.data;
         }).catch(error => {
@@ -5629,6 +5637,7 @@
   function applyEffectiveStockConfigRow(productId, config, expectedGeneration = null) {
     const pid = Number(productId || 0);
     if (!(pid > 0) || !config || typeof config !== "object") return;
+    if (!isEffectiveStockConfig(config)) throw new Error(`INVALID_EFFECTIVE_STOCK_CONFIG:${pid}`);
     const currentGeneration = getStockConfigGeneration(pid);
     if (expectedGeneration != null && Number(expectedGeneration) !== currentGeneration) return;
     const product = state.productCache.get(pid) || getProductPassport(pid)?.product || null;
@@ -19249,6 +19258,7 @@ function updateCartBadge() {
   window.cacheUpsellDefaultConfig = function cacheUpsellDefaultConfig(productId, config) {
     const pid = Number(productId || 0);
     if (!Number.isFinite(pid) || pid <= 0 || !config || typeof config !== "object") return;
+    if (!isKsoCatalogCache && !isEffectiveStockConfig(config)) return;
     upsellDefaultConfigCache.set(pid, {
       scope: storefrontCatalogScope(),
       promise: Promise.resolve(config), data: config, ts: Date.now(), generation: getStockConfigGeneration(pid),

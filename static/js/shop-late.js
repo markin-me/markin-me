@@ -319,6 +319,7 @@ window.addEventListener("shop:storefront-catalog-changed", event => {
     productDetailsConfigCache.delete(id);
     defaultPriceCache.delete(id);
   }
+  queueProductStockAvailabilityRefresh(refresh, { reason: "catalog_product_changed", delayMs: 0 });
   void (async () => {
     await preloadProductPassportsBatch(refresh, { details: true, force: true });
     if (refresh.length && (isKsoCatalogCache || isStorefrontCartVisible())) await warmupCartProducts();
@@ -514,12 +515,12 @@ function applyProductPassportPayload(productId, payload, { effectiveGeneration =
   }
   if (effectiveConfigScope === storefrontCatalogScope()) {
     const live = effectiveConfigRequests.get(pid);
-    if (live?.data && live.generation === getStockConfigGeneration(pid)) {
+    if (isEffectiveStockConfig(live?.data) && live.generation === getStockConfigGeneration(pid)) {
       applyEffectiveStockConfigRow(pid, clonePassportValue(live.data), live.generation);
     }
   }
   if (!isKsoCatalogCache && effectiveGeneration !== null && effectiveGeneration === getStockConfigGeneration(pid)
-      && passport?.defaultConfig && typeof passport.defaultConfig === 'object') {
+      && isEffectiveStockConfig(passport?.defaultConfig)) {
     const scope = storefrontCatalogScope();
     if (effectiveConfigScope !== scope) { effectiveConfigRequests.clear(); effectiveConfigScope = scope; }
     // Reuse a network passport's calculation only when no newer calculation owns this product.
@@ -528,6 +529,7 @@ function applyProductPassportPayload(productId, payload, { effectiveGeneration =
       effectiveConfigRequests.set(pid, { generation: effectiveGeneration, data: config,
         promise: Promise.resolve(config), settled: true, ts: Date.now() });
       window.cacheUpsellDefaultConfig(pid, config);
+      applyEffectiveStockConfigRow(pid, config, effectiveGeneration);
     }
   }
 }
