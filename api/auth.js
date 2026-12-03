@@ -672,10 +672,10 @@ module.exports = function makeAuthRouter({ db, helpers }) {
     const normalized = helpers.normalizePhone(phone);
     if (!(Number(userId) > 0) || !normalized) return false;
     const [rows] = await db.query(
-      `SELECT verified_phone, phone_verified_at, conflict_code FROM auth_employee_customer_links
+      `SELECT verified_phone, phone_verified_at FROM auth_employee_customer_links
        WHERE tenant_id=? AND employee_id=? LIMIT 1`, [tenantId, userId]
     );
-    return Boolean(rows[0]?.phone_verified_at && !rows[0].conflict_code
+    return Boolean(rows[0]?.phone_verified_at
       && helpers.normalizePhone(rows[0].verified_phone) === normalized);
   }
 
