@@ -200,6 +200,7 @@ function resolveAdminPermission({ path, method, headers = {}, query = {}, body =
     return byAction('marketing.discounts');
   }
   if (route.startsWith('/important-messages')) {
+    if (route.endsWith('/restore')) return 'marketing.broadcasts.update';
     if (route.endsWith('/launch') || route.endsWith('/cancel') || route.endsWith('/delete-deliveries')) return 'marketing.broadcasts.send';
     if (route.endsWith('/state')) return 'marketing.broadcasts.update';
     return byAction('marketing.broadcasts');

@@ -8,6 +8,7 @@ const { sendMaxMessage } = require('./maxIntegration');
 const { getTenantBotConfig } = require('./messengerDelivery');
 const { fetchBotIdentity } = require('./messengerBotContacts');
 const { prepareCampaignAction } = require('./campaignActions');
+const { campaignRecipientChannels } = require('./campaignRecipients');
 
 function normalizeChannels(value) {
   const values = Array.isArray(value) ? value : String(value || '').split(',');
@@ -134,6 +135,7 @@ function buildMessageText(snapshot) {
 function buildActionButtons(snapshot, options = {}) {
   const prepared = Array.isArray(snapshot?.campaign_action?.buttons) ? snapshot.campaign_action.buttons : [];
   const buttons = prepared
+    .filter((button) => !['promo_code', 'link', 'product_collection'].includes(button?.type))
     .filter((button) => options.includeProducts === true || button?.type !== 'product')
     .map((button) => ({
       type: String(button?.type || ''),
@@ -143,8 +145,7 @@ function buildActionButtons(snapshot, options = {}) {
     }))
     .filter((button) => button.text && /^https:\/\//i.test(button.url));
   if (buttons.length) return options.includeProducts === true ? buttons : buttons.slice(0, 30);
-  const explicit = String(snapshot.link_url || '').trim();
-  return /^https:\/\//i.test(explicit) ? [{ text: 'Открыть', url: explicit }] : [];
+  return [];
 }
 
 function getLocalImage(snapshot) {
@@ -395,13 +396,16 @@ async function createRun(db, { tenantId, storeId, message, channels, idempotency
     const config = await getTenantBotConfig(db, tenantId, provider, { allowDisabled: true, customer: true });
     identities[provider] = (await fetchBotIdentity(config)).id;
   }
-  const selectedRecipientIds = message.recipient_mode === 'selected'
-    ? Array.from(new Set((Array.isArray(message.recipient_ids) ? message.recipient_ids : []).map(Number).filter((id) => Number.isInteger(id) && id > 0)))
-    : [];
-  if (message.recipient_mode === 'selected' && !selectedRecipientIds.length) {
-    throw Object.assign(new Error('RECIPIENTS_REQUIRED'), { status: 400, code: 'RECIPIENTS_REQUIRED' });
-  }
-  const recipientSql = selectedRecipientIds.length ? ' AND c.id IN (?)' : '';
+  const audiences = campaignRecipientChannels(message);
+  const recipientParams = [];
+  const recipientSql = ' AND (' + selectedChannels.map((channel) => {
+    const audience = audiences[channel];
+    recipientParams.push(channel === 'telegram' ? 'tg' : 'max');
+    if (audience.recipient_mode !== 'selected') return '(mc.provider=?)';
+    if (!audience.recipient_ids.length) throw Object.assign(new Error('RECIPIENTS_REQUIRED'), { status: 400, code: 'RECIPIENTS_REQUIRED' });
+    recipientParams.push(audience.recipient_ids);
+    return '(mc.provider=? AND c.id IN (?))';
+  }).join(' OR ') + ')';
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
@@ -429,7 +433,7 @@ async function createRun(db, { tenantId, storeId, message, channels, idempotency
           AND contact.bot_id=CASE mc.provider WHEN 'tg' THEN ? WHEN 'max' THEN ? END
         WHERE c.tenant_id=? AND c.store_id=? AND COALESCE(c.is_active,1)=1
           AND mc.provider IN (?)${recipientSql}`,
-      [identities.tg || '', identities.max || '', tenantId, storeId, selectedChannels.map((channel) => channel === 'telegram' ? 'tg' : channel), ...(selectedRecipientIds.length ? [selectedRecipientIds] : [])]
+      [identities.tg || '', identities.max || '', tenantId, storeId, selectedChannels.map((channel) => channel === 'telegram' ? 'tg' : channel), ...recipientParams]
     );
     if (recipients.length) {
       await conn.query(
@@ -572,6 +576,7 @@ async function tickCampaignSchedules(db, options = {}) {
         );
       }
       if (schedule) await refreshCampaignLifecycle(db, schedule.tenant_id, schedule.store_id, schedule.message_id);
+      if (schedule && typeof options.onProgress === 'function') options.onProgress({ tenantId: schedule.tenant_id, storeId: schedule.store_id, messageId: schedule.message_id });
     }
   }
 
@@ -603,6 +608,7 @@ async function tickCampaignSchedules(db, options = {}) {
     [schedule.tenant_id, schedule.store_id, schedule.message_id, schedule.channel, 'channel_ended', JSON.stringify({ schedule_id: endId, end_action: schedule.end_action })]
   );
   await refreshCampaignLifecycle(db, schedule.tenant_id, schedule.store_id, schedule.message_id);
+  if (typeof options.onProgress === 'function') options.onProgress({ tenantId: schedule.tenant_id, storeId: schedule.store_id, messageId: schedule.message_id });
 }
 
 function createCampaignDeliveryWorker(db, options = {}) {
@@ -698,10 +704,10 @@ function createCampaignDeliveryWorker(db, options = {}) {
       );
       await db.query(
         `UPDATE mkt_campaign_deliveries d
-           JOIN mkt_campaign_channel_schedules s ON s.run_id=d.run_id
+           LEFT JOIN mkt_campaign_channel_schedules s ON s.run_id=d.run_id
             SET d.deletion_state='pending',d.deletion_available_at=NOW(6),d.deletion_requested_at=NOW(6)
           WHERE d.id=? AND d.state='sent' AND d.deletion_state='not_requested'
-            AND s.state='completed' AND s.end_action='delete'`,
+            AND (d.deletion_requested_at IS NOT NULL OR (s.state='completed' AND s.end_action='delete'))`,
         [id]
       );
     } catch (error) {
@@ -736,6 +742,7 @@ function createCampaignDeliveryWorker(db, options = {}) {
         WHERE r.id=? AND r.status<>'cancelled'`,
       [job.run_id]
     );
+    if (typeof options.onProgress === 'function') options.onProgress({ tenantId: job.tenant_id, storeId: job.store_id });
   }
 
   async function tickDeletion() {
@@ -776,6 +783,7 @@ function createCampaignDeliveryWorker(db, options = {}) {
       if (job.provider === 'tg') await deleteTelegramMessages(token, job.provider_user_id, messageIds);
       else await deleteMaxMessages(token, messageIds);
       await db.query(`UPDATE mkt_campaign_deliveries SET deletion_state='deleted',deleted_at=NOW(6),deletion_error_code=NULL,deletion_lease_token=NULL,deletion_lease_until=NULL WHERE id=? AND deletion_lease_token=?`, [id, lease]);
+      if (typeof options.onProgress === 'function') options.onProgress({ tenantId: job.tenant_id, storeId: job.store_id });
     } catch (error) {
       const attempts = Number(job.deletion_attempts || 0);
       const permanent = isPermanentError(error) || attempts >= 5;

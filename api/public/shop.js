@@ -4783,9 +4783,10 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       req.headers['x-no-compression'] = '1';
       const tenantId = helpers.getTenantId(req);
       const storeId = helpers.getStoreId(req);
-      const customer = await getCustomerByToken(tenantId, str(req.headers['x-customer-token'] || req.query.customer_token));
+      const campaignsOnly = req.query.topic === 'campaigns';
+      const customer = campaignsOnly ? null : await getCustomerByToken(tenantId, str(req.headers['x-customer-token'] || req.query.customer_token));
       const customerId = Number(customer?.id || 0);
-      if (!(customerId > 0)) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED' });
+      if (!campaignsOnly && !(customerId > 0)) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED' });
       res.status(200);
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -4794,6 +4795,13 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       if (typeof res.flushHeaders === 'function') res.flushHeaders();
       if (req.socket && typeof req.socket.setTimeout === 'function') req.socket.setTimeout(0);
       const write = (payload) => {
+        if (campaignsOnly) {
+          if (payload?.event === 'campaign.changed') {
+            res.write('event: campaign.changed\ndata: {}\n\n');
+            res.flush?.();
+          }
+          return;
+        }
         if (payload?.event !== 'order.updated' || Number(payload?.data?.customer_id || 0) !== customerId) return;
         res.write(`event: order.updated\ndata: ${JSON.stringify(payload.data)}\n\n`);
         if (typeof res.flush === 'function') res.flush();

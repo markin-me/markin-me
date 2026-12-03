@@ -3647,6 +3647,9 @@ body[data-admin-active-page] .sidebar-edge-toggle .sidebar-edge-icon{
 .important-campaign-history-row span{color:var(--color-text-muted);font-size:12px}
 .important-campaign-management-actions{display:grid;gap:8px}
 .important-messages-content-view{min-width:0}
+.important-messages-tabs{display:flex;gap:8px;margin-bottom:16px;border-bottom:1px solid var(--border-color,#e5e7eb)}
+.important-messages-tab{padding:10px 16px;border:0;border-bottom:2px solid transparent;background:transparent;color:inherit;font:inherit;cursor:pointer}
+.important-messages-tab.is-active{border-bottom-color:var(--primary-color,#ff6b00);font-weight:600}
 .important-messages-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:16px}
 .important-messages-stat{display:grid;gap:3px;padding:14px;border:1px solid var(--color-border);border-radius:15px;background:var(--color-surface)}
 .important-messages-stat span,.important-messages-stat small{color:var(--color-text-muted);font-size:11px}
