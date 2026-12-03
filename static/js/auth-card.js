@@ -122,6 +122,13 @@
     if(!employee)root.insertBefore(identity.parentElement,form);
     if(!employee){identity.value=options.phone||'+7';identity.inputMode='tel';identity.addEventListener('input',()=>d.enforcePhonePrefix?.(identity));}
     const secret=input(recovery?'Повторите пароль':employee?'Пароль':'Дата рождения',employee?'password':'text',recovery?'Повторите новый пароль':employee?'Пароль':'ДД.ММ.ГГГГ');
+    if (employee && !recovery) {
+      for (const field of [identity, secret]) {
+        field.addEventListener('paste', (event) => {
+          if (customerPhase === 'credentials') event.stopPropagation();
+        });
+      }
+    }
     if(recovery){identity.autocomplete='new-password';secret.autocomplete='new-password';identity.minLength=12;secret.minLength=12;form.classList.remove('hidden');}
     if(!recovery)secret.autocomplete=employee?'current-password':'bday';if(!employee){secret.inputMode='numeric';secret.addEventListener('input',()=>{if(customerPhase==='birthday')d.handleBirthdayInput?.(secret);else secret.value=secret.value.replace(/\D/g,'').slice(0,4);});}
     const submit=document.createElement('button');submit.type='submit';submit.className='btn btn-primary';submit.textContent=recovery?'Подтвердить в мессенджере':'Войти';form.append(submit);
