@@ -14058,7 +14058,8 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       if (!Number.isFinite(id) || id <= 0) return res.status(400).json({ ok: false, error: 'BAD_ID' });
       const version = await buildMobileCatalogSnapshotVersion(tenantId, storeId);
       const productOptions = req.query.product_options === '1';
-      const cacheKey = makePublicCacheKey('combo-by-id', { tenantId, storeId, id, version, productOptions });
+      const structureOnly = productOptions && req.query.structure_only === '1';
+      const cacheKey = makePublicCacheKey('combo-by-id', { tenantId, storeId, id, version, productOptions, structureOnly });
       const { payload, cacheState } = await loadPublicCachedPayload(
         cacheKey,
         PUBLIC_CACHE_TTL_MS.comboById,
@@ -14094,10 +14095,11 @@ window.location.replace(${JSON.stringify(redirectUrl)});
                ORDER BY bp.sort_order ASC, bp.id ASC`,
               [storeId, tenantId, sb.block_id]
             );
-            await applyPublicProductAvailability(productsRaw, tenantId, storeId);
-            const availableProductsRaw = productsRaw.filter((r) => r.is_available === true && (combo.sale_mode === 'preorder' || r.sale_mode !== 'preorder'));
+            if (!structureOnly) await applyPublicProductAvailability(productsRaw, tenantId, storeId);
+            const availableProductsRaw = productsRaw.filter((r) => (structureOnly || r.is_available === true)
+              && (combo.sale_mode === 'preorder' || r.sale_mode !== 'preorder'));
             const minSelect = Math.max(1, Number(sb.min_select) || 1);
-            if (availableProductsRaw.length < minSelect) {
+            if (!structureOnly && availableProductsRaw.length < minSelect) {
               const err = new Error('OUT_OF_STOCK');
               err.httpStatus = 409;
               throw err;
@@ -14117,7 +14119,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
                 unit_id: r.unit_id ? Number(r.unit_id) : null,
                 sort_order: r.sort_order,
                 is_default: Number(r.is_default) === 1,
-                is_available: true,
+                ...(!structureOnly ? { is_available: true } : {}),
                 product_photo: photos.length ? photos[0] : null,
               };
             });
@@ -15212,12 +15214,8 @@ window.location.replace(${JSON.stringify(redirectUrl)});
 
       // Р вЂ”Р В°Р С–РЎР‚РЎС“Р В¶Р В°Р ВµР С Р С”Р С•Р СР В±Р С• Р Т‘Р В»РЎРЏ Р Р†РЎРѓР ВµРЎвЂ¦ Р С”Р В°РЎвЂљР ВµР С–Р С•РЎР‚Р С‘Р в„– Р С—Р В°РЎР‚Р В°Р В»Р В»Р ВµР В»РЎРЉР Р…Р С•
       const combosResults = await mapWithConcurrency(categoryIds, 4, async (id) => {
-        try {
-          const combos = await getCombosForCategoryCached(tenantId, storeId, id, catalogVersion);
-          return [id, combos];
-        } catch {
-          return [id, []];
-        }
+        const combos = await getCombosForCategoryCached(tenantId, storeId, id, catalogVersion);
+        return [id, combos];
       });
       const combosByCategory = {};
       for (const [id, combos] of combosResults) combosByCategory[id] = combos;

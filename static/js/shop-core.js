@@ -820,21 +820,33 @@
     }
   });
 
-  async function storefrontPassportStorage(ids, payload = null, scope = storefrontCatalogScope(), revision = storefrontCatalogRevision, { validate = true } = {}) {
+  async function storefrontPassportStorage(ids, payload = null, scope = storefrontCatalogScope(), revision = storefrontCatalogRevision, { validate = true, resource = "passport" } = {}) {
     await storefrontStorageUpdate;
     if (!payload) {
       if (validate) await ensureStorefrontCatalogValidated();
       if (scope !== storefrontCatalogScope()) throw new Error('STOREFRONT_SCOPE_CHANGED');
       revision = storefrontCatalogRevision;
     }
-    if (scope !== storefrontCatalogScope() || (payload && revision !== storefrontCatalogRevision)) throw new Error('STOREFRONT_CACHE_SCOPE_OR_REVISION_CHANGED');
+    if (scope !== storefrontCatalogScope() || (payload && resource !== "snapshot" && revision !== storefrontCatalogRevision)) throw new Error('STOREFRONT_CACHE_SCOPE_OR_REVISION_CHANGED');
     const db = await checkoutSettingsDb();
     return new Promise((resolve, reject) => {
       const tx = db.transaction("catalog", payload ? "readwrite" : "readonly");
       const store = tx.objectStore("catalog");
       const rows = {};
       for (const id of ids) {
-        const key = scope + "passport:" + id;
+        const key = scope + resource + ":" + id;
+        if (resource !== "passport") {
+          if (payload) {
+            if (payload[id]) store.put({ revision, ts: Date.now(), value: payload[id] }, key);
+            else store.delete(key);
+          } else {
+            const request = store.get(key);
+            request.onsuccess = () => {
+              if (request.result && (resource === "snapshot" || request.result.revision === revision)) rows[id] = request.result.value;
+            };
+          }
+          continue;
+        }
         if (payload) {
           if (payload[id]) {
             const passport = { ...payload[id] };
@@ -956,6 +968,13 @@
                 || passport?.ingredients?.some(item => changed.has(Number(item.ingredient_id)))
                 || (passport?.options || passport?.optionGroups || []).some(group => group.items?.some(item =>
                   changed.has(Number(item.target_product_id || item.product_id))));
+              if (affected) cursor.delete();
+              else if (row.revision === fromRevision) cursor.update({ ...row, revision: next });
+            }
+            if (String(cursor.key).startsWith(scope + "combo:")) {
+              const row = cursor.value;
+              const affected = reset || (row.value?.blocks || []).some(block =>
+                (block.products || []).some(product => changed.has(Number(product.product_id))));
               if (affected) cursor.delete();
               else if (row.revision === fromRevision) cursor.update({ ...row, revision: next });
             }
@@ -5820,6 +5839,10 @@
     ids.forEach((rawId) => {
       const pid = Number(rawId || 0);
       if (isKsoCatalogCache && getProductPassport(pid)?.defaultConfig?.is_fulfillable != null) return;
+      const cached = effectiveConfigRequests.get(pid);
+      if (!isKsoCatalogCache && effectiveConfigScope === storefrontCatalogScope()
+          && cached?.settled && cached.generation === getStockConfigGeneration(pid)
+          && isEffectiveStockConfig(cached.data) && !storefrontStockRevisions.has(pid)) return;
       if (Number.isFinite(pid) && pid > 0) stockAvailabilityBatchPendingIds.add(pid);
     });
     if (!stockAvailabilityBatchPendingIds.size) return;
@@ -5858,10 +5881,7 @@
       if (isKsoCatalogCache) {
         await refreshKsoEffectiveConfigs(ids);
       } else {
-      const json = await apiJson('/api/public/products/batch/default-cart-config', {
-        method: 'POST',
-        body: { ids },
-      });
+      const json = await requestEffectiveConfigs(ids);
       if (requestScope !== storefrontCatalogScope()) return;
       const configs = json?.data && typeof json.data === "object" ? json.data : {};
       const completed = new Map();
@@ -5875,8 +5895,12 @@
         applyEffectiveStockConfigRow(productId, config, requestGenerations.get(productId));
         if (state.productCache.has(productId) && pendingRevisions.get(productId)) completed.set(productId, pendingRevisions.get(productId));
       });
+      if (completed.size) await saveCatalogSnapshotFromState({ required: true });
+      else scheduleCatalogSnapshotSave();
       await acknowledgeStorefrontChanges(requestScope, "pendingStock", completed);
-      if (completed.size) scheduleCatalogSnapshotSave();
+      if (requestScope === storefrontCatalogScope()) completed.forEach((revision, id) => {
+        if (storefrontStockRevisions.get(id) === revision) storefrontStockRevisions.delete(id);
+      });
       stockAvailabilityRetryDelay = 0;
       }
       pruneUnavailableCartItems();
@@ -15042,6 +15066,12 @@ async function initAddresses() {
     else state.activeSubcategoryByCategory.delete(categoryId);
 
     updateCatalogSubcategoryChipsActive(categoryId);
+    if (!isKsoCatalogCache) {
+      renderProducts({ appendOnly: true, reconcile: true, categoryIds: [categoryId] });
+      await ensureCategoryLoaded(categoryId);
+      scrollToCategory(categoryId, { alignFirstCard: true });
+      return;
+    }
     const targetCategoryId = subcategoryId > 0 ? subcategoryId : categoryId;
     const hasCachedProducts = state.productsByCategory instanceof Map && state.productsByCategory.has(targetCategoryId);
     const hasCachedCombos = state.combosByCategory instanceof Map && state.combosByCategory.has(targetCategoryId);
@@ -15112,12 +15142,14 @@ async function initAddresses() {
 
   function renderProducts(opts = {}) {
     const appendOnly = !!opts.appendOnly;
+    const reconcile = appendOnly && !!opts.reconcile;
+    const renderedProductIds = [];
     const allowCritical = !appendOnly;
     if (!appendOnly) {
       elProductsGrid.innerHTML = "";
     }
 
-    const categories = getVisibleCategories();
+    const categories = getVisibleCategories().filter(category => !opts.categoryIds || opts.categoryIds.includes(Number(category.id)));
     let totalProducts = 0;
     const CRITICAL_PRODUCT_CARDS = 16;
     let globalCardIndex = 0; // ???????? ?????? ???????? (?????? + ?????) ??? ????????????? ???????????
@@ -15142,15 +15174,18 @@ async function initAddresses() {
         if (!subcategoryRow) {
           subcategoryRow = document.createElement("div");
           header.after(subcategoryRow);
+          renderCategorySubcategoryRow(subcategoryRow, c);
+        } else if (!appendOnly) {
+          renderCategorySubcategoryRow(subcategoryRow, c);
         }
-        renderCategorySubcategoryRow(subcategoryRow, c);
       } else if (subcategoryRow) {
         subcategoryRow.remove();
       }
 
       let insertBefore = null;
-      const existingProductIds = appendOnly ? new Set() : null;
-      const existingComboIds = appendOnly ? new Set() : null;
+      const existingProductIds = appendOnly ? new Map() : null;
+      const existingComboIds = appendOnly ? new Map() : null;
+      const orderedCards = reconcile ? [] : null;
       if (appendOnly) {
         let n = header.nextSibling;
         while (n) {
@@ -15165,15 +15200,26 @@ async function initAddresses() {
         while (m && m !== insertBefore) {
           if (m.nodeType === 1 && m.classList && m.classList.contains("sp-card")) {
             const pid = Number(m.getAttribute("data-product-id"));
-            if (Number.isFinite(pid)) existingProductIds.add(pid);
+            if (pid > 0) existingProductIds.set(pid, m);
             const coid = Number(m.getAttribute("data-combo-id"));
-            if (Number.isFinite(coid)) existingComboIds.add(coid);
+            if (coid > 0) existingComboIds.set(coid, m);
           }
           m = m.nextSibling;
         }
       }
 
       const products = getCatalogDisplayList(c, state.productsByCategory);
+      const combos = getCatalogDisplayList(c, state.combosByCategory);
+      if (reconcile) {
+        const wantedProducts = new Set(products.map(product => Number(product.id)));
+        const wantedCombos = new Set(combos.filter(isComboCatalogEntryAvailable).map(combo => Number(combo.id)));
+        for (const [id, card] of existingProductIds) if (!wantedProducts.has(id)) {
+          card.remove(); existingProductIds.delete(id);
+        }
+        for (const [id, card] of existingComboIds) if (!wantedCombos.has(id)) {
+          card.remove(); existingComboIds.delete(id);
+        }
+      }
       totalProducts += products.length;
       const frag = document.createDocumentFragment();
       const prefetchProductIds = [];
@@ -15182,12 +15228,17 @@ async function initAddresses() {
       products.forEach((listedProduct) => {
         const id = Number(listedProduct.id);
         if (!Number.isFinite(id)) return;
-        if (appendOnly && existingProductIds && existingProductIds.has(id)) return;
+        if (appendOnly && existingProductIds.has(id)) {
+          orderedCards?.push(existingProductIds.get(id));
+          return;
+        }
         const p = state.productCache.get(id) || listedProduct;
         prefetchProductIds.push(id);
+        renderedProductIds.push(id);
 
         const card = createCatalogProductCard(p, { isCriticalCard: allowCritical && globalCardIndex < CRITICAL_PRODUCT_CARDS });
         frag.appendChild(card);
+        orderedCards?.push(card);
 
         // ???? ? ??????? ?? ?????? display_price ? ?????????? ?????????? ???????? ? ????????? ????
         // display_price calculation is deferred for performance (handled in shop-late/product details)
@@ -15203,15 +15254,18 @@ async function initAddresses() {
       }
 
       // ???????? ?????-??????? ? ???? ?????????
-      const combos = getCatalogDisplayList(c, state.combosByCategory);
       combos.forEach((combo) => {
         const comboId = Number(combo.id);
         if (!Number.isFinite(comboId)) return;
-        if (appendOnly && existingComboIds && existingComboIds.has(comboId)) return;
+        if (appendOnly && existingComboIds.has(comboId)) {
+          orderedCards?.push(existingComboIds.get(comboId));
+          return;
+        }
         if (!isComboCatalogEntryAvailable(combo)) return;
         prefetchComboIds.push(comboId);
         const card = createCatalogComboCard(combo, { isCriticalCard: allowCritical && globalCardIndex < CRITICAL_PRODUCT_CARDS });
         frag.appendChild(card);
+        orderedCards?.push(card);
         totalProducts += 1;
         globalCardIndex += 1;
       });
@@ -15224,20 +15278,27 @@ async function initAddresses() {
       }
       if (appendOnly) {
         elProductsGrid.insertBefore(frag, insertBefore);
+        if (reconcile) {
+          let anchor = (subcategoryRow || header).nextSibling;
+          for (const card of orderedCards) {
+            if (card !== anchor) elProductsGrid.insertBefore(card, anchor);
+            anchor = card.nextSibling;
+          }
+        }
       } else {
         elProductsGrid.appendChild(frag);
       }
     });
 
-    if (!appendOnly && elProductsEmpty) {
-      if (totalProducts === 0) elProductsEmpty.classList.remove("hidden");
-      else elProductsEmpty.classList.add("hidden");
+    if (elProductsEmpty && (!appendOnly || !isKsoCatalogCache)) {
+      elProductsEmpty.classList.toggle("hidden", appendOnly ? !!elProductsGrid.querySelector(".sp-card") : totalProducts > 0);
     }
 
     updateCartBadge();
     refreshCategoryHeaders();
     updateStickySubcategoryRows();
-    queueVisibleProductStockRefresh("render_products", appendOnly ? 120 : 40);
+    if (isKsoCatalogCache) queueVisibleProductStockRefresh("render_products", appendOnly ? 120 : 40);
+    else queueProductStockAvailabilityRefresh(renderedProductIds, { reason: "render_products", delayMs: appendOnly ? 120 : 40 });
   }
 
   function applyCardState() {
@@ -18390,11 +18451,22 @@ function updateCartBadge() {
   // -----------------------------
   const __loadingCategoryIds = new Set();
   const __categoryLoadLimit = new Map();
+  const storefrontCategoryRequests = new Map();
 
   async function ensureCategoryLoaded(categoryId, opts = {}) {
     const cid = Number(categoryId);
     if (!Number.isFinite(cid)) return [];
     if (!(state.productsByCategory instanceof Map)) state.productsByCategory = new Map();
+    if (!isKsoCatalogCache) {
+      const category = state.categories.find(row => Number(row.id) === cid) || { id: cid };
+      const missing = collectCatalogCategoryIds([category]).filter(id =>
+        !state.productsByCategory.has(id) || !catalogCompleteCategories.has(id));
+      if (!missing.length) return state.productsByCategory.get(cid) || [];
+      await loadProductsByCategory({ categoryIds: missing });
+      renderProducts({ appendOnly: true, reconcile: true, categoryIds: [cid] });
+      prioritizeAboveFoldCardImages();
+      return state.productsByCategory.get(cid) || [];
+    }
 
     const limitRaw = Number(opts.limit);
     const desired = (Number.isFinite(limitRaw) && limitRaw > 0) ? Math.min(200, Math.max(1, limitRaw)) : 0;
@@ -18432,8 +18504,8 @@ function updateCartBadge() {
     if (Number.isFinite(id) && id > 0) {
       updateCatalogSubcategoryChipsActive(id);
     }
-    renderProducts();
-    saveCatalogSnapshotFromState();
+    renderProducts(isKsoCatalogCache ? {} : { appendOnly: true, reconcile: true, categoryIds: [id] });
+    if (isKsoCatalogCache) saveCatalogSnapshotFromState();
     // Don't block click -> scroll; load in background.
     void Promise.resolve(ensureCategoryLoaded(categoryId, { limit: 200 })).then(() =>
       warmInitialCatalogInteractionData({ categoryIds: [id] })
@@ -18454,7 +18526,7 @@ function updateCartBadge() {
     return out;
   }
 
-  function saveCatalogSnapshotFromState() {
+  function saveCatalogSnapshotFromState({ required = false } = {}) {
     if(isKsoCatalogCache){scheduleCatalogSnapshotSave();return;}
     try {
       const payload = {
@@ -18462,6 +18534,12 @@ function updateCartBadge() {
         ts: Date.now(),
         activeCategoryId: Number(state.activeCategoryId || 0) || null,
         categories: Array.isArray(state.categories) ? state.categories : [],
+        scope: storefrontCatalogScope(),
+        categoryLimits: Object.fromEntries(__categoryLoadLimit),
+        categoryComplete: Object.fromEntries([...catalogCompleteCategories].map(id => [id, true])),
+        effectiveConfigs: Object.fromEntries([...effectiveConfigRequests].filter(([id, entry]) =>
+          entry.settled && entry.generation === getStockConfigGeneration(id) && isEffectiveStockConfig(entry.data))
+          .map(([id, entry]) => [id, entry.data])),
         productsByCategory: Object.fromEntries([...state.productsByCategory].map(([id, products]) => [id,
           products.map(product => state.productCache.get(Number(product.id)) || product)])),
         combosByCategory: mapToPlainObject(state.combosByCategory),
@@ -18469,8 +18547,9 @@ function updateCartBadge() {
         cartProducts: Object.fromEntries(state.cart.map(item => Number(item.product_id))
           .filter(id => state.productCache.has(id)).map(id => [id, state.productCache.get(id)])),
       };
-      localStorage.setItem(CATALOG_SNAPSHOT_KEY, JSON.stringify(payload));
-    } catch {}
+      return storefrontPassportStorage([0], { 0: payload }, payload.scope, storefrontCatalogRevision, { resource: "snapshot" })
+        .catch(error => { console.error("Storefront snapshot write failed:", error); if (required) throw error; });
+    } catch (error) { console.error("Storefront snapshot preparation failed:", error); if (required) throw error; }
   }
 
   function scheduleCatalogSnapshotSave() {
@@ -18814,6 +18893,7 @@ function updateCartBadge() {
     if (!categories.length && (!isKsoCatalogCache || snapshot?.revision == null)) return false;
 
     state.categories = categories;
+    if (!isKsoCatalogCache) { catalogCompleteCategories.clear(); __categoryLoadLimit.clear(); }
     state.productsByCategory = new Map();
     state.combosByCategory = new Map();
 
@@ -18840,8 +18920,8 @@ function updateCartBadge() {
         mergeProductPassport(pid, { product: p });
       });
       state.productsByCategory.set(cid, list);
-      if(isKsoCatalogCache)__categoryLoadLimit.set(cid,Number(snapshot?.categoryLimits?.[cid]||0));
-      if (isKsoCatalogCache && snapshot?.categoryComplete?.[cid]) catalogCompleteCategories.add(cid);
+      __categoryLoadLimit.set(cid, Number(snapshot?.categoryLimits?.[cid] || 0));
+      if (snapshot?.categoryComplete?.[cid]) catalogCompleteCategories.add(cid);
     });
 
     if (!isKsoCatalogCache) for (const product of Object.values(snapshot?.cartProducts || {})) {
@@ -18868,15 +18948,13 @@ function updateCartBadge() {
       }
       mergeProductPassport(pid, {
         product,
-        ...(isKsoCatalogCache ? {
-          nestedIngredients: entry.nestedIngredients || null,
-          dependencies_included: entry.dependencies_included,
-          dependency_ids: entry.dependency_ids,
-          relatedProducts: entry.relatedProducts,
-          component_assignments_included: entry.component_assignments_included,
-          packaging_assignments_included: entry.packaging_assignments_included,
-          preorder_options_included: entry.preorder_options_included,
-        } : {}),
+        nestedIngredients: entry.nestedIngredients || null,
+        dependencies_included: entry.dependencies_included,
+        dependency_ids: entry.dependency_ids,
+        relatedProducts: entry.relatedProducts,
+        component_assignments_included: entry.component_assignments_included,
+        packaging_assignments_included: entry.packaging_assignments_included,
+        preorder_options_included: entry.preorder_options_included,
         ingredients: Array.isArray(entry.ingredients) ? entry.ingredients : null,
         variants: Array.isArray(entry.variants) ? entry.variants : null,
         optionAssignments: Array.isArray(entry.optionAssignments) ? entry.optionAssignments : null,
@@ -18884,7 +18962,7 @@ function updateCartBadge() {
         defaultConfig: entry.defaultConfig || null,
         updated_at: entry.updated_at || null,
       });
-      if (isKsoCatalogCache) for (const [id, related] of Object.entries(entry.relatedProducts || {})) {
+      for (const [id, related] of Object.entries(entry.relatedProducts || {})) {
         if (!state.productCache.has(Number(id))) mergeProductIntoCache(related, 'snapshot_dependency_restore');
       }
       if (isKsoCatalogCache && entry.defaultConfig) {
@@ -18896,6 +18974,20 @@ function updateCartBadge() {
         } else window.cacheUpsellDefaultConfig(pid, entry.defaultConfig);
       }
     });
+
+    if (!isKsoCatalogCache) {
+      effectiveConfigScope = storefrontCatalogScope();
+      const configs = { ...Object.fromEntries(Object.entries(productPassports)
+        .filter(([, entry]) => isEffectiveStockConfig(entry?.defaultConfig)).map(([id, entry]) => [id, entry.defaultConfig])),
+        ...snapshot.effectiveConfigs };
+      for (const [rawId, config] of Object.entries(configs)) {
+        const id = Number(rawId);
+        if (!isEffectiveStockConfig(config) || !state.productCache.has(id)) continue;
+        const generation = getStockConfigGeneration(id);
+        effectiveConfigRequests.set(id, { generation, data: config, promise: Promise.resolve(config), settled: true, ts: Date.now() });
+        applyEffectiveStockConfigRow(id, config, generation);
+      }
+    }
 
     const combosByCategory = snapshot?.combosByCategory && typeof snapshot.combosByCategory === "object"
       ? snapshot.combosByCategory
@@ -19015,10 +19107,16 @@ function updateCartBadge() {
 
   async function restoreCatalogSnapshotForFastPaint() {
     let snapshot;
+    let legacySnapshot = false;
     if(isKsoCatalogCache){
       try{snapshot=await readKsoCatalogCache();}catch(error){console.error('KSO catalog cache read failed:',error);}
       if(!snapshot){snapshot=loadCatalogSnapshotFromStorage();catalogCacheMigrating=!!snapshot;}
-    }else snapshot=loadCatalogSnapshotFromStorage();
+    } else {
+      const saved = await storefrontPassportStorage([0], null, storefrontCatalogScope(), storefrontCatalogRevision, { validate: false, resource: "snapshot" });
+      snapshot = saved[0];
+      if (!snapshot) { snapshot = loadCatalogSnapshotFromStorage(); legacySnapshot = Boolean(snapshot); }
+      if (snapshot && (snapshot.v !== CATALOG_SNAPSHOT_VERSION || (snapshot.scope && snapshot.scope !== storefrontCatalogScope()))) snapshot = null;
+    }
     if (!snapshot) return false;
     catalogCacheRestoring=true;
     try{
@@ -19029,6 +19127,7 @@ function updateCartBadge() {
       return await applyCatalogSnapshot(snapshot);
     }finally{
       catalogCacheRestoring=false;
+      if (legacySnapshot && !isKsoCatalogCache) saveCatalogSnapshotFromState();
       if(catalogCacheMigrating){for(const id of state.productsByCategory.keys())catalogDirtyCategories.add(id);for(const id of state.productPassports.keys())catalogDirtyPassports.add(id);scheduleCatalogSnapshotSave();}
     }
   }
@@ -21069,7 +21168,23 @@ function updateCartBadge() {
     return product;
   }
 
-  async function loadProductsByCategory(opts = {}) {
+  async function loadProductsByCategory(opts = {}, ownedIds = null) {
+    if (!isKsoCatalogCache && !ownedIds) {
+      const scope = storefrontCatalogScope();
+      const ids = collectCatalogCategoryIds().filter(id => (!opts.categoryIds || opts.categoryIds.includes(id))
+        && (opts.force || opts.categoryIds || !state.productsByCategory.has(id) || !catalogCompleteCategories.has(id)));
+      const pending = new Set(ids.map(id => storefrontCategoryRequests.get(scope + id)).filter(Boolean));
+      const missing = ids.filter(id => !storefrontCategoryRequests.has(scope + id));
+      if (missing.length) {
+        const task = loadProductsByCategory({ ...opts, categoryIds: missing }, missing).finally(() => {
+          missing.forEach(id => { if (storefrontCategoryRequests.get(scope + id) === task) storefrontCategoryRequests.delete(scope + id); });
+        });
+        missing.forEach(id => storefrontCategoryRequests.set(scope + id, task));
+        pending.add(task);
+      }
+      await Promise.all([...pending]);
+      return;
+    }
     const requestScope = checkoutSettingsScope();
     const generation = storefrontCatalogGeneration;
     const stockGenerations = new Map(stockConfigGenerationByProductId);
@@ -21089,11 +21204,15 @@ function updateCartBadge() {
           method: 'POST',
           body: { category_ids: chunk },
         });
+        if (!isKsoCatalogCache && chunk.some(id => !Array.isArray(json.data?.[id]) || !Array.isArray(json.combos?.[id]))) {
+          throw new Error('STOREFRONT_CATALOG_CATEGORIES_INCOMPLETE');
+        }
         productsByCategory = { ...productsByCategory, ...(json.data || {}) };
         combosByCategory = { ...combosByCategory, ...(json.combos || {}) };
         chunk.forEach(id=>refreshedCategoryIds.add(Number(id)));
       }
     } catch (e) {
+      if (!isKsoCatalogCache) throw e;
       console.warn("loadProductsByCategory: batch failed, falling back", e);
       // fallback: загружаем по одному
       const entries = await Promise.all(
@@ -21131,13 +21250,15 @@ function updateCartBadge() {
         }
       }
       state.combosByCategory.set(id, Array.isArray(combosByCategory[id]) ? combosByCategory[id] : []);
-      if(isKsoCatalogCache){catalogDirtyCategories.add(id);catalogCompleteCategories.add(id);__categoryLoadLimit.set(id,200);}
+      catalogCompleteCategories.add(id);
+      __categoryLoadLimit.set(id, 200);
+      if(isKsoCatalogCache) catalogDirtyCategories.add(id);
       return [id, list];
     });
 
-    state.productsByCategory = isKsoCatalogCache ? new Map([...state.productsByCategory, ...entries]) : new Map(entries);
+    state.productsByCategory = new Map([...state.productsByCategory, ...entries]);
     if (isKsoCatalogCache && refreshedCategoryIds.size) catalogWarmupCompleteGeneration = -1;
-    if (refreshedCategoryIds.size) saveCatalogSnapshotFromState();
+    if (refreshedCategoryIds.size && opts.persist !== false) saveCatalogSnapshotFromState();
     if (!isKsoCatalogCache && categoryIds.some(id => !refreshedCategoryIds.has(Number(id)))) {
       throw new Error('STOREFRONT_CATALOG_CATEGORIES_INCOMPLETE');
     }
@@ -21199,6 +21320,7 @@ function updateCartBadge() {
       if (!(state.productsByCategory instanceof Map)) state.productsByCategory = new Map();
       state.productsByCategory.set(cid, list);
       if(isKsoCatalogCache){catalogDirtyCategories.add(cid);if(lite)catalogCompleteCategories.delete(cid);else catalogCompleteCategories.add(cid);}
+      else if (!lite) { catalogCompleteCategories.add(cid); __categoryLoadLimit.set(cid, 200); }
       saveCatalogSnapshotFromState();
       try { if (lite) __categoryLoadLimit.set(cid, limit); } catch {}
       return list;
@@ -21246,7 +21368,7 @@ function updateCartBadge() {
 
       // ?????? ??В корзине пусто???? ?????, ????? ?????? ? ????? ???? ???????? ??? ?????????.
       if (visible.length) {
-        await loadProductsByCategory();
+        await loadProductsByCategory({ force: true });
       } else {
         state.productsByCategory = new Map();
         state.combosByCategory = new Map();
@@ -21638,8 +21760,10 @@ async function initCore() {
         if (productsReadyForFirstPaint) {
           if (hasSnapshotPaint && elProductsGrid?.querySelector(".sp-card[data-product-id]")
               && (isKsoCatalogCache || previousStructure === catalogStructureSignature())) {
-            if (isKsoCatalogCache) renderProducts({ appendOnly: true });
-            syncAllProductCardsFromCart();
+            if (isKsoCatalogCache) {
+              renderProducts({ appendOnly: true });
+              syncAllProductCardsFromCart();
+            }
           } else {
             renderProducts();
           }
