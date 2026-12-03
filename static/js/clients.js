@@ -7263,7 +7263,7 @@
       promo_code_mode: 'none',
       promo_discount_id: null,
       promo_code_id: null,
-      publication_channels: ['storefront'],
+      publication_channels: ['storefront', 'telegram', 'max'],
       web_push_enabled: true,
       recipient_mode: 'all',
       recipient_ids: [],
