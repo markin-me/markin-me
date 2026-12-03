@@ -132,7 +132,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       if(!available.length){
         return res.json({ok:true,mode:'unverified',channels:providers,customer_exists:true,birthday_allowed:false});
       }
-      let provider=req.body.provider?String(req.body.provider):available[0];
+      let provider=req.body.provider?String(req.body.provider):(available.includes('max')?'max':available[0]);
       if(startRequiredProviders.has(provider))return res.json({ok:true,mode:'unverified',channels:providers,code_channels:available,customer_exists:true,birthday_allowed:false});
       if(!available.includes(provider))throw new MessengerAuthError('CUSTOMER_CHANNEL_DISABLED',403);
       const guestToken=str(req.headers['x-customer-token']);
@@ -145,12 +145,12 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
           TIMESTAMPDIFF(SECOND,NOW(),LEAST(r.expires_at,c.expires_at,DATE_ADD(c.created_at,INTERVAL 3 MINUTE))) expires_in
           FROM auth_browser_requests r JOIN auth_verification_challenges c ON c.public_id=r.code_challenge_id
           WHERE r.tenant_id=? AND r.account_type='customer' AND r.account_id=? AND r.requested_phone=?
-            AND r.guest_session_hash <=> ? AND r.browser_hash=? AND r.provider IN (?)
+            AND r.guest_session_hash <=> ? AND r.browser_hash=? AND r.provider=?
             AND r.state='pending' AND r.expires_at>NOW()
             AND c.tenant_id=r.tenant_id AND c.account_type=r.account_type AND c.account_id=r.account_id
             AND c.provider=r.provider AND c.purpose='login' AND c.delivery_status='sent'
             AND c.consumed_at IS NULL AND c.expires_at>NOW() AND DATE_ADD(c.created_at,INTERVAL 3 MINUTE)>NOW() AND c.attempts<c.max_attempts
-          ORDER BY r.created_at DESC LIMIT 1`,[tenantId,customer.id,phone,guest?.token_hash||null,crypto.createHash('sha256').update(binding,'utf8').digest(),available]);
+          ORDER BY r.created_at DESC LIMIT 1`,[tenantId,customer.id,phone,guest?.token_hash||null,crypto.createHash('sha256').update(binding,'utf8').digest(),provider]);
         if(existing)return res.json({ok:true,mode:'code',request_id:existing.public_id,provider:existing.provider,channels:available,link_channels:providers,expires_in:Number(existing.expires_in),resend_after:Number(existing.resend_after),already_sent:true});
       }
       const request=await createBrowserRequest(db,{tenantId,accountType:'customer',provider,binding,ipAddress:req.ip,guestSessionHash:guest?.token_hash||null});
