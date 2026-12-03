@@ -5225,6 +5225,10 @@
             || (error.message && /SCOPE_CHANGED|CATALOG_CHANGED/.test(error.message))) throw error;
         // Keep the original consumer awaiting its data; never replay mutations.
         if (!(error instanceof TypeError) && error.name !== 'AbortError' && !(error.httpStatus >= 500)) throw error;
+        if (!recovery.errorReported && ['/api/public/products/batch/categories', '/api/public/products/batch/full-passports'].includes(url)) {
+          recovery.errorReported = true;
+          console.error('Storefront catalog request failed:', url, error.payload || error);
+        }
         reportShopConnection('recovery-pending', recovery);
         await new Promise(resolve => {
           let timer;
