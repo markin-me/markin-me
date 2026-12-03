@@ -3655,6 +3655,20 @@ body[data-admin-active-page] .sidebar-edge-toggle .sidebar-edge-icon{
 .important-messages-stat span,.important-messages-stat small{color:var(--color-text-muted);font-size:11px}
 .important-messages-stat strong{font-size:24px;line-height:1.15;color:var(--color-text)}
 #importantMessagesFilterWrap .new-order-right-select-menu{right:0;left:auto;max-height:none;overflow:visible}
+body.admin-mobile-pages #importantMessagesFilterLabel,
+body.admin-mobile-pages #importantMessagesFilterBtn > .fa-chevron-down{display:none}
+body.admin-mobile-pages #importantMessagesFilterBtn{width:32px;min-width:32px;padding:0;justify-content:center}
+.admin-mobile-header-actions:has(#importantMessagesSearchWrap:not(.hidden)),
+.admin-mobile-header-actions .toolbar-right:has(#importantMessagesSearchWrap:not(.hidden)){flex:0 0 auto;justify-content:flex-end}
+.admin-mobile-header-actions #importantMessagesFilterWrap:not(.hidden){flex:0 0 32px;width:32px;min-width:0}
+.admin-mobile-header-actions .toolbar-right:has(#importantMessagesSearchWrap:not(.hidden)) :is(#importantMessagesSearchToggle,#importantMessagesFilterBtn,#clientsAddBtn){
+  display:grid;place-items:center;box-sizing:border-box;flex:0 0 32px;width:32px;min-width:32px;height:32px;min-height:32px;
+  padding:0;border:1px solid var(--color-border);border-radius:50%;background:var(--color-surface);color:var(--color-text)
+}
+.admin-mobile-header-actions #importantMessagesSearch{position:absolute;right:100%;margin-right:6px;z-index:3;height:32px;pointer-events:none}
+.admin-mobile-header-actions #importantMessagesSearchWrap.is-open #importantMessagesSearch{
+  width:clamp(72px,calc(100vw - 184px),180px);margin-right:6px;pointer-events:auto
+}
 .important-messages-filter-menu{width:280px!important;padding:8px}
 .important-messages-filter-group{display:grid;border-bottom:1px solid var(--color-border)}
 .important-messages-filter-title{display:flex;align-items:center;justify-content:space-between;width:100%;padding:11px 10px;border:0;background:transparent;color:var(--color-text);font:inherit;font-size:12px;font-weight:800;text-align:left;text-transform:uppercase;cursor:pointer}
@@ -3758,8 +3772,11 @@ body.page-clients .important-message-preview-type i{font-size:11px}
 .important-editor-counts span,.important-editor-counts small{color:var(--color-text-muted);font-size:10px}
 .important-editor-counts strong{font-size:17px}
 .important-editor-types .important-action-type-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
-.important-editor-types .important-action-type-btn{display:flex;min-height:64px;flex-direction:column;align-items:center;justify-content:center;gap:5px;padding:8px 3px;border-radius:10px;font-size:10px}
+.important-editor-types .important-action-type-btn{display:flex;min-height:64px;flex-direction:column;align-items:center;justify-content:center;gap:5px;padding:8px 3px;border-radius:10px;font-size:var(--important-type-font-size,10px)}
+.important-editor-types .important-action-type-btn{min-width:0}
+.important-editor-types .important-action-type-btn > span{width:max-content;white-space:nowrap;font-size:var(--important-type-font-size,10px);-webkit-text-size-adjust:none;text-size-adjust:none}
 .important-editor-types .important-action-type-btn i{font-size:19px}
+body.admin-mobile-pages .important-editor-types .important-action-type-row{grid-template-columns:repeat(2,minmax(0,1fr));--important-type-font-max:12px}
 .important-editor-schedule{order:9}
 .important-editor-audience{order:10}
 .important-editor-counts{order:11}
@@ -3816,6 +3833,9 @@ body.page-clients .shop-chip-btn.important-recipient-mode-btn.is-active{
   color:#fff;
 }
 .important-recipient-picker{display:grid;gap:12px;min-width:0}
+.important-channel-recipient-list{display:grid;gap:6px}
+.important-channel-recipient-group{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+.important-recipient-picker-title{flex-basis:100%}
 .important-recipient-list{display:grid;gap:6px;max-height:min(52vh,460px);overflow:auto}
 .important-recipient-row{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--color-border);border-radius:10px;cursor:pointer}
 .important-recipient-row>span{display:grid;gap:2px;min-width:0}
@@ -35184,6 +35204,10 @@ body:is(.page-new-order,.new-order-editor-active) .page-col-left > .panel:not(#c
 
   body.admin-mobile-pages.admin-mobile-view-right :is(.client-info-panel,#ordersRightPane .orders-info) > .panel-body{
     padding-bottom:calc(88px + env(safe-area-inset-bottom));
+  }
+
+  body.page-clients.admin-mobile-pages.admin-mobile-view-right #clientInfoBody:has(> #importantMessagesRightWrap:not(.hidden)){
+    padding-bottom:env(safe-area-inset-bottom);
   }
 
   body.admin-mobile-pages.admin-mobile-view-right :is(.client-info-panel,#ordersRightPane .orders-info):has([data-client-passport-footer]:not(.hidden)){

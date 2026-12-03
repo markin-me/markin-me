@@ -798,8 +798,13 @@ module.exports = function makeAdminImportantMessagesRouter({
       const tenantId = helpers.getTenantId(req);
       const storeId = helpers.getStoreId(req);
       const query = normalizeText(req.query?.q, 80);
+      const channel = req.query?.channel;
+      const customerIds = normalizeRecipientIds(String(req.query?.ids || '').split(',')).slice(0, 200);
+      const availabilityFilter = channel === 'telegram' ? 'HAVING telegram_available=1'
+        : channel === 'max' ? 'HAVING max_available=1' : '';
       const bots = await resolveConnectedBotIdentities(db, tenantId);
       const like = `%${query}%`;
+      const phone = /^[+\d\s()-]+$/.test(query) ? helpers.normalizePhone(query) : '';
       const [rows] = await db.query(
         `SELECT c.id,c.name,c.phone,
                 MAX(tg.bot_id IS NOT NULL AND tg.reachable=1 AND COALESCE(tg_consent.consented,1)=1) telegram_available,
@@ -820,10 +825,12 @@ module.exports = function makeAdminImportantMessagesRouter({
            LEFT JOIN mkt_messenger_marketing_consents max_consent
              ON max_consent.tenant_id=c.tenant_id AND max_consent.store_id=c.store_id AND max_consent.customer_id=c.id AND max_consent.provider='max'
           WHERE c.tenant_id=? AND c.store_id=? AND COALESCE(c.is_active,1)=1
-            AND (?='' OR c.name LIKE ? OR c.phone LIKE ?)
+            ${customerIds.length ? 'AND c.id IN (?)' : ''}
+            AND (?='' OR c.name LIKE ? OR c.phone LIKE ? OR (?<>'' AND c.phone LIKE ?))
           GROUP BY c.id,c.name,c.phone
+          ${availabilityFilter}
           ORDER BY c.name,c.id LIMIT 200`,
-        [bots.tg.id, bots.max.id, tenantId, storeId, query, like, like]
+        [bots.tg.id, bots.max.id, tenantId, storeId, ...(customerIds.length ? [customerIds] : []), query, like, like, phone, `%${phone}%`]
       );
       return res.json({ ok: true, data: rows || [] });
     } catch (error) {
