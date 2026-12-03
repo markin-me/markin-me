@@ -802,8 +802,8 @@ module.exports = function makeAdminImportantMessagesRouter({
       const like = `%${query}%`;
       const [rows] = await db.query(
         `SELECT c.id,c.name,c.phone,
-                MAX(tg.bot_id IS NOT NULL AND tg.reachable=1 AND tg_consent.consented=1) telegram_available,
-                MAX(mx.bot_id IS NOT NULL AND mx.reachable=1 AND max_consent.consented=1) max_available
+                MAX(tg.bot_id IS NOT NULL AND tg.reachable=1 AND COALESCE(tg_consent.consented,1)=1) telegram_available,
+                MAX(mx.bot_id IS NOT NULL AND mx.reachable=1 AND COALESCE(max_consent.consented,1)=1) max_available
            FROM cust_customers c
            LEFT JOIN auth_account_links al
              ON al.tenant_id=c.tenant_id AND al.account_type='customer' AND al.account_id=c.id
@@ -888,8 +888,8 @@ module.exports = function makeAdminImportantMessagesRouter({
       const summarize = (provider) => {
         const providerRows = source.filter((row) => row.provider === provider);
         const diagnostics = {
-          available: providerRows.filter((row) => row.consent_id != null && Number(row.consented) === 1 && row.contact_bot_id != null && Number(row.reachable) === 1).length,
-          no_consent: providerRows.filter((row) => row.consent_id == null || Number(row.consented) !== 1).length,
+          available: providerRows.filter((row) => (row.consent_id == null || Number(row.consented) === 1) && row.contact_bot_id != null && Number(row.reachable) === 1).length,
+          no_consent: providerRows.filter((row) => row.consent_id != null && Number(row.consented) !== 1).length,
           different_bot: providerRows.filter((row) => row.contact_bot_id == null && Number(row.has_other_bot_contact) === 1).length,
           no_confirmed_contact: providerRows.filter((row) => row.contact_bot_id == null && Number(row.has_other_bot_contact) !== 1).length,
           bot_blocked: providerRows.filter((row) => row.contact_bot_id != null && Number(row.reachable) !== 1).length,
@@ -900,7 +900,7 @@ module.exports = function makeAdminImportantMessagesRouter({
         return { connected: botIdentities[provider].connected, recipients: diagnostics.available, available: diagnostics.available };
       };
       const availableCustomers = new Set(source
-        .filter((row) => row.consent_id != null && Number(row.consented) === 1 && row.contact_bot_id != null && Number(row.reachable) === 1)
+        .filter((row) => (row.consent_id == null || Number(row.consented) === 1) && row.contact_bot_id != null && Number(row.reachable) === 1)
         .map((row) => Number(row.customer_id)));
       const [[siteAudienceRow]] = await db.query(
         `SELECT COUNT(*) AS recipients

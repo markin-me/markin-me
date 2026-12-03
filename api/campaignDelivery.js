@@ -424,15 +424,15 @@ async function createRun(db, { tenantId, storeId, message, channels, idempotency
          JOIN auth_account_messenger_links aml ON aml.account_link_id=al.id
          JOIN auth_messenger_channels mc
            ON mc.id=aml.channel_id AND mc.provider=aml.provider AND mc.revoked_at IS NULL
-         JOIN mkt_messenger_marketing_consents consent
+         LEFT JOIN mkt_messenger_marketing_consents consent
            ON consent.tenant_id=c.tenant_id AND consent.store_id=c.store_id
-          AND consent.customer_id=c.id AND consent.provider=mc.provider AND consent.consented=1
+          AND consent.customer_id=c.id AND consent.provider=mc.provider
          JOIN auth_messenger_bot_contacts contact
            ON contact.tenant_id=c.tenant_id AND contact.provider=mc.provider
           AND contact.provider_user_id=mc.provider_user_id AND contact.reachable=1
           AND contact.bot_id=CASE mc.provider WHEN 'tg' THEN ? WHEN 'max' THEN ? END
         WHERE c.tenant_id=? AND c.store_id=? AND COALESCE(c.is_active,1)=1
-          AND mc.provider IN (?)${recipientSql}`,
+          AND COALESCE(consent.consented,1)=1 AND mc.provider IN (?)${recipientSql}`,
       [identities.tg || '', identities.max || '', tenantId, storeId, selectedChannels.map((channel) => channel === 'telegram' ? 'tg' : channel), ...recipientParams]
     );
     if (recipients.length) {

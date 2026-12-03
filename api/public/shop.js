@@ -4179,11 +4179,11 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         data: {
           telegram: {
             linked: byProvider.has('tg'),
-            consented: byProvider.has('tg') && byProvider.get('tg').consent_id != null && Number(byProvider.get('tg').consented) === 1,
+            consented: byProvider.has('tg') && (byProvider.get('tg').consent_id == null || Number(byProvider.get('tg').consented) === 1),
           },
           max: {
             linked: byProvider.has('max'),
-            consented: byProvider.has('max') && byProvider.get('max').consent_id != null && Number(byProvider.get('max').consented) === 1,
+            consented: byProvider.has('max') && (byProvider.get('max').consent_id == null || Number(byProvider.get('max').consented) === 1),
           },
         },
       });
