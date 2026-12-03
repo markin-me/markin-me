@@ -537,7 +537,7 @@ function animateNumber(el, newValue, dir) {
 
 function createCatalogComboCard(combo, options = {}) {
     const comboId = Number(combo.id);
-    const onOpen = options.onOpen || runtime.openComboDetails;
+    const onOpen = options.onOpen || ((comboId) => runtime.openComboDetails(comboId));
     const preorderContext = { entityType: "combo" };
     let preorder = runtime.getProductPreorderInfo(combo, null, preorderContext);
     let canOrder = preorder?.isOpen !== false && combo.is_available !== false && Number(combo.is_available ?? 1) !== 0;

@@ -14657,17 +14657,17 @@ async function initAddresses() {
     return __shopLatePromise;
   }
 
-  function openProductDetails(productId, opts = {}) {
+  var openProductDetails = function openProductDetailsLazy(productId, opts = {}) {
     try {
       if (stockEventsWaitAbortController) stockEventsWaitAbortController.abort();
     } catch {}
     return ensureShopLateLoaded().then(() => {
-      if (typeof window.openProductDetails === "function" && window.openProductDetails !== openProductDetails) {
+      if (typeof window.openProductDetails === "function" && window.openProductDetails !== openProductDetailsLazy) {
         return window.openProductDetails(productId, opts);
       }
       throw new Error('SHOP_PRODUCT_DETAILS_UNAVAILABLE');
     });
-  }
+  };
 
   function bindShopWarmups() {
     if (isKsoCatalogCache) return; // KSO warms only missing records after startup, never on a swipe.
@@ -14768,16 +14768,17 @@ async function initAddresses() {
     });
   }
 
-  function openComboDetails(comboId, opts = {}) {
+  var openComboDetails = function openComboDetailsLazy(comboId, opts = {}) {
     try {
       if (stockEventsWaitAbortController) stockEventsWaitAbortController.abort();
     } catch {}
     return ensureShopLateLoaded().then(() => {
-      if (typeof window.openComboDetails === "function" && window.openComboDetails !== openComboDetails) {
+      if (typeof window.openComboDetails === "function" && window.openComboDetails !== openComboDetailsLazy) {
         return window.openComboDetails(comboId, opts);
       }
+      throw new Error('SHOP_COMBO_DETAILS_UNAVAILABLE');
     });
-  }
+  };
 
   let comboDetailsPrefetchFlushTimer = null;
   const comboDetailsPrefetchPendingIds = new Set();
