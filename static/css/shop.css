@@ -11042,15 +11042,12 @@ body.page-shop.shop-company-chat-open{
     left: 0;
     right: 0;
     bottom: 0;
-    top: auto;
+    top: var(--shop-company-chat-sheet-top-gap);
     width: 100%;
     max-width: 100%;
-    min-height: calc(100dvh - var(--shop-company-chat-sheet-top-gap));
-    height: calc(100dvh - var(--shop-company-chat-sheet-top-gap));
-    max-height: calc(100dvh - var(--shop-company-chat-sheet-top-gap));
-    min-height: calc(100svh - var(--shop-company-chat-sheet-top-gap));
-    height: calc(100svh - var(--shop-company-chat-sheet-top-gap));
-    max-height: calc(100svh - var(--shop-company-chat-sheet-top-gap));
+    min-height: 0;
+    height: auto;
+    max-height: none;
     border: 0;
     border-radius: 0;
     box-shadow: none;
@@ -11103,11 +11100,11 @@ body.page-shop.shop-company-chat-open{
   }
 
   .shop-company-chat-order-footer{
-    padding-bottom: 4px;
+    padding-bottom: calc(4px + env(safe-area-inset-bottom, 0px));
   }
 
   .shop-company-chat-order-footer-spacer{
-    height: 84px;
+    height: calc(84px + env(safe-area-inset-bottom, 0px));
   }
 
   .shop-company-chat-order-card{
@@ -11449,14 +11446,14 @@ body.page-shop.shop-company-chat-open{
   }
 
   .shop-company-chat-modal__body .chat-attach-preview-overlay{
-    padding: 10px;
+    padding: 10px 10px max(10px, env(safe-area-inset-bottom, 0px));
     border-radius: 0;
   }
 
   .shop-company-chat-modal__body .chat-image-viewer-overlay{
     position: absolute;
     inset: 0;
-    padding: 10px;
+    padding: 10px 10px max(10px, env(safe-area-inset-bottom, 0px));
     border-radius: 0;
   }
 
@@ -19261,9 +19258,9 @@ body.page-shop.shop-catalog-tab-active #shopCatalogPromoBlock{
 
   body.shop-company-chat-page-active .shop-company-chat-modal{
     inset: 0;
-    min-height: 100dvh;
-    height: 100dvh;
-    max-height: 100dvh;
+    min-height: 0;
+    height: auto;
+    max-height: none;
     transform: none;
     transition: none;
   }
@@ -19432,7 +19429,7 @@ body.page-shop.shop-catalog-tab-active #shopCatalogPromoBlock{
     overflow-x: hidden;
     overflow-y: auto;
     overscroll-behavior-y: contain;
-    padding: 12px;
+    padding: 12px 12px calc(12px + env(safe-area-inset-bottom, 0px));
     -webkit-overflow-scrolling: touch;
   }
 
@@ -19480,7 +19477,7 @@ body.page-shop.shop-catalog-tab-active #shopCatalogPromoBlock{
     min-height: 0;
     overflow-x: hidden;
     overflow-y: auto;
-    padding: 12px;
+    padding: 12px 12px calc(12px + env(safe-area-inset-bottom, 0px));
     -webkit-overflow-scrolling: touch;
   }
 }
@@ -29230,6 +29227,20 @@ body.page-kso .shop-products-panel{
   .shop-company-chat-modal__body.is-message-center-mode{
     display: flex;
   }
+
+  .shop-important-messages-list,
+  .shop-company-chat-unavailable{
+    padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .shop-important-message-details{
+    padding-bottom: 0;
+  }
+
+  .shop-important-message-details__sheet{
+    /* Keep the existing end spacing inside the sheet's background. */
+    padding-bottom: calc(32px + 28px + env(safe-area-inset-bottom, 0px));
+  }
 }
 
 /* Storefront order details: Variant A, shared by the existing page and modal. */
@@ -29714,13 +29725,18 @@ html.shop-ios-standalone body.page-shop:not(.page-kso) :is(.modal-backdrop, .she
     .shop-company-chat-overlay.is-messages-home .shop-company-chat-modal
   ){
     top: env(safe-area-inset-top, 0px);
+    bottom: 0;
+    height: auto;
+    min-height: 0;
+    max-height: none;
   }
   html.shop-ios-standalone body.page-shop.shop-cart-page-active:not(.page-kso) :is(
     .shop-checkout-overlay-panel, .shop-checkout-benefits-overlay-panel.is-sheet, .shop-address-content
   ){
     top: env(safe-area-inset-top, 0px);
-    height: calc(100dvh - env(safe-area-inset-top, 0px));
-    max-height: calc(100dvh - env(safe-area-inset-top, 0px));
+    bottom: 0;
+    height: auto;
+    max-height: none;
   }
   html.shop-ios-standalone body.page-shop:not(.page-kso) .main-container{
     min-height: calc(100dvh - env(safe-area-inset-top, 0px));
@@ -29756,15 +29772,10 @@ html.shop-ios-standalone body.page-shop:not(.page-kso) :is(.modal-backdrop, .she
   html.shop-ios-standalone body.page-shop.shop-company-chat-page-active:not(.shop-company-messages-root-active):not(.page-kso){
     background-color: #f0f3eb;
   }
-  html.shop-ios-standalone body.page-shop.shop-profile-page-active:not(.page-kso) > .shop-profile-page{
-    bottom: auto;
-    height: calc(var(--shop-pwa-screen-height) - env(safe-area-inset-top, 0px));
-    max-height: calc(var(--shop-pwa-screen-height) - env(safe-area-inset-top, 0px));
-  }
   html.shop-ios-standalone body.page-shop.shop-company-chat-page-active:not(.page-kso) .shop-company-chat-overlay{
     top: 0;
-    bottom: auto;
-    height: var(--shop-pwa-screen-height);
+    bottom: 0;
+    height: auto;
     background: var(--color-surface);
   }
   html.shop-ios-standalone body.page-shop.shop-company-chat-page-active:not(.page-kso) .shop-company-chat-overlay:not(.is-ios-sheet-locked) .shop-company-chat-modal{
@@ -29791,9 +29802,6 @@ html.shop-ios-standalone body.page-shop:not(.page-kso) :is(.modal-backdrop, .she
     display: flex;
     flex-direction: column;
     padding-bottom: 0;
-    bottom: auto;
-    height: calc(var(--shop-pwa-screen-height) - var(--shop-pwa-safe-top));
-    max-height: calc(var(--shop-pwa-screen-height) - var(--shop-pwa-safe-top));
   }
   html.shop-ios-standalone body.page-shop:not(.page-kso) > #shopProfileSettingsPage > .shop-profile-settings-page-content{
     flex: 1 1 0;
@@ -29845,9 +29853,6 @@ html.shop-ios-standalone body.page-shop:not(.page-kso) :is(.modal-backdrop, .she
   }
   html.shop-ios-standalone body.page-shop:not(.page-kso) #appModal:has(> .app-modal-body:is(.shop-cart-sheet-body, .shop-profile-sheet-body, .shop-profile-return-sheet, .shop-profile-orders-sheet-body, .shop-favorites-sheet-body, .shop-active-order-details-sheet-body)) > .app-modal-footer{
     padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
-  }
-  html.shop-ios-standalone body.page-shop.shop-company-messages-root-active:not(.page-kso) .shop-mobile-bottom-container::before{
-    background: linear-gradient(180deg, rgba(249,250,251,0), rgba(249,250,251,.88) 42%, rgba(249,250,251,.98));
   }
   html.shop-ios-standalone body.page-shop:not(.page-kso) > #shopProfileSettingsPage .shop-profile-settings-redesign{
     padding-bottom: 0;
