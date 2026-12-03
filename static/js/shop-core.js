@@ -5767,8 +5767,13 @@
         body: { ids },
       });
       const configs = json?.data && typeof json.data === "object" ? json.data : {};
-      Object.entries(configs).forEach(([productId, config]) => {
-        applyEffectiveStockConfigRow(productId, config, requestGenerations.get(Number(productId)));
+      ids.forEach(productId => {
+        const config = configs[productId];
+        if (requestGenerations.get(productId) !== getStockConfigGeneration(productId)) {
+          stockAvailabilityBatchPendingIds.add(productId);
+          return;
+        }
+        if (config) applyEffectiveStockConfigRow(productId, config, requestGenerations.get(productId));
       });
       }
       pruneUnavailableCartItems();

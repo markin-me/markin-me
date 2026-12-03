@@ -16670,11 +16670,13 @@ const isViewMode = state.comboPanel.mode === "view";
       if (!(await waitForAdvancedHydration())) return false;
       if ((!isEdit && !isView) || !product) return;
       if (editorPassport) {
+        draft.categories.clear();
         (editorPassport.editor.categories || []).forEach((c) => draft.categories.add(Number(c.id)));
         return;
       }
       const res = await api(`/api/prod_products/${product.id}/categories?tenant_id=${TENANT_ID}`);
       const arr = Array.isArray(res.data) ? res.data : [];
+      draft.categories.clear();
       arr.forEach((c) => draft.categories.add(Number(c.id)));
     })();
 
@@ -17231,7 +17233,9 @@ const isViewMode = state.comboPanel.mode === "view";
             })) throw new Error('Сохранённые веса состава не совпадают с введёнными');
             const rawConfig = confirmedPassport?.product?.pricing_config_json;
             const storedConfig = typeof rawConfig === 'string' ? JSON.parse(rawConfig) : rawConfig;
-            if (payload.pricing_config_json?.target_margin != null && Number(storedConfig?.target_margin) !== Number(payload.pricing_config_json.target_margin)) {
+            if (payload.pricing_config_json?.target_margin != null && (storedConfig?.target_margin == null
+                || !Number.isFinite(Number(storedConfig.target_margin))
+                || Math.abs(Number(storedConfig.target_margin) - Number(payload.pricing_config_json.target_margin)) > 1e-9)) {
               throw new Error('Не подтвердилось сохранение маржи состава');
             }
             initialIngredientsSnapshot.clear();
@@ -17282,9 +17286,7 @@ const isViewMode = state.comboPanel.mode === "view";
           }
           setCachedProductDetails(productId, {
             product: savedProductForView,
-            categories: Array.isArray(existingCachedDetails?.categories) && existingCachedDetails.categories.length
-              ? existingCachedDetails.categories
-              : Array.from(draft.categories).map((id) => ({ id: Number(id) })).filter((item) => Number.isFinite(item.id)),
+            categories: payload.category_ids.map((id) => ({ id: Number(id) })),
             optionAssignments: optionAssignmentsChanged || optionSettingsChanged
               ? savedOptionAssignments
               : Array.isArray(existingCachedDetails?.optionAssignments) && existingCachedDetails.optionAssignments.length
