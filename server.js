@@ -117,6 +117,7 @@ const telegramPolling = createTelegramPolling(db, async (token, update) => {
   }, namespace, { legacyNamespaces: await telegramLegacyNamespaces(db, token) });
 });
 const campaignDeliveryWorker = createCampaignDeliveryWorker(db, {
+  onProgress: ({ tenantId, storeId, messageId }) => ordersEvents.publish(tenantId, storeId, 'campaign.changed', { message_id: messageId }),
   onStorefrontStarted: ({ tenantId, storeId, message }) => sendImportantMessagePush({
     db,
     ensurePushSubscriptionsTable: makeChatTempRouter.ensurePushSubscriptionsTable,
@@ -2531,6 +2532,7 @@ app.use('/api/admin/discounts', authMiddleware, makeAdminDiscountsRouter({ db, h
 app.use('/api/admin/important-messages', authMiddleware, makeAdminImportantMessagesRouter({
   db,
   helpers,
+  ordersEvents,
   ensurePushSubscriptionsTable: makeChatTempRouter.ensurePushSubscriptionsTable,
   sendPushToSubscriptions: makeChatTempRouter.sendPushToSubscriptions,
 }));

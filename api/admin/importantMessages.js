@@ -8,6 +8,7 @@ const {
 const { getTenantBotConfig } = require('../messengerDelivery');
 const { fetchBotIdentity } = require('../messengerBotContacts');
 const { sendImportantMessagePush } = require('../importantMessagePush');
+const { CHANNELS, campaignRecipientChannels } = require('../campaignRecipients');
 
 function normalizeText(value, maxLength) {
   return String(value || '').trim().slice(0, maxLength);
@@ -70,11 +71,19 @@ function normalizeRecipientIds(value) {
 }
 
 function getZonedParts(date, timezone) {
+  const offsetMatch = String(timezone).match(/^([+-])(\d{1,2})(?::?(\d{2}))?$/);
+  if (offsetMatch && (Number(offsetMatch[2]) > 14 || Number(offsetMatch[3] || 0) > 59)) {
+    throw new RangeError('Invalid time zone offset');
+  }
+  const displayDate = offsetMatch
+    ? new Date(date.getTime() + (offsetMatch[1] === '-' ? -1 : 1)
+      * (Number(offsetMatch[2]) * 60 + Number(offsetMatch[3] || 0)) * 60000)
+    : date;
   const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: timezone,
+    timeZone: offsetMatch ? 'UTC' : timezone,
     year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-  }).formatToParts(date).reduce((result, part) => ({ ...result, [part.type]: part.value }), {});
+  }).formatToParts(displayDate).reduce((result, part) => ({ ...result, [part.type]: part.value }), {});
   return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
 }
 
@@ -149,6 +158,7 @@ function normalizeRow(row) {
     publication_channels: normalizePublicationChannels(row.publication_channels),
     recipient_mode: row.recipient_mode === 'selected' ? 'selected' : 'all',
     recipient_ids: normalizeRecipientIds(row.recipient_ids),
+    recipient_channels: campaignRecipientChannels(row),
     recipients: Array.isArray(row.recipients) ? row.recipients : [],
     web_push_enabled: Number(row.web_push_enabled || 0) === 1,
     is_published: Number(row.is_published || 0) === 1,
@@ -161,6 +171,7 @@ function normalizeRow(row) {
     storefront_sort_order: Number(row.storefront_sort_order || 0),
     channel_schedules: Array.isArray(row.channel_schedules) ? row.channel_schedules : [],
     published_at: row.published_at || null,
+    archived_at: row.archived_at || null,
     launch_count: Number(row.launch_count || 0),
     latest_run_status: String(row.latest_run_status || ''),
     telegram_status: String(row.telegram_status || ''),
@@ -173,12 +184,58 @@ function normalizeRow(row) {
 module.exports = function makeAdminImportantMessagesRouter({
   db,
   helpers,
+  ordersEvents,
   ensurePushSubscriptionsTable,
   sendPushToSubscriptions,
 }) {
   const router = express.Router();
   let tableReady = false;
   let tablePromise = null;
+
+  router.use((req, res, next) => {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+      res.on('finish', () => {
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          ordersEvents.publish(helpers.getTenantId(req), helpers.getStoreId(req), 'campaign.changed', {});
+        }
+      });
+    }
+    next();
+  });
+
+  router.get('/sync/events', (req, res) => {
+    const tenantId = helpers.getTenantId(req), storeId = helpers.getStoreId(req);
+    res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no' });
+    res.flushHeaders();
+    const send = (data) => {
+      if (res.destroyed || res.writableEnded) return;
+      res.write(`data: ${JSON.stringify(data)}\n\n`);
+      res.flush?.();
+    };
+    const unsubscribe = ordersEvents.subscribe(tenantId, storeId, (event) => {
+      if (['campaign.changed', 'client.changed'].includes(event.event)) send(event.data);
+    });
+    const unsubscribeTenant = ordersEvents.subscribe(tenantId, 0, (event) => {
+      if (event.event === 'reference.changed' && event.data?.names?.includes('stores')) send({ resync: true });
+    });
+    send({ resync: true });
+    const heartbeat = setInterval(() => {
+      if (!res.destroyed && !res.writableEnded) { res.write(': heartbeat\n\n'); res.flush?.(); }
+    }, 20000);
+    req.on('close', () => { clearInterval(heartbeat); unsubscribe(); unsubscribeTenant(); });
+  });
+
+  router.post(['/:id/launch', '/:id/schedule', '/:id/resend-channel', '/:id/resume'], async (req, res, next) => {
+    try {
+      const [[tenant]] = await db.query('SELECT important_messages_enabled FROM ten_tenants WHERE id=? LIMIT 1', [helpers.getTenantId(req)]);
+      if (Number(tenant?.important_messages_enabled) === 0 && tenant?.important_messages_enabled != null) {
+        return res.status(409).json({ ok: false, error: 'CAMPAIGNS_DISABLED' });
+      }
+      return next();
+    } catch (error) {
+      return next(error);
+    }
+  });
 
   async function ensureTable() {
     if (tableReady) return true;
@@ -230,6 +287,7 @@ module.exports = function makeAdminImportantMessagesRouter({
           if (err?.code !== 'ER_DUP_FIELDNAME' && !String(err?.message || '').includes('Duplicate column name')) throw err;
         }
         for (const statement of [
+          'ALTER TABLE mkt_important_messages ADD COLUMN recipient_channels_json JSON NULL AFTER recipient_mode',
           "ALTER TABLE mkt_important_messages ADD COLUMN web_push_enabled TINYINT(1) NOT NULL DEFAULT 0 AFTER recipient_mode",
           "ALTER TABLE mkt_important_messages ADD COLUMN archived_at DATETIME(3) NULL AFTER published_at",
           "ALTER TABLE mkt_important_messages ADD COLUMN archived_by BIGINT UNSIGNED NULL AFTER archived_at",
@@ -357,7 +415,7 @@ module.exports = function makeAdminImportantMessagesRouter({
       [storeId, tenantId]
     );
     const timezone = String(row?.timezone || 'UTC');
-    try { new Intl.DateTimeFormat('en', { timeZone: timezone }).format(new Date()); } catch {
+    try { getZonedParts(new Date(), timezone); } catch {
       throw Object.assign(new Error('STORE_TIMEZONE_INVALID'), { status: 409, code: 'STORE_TIMEZONE_INVALID' });
     }
     return timezone;
@@ -572,6 +630,15 @@ module.exports = function makeAdminImportantMessagesRouter({
     return ids;
   }
 
+  async function validateRecipientChannels(tenantId, storeId, message) {
+    const channels = campaignRecipientChannels(message);
+    for (const channel of CHANNELS) {
+      const audience = channels[channel];
+      audience.recipient_ids = await validateRecipientSelection(tenantId, storeId, audience.recipient_mode, audience.recipient_ids);
+    }
+    return channels;
+  }
+
   async function getMessageById(tenantId, storeId, id) {
     const [rows] = await db.query(
       `SELECT m.*,
@@ -618,7 +685,7 @@ module.exports = function makeAdminImportantMessagesRouter({
            FROM mkt_important_messages m
            LEFT JOIN prod_products p
              ON p.tenant_id = m.tenant_id AND p.id = m.product_id
-          WHERE m.tenant_id = ? AND m.store_id = ? AND m.archived_at IS NULL
+          WHERE m.tenant_id = ? AND m.store_id = ? AND m.archived_at IS ${req.query?.archived === '1' ? 'NOT NULL' : 'NULL'}
           ORDER BY m.is_pinned DESC, COALESCE(m.published_at, m.updated_at) DESC, m.id DESC
           LIMIT 200`,
         [tenantId, storeId]
@@ -686,6 +753,46 @@ module.exports = function makeAdminImportantMessagesRouter({
     }
   });
 
+  router.get('/delivery-progress', async (req, res) => {
+    try {
+      const tenantId = helpers.getTenantId(req);
+      const storeId = helpers.getStoreId(req);
+      const ids = normalizeRecipientIds(String(req.query?.ids || '').split(',')).slice(0, 200);
+      if (!ids.length) return res.json({ ok: true, data: [] });
+      const [[audience]] = await db.query('SELECT COUNT(*) count FROM cust_customers WHERE tenant_id=? AND store_id=? AND COALESCE(is_active,1)=1', [tenantId, storeId]);
+      const [messages] = await db.query(
+        `SELECT m.id,m.is_published,m.is_hidden,m.archived_at,t.is_active,t.important_messages_enabled,
+                IF(m.recipient_mode='all',?,(SELECT COUNT(*) FROM mkt_important_message_recipients r
+                  JOIN cust_customers c ON c.tenant_id=r.tenant_id AND c.id=r.customer_id
+                  WHERE r.tenant_id=m.tenant_id AND r.store_id=m.store_id AND r.message_id=m.id
+                    AND c.store_id=m.store_id AND COALESCE(c.is_active,1)=1)) site_audience_count
+           FROM mkt_important_messages m JOIN ten_tenants t ON t.id=m.tenant_id
+          WHERE m.tenant_id=? AND m.store_id=? AND m.id IN (?)`,
+        [Number(audience.count), tenantId, storeId, ids]
+      );
+      const [deliveries] = await db.query(
+        `SELECT s.message_id,s.channel,COUNT(d.id) sent_count,
+                COALESCE(SUM(d.deletion_state='deleted'),0) deleted_count,
+                COALESCE(SUM(d.deletion_state IN ('pending','processing','retry')),0) deletion_pending_count
+           FROM mkt_campaign_channel_schedules s
+           LEFT JOIN mkt_campaign_deliveries d ON d.run_id=s.run_id AND d.state='sent'
+          WHERE s.tenant_id=? AND s.store_id=? AND s.message_id IN (?) GROUP BY s.message_id,s.channel`,
+        [tenantId, storeId, ids]
+      );
+      return res.json({ ok: true, data: messages.map((message) => ({
+        id: Number(message.id),
+        site_audience_count: Number(message.site_audience_count),
+        site_available_count: Number(message.is_active) === 1 && Number(message.important_messages_enabled) !== 0
+          && Number(message.is_published) === 1 && Number(message.is_hidden) === 0 && !message.archived_at
+          ? Number(message.site_audience_count) : 0,
+        deliveries: deliveries.filter((row) => Number(row.message_id) === Number(message.id)),
+      })) });
+    } catch (error) {
+      console.error('GET campaign delivery progress error:', error);
+      return res.status(500).json({ ok: false, error: 'SERVER_ERROR' });
+    }
+  });
+
   router.get('/recipient-options', async (req, res) => {
     try {
       const tenantId = helpers.getTenantId(req);
@@ -734,9 +841,11 @@ module.exports = function makeAdminImportantMessagesRouter({
       const messageId = normalizePositiveInt(req.query?.message_id);
       let selectedCustomerIds = [];
       let selectedMode = false;
+      let recipientChannels = campaignRecipientChannels({});
       if (messageId) {
         const message = await getMessageById(tenantId, storeId, messageId);
         if (!message) return res.status(404).json({ ok: false, error: 'NOT_FOUND' });
+        recipientChannels = campaignRecipientChannels(message);
         selectedMode = message.recipient_mode === 'selected';
         if (selectedMode) selectedCustomerIds = message.recipient_ids;
       }
@@ -769,10 +878,13 @@ module.exports = function makeAdminImportantMessagesRouter({
            LEFT JOIN mkt_messenger_marketing_consents consent
              ON consent.tenant_id=c.tenant_id AND consent.store_id=c.store_id
             AND consent.customer_id=c.id AND consent.provider=mc.provider
-          WHERE c.tenant_id=? AND c.store_id=? AND COALESCE(c.is_active,1)=1${selectionSql}`,
-        [identities.tg, identities.max, identities.tg, identities.max, tenantId, storeId, ...(selectedCustomerIds.length ? [selectedCustomerIds] : [])]
+          WHERE c.tenant_id=? AND c.store_id=? AND COALESCE(c.is_active,1)=1`,
+        [identities.tg, identities.max, identities.tg, identities.max, tenantId, storeId]
       );
-      const source = Array.isArray(rows) ? rows : [];
+      const source = (Array.isArray(rows) ? rows : []).filter((row) => {
+        const audience = recipientChannels[row.provider === 'tg' ? 'telegram' : 'max'];
+        return audience.recipient_mode !== 'selected' || audience.recipient_ids.includes(Number(row.customer_id));
+      });
       const summarize = (provider) => {
         const providerRows = source.filter((row) => row.provider === provider);
         const diagnostics = {
@@ -832,15 +944,15 @@ module.exports = function makeAdminImportantMessagesRouter({
       const webPushEnabled = normalizeBool(req.body?.web_push_enabled ?? req.body?.webPushEnabled, false);
       const publicationChannels = normalizePublicationChannels(req.body?.publication_channels ?? req.body?.publicationChannels);
       await assertPublicationChannelsConnected(db, tenantId, publicationChannels);
-      const recipientMode = req.body?.recipient_mode === 'selected' ? 'selected' : 'all';
-      const recipientIds = await validateRecipientSelection(tenantId, storeId, recipientMode, req.body?.recipient_ids);
+      const recipientChannels = await validateRecipientChannels(tenantId, storeId, req.body);
+      const { recipient_mode: recipientMode, recipient_ids: recipientIds } = recipientChannels.storefront;
       const publishedAtSql = isPublished ? 'CURRENT_TIMESTAMP(3)' : 'NULL';
 
       const [result] = await db.query(
         `INSERT INTO mkt_important_messages
-          (tenant_id, store_id, type, title, body, image_url, link_url, action_type, product_id, promo_code, promo_code_mode, promo_discount_id, promo_code_id, publication_channels, recipient_mode, web_push_enabled, is_published, is_hidden, is_pinned, published_at, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${publishedAtSql}, ?)`,
-        [tenantId, storeId, type, title, body, imageUrl, linkUrl, actionFields.actionType, actionFields.productId, actionFields.promoCode, actionFields.promoCodeMode, actionFields.promoDiscountId, actionFields.promoCodeId, publicationChannels.join(','), recipientMode, webPushEnabled ? 1 : 0, isPublished ? 1 : 0, isHidden ? 1 : 0, isPinned ? 1 : 0, Number(req.user?.userId || 0) || null]
+          (tenant_id, store_id, type, title, body, image_url, link_url, action_type, product_id, promo_code, promo_code_mode, promo_discount_id, promo_code_id, publication_channels, recipient_mode, recipient_channels_json, web_push_enabled, is_published, is_hidden, is_pinned, published_at, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${publishedAtSql}, ?)`,
+        [tenantId, storeId, type, title, body, imageUrl, linkUrl, actionFields.actionType, actionFields.productId, actionFields.promoCode, actionFields.promoCodeMode, actionFields.promoDiscountId, actionFields.promoCodeId, publicationChannels.join(','), recipientMode, JSON.stringify(recipientChannels), webPushEnabled ? 1 : 0, isPublished ? 1 : 0, isHidden ? 1 : 0, isPinned ? 1 : 0, Number(req.user?.userId || 0) || null]
       );
       const id = Number(result?.insertId || 0);
       await replaceMessageRecipients(tenantId, storeId, id, recipientMode, recipientIds);
@@ -1111,7 +1223,7 @@ module.exports = function makeAdminImportantMessagesRouter({
       const userId = Number(req.user?.userId || req.user?.id || 0) || null;
       const message = messageId ? await getMessageById(tenantId, storeId, messageId) : null;
       if (!message) return res.status(404).json({ ok: false, error: 'NOT_FOUND' });
-      if (message.lifecycle_status === 'completed') return res.status(409).json({ ok: false, error: 'CAMPAIGN_COMPLETED' });
+      const restarting = message.lifecycle_status === 'completed';
       const timezone = await getStoreTimezone(tenantId, storeId);
       const requested = Array.isArray(req.body?.channels) ? req.body.channels : [];
       const selectedChannels = normalizePublicationChannels(message.publication_channels, []);
@@ -1125,7 +1237,6 @@ module.exports = function makeAdminImportantMessagesRouter({
         const endMode = input.end_mode === 'scheduled' ? 'scheduled' : 'none';
         const endAt = endMode === 'scheduled' ? zonedLocalToUtc(input.end_local, timezone) : null;
         if (endMode === 'scheduled' && !endAt) return res.status(400).json({ ok: false, error: 'END_DATE_INVALID', channel });
-        if (endAt && endAt.getTime() <= startAt.getTime()) return res.status(400).json({ ok: false, error: 'END_BEFORE_START', channel });
         schedules.push({ channel, startMode, startAt, endMode, endAt, endAction: channel === 'storefront' ? 'keep' : input.end_action === 'delete' ? 'delete' : 'keep' });
       }
       if (!schedules.length) return res.status(400).json({ ok: false, error: 'CHANNEL_REQUIRED' });
@@ -1133,14 +1244,36 @@ module.exports = function makeAdminImportantMessagesRouter({
       const conn = await db.getConnection();
       try {
         await conn.beginTransaction();
+        const [[lockedMessage]] = await conn.query('SELECT lifecycle_status FROM mkt_important_messages WHERE tenant_id=? AND store_id=? AND id=? AND archived_at IS NULL FOR UPDATE', [tenantId, storeId, messageId]);
+        if (!lockedMessage || lockedMessage.lifecycle_status !== message.lifecycle_status) {
+          throw Object.assign(new Error('CAMPAIGN_STATE_CHANGED'), { status: 409, code: 'CAMPAIGN_STATE_CHANGED' });
+        }
         const [existingRows] = await conn.query('SELECT * FROM mkt_campaign_channel_schedules WHERE tenant_id=? AND store_id=? AND message_id=? FOR UPDATE', [tenantId, storeId, messageId]);
         const existingByChannel = new Map(existingRows.map((row) => [row.channel, row]));
         for (const schedule of schedules) {
           const existing = existingByChannel.get(schedule.channel);
-          if (existing?.actual_started_at && new Date(existing.start_at).getTime() !== schedule.startAt.getTime()) {
-            throw Object.assign(new Error('STARTED_CHANNEL_START_LOCKED'), { status: 409, code: 'STARTED_CHANNEL_START_LOCKED', channel: schedule.channel });
+          if (!restarting && existing?.actual_started_at) {
+            const unchangedStart = existing.start_mode === schedule.startMode
+              && (schedule.startMode === 'immediate'
+                || getZonedParts(new Date(existing.start_at), timezone) === getZonedParts(schedule.startAt, timezone));
+            if (!unchangedStart) {
+              throw Object.assign(new Error('STARTED_CHANNEL_START_LOCKED'), { status: 409, code: 'STARTED_CHANNEL_START_LOCKED', channel: schedule.channel });
+            }
+            schedule.startAt = new Date(existing.start_at);
           }
-          if (existing) {
+          if (schedule.endAt && schedule.endAt.getTime() <= schedule.startAt.getTime()) {
+            throw Object.assign(new Error('END_BEFORE_START'), { status: 400, code: 'END_BEFORE_START', channel: schedule.channel });
+          }
+          if (existing && restarting) {
+            await conn.query(
+              `UPDATE mkt_campaign_channel_schedules
+                  SET start_mode=?,start_at=?,end_mode=?,end_at=?,end_action=?,updated_by=?,created_by=?,
+                      state='pending',paused_from_state=NULL,launch_key=?,run_id=NULL,
+                      actual_started_at=NULL,actual_ended_at=NULL,last_error_code=NULL,lease_token=NULL,lease_until=NULL
+                WHERE id=?`,
+              [schedule.startMode, schedule.startAt, schedule.endMode, schedule.endAt, schedule.endAction, userId, userId, crypto.randomUUID(), existing.id]
+            );
+          } else if (existing) {
             await conn.query(
               `UPDATE mkt_campaign_channel_schedules
                   SET start_mode=?,start_at=?,end_mode=?,end_at=?,end_action=?,updated_by=?,
@@ -1177,6 +1310,9 @@ module.exports = function makeAdminImportantMessagesRouter({
           [tenantId, storeId, messageId, retained]
         );
         const nextStatus = schedules.some((item) => item.startAt.getTime() <= Date.now()) ? 'active' : 'scheduled';
+        if (restarting) {
+          await conn.query('UPDATE mkt_important_messages SET manual_hidden=0,is_hidden=0,is_published=0 WHERE tenant_id=? AND store_id=? AND id=?', [tenantId, storeId, messageId]);
+        }
         await conn.query('UPDATE mkt_important_messages SET lifecycle_status=?,paused_at=NULL,completed_at=NULL WHERE tenant_id=? AND store_id=? AND id=?', [nextStatus, tenantId, storeId, messageId]);
         await conn.query(
           `INSERT INTO mkt_campaign_lifecycle_audit
@@ -1283,7 +1419,8 @@ module.exports = function makeAdminImportantMessagesRouter({
       if (!message) return res.status(404).json({ ok: false, error: 'NOT_FOUND' });
       if (message.lifecycle_status === 'completed') return res.status(409).json({ ok: false, error: 'CAMPAIGN_COMPLETED' });
       await db.query("UPDATE mkt_campaign_deliveries d JOIN mkt_campaign_channel_schedules s ON s.run_id=d.run_id SET d.state='cancelled',d.lease_token=NULL,d.lease_until=NULL WHERE s.tenant_id=? AND s.store_id=? AND s.message_id=? AND d.state IN ('pending','retry','paused')", [tenantId, storeId, messageId]);
-      await db.query("UPDATE mkt_campaign_deliveries d JOIN mkt_campaign_channel_schedules s ON s.run_id=d.run_id SET d.deletion_state=IF(d.provider_message_ids_json IS NULL AND COALESCE(d.provider_message_id,'')='','unavailable','pending'),d.deletion_available_at=NOW(6),d.deletion_requested_at=NOW(6) WHERE s.tenant_id=? AND s.store_id=? AND s.message_id=? AND s.end_action='delete' AND d.state='sent' AND d.deletion_state='not_requested'", [tenantId, storeId, messageId]);
+      await db.query("UPDATE mkt_campaign_deliveries d JOIN mkt_campaign_runs r ON r.id=d.run_id SET d.deletion_requested_at=NOW(6) WHERE r.tenant_id=? AND r.store_id=? AND r.message_id=? AND d.state='processing' AND d.deletion_state='not_requested'", [tenantId, storeId, messageId]);
+      await db.query("UPDATE mkt_campaign_deliveries d JOIN mkt_campaign_runs r ON r.id=d.run_id SET d.deletion_state='pending',d.deletion_available_at=NOW(6),d.deletion_requested_at=NOW(6),d.deletion_attempts=0,d.deletion_error_code=NULL WHERE r.tenant_id=? AND r.store_id=? AND r.message_id=? AND d.state='sent' AND d.deletion_state IN ('not_requested','failed','unavailable')", [tenantId, storeId, messageId]);
       await db.query("UPDATE mkt_campaign_channel_schedules SET state='completed',actual_ended_at=COALESCE(actual_ended_at,NOW(3)),lease_token=NULL,lease_until=NULL WHERE tenant_id=? AND store_id=? AND message_id=? AND state NOT IN ('completed','skipped')", [tenantId, storeId, messageId]);
       await db.query("UPDATE mkt_important_messages SET lifecycle_status='completed',completed_at=NOW(3),is_published=0,is_hidden=1 WHERE tenant_id=? AND store_id=? AND id=?", [tenantId, storeId, messageId]);
       await writeLifecycleAudit({ tenantId, storeId, messageId, action: 'completed', fromStatus: message.lifecycle_status, toStatus: 'completed', userId });
@@ -1371,23 +1508,29 @@ module.exports = function makeAdminImportantMessagesRouter({
         normalizePublicationChannels(existingRows[0].publication_channels)
       );
       await assertPublicationChannelsConnected(db, tenantId, publicationChannels);
-      const recipientMode = req.body?.recipient_mode === undefined
+      let recipientMode = req.body?.recipient_mode === undefined
         ? (existingRows[0].recipient_mode === 'selected' ? 'selected' : 'all')
         : req.body.recipient_mode === 'selected' ? 'selected' : 'all';
       const existingMessage = await getMessageById(tenantId, storeId, id);
-      const recipientIds = await validateRecipientSelection(
+      let recipientIds = await validateRecipientSelection(
         tenantId,
         storeId,
         recipientMode,
         req.body?.recipient_ids === undefined ? existingMessage?.recipient_ids : req.body.recipient_ids
       );
+      const recipientChannels = await validateRecipientChannels(tenantId, storeId, {
+        recipient_mode: recipientMode, recipient_ids: recipientIds,
+        recipient_channels: req.body?.recipient_channels ?? existingMessage.recipient_channels,
+      });
+      recipientMode = recipientChannels.storefront.recipient_mode;
+      recipientIds = recipientChannels.storefront.recipient_ids;
       const webPushEnabled = normalizeBool(req.body?.web_push_enabled ?? req.body?.webPushEnabled, Number(existingRows[0].web_push_enabled || 0) === 1);
       const actionFields = normalizeActionFields(req.body);
       const actionError = await validateActionFields(tenantId, actionFields);
       if (actionError) return res.status(400).json({ ok: false, error: actionError });
       await db.query(
         `UPDATE mkt_important_messages
-            SET type = ?, title = ?, body = ?, image_url = ?, link_url = ?, action_type = ?, product_id = ?, promo_code = ?, promo_code_mode = ?, promo_discount_id = ?, promo_code_id = ?, publication_channels = ?, recipient_mode = ?, web_push_enabled = ?, is_published = ?, is_hidden = ?, is_pinned = ?,
+            SET type = ?, title = ?, body = ?, image_url = ?, link_url = ?, action_type = ?, product_id = ?, promo_code = ?, promo_code_mode = ?, promo_discount_id = ?, promo_code_id = ?, publication_channels = ?, recipient_mode = ?, recipient_channels_json = ?, web_push_enabled = ?, is_published = ?, is_hidden = ?, is_pinned = ?,
                 published_at = CASE
                   WHEN ? = 1 AND (? = 1 OR is_published = 0) THEN CURRENT_TIMESTAMP(3)
                   WHEN ? = 0 AND ? = 1 THEN NULL
@@ -1408,6 +1551,7 @@ module.exports = function makeAdminImportantMessagesRouter({
           actionFields.promoCodeId,
           publicationChannels.join(','),
           recipientMode,
+          JSON.stringify(recipientChannels),
           webPushEnabled ? 1 : 0,
           isPublished ? 1 : 0,
           isHidden ? 1 : 0,
@@ -1435,6 +1579,27 @@ module.exports = function makeAdminImportantMessagesRouter({
     }
   });
 
+  router.post('/:id/restore', async (req, res) => {
+    try {
+      const tenantId = helpers.getTenantId(req);
+      const storeId = helpers.getStoreId(req);
+      const id = normalizePositiveInt(req.params.id);
+      if (!id) return res.status(400).json({ ok: false, error: 'ID_REQUIRED' });
+      const [result] = await db.query(
+        `UPDATE mkt_important_messages SET archived_at=NULL,archived_by=NULL,
+          lifecycle_status=IF(lifecycle_status='draft','draft','completed'),
+          is_published=0,is_hidden=1
+         WHERE tenant_id=? AND store_id=? AND id=? AND archived_at IS NOT NULL`,
+        [tenantId, storeId, id]
+      );
+      if (!result.affectedRows) return res.status(404).json({ ok: false, error: 'NOT_FOUND' });
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('POST campaign restore error:', error);
+      return res.status(500).json({ ok: false, error: 'SERVER_ERROR' });
+    }
+  });
+
   router.delete('/:id', async (req, res) => {
     try {
       await ensureTable();
@@ -1451,12 +1616,26 @@ module.exports = function makeAdminImportantMessagesRouter({
       if ((Number(activity?.active_runs) || Number(activity?.sent_messages)) && req.query?.confirmed !== '1') {
         return res.status(409).json({ ok: false, error: 'CAMPAIGN_HAS_DELIVERY_HISTORY', data: activity });
       }
-      if (Number(activity?.active_runs)) return res.status(409).json({ ok: false, error: 'CAMPAIGN_HAS_ACTIVE_RUNS' });
-      const [result] = await db.query(
-        'UPDATE mkt_important_messages SET archived_at=CURRENT_TIMESTAMP(3),archived_by=?,is_published=0,is_hidden=1,is_pinned=0 WHERE tenant_id=? AND store_id=? AND id=? AND archived_at IS NULL',
-        [Number(req.user?.userId || req.user?.id || 0) || null, tenantId, storeId, id]
-      );
-      return res.json({ ok: true, data: { deleted: Number(result?.affectedRows || 0) > 0, archived: true } });
+      const conn = await db.getConnection();
+      try {
+        await conn.beginTransaction();
+        const [result] = await conn.query(
+          'UPDATE mkt_important_messages SET archived_at=CURRENT_TIMESTAMP(3),archived_by=?,is_published=0,is_hidden=1,is_pinned=0 WHERE tenant_id=? AND store_id=? AND id=? AND archived_at IS NULL',
+          [Number(req.user?.userId || req.user?.id || 0) || null, tenantId, storeId, id]
+        );
+        if (result.affectedRows) {
+          await conn.query("UPDATE mkt_campaign_channel_schedules SET state='completed',actual_ended_at=COALESCE(actual_ended_at,NOW(3)),lease_token=NULL,lease_until=NULL WHERE tenant_id=? AND store_id=? AND message_id=? AND state NOT IN ('completed','skipped')", [tenantId, storeId, id]);
+          await conn.query("UPDATE mkt_campaign_deliveries d JOIN mkt_campaign_runs r ON r.id=d.run_id SET d.state='cancelled',d.lease_token=NULL,d.lease_until=NULL WHERE r.tenant_id=? AND r.store_id=? AND r.message_id=? AND d.state IN ('pending','retry','paused')", [tenantId, storeId, id]);
+          await conn.query("UPDATE mkt_campaign_runs SET status='cancelled',cancelled_at=NOW(3) WHERE tenant_id=? AND store_id=? AND message_id=? AND status IN ('queued','sending')", [tenantId, storeId, id]);
+        }
+        await conn.commit();
+        return res.json({ ok: true, data: { deleted: Number(result?.affectedRows || 0) > 0, archived: true } });
+      } catch (error) {
+        await conn.rollback();
+        throw error;
+      } finally {
+        conn.release();
+      }
     } catch (err) {
       console.error('DELETE /api/admin/important-messages/:id error:', err);
       return res.status(500).json({ ok: false, error: 'SERVER_ERROR' });

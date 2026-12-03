@@ -71,7 +71,9 @@
     const json = await res.json().catch(() => null);
     if (!json || json.ok !== true) {
       const err = json?.error || `API_ERROR (${res.status})`;
-      throw new Error(err);
+      const error = new Error(err);
+      error.status = res.status;
+      throw error;
     }
     if (!["GET", "HEAD"].includes(String(opts.method || "GET").toUpperCase())) {
       void window.AdminPersistentCache?.clientData?.mutation(url, opts.method)
@@ -2136,6 +2138,7 @@
   const elImportantMessagesFooterResume = $("#importantMessagesFooterResume");
   const elImportantMessagesFooterComplete = $("#importantMessagesFooterComplete");
   const elImportantMessagesFooterCopy = $("#importantMessagesFooterCopy");
+  const elImportantMessagesFooterStart = $("#importantMessagesFooterStart");
   const elImportantMessagesList = $("#importantMessagesList");
   const elImportantMessagesEmptyHint = $("#importantMessagesEmptyHint");
   const elImportantMessagesSearch = $("#importantMessagesSearch");
@@ -2849,6 +2852,8 @@
     bannersDrafts: [],
     bannerPlacements: createEmptyBannerPlacements(),
     importantMessages: [],
+    importantMessagesTab: 'active',
+    importantRecipientChannel: 'storefront',
     importantMessagesLoaded: false,
     importantMessagesLoading: false,
     importantMessagesEnabled: true,
@@ -7341,6 +7346,7 @@
 
   function getImportantMessagesRenderList() {
     const list = Array.isArray(state.importantMessages) ? state.importantMessages : [];
+    if (state.importantMessagesTab === 'deleted') return list;
     if (state.importantMessagesEditingId === null || !state.importantMessageDraft) {
       return list;
     }
@@ -7354,6 +7360,97 @@
   }
 
   let importantMessagesLoadRequestSeq = 0;
+  let importantMessagesProgressSource = null;
+  let importantMessagesProgressScope = '';
+  let importantMessagesProgressLoading = false;
+  let importantMessagesProgressPending = false;
+
+  async function refreshImportantMessagesProgress() {
+    if (state.currentView !== 'important-messages' || document.hidden) return;
+    if (importantMessagesProgressLoading) {
+      importantMessagesProgressPending = true;
+      return;
+    }
+    const ids = state.importantMessages.map((item) => Number(item.id)).filter((id) => id > 0);
+    if (!ids.length) return;
+    const requestSeq = importantMessagesLoadRequestSeq;
+    importantMessagesProgressLoading = true;
+    try {
+      const response = await apiJson(`/api/admin/important-messages/delivery-progress?ids=${ids.join(',')}`);
+      if (requestSeq !== importantMessagesLoadRequestSeq || state.currentView !== 'important-messages') return;
+      for (const progress of response.data || []) {
+        const item = state.importantMessages.find((entry) => Number(entry.id) === progress.id);
+        if (!item) continue;
+        item.site_audience_count = progress.site_audience_count;
+        item.site_available_count = progress.site_available_count;
+        for (const channel of ['storefront', 'telegram', 'max']) {
+          const count = elImportantMessagesList?.querySelector(`[data-important-id="${progress.id}"] [data-important-count="${channel}"]`);
+          if (!count) continue;
+          const delivery = progress.deliveries.find((row) => row.channel === channel);
+          const sent = Number(delivery?.sent_count || 0);
+          const deleted = Number(delivery?.deleted_count || 0);
+          const deletionPending = Number(delivery?.deletion_pending_count || 0);
+          const schedule = item.channel_schedules?.find((row) => row.channel === channel);
+          if (schedule) {
+            schedule.successful_count = sent;
+            schedule.deleted_count = deleted;
+            schedule.deletion_pending_count = deletionPending;
+          }
+          const text = channel === 'storefront'
+            ? `${progress.site_audience_count}/${progress.site_available_count}`
+            : `${count.textContent.split('/')[0]}/${Math.max(0, sent - deleted)}`;
+          if (count.textContent !== text) count.textContent = text;
+          if (channel !== 'storefront') {
+            const button = count.closest('.important-message-channel-row')?.querySelector('[data-important-action="channel-visibility"]');
+            if (button) {
+              const visible = sent > deleted;
+              const label = channel === 'telegram' ? 'Telegram' : 'MAX';
+              const title = deletionPending ? `Удаление сообщений в ${label} выполняется`
+                : visible ? `Удалить отправленные сообщения в ${label}`
+                  : sent > 0 ? `Отправить сообщение в ${label} снова` : `Сообщение в ${label} ещё не отправлялось`;
+              button.disabled = deletionPending > 0 || (!visible && sent === 0);
+              button.title = title;
+              button.setAttribute('aria-label', title);
+              const icon = button.querySelector('i');
+              if (icon) icon.className = `fas ${visible ? 'fa-eye' : 'fa-eye-slash'}`;
+            }
+          }
+        }
+      }
+    } catch (error) {
+      console.error('campaign delivery progress error:', error);
+    } finally {
+      importantMessagesProgressLoading = false;
+      if (importantMessagesProgressPending) {
+        importantMessagesProgressPending = false;
+        void refreshImportantMessagesProgress();
+      }
+    }
+  }
+
+  function syncImportantMessagesProgressStream() {
+    const token = localStorage.getItem('authToken');
+    const storeId = localStorage.getItem('activeStoreId') || '1';
+    const scope = state.currentView === 'important-messages' && !document.hidden && token ? storeId + ':' + token : '';
+    if (importantMessagesProgressSource && scope === importantMessagesProgressScope) return;
+    importantMessagesProgressSource?.close();
+    importantMessagesProgressSource = null;
+    importantMessagesProgressScope = scope;
+    if (!scope) return;
+    const source = new EventSource('/api/admin/important-messages/sync/events?store_id=' + encodeURIComponent(storeId)
+      + '&token=' + encodeURIComponent(token) + '&rbac_node=marketing.broadcasts');
+    importantMessagesProgressSource = source;
+    source.onmessage = () => {
+      if (source === importantMessagesProgressSource) void refreshImportantMessagesProgress();
+    };
+  }
+
+  document.addEventListener('visibilitychange', syncImportantMessagesProgressStream);
+  window.addEventListener('pagehide', () => {
+    importantMessagesProgressSource?.close();
+    importantMessagesProgressSource = null;
+    importantMessagesProgressScope = '';
+  });
   const importantMessagePhotoUploadingIds = new Set();
 
   async function loadImportantMessages({ silent = false } = {}) {
@@ -7363,10 +7460,11 @@
       renderImportantMessages();
     }
     try {
-      const json = await apiJson('/api/admin/important-messages');
+      const json = await apiJson(`/api/admin/important-messages${state.importantMessagesTab === 'deleted' ? '?archived=1' : ''}`);
       if (requestSeq !== importantMessagesLoadRequestSeq) return;
       state.importantMessages = Array.isArray(json.data) ? json.data : [];
       state.importantMessagesTimezone = String(json.timezone || 'UTC');
+      void refreshImportantMessagesProgress();
       state.importantMessagesLoaded = true;
     } catch (err) {
       if (requestSeq !== importantMessagesLoadRequestSeq) return;
@@ -7399,6 +7497,11 @@
   }
 
   function openImportantMessageEditor(id = null) {
+    if (state.importantMessagesTab === 'deleted') {
+      state.importantMessagesTab = 'active';
+      state.importantMessages = [];
+      loadImportantMessages().catch(console.error);
+    }
     const numericId = Number(id || 0) || 0;
     if (numericId === 0) {
       ensureImportantMessageDraft(true);
@@ -7563,6 +7666,7 @@
       web_push_enabled: root?.querySelector('[data-important-field="web_push_enabled"]')?.checked === true,
       recipient_mode: draft.recipient_mode === 'selected' ? 'selected' : 'all',
       recipient_ids: Array.isArray(draft.recipient_ids) ? draft.recipient_ids : [],
+      recipient_channels: Object.fromEntries(['storefront', 'telegram', 'max'].map((channel) => [channel, getImportantChannelAudience(draft, channel)])),
       is_published: isPublishedField ? String(isPublishedField.value || '').trim() === '1' : false,
       is_pinned: isPinned,
     };
@@ -7624,7 +7728,14 @@
           console.error('save campaign schedule error:', scheduleError);
           await loadImportantMessages({ silent: true });
           openImportantMessageEditor(savedId);
-          alert('Кампания сохранена, но изменения расписания применить не удалось.');
+          const scheduleErrors = {
+            STARTED_CHANNEL_START_LOCKED: 'Нельзя менять начало уже запущенного канала. Сохраните прежнее начало; расписание сайта можно настроить отдельно.',
+            END_BEFORE_START: 'Дата завершения должна быть позже даты начала канала.',
+            START_DATE_INVALID: 'Проверьте дату начала канала.',
+            END_DATE_INVALID: 'Проверьте дату завершения канала.',
+            CAMPAIGNS_DISABLED: 'Включите переключатель «Промо рассылки», чтобы изменить расписание.',
+          };
+          alert(`Кампания сохранена, но расписание не применено. ${scheduleErrors[scheduleError.message] || `Ошибка: ${scheduleError.message}`}`);
           return savedId;
         }
       }
@@ -7637,6 +7748,22 @@
       console.error('save important message error:', err);
       alert('Не удалось сохранить Promo рассылку');
     }
+  }
+
+  function getImportantChannelAudience(message, channel) {
+    return message.recipient_channels?.[channel] || {
+      recipient_mode: message.recipient_mode || 'all',
+      recipient_ids: message.recipient_ids || [],
+      recipients: message.recipients || [],
+      recipient_segment_key: message.recipient_segment_key || '',
+    };
+  }
+
+  function setImportantChannelAudience(audience) {
+    const draft = ensureImportantMessageDraft();
+    const channels = Object.fromEntries(['storefront', 'telegram', 'max'].map((channel) => [channel, { ...getImportantChannelAudience(draft, channel) }]));
+    channels[state.importantRecipientChannel] = audience;
+    state.importantMessageDraft = { ...draft, recipient_channels: channels, ...channels.storefront };
   }
 
   async function openImportantRecipientPicker() {
@@ -7655,7 +7782,15 @@
     }));
   }
 
+  function warnImportantCampaignsDisabled() {
+    alert('Промо рассылки выключены. Включите переключатель «Промо рассылки», чтобы запускать кампании.');
+  }
+
   async function launchImportantMessage(id, scheduleOverride = null) {
+    if (!state.importantMessagesEnabled) {
+      warnImportantCampaignsDisabled();
+      return;
+    }
     const numericId = Number(id || 0);
     const message = state.importantMessages.find((item) => Number(item?.id || 0) === numericId);
     if (!message) return;
@@ -7689,15 +7824,12 @@
       const data = channel === 'telegram' ? audience.telegram : audience.max;
       return `${channel === 'telegram' ? 'Telegram' : 'MAX'} — ${Number(data?.recipients || 0)} получателей`;
     }).concat(`Web push — ${channels.includes('storefront') && message.web_push_enabled ? 'включён' : 'выключен'}`).join('\n');
-    if (message.lifecycle_status === 'completed') {
-      alert('Завершённую кампанию нельзя возобновить. Создайте копию кампании.');
-      return;
-    }
+    const restarting = message.lifecycle_status === 'completed';
     const schedules = Array.isArray(scheduleOverride) && scheduleOverride.length
       ? scheduleOverride
       : channels.map((channel) => {
         const existing = (Array.isArray(message.channel_schedules) ? message.channel_schedules : []).find((item) => item.channel === channel);
-        return existing ? {
+        return existing && !restarting ? {
           channel,
           start_mode: existing.start_mode,
           start_local: formatImportantScheduleLocal(existing.start_at),
@@ -7720,7 +7852,8 @@
         await loadImportantMessages({ silent: true });
         return true;
       } catch (error) {
-        alert('Не удалось запустить кампанию. Проверьте право массовой отправки и состояние аудитории.');
+        if (error.message === 'CAMPAIGNS_DISABLED') warnImportantCampaignsDisabled();
+        else alert('Не удалось запустить кампанию. Проверьте право массовой отправки и состояние аудитории.');
         return false;
       } finally {
         launching = false;
@@ -7728,10 +7861,10 @@
     };
     if (window.AppModal?.confirm) {
       const accepted = await window.AppModal.confirm({
-        title: repeated ? 'Изменить расписание кампании?' : 'Утвердить запуск кампании?',
-        message: `${message.title || 'Без названия'}\n\n${details}${repeated ? '\n\nУже запущенные каналы повторно отправлены не будут.' : ''}\n\nВремя рассчитывается в часовом поясе магазина: ${state.importantMessagesTimezone}.`,
+        title: restarting ? 'Запустить кампанию снова?' : repeated ? 'Изменить расписание кампании?' : 'Утвердить запуск кампании?',
+        message: `${message.title || 'Без названия'}\n\n${details}${restarting ? '\n\nСообщения в Telegram и MAX будут отправлены заново. На сайте останется одна запись кампании; при включённом Web Push уведомление придёт повторно.' : repeated ? '\n\nУже запущенные каналы повторно отправлены не будут.' : ''}\n\nВремя рассчитывается в часовом поясе магазина: ${state.importantMessagesTimezone}.`,
         cancelText: 'Отмена',
-        saveText: repeated ? 'Сохранить расписание' : 'Утвердить',
+        saveText: restarting ? 'Старт' : repeated ? 'Сохранить расписание' : 'Утвердить',
       });
       if (accepted) await execute();
       return;
@@ -7740,6 +7873,10 @@
   }
 
   async function changeImportantCampaignLifecycle(id, action) {
+    if (action === 'resume' && !state.importantMessagesEnabled) {
+      warnImportantCampaignsDisabled();
+      return;
+    }
     const numericId = Number(id || 0);
     const message = state.importantMessages.find((item) => Number(item?.id || 0) === numericId);
     if (!message) return;
@@ -7747,7 +7884,7 @@
     const accepted = window.AppModal?.confirm ? await window.AppModal.confirm({
       title: labels[action],
       message: action === 'complete'
-        ? 'Будущие запуски и неотправленные задания будут отменены. Кампания останется в истории.'
+        ? 'Будущие запуски и неотправленные задания будут отменены. Отправленные сообщения в Telegram и MAX будут поставлены на удаление. Кампания останется в истории.'
         : action === 'pause'
           ? 'Будущие запуски и неотправленные задания будут временно остановлены.'
           : 'Уже доставленные сообщения повторно отправлены не будут.',
@@ -7759,7 +7896,8 @@
       await apiJson(`/api/admin/important-messages/${numericId}/${action}`, { method: 'POST', body: { confirmed: true } });
       await loadImportantMessages({ silent: true });
     } catch (error) {
-      alert('Не удалось изменить состояние кампании.');
+      if (error.message === 'CAMPAIGNS_DISABLED') warnImportantCampaignsDisabled();
+      else alert('Не удалось изменить состояние кампании.');
     }
   }
 
@@ -7785,7 +7923,7 @@
   async function deleteImportantMessage(id) {
     const numericId = Number(id || 0);
     if (!numericId) return;
-    if (!await window.AppModal.confirm({ message: 'Удалить кампанию из CRM? Ранее отправленные сообщения останутся у получателей, а история доставки будет сохранена.' })) return;
+    if (!await window.AppModal.confirm({ message: 'Перенести кампанию во вкладку «Удалённые»? Будущие запуски и ожидающие отправки будут остановлены. Ранее отправленные сообщения останутся у получателей, а история доставки будет сохранена.' })) return;
     try {
       await apiJson(`/api/admin/important-messages/${numericId}?confirmed=1`, { method: 'DELETE' });
       state.importantMessages = state.importantMessages.filter((item) => Number(item?.id || 0) !== numericId);
@@ -7871,6 +8009,10 @@
     const deletionPendingCount = Math.max(0, Number(schedule.deletion_pending_count || 0));
     if (!sentCount) {
       if (deletionPendingCount || Number(schedule.successful_count || 0) <= 0) return;
+      if (!state.importantMessagesEnabled) {
+        warnImportantCampaignsDisabled();
+        return;
+      }
       const confirmed = window.AppModal?.confirm
         ? await window.AppModal.confirm({
           title: `Отправить сообщение в ${label} снова?`,
@@ -7880,10 +8022,17 @@
         })
         : window.confirm(`Отправить сообщение этой кампании в ${label} снова?`);
       if (!confirmed) return;
-      const result = await apiJson(`/api/admin/important-messages/${numericId}/resend-channel`, {
-        method: 'POST',
-        body: { confirmed: true, channel: normalizedChannel, idempotency_key: crypto.randomUUID() },
-      });
+      let result;
+      try {
+        result = await apiJson(`/api/admin/important-messages/${numericId}/resend-channel`, {
+          method: 'POST',
+          body: { confirmed: true, channel: normalizedChannel, idempotency_key: crypto.randomUUID() },
+        });
+      } catch (error) {
+        if (error.message !== 'CAMPAIGNS_DISABLED') throw error;
+        warnImportantCampaignsDisabled();
+        return;
+      }
       alert(`Повторная отправка поставлена в очередь: ${Number(result?.data?.recipients || 0)}.`);
       await loadImportantMessages({ silent: true });
       return;
@@ -8380,7 +8529,7 @@
 
   function renderImportantMessageEditor() {
     if (!elImportantMessagesEditor) return;
-    const isImportantMessagesView = state.currentView === 'important-messages';
+    const isImportantMessagesView = state.currentView === 'important-messages' && state.importantMessagesTab !== 'deleted';
     const selectedId = Number(state.importantMessagesSelectedId || 0);
     const selected = selectedId > 0
       ? state.importantMessages.find((item) => Number(item?.id || 0) === selectedId)
@@ -8406,7 +8555,8 @@
     if (elImportantMessagesFooterResume) elImportantMessagesFooterResume.classList.toggle('hidden', isEditing || lifecycle !== 'paused');
     if (elImportantMessagesFooterComplete) elImportantMessagesFooterComplete.classList.toggle('hidden', isEditing || !['scheduled', 'active', 'paused'].includes(lifecycle));
     if (elImportantMessagesFooterCopy) elImportantMessagesFooterCopy.classList.toggle('hidden', isEditing || lifecycle !== 'completed');
-    if (state.currentView !== 'important-messages') return;
+    if (elImportantMessagesFooterStart) elImportantMessagesFooterStart.classList.toggle('hidden', isEditing || lifecycle !== 'completed');
+    if (!isImportantMessagesView) return;
     if (!isEditing) {
       if (selected) {
         elImportantMessagesEditor.innerHTML = `
@@ -8446,10 +8596,12 @@
       ? draft.publication_channels
       : ['storefront'];
     const channelAvailability = state.importantMessagesAudience || {};
-    const recipientMode = draft.recipient_mode === 'selected' ? 'selected' : 'all';
-    const selectedRecipientCount = Array.isArray(draft.recipient_ids) ? draft.recipient_ids.length : 0;
-    const siteAudienceCount = recipientMode === 'selected'
-      ? selectedRecipientCount
+    const channelAudience = getImportantChannelAudience(draft, state.importantRecipientChannel);
+    const recipientMode = channelAudience.recipient_mode === 'selected' ? 'selected' : 'all';
+    const selectedRecipientCount = Array.isArray(channelAudience.recipient_ids) ? channelAudience.recipient_ids.length : 0;
+    const siteAudience = getImportantChannelAudience(draft, 'storefront');
+    const siteAudienceCount = siteAudience.recipient_mode === 'selected'
+      ? siteAudience.recipient_ids.length
       : Math.max(0, Number(channelAvailability.site?.recipients || 0));
     const existingSchedules = Array.isArray(draft.channel_schedules) ? draft.channel_schedules : [];
     const scheduleRowsHtml = draftChannels.map((channel) => {
@@ -8520,6 +8672,9 @@
         </div>
         <div class="settings-site-field important-editor-audience">
           <label class="field-label">ПОЛУЧАТЕЛИ</label>
+          <div class="important-action-type-row">
+            ${['storefront', 'telegram', 'max'].map((channel) => `<button type="button" class="shop-chip-btn important-recipient-mode-btn${state.importantRecipientChannel === channel ? ' is-active' : ''}" data-important-recipient-channel="${channel}" aria-pressed="${state.importantRecipientChannel === channel}">${channel === 'storefront' ? 'Сайт' : channel === 'telegram' ? 'Telegram' : 'MAX'}</button>`).join('')}
+          </div>
           <div class="important-action-type-row">
             <button type="button" class="shop-chip-btn important-recipient-mode-btn${recipientMode === 'all' ? ' is-active' : ''}" data-important-recipient-mode="all">Все подходящие</button>
             <button type="button" class="shop-chip-btn important-recipient-mode-btn${recipientMode === 'selected' ? ' is-active' : ''}" data-important-action="recipient-picker">Выбрать клиентов${selectedRecipientCount ? ` (${selectedRecipientCount})` : ''}</button>
@@ -8612,6 +8767,12 @@
   }
 
   function renderImportantMessages() {
+    syncImportantMessagesProgressStream();
+    document.querySelectorAll('[data-important-tab]').forEach((button) => {
+      const selected = button.dataset.importantTab === state.importantMessagesTab;
+      button.classList.toggle('is-active', selected);
+      button.setAttribute('aria-selected', String(selected));
+    });
     renderImportantMessageEditor();
     if (!elImportantMessagesList) return;
     const hasImportantMessageDraft = Number(state.importantMessagesEditingId || 0) === 0 && !!state.importantMessageDraft;
@@ -8657,15 +8818,20 @@
     if (elImportantMessagesTotalCount) elImportantMessagesTotalCount.textContent = String(savedMessages.length);
     if (elImportantMessagesPublishedCount) elImportantMessagesPublishedCount.textContent = String(savedMessages.filter((item) => isImportantMessagePublished(item) && !isImportantMessageHidden(item)).length);
     if (elImportantMessagesLaunchCount) elImportantMessagesLaunchCount.textContent = String(savedMessages.reduce((sum, item) => sum + Number(item.launch_count || 0), 0));
-    if (elImportantMessagesEmptyHint) elImportantMessagesEmptyHint.classList.toggle('hidden', list.length > 0);
+    if (elImportantMessagesEmptyHint) {
+      elImportantMessagesEmptyHint.classList.toggle('hidden', list.length > 0);
+      elImportantMessagesEmptyHint.textContent = state.importantMessagesTab === 'deleted'
+        ? 'Удалённых кампаний пока нет.' : 'Пока нет Promo рассылок. Нажмите «+», чтобы создать новую рассылку.';
+    }
     elImportantMessagesList.innerHTML = list.map((item) => {
+      const isDeleted = state.importantMessagesTab === 'deleted';
       const isPublished = isImportantMessagePublished(item);
       const isHidden = isImportantMessageHidden(item);
       const isPinned = isImportantMessagePinned(item);
       const status = getImportantMessageStatus(item);
       const itemId = Number(item.id || 0);
       const isDraftRow = itemId <= 0 && item?.__draft === true;
-      const canEditPhoto = state.importantMessagesEditingId !== null && Number(state.importantMessagesEditingId || 0) === itemId;
+      const canEditPhoto = !isDeleted && state.importantMessagesEditingId !== null && Number(state.importantMessagesEditingId || 0) === itemId;
       const imageUrl = String(item.image_url || item.imageUrl || '').trim();
       const actionType = normalizeImportantActionType(item);
       const publicationTypeLabel = actionType === 'promo_code'
@@ -8685,8 +8851,6 @@
       const publicationChannels = Array.isArray(item.publication_channels) ? item.publication_channels : [];
       const hasDeliveryErrors = (Array.isArray(item.channel_schedules) ? item.channel_schedules : [])
         .some((schedule) => schedule.state === 'failed' || Number(schedule.failed_count || 0) > 0 || schedule.last_error_code);
-      const selectedAudienceCount = Array.isArray(item.recipient_ids) ? item.recipient_ids.length : 0;
-      const selectedAudienceMode = item.recipient_mode === 'selected';
       const channelRows = ['storefront', 'telegram', 'max'].map((channel) => {
         const isStorefront = channel === 'storefront';
         const schedule = (Array.isArray(item.channel_schedules) ? item.channel_schedules : []).find((entry) => entry.channel === channel) || {};
@@ -8701,7 +8865,7 @@
             <strong class="important-message-channel-name">${channelIcon}${label}</strong>
             <b class="important-message-channel-audience" title="Потенциальных / получивших">—/—</b>
             <div class="important-message-channel-dates"><span>Не запускался</span><small>—</small></div>
-            <button class="icon-btn important-message-channel-visibility" type="button" disabled title="Не включён в кампанию" aria-label="${label}: не включён в кампанию"><i class="fas fa-eye-slash"></i></button>
+            ${isDeleted ? '<span class="important-message-channel-visibility" aria-hidden="true"><i class="fas fa-eye-slash"></i></span>' : `<button class="icon-btn important-message-channel-visibility" type="button" disabled title="Не включён в кампанию" aria-label="${label}: не включён в кампанию"><i class="fas fa-eye-slash"></i></button>`}
           </div>`;
         }
         const startedAt = schedule.actual_started_at || schedule.start_at;
@@ -8711,10 +8875,13 @@
         const startLabel = startDate && !Number.isNaN(startDate.getTime()) ? formatImportantScheduleLocal(startDate.toISOString()).replace('T', ' · ') : '—';
         const stopLabel = stopDate && !Number.isNaN(stopDate.getTime()) ? formatImportantScheduleLocal(stopDate.toISOString()).replace('T', ' · ') : '—';
         const audienceKey = isStorefront ? 'site' : channel;
-        const potentialCount = selectedAudienceMode
-          ? selectedAudienceCount
+        const audience = getImportantChannelAudience(item, channel);
+        const potentialCount = audience.recipient_mode === 'selected'
+          ? audience.recipient_ids.length
           : Math.max(0, Number(state.importantMessagesAudience?.[audienceKey]?.recipients || 0));
-        const receivedCount = isStorefront ? 0 : Math.max(0, Number(schedule.successful_count || 0));
+        const receivedCount = isStorefront
+          ? Math.max(0, Number(item.site_available_count ?? (state.importantMessagesEnabled && isPublished && !isHidden && !isDeleted ? potentialCount : 0)))
+          : Math.max(0, Number(schedule.successful_count || 0) - Number(schedule.deleted_count || 0));
         const messengerVisible = Number(schedule.successful_count || 0) > Number(schedule.deleted_count || 0);
         const messengerDeletionPending = Number(schedule.deletion_pending_count || 0) > 0;
         const messengerCanResend = Number(schedule.successful_count || 0) > 0 && !messengerVisible && !messengerDeletionPending;
@@ -8728,14 +8895,14 @@
               : messengerCanResend ? `Отправить сообщение в ${label} снова` : `Сообщение в ${label} ещё не отправлялось`;
         return `<div class="important-message-channel-row">
           <strong class="important-message-channel-name">${channelIcon}${label}</strong>
-          <b class="important-message-channel-audience" title="Потенциальных / получивших">${potentialCount}/${receivedCount}</b>
+          <b class="important-message-channel-audience" data-important-count="${channel}" title="${isStorefront ? 'Потенциальных / доступна запись' : 'Потенциальных / сообщения не удалены'}">${isStorefront ? item.site_audience_count ?? potentialCount : potentialCount}/${receivedCount}</b>
           <div class="important-message-channel-dates"><span>${escapeHtml(startLabel)}</span><small>${escapeHtml(stopLabel)}</small></div>
-          <button class="icon-btn important-message-channel-visibility" type="button" data-important-action="channel-visibility" data-important-channel="${channel}" ${!isStorefront && !channelVisible && !messengerCanResend ? 'disabled' : ''} title="${escapeHtml(channelActionTitle)}" aria-label="${escapeHtml(channelActionTitle)}"><i class="fas ${channelVisible ? 'fa-eye' : 'fa-eye-slash'}"></i></button>
+          ${isDeleted ? '<span class="important-message-channel-visibility" aria-hidden="true"><i class="fas fa-eye-slash"></i></span>' : `<button class="icon-btn important-message-channel-visibility" type="button" data-important-action="channel-visibility" data-important-channel="${channel}" ${!isStorefront && !channelVisible && !messengerCanResend ? 'disabled' : ''} title="${escapeHtml(channelActionTitle)}" aria-label="${escapeHtml(channelActionTitle)}"><i class="fas ${channelVisible ? 'fa-eye' : 'fa-eye-slash'}"></i></button>`}
         </div>`;
       }).join('');
       const lifecycle = String(item.lifecycle_status || 'draft');
       const lifecycleActions = lifecycle === 'completed'
-        ? '<button class="important-message-card-secondary" type="button" data-important-action="copy">Создать копию</button>'
+        ? '<button class="important-message-card-launch" type="button" data-important-action="launch"><i class="fas fa-play" aria-hidden="true"></i>Старт</button><button class="important-message-card-secondary" type="button" data-important-action="copy">Создать копию</button>'
         : lifecycle === 'paused'
           ? '<button class="important-message-card-secondary" type="button" data-important-action="resume"><i class="fas fa-play" aria-hidden="true"></i>Возобновить</button><button class="important-message-card-secondary" type="button" data-important-action="complete"><i class="fas fa-stop" aria-hidden="true"></i>Завершить</button>'
           : lifecycle === 'scheduled' || lifecycle === 'active'
@@ -8744,7 +8911,7 @@
       const isPhotoUploading = importantMessagePhotoUploadingIds.has(itemId);
       return `
       <div class="order-row important-message-preview-row${itemId > 0 && itemId === Number(state.importantMessagesSelectedId || 0) ? ' is-selected' : ''}" data-important-id="${itemId}">
-        <div class="important-message-card-main"${itemId > 0 ? ' draggable="true"' : ''}>
+        <div class="important-message-card-main"${itemId > 0 && !isDeleted ? ' draggable="true"' : ''}>
           <div class="important-message-card-summary">
             <div class="important-message-preview-media ${isPhotoUploading ? 'is-loading' : ''}" title="${isPhotoUploading ? 'Загружается фото' : 'Открыть Promo рассылку'}">
               ${isPhotoUploading ? '<div class="important-message-preview-media-loading" aria-hidden="true"><span></span></div>' : (imageUrl ? `<img class="important-message-preview-media-img" src="${escapeHtml(imageUrl)}" alt="" />` : '<div class="important-message-preview-media-fallback"><i class="fas fa-image"></i></div>')}
@@ -8760,16 +8927,16 @@
           </div>
           <input class="hidden" type="file" data-important-list-photo-input accept="image/png,image/jpeg,image/webp,image/*" />
           <div class="important-message-preview-controls">
-            ${isDraftRow ? '' : `<button class="icon-btn important-message-preview-pin-btn ${isPinned ? 'is-active' : ''}" type="button" data-important-action="pin" title="${isPinned ? 'Открепить' : 'Закрепить'}" aria-label="${isPinned ? 'Открепить' : 'Закрепить'}"><i class="fas fa-thumbtack"></i></button>`}
+            ${isDraftRow || isDeleted ? '' : `<button class="icon-btn important-message-preview-pin-btn ${isPinned ? 'is-active' : ''}" type="button" data-important-action="pin" title="${isPinned ? 'Открепить' : 'Закрепить'}" aria-label="${isPinned ? 'Открепить' : 'Закрепить'}"><i class="fas fa-thumbtack"></i></button>`}
             <div class="important-message-preview-icon-actions">
-              ${isDraftRow ? '' : '<button class="icon-btn important-message-preview-edit-btn" type="button" data-important-action="edit" title="Редактировать" aria-label="Редактировать"><i class="fas fa-pen"></i></button>'}
+              ${isDraftRow || isDeleted ? '' : '<button class="icon-btn important-message-preview-edit-btn" type="button" data-important-action="edit" title="Редактировать" aria-label="Редактировать"><i class="fas fa-pen"></i></button>'}
             </div>
           </div>
         </div>
         <div class="important-message-card-publication">
           <div class="important-message-publication-summary">
             <div class="important-message-publication-status"><div class="important-message-preview-status ${status.className}"><span aria-hidden="true">●</span>${status.text}</div></div>
-            ${isDraftRow ? '' : `<div class="important-message-card-lifecycle-actions">${lifecycleActions}</div>`}
+            ${isDeleted ? '<div class="important-message-card-lifecycle-actions"><button class="important-message-card-secondary" type="button" data-important-action="restore">Восстановить</button></div>' : isDraftRow ? '' : `<div class="important-message-card-lifecycle-actions">${lifecycleActions}<button class="important-message-card-secondary" type="button" data-important-action="delete" title="Перенести в удалённые"><i class="fas fa-trash" aria-hidden="true"></i>Удалить</button></div>`}
           </div>
           ${hasDeliveryErrors ? '<div class="important-message-delivery-warning"><i class="fas fa-exclamation-triangle" aria-hidden="true"></i>Есть ошибки доставки</div>' : ''}
           <div class="important-message-channel-list">
@@ -22436,12 +22603,13 @@
   // Открыть picker для клиентов
   async function openDiscountCustomerPicker(target = 'discount_customers') {
     const isImportantMessageCustomerPicker = target === 'important_message_customers';
+    const channelAudience = isImportantMessageCustomerPicker ? getImportantChannelAudience(ensureImportantMessageDraft(), state.importantRecipientChannel) : null;
     const audienceMode = getDiscountAudienceMode();
     if (!isImportantMessageCustomerPicker && audienceMode === 'all') return;
 
     state.discountPickerLevel = 'customers';
     state.discountPickerTarget = target;
-    state.discountCustomerPickerMode = isImportantMessageCustomerPicker || audienceMode === 'category' ? 'category' : 'specific';
+    state.discountCustomerPickerMode = isImportantMessageCustomerPicker ? (channelAudience.recipient_segment_key ? 'category' : 'specific') : audienceMode === 'category' ? 'category' : 'specific';
     state.discountPickerQuery = '';
     state.discountPickerCategoryId = state.discountCustomerPickerMode === 'category' ? 'categories' : null;
     if (elDiscountCustomerPickerSearch) {
@@ -22454,7 +22622,9 @@
       ? []
       : state.discountSelectedCustomers;
     state.discountPickerSelection = isImportantMessageCustomerPicker
-      ? new Set([String(ensureImportantMessageDraft().recipient_segment_key || (ensureImportantMessageDraft().recipient_mode === 'all' ? 'segment:all' : ''))].filter(Boolean))
+      ? state.discountCustomerPickerMode === 'category'
+        ? new Set([channelAudience.recipient_segment_key].filter(Boolean))
+        : new Set(channelAudience.recipient_ids.map((id) => `customer:${id}`))
       : new Set(
       selectedCustomers
         .filter((item) => (
@@ -22615,6 +22785,13 @@
       const isImportantMessageCustomerPicker = state.discountPickerTarget === 'important_message_customers';
       const audienceMode = isImportantMessageCustomerPicker ? 'specific' : getDiscountAudienceMode();
       if (isImportantMessageCustomerPicker) {
+        if (state.discountCustomerPickerMode === 'specific') {
+          const ids = [...state.discountPickerSelection].filter((key) => key.startsWith('customer:')).map((key) => Number(key.split(':')[1]));
+          if (!ids.length) { alert('Выберите клиентов'); return; }
+          setImportantChannelAudience({ recipient_mode: 'selected', recipient_ids: ids });
+          closeDiscountPicker();
+          return;
+        }
         const segmentKey = Array.from(state.discountPickerSelection)[0] || '';
         if (!segmentKey) {
           alert('Выберите аудиторию');
@@ -22625,13 +22802,12 @@
           alert('В выбранной аудитории нет клиентов');
           return;
         }
-        state.importantMessageDraft = {
-          ...ensureImportantMessageDraft(),
+        setImportantChannelAudience({
           recipient_mode: recipients === null ? 'all' : 'selected',
           recipient_ids: recipients === null ? [] : recipients.map((item) => Number(item.id)),
           recipients: recipients === null ? [] : recipients,
           recipient_segment_key: segmentKey,
-        };
+        });
         closeDiscountPicker();
         return;
       }
@@ -22684,6 +22860,10 @@
   // Рендеринг табов категорий клиентов
   function renderDiscountCustomerPickerTabs() {
     if (!elDiscountCustomerPickerTabs) return;
+    if (state.discountPickerTarget === 'important_message_customers') {
+      elDiscountCustomerPickerTabs.innerHTML = ['specific', 'category'].map((mode) => `<button type="button" class="option-picker-tab${state.discountCustomerPickerMode === mode ? ' is-active' : ''}" data-important-customer-mode="${mode}">${mode === 'specific' ? 'Клиенты по телефону' : 'Выборки'}</button>`).join('');
+      return;
+    }
     if (state.discountCustomerPickerMode === 'category') {
       elDiscountCustomerPickerTabs.innerHTML = '<button type="button" class="option-picker-tab is-active" data-cat-id="categories">Категории</button>';
       return;
@@ -25369,6 +25549,7 @@
   function switchView(viewName) {
     if(state.currentView!==viewName && state.discountPickerLevel)closeDiscountPicker();
     state.currentView = viewName;
+    syncImportantMessagesProgressStream();
     if (elOnlineCount) elOnlineCount.classList.toggle('hidden', viewName !== 'clients');
 
     $$('[data-view-content]').forEach((el) => {
@@ -29114,6 +29295,18 @@
     });
   }
 
+  const importantMessagesTabs = document.getElementById('importantMessagesTabs');
+  if (importantMessagesTabs) {
+    importantMessagesTabs.addEventListener('click', (event) => {
+      const tab = event.target.closest('[data-important-tab]')?.dataset.importantTab;
+      if (!['active', 'deleted'].includes(tab) || tab === state.importantMessagesTab) return;
+      if (state.importantMessagesTab === 'active' && state.importantMessagesEditingId !== null) syncImportantMessageDraftFromForm();
+      state.importantMessagesTab = tab;
+      state.importantMessages = [];
+      loadImportantMessages().catch(console.error);
+    });
+  }
+
   if (elImportantMessagesRightWrap) {
     elImportantMessagesRightWrap.addEventListener('click', (event) => {
       const actionTarget = event.target.closest?.('[data-important-action]');
@@ -29255,15 +29448,29 @@
         applyImportantPromoMode(modeBtn.getAttribute('data-important-promo-mode'));
         return;
       }
+      const recipientChannelBtn = event.target.closest?.('[data-important-recipient-channel]');
+      if (recipientChannelBtn) {
+        syncImportantMessageDraftFromForm();
+        state.importantRecipientChannel = recipientChannelBtn.dataset.importantRecipientChannel;
+        const field = recipientChannelBtn.closest('.settings-site-field');
+        const audience = getImportantChannelAudience(ensureImportantMessageDraft(), state.importantRecipientChannel);
+        field.querySelectorAll('[data-important-recipient-channel]').forEach((button) => {
+          const selected = button.dataset.importantRecipientChannel === state.importantRecipientChannel;
+          button.classList.toggle('is-active', selected);
+          button.setAttribute('aria-pressed', String(selected));
+        });
+        field.querySelector('[data-important-recipient-mode="all"]')?.classList.toggle('is-active', audience.recipient_mode !== 'selected');
+        const picker = field.querySelector('[data-important-action="recipient-picker"]');
+        if (picker) {
+          picker.classList.toggle('is-active', audience.recipient_mode === 'selected');
+          picker.textContent = `Выбрать клиентов${audience.recipient_ids.length ? ` (${audience.recipient_ids.length})` : ''}`;
+        }
+        return;
+      }
       const recipientModeBtn = event.target.closest?.('[data-important-recipient-mode]');
       if (recipientModeBtn) {
         syncImportantMessageDraftFromForm();
-        state.importantMessageDraft = {
-          ...ensureImportantMessageDraft(),
-          recipient_mode: 'all',
-          recipient_ids: [],
-          recipients: [],
-        };
+        setImportantChannelAudience({ recipient_mode: 'all', recipient_ids: [], recipients: [] });
         renderImportantMessages();
         return;
       }
@@ -29316,6 +29523,26 @@
     });
     elImportantMessagesList.addEventListener('dragend', () => { draggedImportantMessageId = 0; });
     elImportantMessagesList.addEventListener('click', (event) => {
+      if (state.importantMessagesTab === 'deleted') {
+        const button = event.target.closest('[data-important-action="restore"]');
+        if (button && !button.disabled) {
+          const id = Number(button.closest('[data-important-id]')?.dataset.importantId || 0);
+          button.disabled = true;
+          apiJson(`/api/admin/important-messages/${id}/restore`, { method: 'POST' })
+            .then(() => loadImportantMessages({ silent: true }))
+            .catch((error) => {
+              console.error('restore campaign error:', error);
+              const reason = error.status === 403
+                ? 'Нет права на изменение кампаний.'
+                : error.status === 404
+                  ? 'Кампания не найдена или сервер ещё не подхватил маршрут восстановления.'
+                  : `Ошибка: ${error.message}`;
+              alert(`Не удалось восстановить кампанию. ${reason}`);
+              button.disabled = false;
+            });
+        }
+        return;
+      }
       if (event.target.closest?.('[data-important-list-photo-input]')) {
         event.stopPropagation();
         event.stopImmediatePropagation?.();
@@ -31539,6 +31766,19 @@
     elDiscountCustomerPickerTabs.addEventListener('click', async (e) => {
       const tab = e.target.closest('.option-picker-tab');
       if (!tab) return;
+      if (tab.dataset.importantCustomerMode) {
+        state.discountCustomerPickerMode = tab.dataset.importantCustomerMode;
+        state.discountPickerSelection.clear();
+        state.discountPickerQuery = '';
+        state.discountPickerCategoryId = state.discountCustomerPickerMode === 'category' ? 'categories' : null;
+        if (elDiscountCustomerPickerSearch) {
+          elDiscountCustomerPickerSearch.value = '';
+          elDiscountCustomerPickerSearch.placeholder = state.discountCustomerPickerMode === 'category' ? 'Поиск выборки...' : 'Номер телефона или имя...';
+        }
+        renderDiscountCustomerPickerTabs();
+        await refreshDiscountCustomerPickerList();
+        return;
+      }
       const catId = tab.dataset.catId;
       state.discountPickerCategoryId = catId || null;
       renderDiscountCustomerPickerTabs();
@@ -31642,7 +31882,7 @@
     elDiscountCustomerPickerList.addEventListener('change', (e) => {
       if (e.target.type !== 'checkbox') return;
       const key = e.target.dataset.key;
-      if (state.discountPickerTarget === 'important_message_customers') {
+      if (state.discountPickerTarget === 'important_message_customers' && state.discountCustomerPickerMode === 'category') {
         state.discountPickerSelection.clear();
         if (e.target.checked) state.discountPickerSelection.add(key);
         renderDiscountCustomerCategoryList();

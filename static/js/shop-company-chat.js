@@ -160,7 +160,6 @@
   })();
   const CHAT_TEMP_API_BASE = "/api/chat-temp";
   const IMPORTANT_MESSAGES_API_BASE = "/api/public/important-messages";
-  const IMPORTANT_MESSAGES_POLL_MS = 15000;
   const CHAT_THREAD_WAIT_TIMEOUT_MS = 20000;
   const CHAT_THREAD_WAIT_RETRY_MS = 1200;
   const CHAT_THREAD_SSE_PULL_DEBOUNCE_MS = 100;
@@ -543,7 +542,7 @@
   let importantMessagesLoading = false;
   let importantMessagesError = "";
   let importantMessagesLoadPromise = null;
-  let importantMessagesPollTimer = 0;
+  let importantMessagesEventSource = null;
   let importantMessagesRequestSeq = 0;
   let importantMessagesCacheScopeKey = "";
   let importantMessagesListRenderKey = null;
@@ -7873,19 +7872,27 @@
     return request;
   }
 
-  function startImportantMessagesPolling() {
+  function startImportantMessagesUpdates() {
     if (isAdminClientChatMode) return;
-    stopImportantMessagesPolling();
-    loadImportantMessages().catch(function () {});
-    importantMessagesPollTimer = window.setInterval(function () {
-      loadImportantMessages().catch(function () {});
-    }, IMPORTANT_MESSAGES_POLL_MS);
+    if (importantMessagesEventSource) return;
+    const source = new EventSource('/api/public/changes/stream?topic=campaigns&tenant_id=' + encodeURIComponent(tenantId) + '&store_id=' + encodeURIComponent(getActiveStoreId()));
+    importantMessagesEventSource = source;
+    const refresh = function () {
+      if (importantMessagesEventSource !== source) return;
+      loadImportantMessages({ force: true }).then(function () {
+        if (messageCenterScreen === 'important-details' && !importantMessagesItems.some(function (item) { return Number(item.id) === activeImportantMessageId; })) {
+          leaveImportantMessageDetailsAfterScopeChange();
+          renderImportantMessagesList();
+        }
+      }).catch(function (error) { console.error('Important messages SSE refresh failed:', error); });
+    };
+    source.addEventListener('ready', refresh);
+    source.addEventListener('campaign.changed', refresh);
   }
 
-  function stopImportantMessagesPolling() {
-    if (!importantMessagesPollTimer) return;
-    window.clearInterval(importantMessagesPollTimer);
-    importantMessagesPollTimer = 0;
+  function stopImportantMessagesUpdates() {
+    if (importantMessagesEventSource) importantMessagesEventSource.close();
+    importantMessagesEventSource = null;
   }
 
   function scheduleMessageCenterChatPreload() {
@@ -8309,8 +8316,8 @@
     document.body.classList.toggle("shop-company-messages-root-active", isMobilePage && isHome);
     if (isList) renderImportantMessagesList();
     if (isDetails) renderImportantMessageDetails(activeImportantMessageId);
-    if (isHome || isList) startImportantMessagesPolling();
-    else stopImportantMessagesPolling();
+    if (isHome || isList || messageCenterScreen === 'important-details') startImportantMessagesUpdates();
+    else stopImportantMessagesUpdates();
     if (isHome) scheduleMessageCenterChatPreload();
     else cancelMessageCenterChatPreload();
     if (!isSupport) startUnreadPolling();
@@ -8546,7 +8553,7 @@
     overlay.hidden = true;
     document.body.classList.remove("shop-company-chat-open", "shop-company-chat-page-active", "shop-company-messages-root-active");
     unlockBackgroundPageScrollForChat();
-    stopImportantMessagesPolling();
+    stopImportantMessagesUpdates();
     syncOpenButtonActiveState();
   }
 
@@ -8757,7 +8764,7 @@
       && document.body.classList.contains("shop-company-chat-page-active");
     if (!isSupportChatOpen()) {
       supportChatOpenGeneration += 1;
-      stopImportantMessagesPolling();
+      stopImportantMessagesUpdates();
       cancelMessageCenterChatPreload();
       overlay.classList.remove("is-open", "is-messages-home", "is-important-message-details");
       overlay.setAttribute("aria-hidden", "true");
@@ -8814,7 +8821,7 @@
     suspendedMessageCenterScreen = "";
     suspendedImportantMessageId = 0;
     modalBody.classList.remove("is-message-center-mode", "is-support-chat-mode");
-    stopImportantMessagesPolling();
+    stopImportantMessagesUpdates();
     cancelMessageCenterChatPreload();
     unlockBackgroundPageScrollForChat();
     unbindMobileKeyboardViewportSync();
