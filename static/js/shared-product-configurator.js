@@ -1232,7 +1232,8 @@ optionGroups.forEach((group) => {
   // На мобильных: синхронизируем кнопки с единым блоком
   const isMobile = window.matchMedia("(max-width: 768px)").matches || (document.body?.classList.contains("page-kso") && container.id === "shopDetailsPageContent");
   if (isMobile && runtime.elMobileProductActions) {
-    runtime.elMobileProductActions.classList.remove("is-read-only-back");
+    runtime.elMobileProductActions.classList.remove("is-read-only-back", 'is-combo-return');
+    if (runtime.elMobileQtyWrap) runtime.elMobileQtyWrap.hidden = false;
   }
   if (inlineActions && runtime.elMobileProductActions) runtime.elMobileProductActions.classList.add("hidden");
   if (isMobile && !inlineActions && !isReadOnlyView && runtime.elMobileProductActions && runtime.elMobileQtyWrap && runtime.elMobileAddToCartBtn) {

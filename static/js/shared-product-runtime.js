@@ -1335,6 +1335,26 @@ function createCatalogDiscountBadge(badgeText) {
   }
 
 function prepareProductCartFlight(sourceImage) {
+  if (Array.isArray(sourceImage)) {
+    const sources = sourceImage.slice(0, 4);
+    if (!sources.length || sources.some(image => !image?.complete || !image.naturalWidth)) return null;
+    const image = document.createElement('div');
+    image.className = 'cart-combo-thumb shop-product-cart-flight';
+    image.setAttribute('aria-hidden', 'true');
+    const ready = [];
+    for (const index of [0, 2, 3, 1]) {
+      const cell = document.createElement('div');
+      cell.className = 'cart-combo-thumb__cell';
+      if (sources[index]) {
+        const prepared = prepareProductCartFlight(sources[index]);
+        prepared.image.className = 'cart-thumb';
+        cell.appendChild(prepared.image);
+        ready.push(prepared.ready);
+      } else cell.classList.add('cart-combo-thumb__cell--empty');
+      image.appendChild(cell);
+    }
+    return { image, ready: Promise.all(ready).then(results => results.every(Boolean)) };
+  }
   if (!sourceImage?.complete || !sourceImage.naturalWidth) return null;
   const image = sourceImage.cloneNode(false);
   image.removeAttribute('id');
@@ -1353,7 +1373,7 @@ function prepareProductCartFlight(sourceImage) {
   return { image, ready };
 }
 
-async function animateProductCartFlight({ productId, origin, prepared }) {
+async function animateProductCartFlight({ productId, comboId, origin, prepared }) {
   if (!document.body.matches('.page-shop:not(.page-kso)') || window.matchMedia('(prefers-reduced-motion: reduce)').matches || !Element.prototype.animate) return;
   const visibleRect = element => {
     if (!element || getComputedStyle(element).visibility === 'hidden') return null;
@@ -1361,7 +1381,8 @@ async function animateProductCartFlight({ productId, origin, prepared }) {
     return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight
       && rect.right > 0 && rect.left < window.innerWidth ? rect : null;
   };
-  const catalogMedia = Array.from(document.querySelectorAll(`.sp-card[data-product-id="${productId}"] .sp-media`))
+  const entity = comboId != null ? `data-combo-id="${Number(comboId)}"` : `data-product-id="${Number(productId)}"`;
+  const catalogMedia = Array.from(document.querySelectorAll(`.sp-card[${entity}] .sp-media`))
     .find(element => visibleRect(element));
   const catalogImage = catalogMedia?.querySelector('img.sp-img-full');
   prepared = prepared || prepareProductCartFlight(catalogImage);

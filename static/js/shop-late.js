@@ -2255,7 +2255,11 @@ async function mountProductDetails(options = {}) {
     standaloneDetailsReturnTarget = "catalog";
     standaloneDetailsStepBackHandler = null;
     openProductCtx = null;
-    if (elMobileProductActions) elMobileProductActions.classList.add("hidden");
+    if (elMobileProductActions) {
+      elMobileProductActions.classList.add("hidden");
+      elMobileProductActions.classList.remove('is-combo-return');
+    }
+    if (elMobileQtyWrap) elMobileQtyWrap.hidden = false;
     if (typeof setActiveNav === "function") {
       setActiveNav(restore && returnTarget === "cart" ? "cart" : "menu");
     }
@@ -2276,6 +2280,7 @@ async function mountProductDetails(options = {}) {
     if (!standaloneDetailsPage || !standaloneDetailsContent) return null;
     standaloneDetailsContent.__shopProductPresentationCleanup?.();
     standaloneDetailsPage.classList.remove('shop-product-immersive');
+    standaloneDetailsContent.classList.remove('shop-combo-presentation-content', 'shop-combo-replacing');
     standaloneDetailsAnimateBack = false;
     standaloneDetailsBackHandler = typeof onBack === "function" ? onBack : null;
     standaloneDetailsReturnTarget = returnTarget || "catalog";
@@ -2530,9 +2535,46 @@ async function mountProductDetails(options = {}) {
     const catalogOpenSeq = standaloneComboLoadSeq;
     const comboRenderScope = storefrontCatalogScope();
     const comboRenderGeneration = storefrontCatalogGeneration;
-    const isComboRenderCurrent = () => !document.body.matches(".page-shop:not(.page-kso)")
-      || catalogOpenSeq === standaloneComboLoadSeq;
+    let comboDisposed = false;
+    const isComboRenderCurrent = () => !comboDisposed && (!document.body.matches(".page-shop:not(.page-kso)")
+      || catalogOpenSeq === standaloneComboLoadSeq);
     const isStandaloneComboPage = container === standaloneDetailsContent;
+    const presentationShell = container.closest('.shop-product-immersive');
+    const isModernCombo = !!presentationShell && document.body.matches('.page-shop:not(.page-kso)');
+    const isModalComboPage = isModernCombo && !isStandaloneComboPage;
+    let comboViewRevision = 0;
+    let preparedComboFlight = null;
+    let pendingComboFlight = null;
+    const syncComboPresentationHeader = (picker = false) => {
+      if (!isModernCombo) return;
+      const mainScroll = cachedMainView?.querySelector('.shop-combo-detail-scroll')?.scrollTop || 0;
+      presentationShell.style.setProperty('--product-header-progress', picker ? '1' : String(Math.min(1, mainScroll / 80)));
+      const header = presentationShell.querySelector('.shop-details-page-header, .app-modal-header');
+      const title = header?.querySelector('.shop-details-page-header-title, .app-modal-title');
+      if (title) title.textContent = picker ? '\u0417\u0430\u043c\u0435\u043d\u0438\u0442\u044c \u0431\u043b\u044e\u0434\u043e' : (combo.title || '');
+      const favorite = header?.querySelector('#shopDetailsPageFavoriteBtn, #shopSheetFavBtn');
+      const token = getCustomerToken();
+      if (favorite) favorite.classList.toggle('hidden', picker || !token || token.startsWith('g_') || favorite.disabled);
+    };
+    const syncComboCustomer = () => {
+      if (!container.querySelector('.shop-combo-product-configuration')) syncComboPresentationHeader(container.classList.contains('shop-combo-replacing'));
+    };
+    if (isModernCombo) {
+      window.addEventListener('shop:customer-profile-changed', syncComboCustomer);
+      container.__shopProductPresentationCleanup = () => {
+        comboDisposed = true;
+        window.removeEventListener('shop:customer-profile-changed', syncComboCustomer);
+        container.querySelector('.shop-combo-product-configuration')?.__shopProductPresentationCleanup?.();
+        presentationShell.style.removeProperty('--product-header-progress');
+        if (pendingComboFlight) {
+          const flight = pendingComboFlight;
+          pendingComboFlight = null;
+          requestAnimationFrame(() => requestAnimationFrame(() => getSharedShopProductRuntime().animateProductCartFlight(flight)));
+        }
+        delete container.__shopProductPresentationCleanup;
+      };
+    }
+
     const comboIdForRender = Number(combo?.id || combo?.combo_id || 0);
     const isStaticComboView = !cartKey && !prefillItem;
     const shouldRandomizeInitialPreset = isStaticComboView;
@@ -2826,17 +2868,29 @@ async function mountProductDetails(options = {}) {
           unit_price_before_discount: roundPrice(draftSumOld),
         });
       }
-      try {
-        const payload = buildStockCheckItemsPayloadFromResolved(cartItemsResolved(draftCart));
-        const draftCheck = await checkStockForItemsPayload(payload, {
-          showToastOnOut: true,
-          toastMessage: "\u041d\u0435\u0442 \u0432 \u043d\u0430\u043b\u0438\u0447\u0438\u0438",
-          refreshOnOut: false,
-        });
-        if (!draftCheck.available) return;
-      } catch (e) {
-        console.warn("Stock check before combo add failed:", e);
-        return;
+      const affectedProducts = [...collectComboDraftProductIds(selections)];
+      const hasLocalStock = isModernCombo && affectedProducts.length > 0 && affectedProducts.every(pid => {
+        const entry = getStockLevelEntry(pid);
+        return entry && (entry.isUnlimited || (entry.qty != null && Number.isFinite(Number(entry.qty))));
+      });
+      if (hasLocalStock) {
+        if (!canUseComboDraftForProductIdsLocal(draftCart, affectedProducts)) {
+          showToast('\u041d\u0435\u0442 \u0432 \u043d\u0430\u043b\u0438\u0447\u0438\u0438');
+          return;
+        }
+      } else {
+        try {
+          const payload = buildStockCheckItemsPayloadFromResolved(cartItemsResolved(draftCart));
+          const draftCheck = await checkStockForItemsPayload(payload, {
+            showToastOnOut: true,
+            toastMessage: "\u041d\u0435\u0442 \u0432 \u043d\u0430\u043b\u0438\u0447\u0438\u0438",
+            refreshOnOut: false,
+          });
+          if (!draftCheck.available) return;
+        } catch (e) {
+          console.warn("Stock check before combo add failed:", e);
+          return;
+        }
       }
       if (!isComboRenderCurrent() || scope !== storefrontCatalogScope()) return;
       if (generation !== storefrontCatalogGeneration || cartInputKey !== JSON.stringify(cloneCartState(state.cart))
@@ -2893,6 +2947,9 @@ async function mountProductDetails(options = {}) {
           updateCartBadge();
         }
         cartMutated = true;
+        if (isModernCombo && preparedComboFlight) {
+          pendingComboFlight = { comboId: Number(comboId), prepared: preparedComboFlight };
+        }
         if (typeof onBack === "function") onBack();
       }
       if (cartMutated) {
@@ -2902,7 +2959,7 @@ async function mountProductDetails(options = {}) {
       }
     }
 
-    function renderFooter({ onAdd, actionLabel = "в корзину", onQtyChanged } = {}) {
+    function renderFooter({ onAdd, backOnly = false, actionLabel = "в корзину", onQtyChanged } = {}) {
       const footer = document.createElement("div");
       footer.className = "shop-pd-footer shop-combo-footer";
 
@@ -2982,6 +3039,10 @@ async function mountProductDetails(options = {}) {
       actionBtn.className = "shop-checkout-btn shop-pd-action shop-combo-action";
 
       function updateFooterAction() {
+        if (backOnly) {
+          actionBtn.innerHTML = '<span class="shop-pd-action-label">' + escapeHtml(actionLabel) + '</span>';
+          return;
+        }
         const total = roundPrice(totalPrice() * comboQty);
         const sumOld = blocks.reduce((s, _, blockIndex) => {
           const p = getSelectedProduct(blockIndex);
@@ -3012,7 +3073,7 @@ async function mountProductDetails(options = {}) {
 
       // На мобилке привязываем футер комбо к блоку над навигацией (как у товаров)
       const isMobileCombo = window.matchMedia("(max-width: 768px)").matches || (document.body?.classList.contains("page-kso") && container === standaloneDetailsContent);
-      if (isMobileCombo && (openCartSheetCtx || container === standaloneDetailsContent) && elMobileProductActions && elMobileQtyWrap && elMobileAddToCartBtn) {
+      if (isMobileCombo && !backOnly && (openCartSheetCtx || container === standaloneDetailsContent) && elMobileProductActions && elMobileQtyWrap && elMobileAddToCartBtn) {
         footer.style.display = "none";
         elMobileCartActions.classList.add("hidden");
         if (elMobileCartActionsCart) elMobileCartActionsCart.classList.add("hidden");
@@ -3020,6 +3081,9 @@ async function mountProductDetails(options = {}) {
         elMobileProductActions.classList.remove("hidden");
 
         const syncMobileFromFooter = () => {
+          elMobileProductActions.classList.toggle('is-combo-return', backOnly);
+          elMobileQtyWrap.hidden = backOnly;
+          elMobileAddToCartBtn.querySelector('.shop-pd-action-prices')?.classList.toggle('hidden', backOnly);
           const priceEl = actionBtn.querySelector(".shop-pd-action-price");
           const labelEl = actionBtn.querySelector(".shop-pd-action-label");
           const oldPriceEl = actionBtn.querySelector(".shop-pd-action-old");
@@ -3109,6 +3173,8 @@ async function mountProductDetails(options = {}) {
         }
       });
 
+      qtyWrap.hidden = backOnly;
+      footer.classList.toggle('is-combo-return', backOnly);
       footer.appendChild(qtyWrap);
       footer.appendChild(actionBtn);
       return { footer, updateFooterAction };
@@ -4102,11 +4168,19 @@ async function mountProductDetails(options = {}) {
 
     function renderMainView() {
       if (!isComboRenderCurrent()) return;
+      comboViewRevision += 1;
       reconcileComboSelectionsForMainView();
+      container.classList.remove('shop-combo-replacing');
+      if (cachedMainView) {
+        cachedMainView.inert = false;
+        cachedMainView.classList.remove('shop-combo-main-backdrop');
+      }
       if (isStandaloneComboPage) {
         standaloneDetailsPage?.classList.remove("is-combo-picker");
         if (standaloneDetailsTitle) standaloneDetailsTitle.textContent = String(combo.title || "Комбо");
         if (elMobileProductActions) elMobileProductActions.classList.remove("hidden");
+      } else if (isModalComboPage) {
+        setSheetHeaderMode('product', { onBack, favoriteBuildSnapshot: buildCurrentComboFavoriteSnapshot });
       } else if (openCartSheetCtx) {
         openCartSheetCtx.comboStepBack = null;
         sheetNavigationState.screen = "combo";
@@ -4132,6 +4206,7 @@ async function mountProductDetails(options = {}) {
           );
         }
       }
+      syncComboPresentationHeader();
       const mainStateKey = buildComboMainStateKey();
       if (cachedMainView && cachedMainStateKey === mainStateKey) {
         container.innerHTML = "";
@@ -4153,6 +4228,25 @@ async function mountProductDetails(options = {}) {
       container.innerHTML = "";
       const wrap = document.createElement("div");
       wrap.className = "shop-combo-detail";
+      if (isModernCombo) {
+        let headerProgress = '';
+        wrap.addEventListener('scroll', () => {
+          const progress = Math.min(1, wrap.scrollTop / 80).toFixed(3);
+          if (progress !== headerProgress) {
+            presentationShell.style.setProperty('--product-header-progress', progress);
+            headerProgress = progress;
+          }
+        }, { passive: true });
+      }
+
+      if (isModernCombo) {
+        const runtime = getSharedShopProductRuntime();
+        const badge = runtime.createCatalogDiscountBadge(runtime.getCatalogComboDiscountBadge(combo));
+        if (badge) {
+          badge.classList.add('shop-combo-main-discount');
+          wrap.appendChild(badge);
+        }
+      }
 
       const titleEl = document.createElement("h1");
       titleEl.className = "shop-combo-detail-title";
@@ -4217,6 +4311,16 @@ async function mountProductDetails(options = {}) {
           }),
           description: prod.product_description_short || "",
         });
+        if (isModernCombo) {
+          const configure = () => openComboProductConfiguration(blockIndex, Number(selectedIndexByBlock[blockIndex]));
+          const edit = document.createElement('button');
+          edit.type = 'button'; edit.className = 'shop-combo-configure';
+          edit.setAttribute('aria-label', '\u041d\u0430\u0441\u0442\u0440\u043e\u0438\u0442\u044c \u0441\u043e\u0441\u0442\u0430\u0432');
+          edit.innerHTML = '<i class="fas fa-pen" aria-hidden="true"></i>';
+          edit.addEventListener('click', event => { event.stopPropagation(); configure(); });
+          row.appendChild(edit);
+          row.addEventListener('click', configure);
+        }
         packagingSelections.push({ product_id: prod.product_id, option_items: state.option_items || [] });
 
         if (variantLabel || ingredientsDisplay.length || state.option_items?.length) {
@@ -4285,6 +4389,16 @@ async function mountProductDetails(options = {}) {
       viewWrap.__comboFooterUpdate = updateFooterAction;
       cachedMainView = viewWrap;
       cachedMainStateKey = mainStateKey;
+      if (isModernCombo) {
+        preparedComboFlight = null;
+        const photos = Array.from(wrap.querySelectorAll('.shop-combo-row img.cart-thumb')).slice(0, 4);
+        const prepareFlight = () => {
+          if (!isComboRenderCurrent() || cachedMainView !== viewWrap) return;
+          preparedComboFlight = getSharedShopProductRuntime().prepareProductCartFlight(photos);
+        };
+        photos.forEach(photo => photo.addEventListener('load', prepareFlight, { once: true }));
+        prepareFlight();
+      }
       renderMainView._updateFooterAction = updateFooterAction;
       if (isStaticComboView && Number.isFinite(comboIdForRender) && comboIdForRender > 0) {
         container.__shopRenderedViewType = "combo";
@@ -4311,7 +4425,7 @@ async function mountProductDetails(options = {}) {
         scrollEl = scrollEl.parentElement;
       }
       if (!scrollEl || scrollEl === document.body) {
-        scrollEl = container.querySelector(".shop-combo-detail-scroll");
+        scrollEl = container.querySelector(".shop-combo-view:not(.shop-combo-main-backdrop) .shop-combo-detail-scroll");
       }
       if (!selectedRow || !scrollEl) return;
       const scrollRect = scrollEl.getBoundingClientRect();
@@ -4335,20 +4449,28 @@ async function mountProductDetails(options = {}) {
       const prod = blocks[blockIndex]?.products?.[productIndex];
       if (!prod || configuringComboProduct) return;
       configuringComboProduct = true;
+      comboViewRevision += 1;
       const origin = container.firstElementChild;
-      const detail = container.querySelector('.shop-combo-detail-scroll');
+      const detail = container.querySelector('.shop-combo-view:not(.shop-combo-main-backdrop) .shop-combo-detail-scroll');
       const list = container.querySelector('.shop-combo-picker-list');
       const scroll = { detail: detail?.scrollTop || 0, list: list?.scrollTop || 0,
         parentEl: container.parentElement, parentTop: container.parentElement?.scrollTop || 0 };
       const previousProductCtx = openProductCtx;
       const previousDetailsStep = isStandaloneComboPage ? window.history.state?.shopDetailsStep : null;
+      const fromPicker = container.classList.contains('shop-combo-replacing');
       let current = true, saving = false, target = null;
       const restore = (showPicker = true) => {
         current = false;
         configuringComboProduct = false;
-        if (target) target.__shopProductRenderGeneration = Number(target.__shopProductRenderGeneration || 0) + 1;
+        if (target) {
+          target.__shopProductPresentationCleanup?.();
+          target.__shopProductRenderGeneration = Number(target.__shopProductRenderGeneration || 0) + 1;
+        }
         openProductCtx = previousProductCtx;
-        if (showPicker) renderBlockPicker(blockIndex, scroll);
+        if (showPicker) {
+          if (isModernCombo && !fromPicker) renderMainView();
+          else renderBlockPicker(blockIndex, scroll);
+        }
       };
       const back = () => isStandaloneComboPage ? closeStandaloneDetailsStep() : restore();
       try {
@@ -4356,11 +4478,13 @@ async function mountProductDetails(options = {}) {
           ? selectionStateByBlock[blockIndex] : configuredSelections.get(`${blockIndex}:${prod.product_id}`);
         const preview = await getComboProductPreview(prod.product_id, selected || prod.configuration_json);
         if (preview.is_preorder) { configuringComboProduct = false; return; }
-        if (!container.isConnected || container.firstElementChild !== origin) { configuringComboProduct = false; return; }
+        if (!isComboRenderCurrent() || !container.isConnected || container.firstElementChild !== origin) { configuringComboProduct = false; return; }
         target = document.createElement('div');
         target.className = 'shop-combo-product-configuration';
+        container.classList.remove('shop-combo-replacing');
         container.replaceChildren(target);
         if (isStandaloneComboPage) openStandaloneDetailsStep({ title: prod.product_name, onBack: restore, step: 'combo-product' });
+        else if (isModalComboPage) setSheetHeaderMode('product', { onBack: back });
         else if (openCartSheetCtx) {
           openCartSheetCtx.comboStepBack = back;
           setSheetHeaderMode('product', { onBack: back });
@@ -4371,15 +4495,15 @@ async function mountProductDetails(options = {}) {
         await mountProductDetails({ container: target, productId: prod.product_id,
           product: getProductPassport(prod.product_id).product, mode: 'selection', inlineActions: true,
           transformPrice: price => roundPrice(comboDiscountedPrice(price, discountPercent)),
-          isCurrent: () => current && target.isConnected,
+          isCurrent: () => isComboRenderCurrent() && current && target.isConnected,
           initialValue: { ...preview, qty: 1 }, onBack: back,
           saveLabel: 'Выбрать для комбо',
           onSave: async configuration => {
-            if (!current || saving) return;
+            if (!current || !isComboRenderCurrent() || saving) return;
             saving = true;
             try {
               const chosen = await getComboProductPreview(prod.product_id, configuration);
-              if (!current) return;
+              if (!current || !isComboRenderCurrent()) return;
               if (chosen.is_preorder) { showToast('Товар по предзаказу недоступен для комбо'); return; }
               const applied = await guardComboDraftMutation(() => {
                 const previous = selectionStateByBlock[blockIndex];
@@ -4387,7 +4511,7 @@ async function mountProductDetails(options = {}) {
                 selectedIndexByBlock[blockIndex] = productIndex;
                 applyComboPreviewToBlockState(selectionStateByBlock[blockIndex], prod.product_id, chosen);
               }, { showToastOnOut: true });
-              if (!current || !applied) return;
+              if (!current || !isComboRenderCurrent() || !applied) return;
               configuredSelections.set(`${blockIndex}:${prod.product_id}`, cloneComboDraftValue(selectionStateByBlock[blockIndex]));
               cachedPickerView = null;
               restore(false);
@@ -4407,6 +4531,7 @@ async function mountProductDetails(options = {}) {
     }
 
     function renderBlockPicker(blockIndex, scrollToRestore) {
+      const pickerRevision = comboViewRevision;
       if (!isComboRenderCurrent()) return;
       if (configuringComboProduct) return;
       let normalizedBlockIndex = Number(blockIndex);
@@ -4434,10 +4559,12 @@ async function mountProductDetails(options = {}) {
       }
       if (isStandaloneComboPage) {
         openStandaloneDetailsStep({
-          title: combo.title || "Комбо",
+          title: isModernCombo ? '\u0417\u0430\u043c\u0435\u043d\u0438\u0442\u044c \u0431\u043b\u044e\u0434\u043e' : (combo.title || ''),
           onBack: renderMainView,
         });
       }
+      if (isModalComboPage) setSheetHeaderMode('product', { onBack: returnFromBlockPicker });
+      syncComboPresentationHeader(true);
       if (isKsoCatalogCache && typeof window.queueProductStockAvailabilityRefresh === "function") {
         window.queueProductStockAvailabilityRefresh(
           block.products.map((prod) => Number(prod?.product_id || 0)).filter((id) => Number.isFinite(id) && id > 0),
@@ -4473,7 +4600,7 @@ async function mountProductDetails(options = {}) {
           .finally(() => {
             pickerBlockHydrating.delete(Number(blockIndex));
             pickerDefaultsInitializedByBlock.add(Number(blockIndex));
-            renderBlockPicker(blockIndex, scrollToRestore);
+            if (!isModernCombo || pickerRevision === comboViewRevision) renderBlockPicker(blockIndex, scrollToRestore);
           });
         return;
       }
@@ -4508,7 +4635,7 @@ async function mountProductDetails(options = {}) {
           .catch(() => {})
           .finally(() => {
             pickerBlockHydrating.delete(Number(blockIndex));
-            renderBlockPicker(blockIndex, scrollToRestore);
+            if (!isModernCombo || pickerRevision === comboViewRevision) renderBlockPicker(blockIndex, scrollToRestore);
           });
         return;
       }
@@ -4529,13 +4656,13 @@ async function mountProductDetails(options = {}) {
             .catch(() => {})
             .finally(() => {
               pickerBlockPreviewLoading.delete(previewLoadKey);
-              renderBlockPicker(blockIndex, scrollToRestore);
+              if (!isModernCombo || pickerRevision === comboViewRevision) renderBlockPicker(blockIndex, scrollToRestore);
             });
         }
       }
 
       // Десктоп: кнопка «Назад» возвращает на шаг назад (в основное представление комбо), а не закрывает панель
-      if (!openCartSheetCtx && !isStandaloneComboPage) {
+      if (!openCartSheetCtx && !isStandaloneComboPage && !isModernCombo) {
         const doStepBack = () => {
           returnFromBlockPicker();
           window._comboStepBackCallback = null;
@@ -4567,6 +4694,14 @@ async function mountProductDetails(options = {}) {
       container.innerHTML = "";
       const wrap = document.createElement("div");
       wrap.className = "shop-combo-detail shop-combo-detail--picker";
+      if (isModernCombo) {
+        container.classList.add('shop-combo-replacing');
+        if (cachedMainView) {
+          cachedMainView.inert = true;
+          cachedMainView.classList.add('shop-combo-main-backdrop');
+          container.appendChild(cachedMainView);
+        }
+      }
 
       const listWrap = document.createElement("div");
       listWrap.className = "shop-combo-picker-list";
@@ -4659,6 +4794,26 @@ async function mountProductDetails(options = {}) {
           ? Number(state.unit_price_before_discount)
           : (previewRawPrice != null ? previewRawPrice : (Number(prod.price) || 0));
 
+        if (isModernCombo) {
+          const defaultPreview = prewarmedPreviewMap.get(pickerProductId) || getComboPreviewFromProductPayload(prod);
+          const { row: candidate, mid: candidateMid } = getSharedShopProductRuntime().createComboProductRow({
+            photo: prod.product_photo, title: prod.product_name || '', picker: true, selected: isSelected, loading: !isPreviewReady,
+          });
+          const price = document.createElement('div');
+          price.className = 'shop-combo-candidate-price';
+          const defaultPrice = defaultPreview?.unit_price_before_discount;
+          price.textContent = isSelected ? '\u0412 \u043a\u043e\u043c\u0431\u043e' :
+            (isPreviewReady && defaultPrice != null ? money(comboDiscountedPrice(Number(defaultPrice), discountPercent)) : '\u2026');
+          candidateMid.appendChild(price);
+          const configure = () => { if (isPreviewReady) void openComboProductConfiguration(blockIndex, idx); };
+          candidate.addEventListener('click', configure);
+          candidate.addEventListener('keydown', event => {
+            if (event.target === candidate && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); configure(); }
+          });
+          listWrap.appendChild(candidate);
+          return;
+        }
+
         const { row: card, mid, titleEl: t } = getSharedShopProductRuntime().createComboProductRow({
           photo: prod.product_photo, picker: true, selected: isSelected, loading: !isPreviewReady,
           title: getComboProductDisplayTitle(prod, {
@@ -4734,7 +4889,7 @@ async function mountProductDetails(options = {}) {
             showToast("\u0411\u043e\u043b\u044c\u0448\u0435 \u043d\u0435\u0442 \u0432 \u043d\u0430\u043b\u0438\u0447\u0438\u0438");
             return;
           }
-          const detailScroll = container.querySelector(".shop-combo-detail-scroll");
+          const detailScroll = container.querySelector(".shop-combo-view:not(.shop-combo-main-backdrop) .shop-combo-detail-scroll");
           const listScroll = container.querySelector(".shop-combo-picker-list");
           let scrollParent = null;
           let parentScrollTop = 0;
@@ -5357,7 +5512,7 @@ async function mountProductDetails(options = {}) {
 
       const { footer, updateFooterAction } = renderFooter({
         onQtyChanged: () => {
-          const detailEl = container.querySelector(".shop-combo-detail-scroll");
+          const detailEl = container.querySelector(".shop-combo-view:not(.shop-combo-main-backdrop) .shop-combo-detail-scroll");
           const listEl = container.querySelector(".shop-combo-picker-list");
           let scrollParent = null;
           let parentScrollTop = 0;
@@ -5379,8 +5534,9 @@ async function mountProductDetails(options = {}) {
             parentTop: parentScrollTop,
           });
         },
-        actionLabel: isEditFromCart ? "\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c" : "\u0432 \u043a\u043e\u0440\u0437\u0438\u043d\u0443",
-        onAdd: saveComboToCart,
+        actionLabel: isModernCombo ? '\u041d\u0430\u0437\u0430\u0434 \u0432 \u043a\u043e\u043c\u0431\u043e' : (isEditFromCart ? '\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c' : '\u0432 \u043a\u043e\u0440\u0437\u0438\u043d\u0443'),
+        onAdd: isModernCombo ? returnFromBlockPicker : saveComboToCart,
+        backOnly: isModernCombo,
       });
       pickerFooterUpdate = updateFooterAction;
       updateFooterAction();
@@ -5395,7 +5551,7 @@ async function mountProductDetails(options = {}) {
       cachedPickerStateKey = pickerStateKey;
 
       if (scrollToRestore) {
-        const detailEl = container.querySelector(".shop-combo-detail-scroll");
+        const detailEl = container.querySelector(".shop-combo-view:not(.shop-combo-main-backdrop) .shop-combo-detail-scroll");
         const listEl = container.querySelector(".shop-combo-picker-list");
         if (detailEl && scrollToRestore.detail >= 0) detailEl.scrollTop = scrollToRestore.detail;
         if (listEl && scrollToRestore.list >= 0) listEl.scrollTop = scrollToRestore.list;
@@ -5404,7 +5560,7 @@ async function mountProductDetails(options = {}) {
         }
       } else {
         requestAnimationFrame(() => {
-          const detailEl = container.querySelector(".shop-combo-detail-scroll");
+          const detailEl = container.querySelector(".shop-combo-view:not(.shop-combo-main-backdrop) .shop-combo-detail-scroll");
           const listEl = container.querySelector(".shop-combo-picker-list");
           if (detailEl) detailEl.scrollTop = 0;
           if (listEl) listEl.scrollTop = 0;
@@ -5412,7 +5568,7 @@ async function mountProductDetails(options = {}) {
       }
 
       // Шаг назад: стрелка в шапке и кнопка "Назад" на Android
-      if (openCartSheetCtx) {
+      if (openCartSheetCtx && !isModalComboPage) {
         const doStepBack = () => {
           renderMainView();
           setSheetHeaderMode("product", {
@@ -5463,6 +5619,7 @@ async function mountProductDetails(options = {}) {
     const isKsoPage = Boolean(document.body && document.body.classList.contains("page-kso"));
     const hasCustomOnBack = typeof onBack === "function";
     let standaloneFavoriteButton = null;
+    let comboModalContent = null;
     let standaloneLoadSeq = null;
     let comboPreview = null;
     if (state.combosByCategory instanceof Map) {
@@ -5490,8 +5647,35 @@ async function mountProductDetails(options = {}) {
         onBack: hasCustomOnBack ? onBack : null,
         returnTarget: cartKey ? "cart" : (hasCustomOnBack ? "custom" : "catalog"),
       });
+      if (document.body.matches('.page-shop:not(.page-kso)')) {
+        standaloneDetailsPage.classList.add('shop-product-immersive');
+        standaloneDetailsContent.classList.add('shop-combo-presentation-content');
+        const token = getCustomerToken();
+        if (!token || token.startsWith('g_')) standaloneFavoriteButton?.classList.add('hidden');
+      }
       standaloneDetailsContent.innerHTML = '<div class="shop-combo-picker-expand-loading">Загрузка…</div>';
       if (elMobileProductActions) elMobileProductActions.classList.add("hidden");
+    } else if (document.body.matches('.page-shop:not(.page-kso)') && window.AppModal) {
+      standaloneLoadSeq = ++standaloneComboLoadSeq;
+      comboModalContent = document.createElement('div');
+      comboModalContent.className = 'shop-product-immersive-content shop-combo-presentation-content';
+      comboModalContent.textContent = '\u0417\u0430\u0433\u0440\u0443\u0437\u043a\u0430\u2026';
+      openProductCtx = { comboId: safeComboId, type: 'combo', container: comboModalContent };
+      window.AppModal.open({
+        title: '', content: comboModalContent, presentationClass: 'shop-product-immersive',
+        showCancel: false, showSave: false, closeOnBackdrop: true, closeOnEsc: true,
+        onClose: () => {
+          comboModalContent.__shopProductPresentationCleanup?.();
+          if (standaloneLoadSeq === standaloneComboLoadSeq) standaloneComboLoadSeq += 1;
+          document.getElementById('appModal')?.classList.remove('shop-product-immersive');
+          setSheetHeaderMode('');
+          if (openProductCtx?.container === comboModalContent) openProductCtx = null;
+          if (hasCustomOnBack) onBack();
+        },
+      });
+      setSheetHeaderMode('product', { onBack: () => window.AppModal.close('back') });
+      const token = getCustomerToken();
+      if (!token || token.startsWith('g_')) document.getElementById('shopSheetFavBtn')?.classList.add('hidden');
     } else {
       standaloneLoadSeq = ++standaloneComboLoadSeq;
       showProductView(comboPreview?.title || "Комбо");
@@ -5506,7 +5690,10 @@ async function mountProductDetails(options = {}) {
       if (!data) data = await resolveComboDetails(safeComboId);
     } catch (e) {
       console.warn("openComboDetails: failed to load combo", comboId, e);
-      if (!isMobile && !isKsoPage && standaloneLoadSeq === standaloneComboLoadSeq
+      if (comboModalContent && standaloneLoadSeq === standaloneComboLoadSeq) {
+        comboModalContent.textContent = '\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c \u043a\u043e\u043c\u0431\u043e';
+      }
+      if (!comboModalContent && !isMobile && !isKsoPage && standaloneLoadSeq === standaloneComboLoadSeq
           && Number(openProductCtx?.comboId) === safeComboId) {
         elProductContent.innerHTML = '<div class="shop-combo-picker-empty">Не удалось загрузить комбо</div>';
       }
@@ -5530,7 +5717,8 @@ async function mountProductDetails(options = {}) {
     }
     if (standaloneLoadSeq !== standaloneComboLoadSeq) return;
     if (!data) {
-      if (!isMobile && !isKsoPage && Number(openProductCtx?.comboId) === safeComboId) {
+      if (comboModalContent) comboModalContent.textContent = '\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c \u043a\u043e\u043c\u0431\u043e';
+      if (!comboModalContent && !isMobile && !isKsoPage && Number(openProductCtx?.comboId) === safeComboId) {
         elProductContent.innerHTML = '<div class="shop-combo-picker-empty">Не удалось загрузить комбо</div>';
       }
       if (
@@ -5557,6 +5745,13 @@ async function mountProductDetails(options = {}) {
         cartKey,
         prefillItem,
         favoriteButton: standaloneFavoriteButton,
+      });
+      return;
+    }
+
+    if (comboModalContent) {
+      renderComboDetailsInto(comboModalContent, data, {
+        onBack: () => window.AppModal.close('back'), cartKey, prefillItem,
       });
       return;
     }

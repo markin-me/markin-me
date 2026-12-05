@@ -30344,3 +30344,208 @@ body.page-shop:not(.page-kso) .shop-pd .shop-pd-option-merged-grid > .shop-pd-op
 body.page-shop:not(.page-kso) .shop-pd .shop-pd-option-merged-grid > .shop-pd-option-product-block > .shop-pd-option-product-head{
   display: none;
 }
+
+/* Combo reuses the product page/AppModal shell and its safe-area controls. */
+body.page-shop:not(.page-kso) .shop-product-immersive:has(.shop-combo-presentation-content){
+  --color-text: #1f2937;
+  --color-text-muted: #6b7280;
+  --color-text-faint: #9ca3af;
+  --color-surface: #e5e5e8;
+  --color-surface-2: #f3f4f6;
+  --color-border: #e5e7eb;
+  background: #e5e5e8;
+}
+.shop-combo-presentation-content{
+  position: relative;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.shop-combo-presentation-content > .shop-combo-view{position:relative}
+body.page-shop:not(.page-kso) .shop-combo-presentation-content .shop-combo-detail-scroll{
+  display: grid;
+  align-content: start;
+  gap: 16px;
+  padding: calc(90px + var(--product-safe-top,0px)) 12px calc(116px + env(safe-area-inset-bottom,0px));
+  background: transparent;
+  overscroll-behavior: contain;
+}
+.shop-combo-presentation-content .shop-combo-detail-title{
+  margin: 0;
+  text-align: center;
+  font-size: 28px;
+  line-height: 1.15;
+}
+.shop-combo-presentation-content .shop-combo-detail-caption{text-align:center;margin:0}
+.shop-combo-presentation-content .shop-combo-list{gap:12px}
+.shop-combo-presentation-content .shop-combo-row{
+  display: grid;
+  grid-template-columns: minmax(90px,30%) minmax(0,1fr);
+  grid-template-rows: auto;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  border: 0;
+  border-radius: 30px;
+  background: #fff;
+  box-shadow: none;
+  cursor: pointer;
+}
+.shop-combo-presentation-content .shop-combo-row > :is(.cart-thumb,picture){
+  grid-column: 1;
+  grid-row: 1;
+  align-self: center;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  object-fit: contain;
+}
+.shop-combo-presentation-content .shop-combo-row > picture > img{
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  object-fit: contain;
+}
+.shop-combo-presentation-content .shop-combo-mid{grid-column:2;grid-row:1;padding:0;gap:6px}
+.shop-combo-presentation-content .shop-combo-row .cart-title{padding-right:20px;font-size:16px;line-height:1.25}
+.shop-combo-presentation-content .shop-combo-row .cart-sub{font-size:12px;line-height:1.3}
+.shop-combo-presentation-content .shop-combo-row-bottom{gap:4px;padding-top:4px;align-items:center}
+.shop-combo-presentation-content .shop-combo-replace{height:32px;padding:0 10px;border:0;font-size:12px}
+.shop-combo-presentation-content .shop-combo-old{font-size:10px}
+.shop-combo-presentation-content .shop-combo-price{font-size:14px}
+.shop-combo-presentation-content .shop-combo-configure{
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #9ca3af;
+  cursor: pointer;
+}
+.shop-combo-presentation-content > .shop-combo-main-backdrop{
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  filter: blur(18px);
+}
+.shop-combo-presentation-content.shop-combo-replacing > .shop-combo-view:not(.shop-combo-main-backdrop){
+  z-index: 1;
+  background: rgba(50,48,44,.12);
+}
+.shop-combo-presentation-content .shop-combo-detail--picker{
+  padding: calc(80px + var(--product-safe-top,0px)) 2px calc(116px + env(safe-area-inset-bottom,0px));
+}
+.shop-combo-presentation-content .shop-combo-picker-list{
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  align-content: start;
+  gap: 1px;
+  overflow: visible;
+}
+body.page-shop:not(.page-kso) :is(#appModal,#shopDetailsPage) .shop-combo-presentation-content .shop-combo-detail--picker .shop-combo-picker-row{
+  --color-text: #fff;
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  grid-template-rows: auto minmax(88px,auto);
+  align-content: start;
+  gap: 0;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 28px;
+  background: rgba(45,44,42,.4);
+  color: #fff;
+  box-shadow: none;
+}
+body.page-shop:not(.page-kso) :is(#appModal,#shopDetailsPage) .shop-combo-presentation-content .shop-combo-detail--picker .shop-combo-picker-row.is-selected{
+  --color-text: #1f2937;
+  background: #fff;
+  color: #1f2937;
+}
+.shop-combo-presentation-content .shop-combo-picker-row > :is(.cart-thumb,picture){
+  grid-column: 1;
+  grid-row: 1;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  object-fit: contain;
+  background: transparent;
+  border: 0;
+  border-radius: 28px;
+}
+.shop-combo-presentation-content .shop-combo-picker-row > picture > img{
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: transparent;
+  border: 0;
+  border-radius: 28px;
+}
+.shop-combo-presentation-content .shop-combo-picker-row > .shop-combo-picker-mid{
+  grid-column: 1;
+  grid-row: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 2px 14px;
+  text-align: center;
+}
+.shop-combo-presentation-content .shop-combo-picker-row .cart-title{
+  flex: 0 0 2.4em;
+  height: 2.4em;
+  min-height: 2.4em;
+  max-height: 2.4em;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.2;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.shop-combo-presentation-content .shop-combo-candidate-price{
+  flex: 0 0 auto;
+  margin-top: 0;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+.shop-combo-presentation-content .is-combo-return .qty-pill-wrap[hidden]{display:none}
+.shop-combo-presentation-content .is-combo-return .shop-pd-action-label,
+.shop-mobile-product-actions.is-combo-return .shop-pd-action-label{font-size:14px}
+.shop-combo-presentation-content .shop-combo-product-configuration{
+  --color-text: #fff;
+  --color-text-muted: rgba(255,255,255,.84);
+  --color-text-faint: rgba(255,255,255,.72);
+  --color-surface: rgba(255,255,255,.12);
+  --color-surface-2: rgba(48,39,28,.32);
+  --color-border: rgba(255,255,255,.22);
+  background: #a79883;
+}
+
+.shop-combo-presentation-content .shop-combo-main-discount{
+  position: static;
+  justify-self: center;
+  min-height: 44px;
+  padding: 10px 20px;
+  font-size: 24px;
+}
+
+.shop-product-cart-flight.cart-combo-thumb{
+  display: grid;
+  background: var(--color-surface-2,#f3f4f6);
+}
+.shop-product-cart-flight.cart-combo-thumb .cart-thumb{
+  display: block;
+  object-fit: contain;
+}
