@@ -29738,6 +29738,10 @@ html.shop-ios-standalone body.page-shop:not(.page-kso) :is(.modal-backdrop, .she
     height: auto;
     max-height: none;
   }
+  /* The cart page already supplies the safe top inset for its nested time page. */
+  html.shop-ios-standalone body.page-shop.shop-cart-page-active:not(.page-kso) .shop-cart-time-selection-host .shop-checkout-benefits-overlay-panel.is-sheet{
+    top: 0;
+  }
   html.shop-ios-standalone body.page-shop:not(.page-kso) .main-container{
     min-height: calc(100dvh - env(safe-area-inset-top, 0px));
   }
@@ -29856,8 +29860,5 @@ html.shop-ios-standalone body.page-shop:not(.page-kso) :is(.modal-backdrop, .she
   }
   html.shop-ios-standalone body.page-shop:not(.page-kso) > #shopProfileSettingsPage .shop-profile-settings-redesign{
     padding-bottom: 0;
-  }
-  html.shop-ios-standalone body.page-shop.shop-company-chat-page-active:not(.page-kso) .shop-company-chat-overlay{
-    --shop-chat-mobile-footer-lift: 0px;
   }
 }

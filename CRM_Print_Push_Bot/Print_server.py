@@ -724,7 +724,7 @@ class Printer:
     def __init__(self):
         self._lock = threading.Lock()
 
-    def print_pdf_bytes(self, pdf_bytes, job_name="CRM Receipt", copies=1, printer_name=None, before_print=None, should_continue=None, on_copy_printed=None):
+    def print_pdf_bytes(self, pdf_bytes, job_name="CRM Receipt", copies=1, printer_name=None, before_print=None, should_continue=None, on_copy_printed=None, stop_on_uncertain_progress=False):
         if not WINDOWS_PRINTING_AVAILABLE:
             raise RuntimeError("Windows printing is not available")
         if not PDF_RENDER_AVAILABLE:
@@ -742,7 +742,8 @@ class Printer:
                     before_print()
                 if should_continue and not should_continue():
                     raise RuntimeError("PRINT_CONNECTION_CHANGED")
-                self._print_images(images, job_name, printer_name=printer_name, should_continue=should_continue)
+                self._print_images(images, job_name, printer_name=printer_name, should_continue=should_continue,
+                                   stop_on_uncertain_progress=stop_on_uncertain_progress)
                 if on_copy_printed:
                     on_copy_printed(copy_index + 1)
 
@@ -788,7 +789,7 @@ class Printer:
             # Printer can already be connected; keep going and let StartDoc decide.
             pass
 
-    def _print_images(self, images, job_name, printer_name=None, should_continue=None):
+    def _print_images(self, images, job_name, printer_name=None, should_continue=None, stop_on_uncertain_progress=False):
         requested_printer = str(printer_name or "").strip()
         if requested_printer:
             printer_name, printer_online = _get_printer_state(requested_printer)
@@ -825,9 +826,19 @@ class Printer:
                             self._draw_image(hdc, segment, printer_w)
                         finally:
                             hdc.EndPage()
+                if stop_on_uncertain_progress:
+                    hdc.EndDoc()
+                    doc_started = False
                 return
             except Exception as e:
                 last_error = e
+                if doc_started and stop_on_uncertain_progress:
+                    try:
+                        hdc.AbortDoc()
+                    except Exception:
+                        logging.exception("Failed to abort label print job %s", job_name)
+                    doc_started = False
+                    raise RuntimeError(f"PRINT_PROGRESS_UNCERTAIN: {e}") from e
                 if attempt < 2:
                     time.sleep(0.5)
             finally:
@@ -1969,6 +1980,7 @@ class PrintServer:
                     before_print=lambda: self._validate_print_claim(context, job_id),
                     should_continue=lambda: self._is_print_context_current(context) and not self._is_print_paused(context),
                     on_copy_printed=lambda count: self._report_print_copy(context, job_id, printed_copies + count),
+                    stop_on_uncertain_progress=is_label_job,
                 )
         except Exception as e:
             if not str(e).startswith("PRINT_PROGRESS_UNCERTAIN") and (str(e) == "PRINT_PAUSED" or self._is_print_paused(context) or not self._is_print_context_current(context)):

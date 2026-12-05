@@ -1226,6 +1226,7 @@ function buildProductDetailsContent(
       onQtyPlus,
       readOnly = false,
       hidePrice = false,
+      existingCard = null,
     }) => {
       const itemId = Number(item.id);
       const variantCtx = getOptionVariantContext(item, groupState, allowVariants);
@@ -1236,35 +1237,42 @@ function buildProductDetailsContent(
       const photoQty = Number(selectedQty || 0);
       const pricing = runtime.getOptionItemDisplayPricing(item, currentVariant);
 
-      const card = document.createElement("div");
+      const card = existingCard || document.createElement("div");
+      const existingPhoto = card.querySelector('.shop-pd-option-product-photo');
+      for (const child of [...card.childNodes]) if (child !== existingPhoto) child.remove();
+      card.dataset.optionItemId = String(itemId);
+      card.__optionCardClick = onCardClick;
       card.className = "shop-pd-option-product-card";
       card.classList.toggle("is-selected", !!isSelected);
       card.classList.toggle("is-unavailable", !!isUnavailable);
       if (!readOnly) {
         card.tabIndex = 0;
         card.setAttribute("role", "button");
-        card.addEventListener("click", (e) => {
-          e.preventDefault();
-          if (typeof onCardClick === "function") onCardClick(e);
-        });
-        card.addEventListener("keydown", (e) => {
-          if (e.key !== "Enter" && e.key !== " ") return;
-          e.preventDefault();
-          if (typeof onCardClick === "function") onCardClick(e);
-        });
+        if (!existingCard) {
+          card.addEventListener("click", (e) => {
+            e.preventDefault();
+            card.__optionCardClick?.(e);
+          });
+          card.addEventListener("keydown", (e) => {
+            if (e.key !== "Enter" && e.key !== " ") return;
+            e.preventDefault();
+            card.__optionCardClick?.(e);
+          });
+        }
       } else {
         card.setAttribute("aria-label", `${item.title || item.name}, включено в комплект упаковки`);
       }
 
-      const photoWrap = document.createElement("div");
+      const photoWrap = existingPhoto || document.createElement("div");
       photoWrap.className = "shop-pd-option-product-photo";
-      if (item.photo) {
+      photoWrap.querySelector('.shop-pd-option-product-photo-qty')?.remove();
+      if (!existingPhoto && item.photo) {
         photoWrap.appendChild(runtime.createOptimizedImage(item.photo, {
           type: "thumb",
           className: "shop-pd-option-product-img",
           alt: "",
         }));
-      } else {
+      } else if (!existingPhoto) {
         const placeholder = document.createElement("div");
         placeholder.className = "shop-pd-option-product-img is-placeholder";
         placeholder.textContent = "—";
@@ -1276,7 +1284,7 @@ function buildProductDetailsContent(
         qtyOverlay.textContent = variantLabel || String(photoQty);
         photoWrap.appendChild(qtyOverlay);
       }
-      card.appendChild(photoWrap);
+      if (photoWrap.parentNode !== card) card.appendChild(photoWrap);
 
       if (!hidePrice && pricing.badgeText) {
         const badge = document.createElement("span");
@@ -1365,11 +1373,13 @@ function buildProductDetailsContent(
       return card;
     };
 
-    const renderProductOptionCardsGroup = (group, groupState, groupType, titleText, { append = true } = {}) => {
+    const renderProductOptionCardsGroup = (group, groupState, groupType, titleText, { append = true, existingBlock = null } = {}) => {
       if (!["single", "multiple_group", "multiple_item"].includes(groupType)) return false;
 
       const allowVariants = Boolean(group.allow_variants);
-      const block = document.createElement("div");
+      const block = existingBlock || document.createElement("div");
+      const existingItems = block.querySelector('.shop-pd-option-product-cards');
+      for (const child of [...block.children]) if (child !== existingItems) child.remove();
       block.className = "shop-pd-option-block shop-pd-option-product-block";
 
       const titleRow = document.createElement("div");
@@ -1384,15 +1394,17 @@ function buildProductDetailsContent(
       titleHint.textContent = getOptionGroupHint(group, groupState, groupType);
       titleRow.appendChild(titleName);
       titleRow.appendChild(titleHint);
-      block.appendChild(titleRow);
+      block.prepend(titleRow);
 
-      const itemsWrap = document.createElement("div");
+      const itemsWrap = existingItems || document.createElement("div");
       itemsWrap.className = "shop-pd-option-product-cards";
-      block.appendChild(itemsWrap);
+      if (!existingItems) block.appendChild(itemsWrap);
+      const existingCards = new Map([...itemsWrap.children].map(card => [Number(card.dataset.optionItemId), card]));
+      const renderedItemIds = new Set();
+      const orderedCards = [];
 
       const rerender = () => {
-        const nextBlock = renderProductOptionCardsGroup(group, groupState, groupType, titleText, { append: false });
-        if (nextBlock && block.parentNode) block.replaceWith(nextBlock);
+        renderProductOptionCardsGroup(group, groupState, groupType, titleText, { append: false, existingBlock: block });
       };
       const notifyChanged = () => {
         refreshNutritionCard();
@@ -1484,8 +1496,10 @@ function buildProductDetailsContent(
         availableCardCount += 1;
         if (!isExpanded && availableCardCount > 3) return;
 
+        renderedItemIds.add(itemId);
         const card = createOptionProductCard({
           item,
+          existingCard: existingCards.get(itemId),
           groupState,
           groupType,
           allowVariants,
@@ -1575,8 +1589,14 @@ function buildProductDetailsContent(
             notifyChanged();
           },
         });
-        itemsWrap.appendChild(card);
+        orderedCards.push(card);
       });
+      for (const [id, card] of existingCards) if (!renderedItemIds.has(id)) card.remove();
+      let anchor = itemsWrap.firstChild;
+      for (const card of orderedCards) {
+        if (card !== anchor) itemsWrap.insertBefore(card, anchor);
+        anchor = card.nextSibling;
+      }
 
       if (!isStorefront && availableCardCount > 3) {
         const toggle = document.createElement("button");

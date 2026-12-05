@@ -5300,12 +5300,13 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     } };
     const revision = await catalogSync.getManifest({ db, tenantId, storeId });
     const rounding = [roundPrice(1.2345), roundPrice(1.7654)];
-    const results = await Promise.all(items.map(async item => {
+    const results = await mapWithConcurrency(items, 4, async item => {
       const key = makePublicCacheKey('configured-catalog-price-v2', { tenantId, storeId, revision, rounding, item });
       const { payload } = await loadPublicCachedPayload(key, PUBLIC_CACHE_TTL_MS.productsBatchPassports, async () => {
         try {
           const prices = await buildOnlineItemPrices({ db: pricingDb, tenantId, storeId,
-            items: [item], roundPrice, variantPrice: computeDisplayPriceForProduct,
+            items: [item], roundPrice,
+            variantPrice: (product, variant) => computeDisplayPriceForProduct(product, variant, conversion, roundPrice),
             conversion, validateAvailability: false });
           return prices.get(item);
         } catch (error) {
@@ -5314,7 +5315,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         }
       });
       return [item, payload];
-    }));
+    });
     return new Map(results);
   }
 
@@ -14219,6 +14220,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
                 unit_title: str(row.unit_title || ''),
                 unit_short_title: str(row.unit_short_title || ''),
                 values: variantData.values,
+                visible_value_indexes: variantData.visible_value_indexes,
                 default_value_index: variantData.default_value_index,
                 discount_tiers: variantData.discount_tiers,
               });
@@ -14284,67 +14286,29 @@ window.location.replace(${JSON.stringify(redirectUrl)});
               const d = Number(discountPercent) || 0;
               return roundPrice(d >= 100 ? 0 : p * (1 - d / 100));
             };
-            const getQtyInBase = async (ingredient, qty) => {
-              const baseUnitId = Number(ingredient.ingredient_base_unit_id || ingredient.ingredient_unit_id || 0);
-              const fromUnitId = Number(ingredient.unit_id || 0);
-              if (!baseUnitId || !fromUnitId) return null;
-              if (baseUnitId === fromUnitId) return Number(qty || 0);
-              const factor = await getConversionFactor(fromUnitId, baseUnitId);
-              return factor != null ? Number(qty || 0) * Number(factor || 0) : null;
-            };
+            const configuredPrices = await calculateComboProductPrices(tenantId, storeId, blocks.flatMap(block => block.products || []), roundPrice);
             const buildComboProductPreview = async (product) => {
+              const configured = configuredPrices.get(product);
+              const configuration = configured.configuration;
               const productId = Number(product.product_id || 0);
               const variants = variantsByProductId.get(productId) || [];
               const ingredients = ingredientsByProductId.get(productId) || [];
-              const vGroup = Array.isArray(variants) && variants.length ? variants[0] : null;
+              const vGroup = variants.find(group => Number(group.id || group.variant_group_id) === Number(configuration.variant_group_id)) || null;
               const values = Array.isArray(vGroup?.values) ? vGroup.values : [];
-              let vIdx = vGroup?.default_value_index != null ? Number(vGroup.default_value_index) : 0;
+              let vIdx = vGroup?.visible_value_indexes
+                ? vGroup.visible_value_indexes.indexOf(Number(configuration.variant_value_index))
+                : Number(configuration.variant_value_index ?? vGroup?.default_value_index ?? 0);
               if (!Number.isFinite(vIdx)) vIdx = 0;
               vIdx = values.length ? Math.max(0, Math.min(vIdx, values.length - 1)) : 0;
               const variantLabel = values[vIdx] != null ? String(values[vIdx]) : '';
 
-              let unitPrice = Number(product.price || 0);
-              if (vGroup) {
-                unitPrice = await computeDisplayPriceForProduct(
-                  {
-                    price: product.price,
-                    base_qty: product.base_qty,
-                    base_unit_id: product.base_unit_id,
-                    unit_id: product.unit_id,
-                  },
-                  vGroup,
-                  getConversionFactor,
-                  roundPrice
-                );
-              }
-
-              for (const ingredient of ingredients) {
-                const quantity = Number(ingredient.quantity ?? 0);
-                const baseQty = Number(ingredient.quantity ?? 1);
-                const ingredientBaseQty = ingredient.ingredient_base_qty != null && Number(ingredient.ingredient_base_qty) > 0
-                  ? Number(ingredient.ingredient_base_qty)
-                  : 1;
-                const ingredientPrice = Number(ingredient.ingredient_price || 0);
-                const catalogBasePrice = ingredientBaseQty > 0 && ingredientPrice > 0
-                  ? ingredientPrice / ingredientBaseQty
-                  : (ingredientPrice > 0 ? ingredientPrice : 0);
-                const pricePerUnit = ingredient.price_override != null && Number(ingredient.price_override) >= 0
-                  ? Number(ingredient.price_override)
-                  : catalogBasePrice;
-                const currentQtyInBase = await getQtyInBase(ingredient, quantity);
-                const baseQtyInBase = await getQtyInBase(ingredient, baseQty);
-                const diff = (currentQtyInBase != null && baseQtyInBase != null && Number.isFinite(pricePerUnit))
-                  ? pricePerUnit * (currentQtyInBase - baseQtyInBase)
-                  : (Number.isFinite(pricePerUnit) ? (quantity - baseQty) * pricePerUnit : 0);
-                unitPrice += diff;
-              }
-              unitPrice = Math.max(0, Number(unitPrice || 0));
+              const unitPrice = configured.price;
 
               const ingredientsDisplay = ingredients.map((ingredient) => ({
                 ingredient_id: ingredient.ingredient_id,
                 name: ingredient.ingredient_name || ingredient.name || '',
-                quantity: Number(ingredient.quantity ?? 0),
-                qty: Number(ingredient.quantity ?? 0),
+                quantity: Number(configuration.ingredients?.find(row => Number(row.ingredient_id) === Number(ingredient.ingredient_id))?.quantity ?? ingredient.quantity ?? 0),
+                qty: Number(configuration.ingredients?.find(row => Number(row.ingredient_id) === Number(ingredient.ingredient_id))?.quantity ?? ingredient.quantity ?? 0),
                 unit_id: ingredient.unit_id != null ? Number(ingredient.unit_id) : null,
                 unit: ingredient.unit_short_title || ingredient.unit_title || ingredient.unit_code || 'г',
               }));
@@ -14359,6 +14323,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
               });
 
               return {
+                ...configuration,
                 is_available: product.is_available === true,
                 variant_label: variantLabel,
                 variant_group_id: vGroup && (vGroup.id || vGroup.variant_group_id) != null ? Number(vGroup.id || vGroup.variant_group_id) : null,
@@ -14439,6 +14404,41 @@ window.location.replace(${JSON.stringify(redirectUrl)});
    * Р РЋР В°Р СР В°РЎРЏ Р Р…Р С‘Р В·Р С”Р В°РЎРЏ РЎвЂ Р ВµР Р…Р В° Р’В«Р С›РЎвЂљ X Р В Р’В»: Р С—Р С• Р С”Р В°Р В¶Р Т‘Р С•Р СРЎС“ Р В±Р В»Р С•Р С”РЎС“ Р В±Р ВµРЎР‚РЎвЂР С min_select РЎвЂљР С•Р Р†Р В°РЎР‚Р С•Р Р† РЎРѓ Р Р…Р В°Р С‘Р СР ВµР Р…РЎРЉРЎв‚¬Р ВµР в„– Р Р†Р С•Р В·Р СР С•Р В¶Р Р…Р С•Р в„– РЎвЂ Р ВµР Р…Р С•Р в„–
    * (РЎРѓ РЎС“РЎвЂЎРЎвЂРЎвЂљР С•Р С Р Р†Р В°РЎР‚Р С‘Р В°Р Р…РЎвЂљР С•Р Р†/Р С—Р С•РЎР‚РЎвЂ Р С‘Р в„– РІР‚вЂќ Р В±Р ВµРЎР‚РЎвЂРЎвЂљРЎРѓРЎРЏ Р СР С‘Р Р…Р С‘Р СРЎС“Р С Р С—Р С• Р Р†РЎРѓР ВµР С Р Р†Р В°РЎР‚Р С‘Р В°Р Р…РЎвЂљР В°Р С РЎвЂљР С•Р Р†Р В°РЎР‚Р В°), РЎРѓРЎС“Р СР СР С‘РЎР‚РЎС“Р ВµР С, Р С—РЎР‚Р С‘Р СР ВµР Р…РЎРЏР ВµР С РЎРѓР С”Р С‘Р Т‘Р С”РЎС“ Р С”Р С•Р СР В±Р С•.
    */
+  async function calculateComboProductPrices(tenantId, storeId, products, roundPrice, minimum = false) {
+    const ids = [...new Set(products.map(row => Number(row.product_id || row.id)).filter(id => id > 0))];
+    const details = await buildPublicProductPassportDetails(tenantId, storeId, ids);
+    const candidates = new Map();
+    for (const row of products) {
+      const id = Number(row.product_id || row.id);
+      const defaults = details.defaultConfigs[id];
+      if (!defaults) throw new Error('PRODUCT_DEFAULT_CONFIGURATION_UNAVAILABLE');
+      const raw = row.configuration_json;
+      const preset = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const configuration = { ...defaults, ...(preset || {}) };
+      const lockedIds = new Set((details.optionGroupsByProduct[id] || []).flatMap(group => group.items || [])
+        .filter(item => Number(item.is_locked) === 1).map(item => Number(item.id)));
+      const options = configuration.option_items || [];
+      configuration.option_items = [...options, ...(defaults.option_items || []).filter(option =>
+        lockedIds.has(Number(option.id)) && !options.some(selected => Number(selected.id) === Number(option.id)))];
+      configuration.option_item_ids = configuration.option_items.map(option => Number(option.id));
+      const group = (details.variants[id] || []).find(group => Number(group.id || group.variant_group_id) === Number(configuration.variant_group_id));
+      const defaultIndex = group?.visible_value_indexes?.[configuration.variant_value_index] ?? configuration.variant_value_index;
+      const indexes = minimum && preset?.variant_value_index == null && group?.values?.length
+        ? group.visible_value_indexes : [preset?.variant_value_index ?? defaultIndex];
+      const choices = await mapWithConcurrency(indexes, 4, async index => {
+        const selection = { ...configuration, variant_value_index: index };
+        const normalized = preset ? await normalizeProductConfiguration(db, tenantId, id, selection, 0, true) : selection;
+        return { ...selection, ...normalized, product_id: id, qty: 1 };
+      });
+      candidates.set(row, choices);
+    }
+    const prices = await calculatePublicCatalogPrices(tenantId, storeId, [...candidates.values()].flat(), roundPrice, getConversionFactorMap(tenantId, db));
+    return new Map([...candidates].map(([row, choices]) => {
+      const selected = choices.reduce((best, choice) => !best || prices.get(choice).unitPrice < prices.get(best).unitPrice ? choice : best, null);
+      return [row, { configuration: selected, price: prices.get(selected).unitPrice }];
+    }));
+  }
+
   async function getCombosForCategory(tenantId, storeId, categoryId) {
     const [[catRow]] = await db.query(
       'SELECT id, code FROM prod_categories WHERE tenant_id=? AND id=? LIMIT 1',
@@ -14458,7 +14458,6 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     if (!combos.length) return [];
 
     const roundPrice = (v) => Math.round(Number(v) * 100) / 100;
-    const getConversionFactor = getConversionFactorMap(tenantId, db);
     const productIsAvailableSql = getProductIsAvailableSql('p', 's');
     const result = [];
 
@@ -14482,7 +14481,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       if (!blockIds.length) continue;
 
       const [allBlockProductsRaw] = await db.query(
-        `SELECT bp.block_id, p.id, p.price, p.photos_json, p.base_unit_id, p.base_qty, p.unit_id, p.sale_mode,
+        `SELECT bp.block_id, bp.configuration_json, p.id, p.price, p.photos_json, p.base_unit_id, p.base_qty, p.unit_id, p.sale_mode,
                 CASE WHEN ${productIsAvailableSql} THEN 1 ELSE 0 END AS is_available
          FROM prod_combo_block_products bp
          JOIN prod_products p ON p.id = bp.product_id AND p.tenant_id = bp.tenant_id
@@ -14502,65 +14501,12 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         blockProductsById.get(bid).push(row);
       }
 
-      const allProductIds = [...new Set(allBlockProductsRaw.map((r) => Number(r.id)).filter(Boolean))];
-      let variantByProductId = new Map();
-      if (allProductIds.length) {
-        const [vaRows] = await db.query(
-          `SELECT va.product_id, va.variant_group_id,
-                  COALESCE(va.default_value_index, vg.default_value_index) AS default_value_index,
-                  vg.unit_id, vg.values, vg.sort_order
-           FROM prod_variant_assignments va
-           JOIN prod_variant_groups vg ON vg.id = va.variant_group_id AND vg.tenant_id = va.tenant_id
-           WHERE va.tenant_id=? AND va.product_id IN (${allProductIds.map(() => '?').join(',')})
-             AND va.is_active=1 AND vg.is_active=1
-           ORDER BY va.sort_order ASC, vg.sort_order ASC`,
-          [tenantId, ...allProductIds]
-        );
-
-        const variantGroupIds = [...new Set(vaRows.map((r) => Number(r.variant_group_id)).filter(Boolean))];
-        const variantValueExclusionsByScope = await loadVariantValueExclusionsMap(tenantId, allProductIds, variantGroupIds);
-        const tiersByGroup = new Map();
-        if (variantGroupIds.length) {
-          const [tierRows] = await db.query(
-            `SELECT variant_group_id, min_quantity, discount_percent, sort_order
-             FROM prod_variant_discount_tiers
-             WHERE tenant_id=? AND variant_group_id IN (${variantGroupIds.map(() => '?').join(',')})
-             ORDER BY variant_group_id, sort_order ASC`,
-            [tenantId, ...variantGroupIds]
-          );
-          for (const t of tierRows) {
-            const gid = Number(t.variant_group_id);
-            if (!tiersByGroup.has(gid)) tiersByGroup.set(gid, []);
-            tiersByGroup.get(gid).push({
-              min_quantity: t.min_quantity,
-              discount_percent: t.discount_percent,
-              sort_order: t.sort_order,
-            });
-          }
-        }
-
-        variantByProductId = new Map();
-        for (const r of vaRows) {
-          const pid = Number(r.product_id);
-          if (variantByProductId.has(pid)) continue;
-          const values = safeJsonArray(r.values);
-          if (!values.length) continue;
-          const variantData = buildVisibleVariantData(
-            values,
-            tiersByGroup.get(Number(r.variant_group_id)) || [],
-            r.default_value_index != null ? Number(r.default_value_index) : 0,
-            getVariantValueExclusionSet(variantValueExclusionsByScope, pid, Number(r.variant_group_id))
-          );
-          if (!variantData) continue;
-          variantByProductId.set(pid, {
-            unit_id: r.unit_id,
-            values: variantData.values,
-            default_value_index: variantData.default_value_index,
-            discount_tiers: variantData.discount_tiers,
-          });
-        }
-      }
-
+      const pricingProducts = setBlocks.flatMap(sb => {
+        const rows = blockProductsById.get(Number(sb.block_id)) || [];
+        const available = rows.filter(row => Number(row.is_available || 0) === 1);
+        return available.length >= Math.max(1, Number(sb.min_select) || 1) ? available : rows;
+      });
+      const configuredPrices = await calculateComboProductPrices(tenantId, storeId, pricingProducts, roundPrice, true);
       for (const sb of setBlocks) {
         const minSelect = Math.max(1, Number(sb.min_select) || 1);
         const blockProductsRaw = blockProductsById.get(Number(sb.block_id)) || [];
@@ -14578,8 +14524,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
 
         const productsWithMinPrice = await Promise.all(
           pricingCandidatesRaw.map(async (r) => {
-            const variant = variantByProductId.get(Number(r.id));
-            const minP = await computeMinPriceForProduct(r, variant, getConversionFactor, roundPrice);
+            const minP = configuredPrices.get(r).price;
             return { ...r, minPrice: minP };
           })
         );
@@ -15640,6 +15585,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         unit_title: str(v.unit_title || ""),
         unit_short_title: str(v.unit_short_title || ""),
         values: variantData.values,
+        visible_value_indexes: variantData.visible_value_indexes,
         default_value_index: variantData.default_value_index,
         discount_tiers: variantData.discount_tiers,
       });

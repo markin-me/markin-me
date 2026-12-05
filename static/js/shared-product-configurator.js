@@ -181,7 +181,7 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
     });
   });
 
-  const editingItem = cartKey ? runtime.getCartItemByKey(cartKey) : null;
+  let editingItem = cartKey ? runtime.getCartItemByKey(cartKey) : null;
   const giftItem = editingItem || prefillItem;
   const isAutoAddGift = Number(giftItem?.auto_add) === 1 && Number(giftItem?.auto_add_group_id) > 0;
   const isReadOnlyView = readOnly === true || isAutoAddGift || Number(giftItem?.is_gift_reward) === 1;
@@ -1654,6 +1654,12 @@ optionGroups.forEach((group) => {
       return;
     }
     if (editMode && editingItem) {
+      const currentEditingItem = runtime.getCartItemByKey(cartKey);
+      if (!currentEditingItem) {
+        runtime.showToast('Позиция больше не находится в корзине. Откройте её заново.');
+        return;
+      }
+      editingItem = currentEditingItem;
       // режим редактирования: обновляем qty и конфигурацию, с merge если совпало
       const sameItem = runtime.getCartItemByKey(nextKey);
 

@@ -15195,9 +15195,11 @@ const isViewMode = state.comboPanel.mode === "view";
     try {
       let passport = runtimePassport;
       if (!passport && repository) {
-        await repository.loadPassports([id]);
-        passport = getEditorReadyProductPassport(id);
-        if (!passport && navigator.onLine) {
+        if (!forceReload || navigator.onLine === false) {
+          await repository.loadPassports([id]);
+          passport = getEditorReadyProductPassport(id);
+        }
+        if ((forceReload || !passport) && navigator.onLine) {
           await repository.ensureProducts([id], { requiredCompleteness: 'editor-ready', loader: loadProductsCatalogPassports, force: forceReload });
           passport = getEditorReadyProductPassport(id);
         }
@@ -17029,6 +17031,8 @@ const isViewMode = state.comboPanel.mode === "view";
             }
           } catch (e) {
             console.error("Failed to save pcs link", e);
+            showToast('Товар сохранён, но не удалось сохранить пересчёт единиц. Повторите сохранение.');
+            return false;
           }
 
           let optionAssignmentsChanged = false;
@@ -17036,20 +17040,14 @@ const isViewMode = state.comboPanel.mode === "view";
           // Сохранение опций
           try {
             const selected = new Set(Array.from(draft.optionGroups).filter((x) => Number.isFinite(x)));
-            if (isEdit) {
-              const toAdd = Array.from(selected).filter((id) => !draft.initialOptionGroups.has(id));
-              const toRemove = Array.from(draft.initialOptionGroups).filter((id) => !selected.has(id));
-              if (toAdd.length) {
-                await apiAddProductOptionAssignments(productId, toAdd);
-              }
-              for (const gid of toRemove) {
-                await apiDisableProductOptionAssignment(productId, gid);
-              }
-              optionAssignmentsChanged = toAdd.length > 0 || toRemove.length > 0;
-            } else if (selected.size) {
-              await apiAddProductOptionAssignments(productId, Array.from(selected));
-              optionAssignmentsChanged = true;
-            }
+            const assignmentsResponse = await apiGetProductOptionAssignments(productId);
+            const assigned = new Set((assignmentsResponse.data || [])
+              .filter(row => Number(row.is_active) === 1).map(row => Number(row.group_id)));
+            const toAdd = Array.from(selected).filter(id => !assigned.has(id));
+            const toRemove = Array.from(assigned).filter(id => !selected.has(id));
+            if (toAdd.length) await apiAddProductOptionAssignments(productId, toAdd);
+            for (const gid of toRemove) await apiDisableProductOptionAssignment(productId, gid);
+            optionAssignmentsChanged = toAdd.length > 0 || toRemove.length > 0;
             for (const [groupId, isComponent] of draft.optionComponentOverrides) {
               if (!selected.has(groupId)) continue;
               await api(`/api/admin/products/${productId}/option-assignments/${groupId}`, {
@@ -17117,23 +17115,14 @@ const isViewMode = state.comboPanel.mode === "view";
           try {
             const selectedVariantId = Number(draft.variantGroupId);
             const hasSelectedVariant = Number.isFinite(selectedVariantId) && selectedVariantId > 0;
-            const initialAssignments = Array.isArray(draft.initialVariantAssignments) ? draft.initialVariantAssignments : [];
-            const initialId = Number(draft.initialVariantGroupId);
-            const hasInitial = Number.isFinite(initialId) && initialId > 0;
-            const needsSync = isEdit && ((hasSelectedVariant ? selectedVariantId !== initialId : hasInitial) || initialAssignments.length > 1);
-
-            if (isEdit) {
-              if (needsSync) {
-                for (const assignment of initialAssignments) {
-                  if (Number.isFinite(assignment.assignment_id)) {
-                    await apiDeleteVariantAssignment(assignment.assignment_id);
-                  }
-                }
-                if (hasSelectedVariant) {
-                  await apiAddVariantGroupAssignments(selectedVariantId, [productId]);
-                }
+            const assignmentsResponse = await apiGetProductVariants(productId);
+            const assignments = Array.isArray(assignmentsResponse.data) ? assignmentsResponse.data : [];
+            for (const assignment of assignments) {
+              if (!hasSelectedVariant || Number(assignment.id) !== selectedVariantId) {
+                await apiDeleteVariantAssignment(Number(assignment.assignment_id));
               }
-            } else if (hasSelectedVariant) {
+            }
+            if (hasSelectedVariant && !assignments.some(row => Number(row.id) === selectedVariantId)) {
               await apiAddVariantGroupAssignments(selectedVariantId, [productId]);
             }
             for (const [groupId, indexes] of draftVariantExclusions) {
@@ -17209,8 +17198,13 @@ const isViewMode = state.comboPanel.mode === "view";
               },
               force: true, priority: true,
             });
-            savedEditorPassport = getEditorReadyProductPassport(productId);
-            if (!savedEditorPassport) throw new Error('PRODUCT_EDITOR_DATA_UNAVAILABLE');
+            if (!window.CatalogRepository.isEditorReadyPassport(confirmedPassport)) throw new Error('PRODUCT_EDITOR_DATA_UNAVAILABLE');
+            savedEditorPassport = confirmedPassport;
+            const savedVariantIds = (confirmedPassport.variants || []).map(row => Number(row.id || row.variant_group_id));
+            const expectedVariantId = Number(draft.variantGroupId || 0);
+            if (expectedVariantId > 0 ? savedVariantIds.length !== 1 || savedVariantIds[0] !== expectedVariantId : savedVariantIds.length > 0) {
+              throw new Error('Не подтвердилось сохранение группы вариантов товара');
+            }
             const storedIngredients = new Map((confirmedPassport?.ingredients || []).map(row => [Number(row.ingredient_id), row]));
             if (storedIngredients.size !== ingredientsToSave.size || [...ingredientsToSave].some(([id, row]) => {
               const stored = storedIngredients.get(Number(id));
@@ -17291,7 +17285,9 @@ const isViewMode = state.comboPanel.mode === "view";
               .then(result => decorate(Array.isArray(result?.items) ? result.items : [])));
           }
           if (window.CatalogRepository) {
-            window.CatalogRepository.markProductSummary(savedProductForView, { categoryIds: payload.category_ids });
+            const confirmedProduct = savedEditorPassport?.product || { ...payload, id: productId, stock_qty: payload.stock };
+            window.CatalogRepository.patchProductAuthoritative(productId, confirmedProduct);
+            window.CatalogRepository.markProductSummary(confirmedProduct, { categoryIds: payload.category_ids });
             {
               const refreshedPassport = await loadSavedEditorPassport();
               const refreshedGroupIds = new Set((refreshedPassport.optionAssignments || [])
@@ -22255,9 +22251,7 @@ const isViewMode = state.comboPanel.mode === "view";
       const factor = getDraftPcsWeightFactor();
       const baseUnitId = Number(ui.pcsToUnitSelect?.value || 0);
       if (!baseUnitId || baseUnitId === pcsUnitId || !factor || !Number.isFinite(factor)) {
-        try {
-          await apiDeleteProductUnitLink(productId, pcsUnitId);
-        } catch {}
+        await apiDeleteProductUnitLink(productId, pcsUnitId);
         return;
       }
       await apiUpsertProductUnitLink(productId, {
@@ -22272,15 +22266,11 @@ const isViewMode = state.comboPanel.mode === "view";
       const factorValue = ui.pcsFactorInput?.value;
       const factor = factorValue === "" || factorValue == null ? null : Number(factorValue);
       if (!baseUnitId || baseUnitId === pcsUnitId) {
-        try {
-          await apiDeleteProductUnitLink(productId, pcsUnitId);
-        } catch {}
+        await apiDeleteProductUnitLink(productId, pcsUnitId);
         return;
       }
       if (!factor || !Number.isFinite(factor)) {
-        try {
-          await apiDeleteProductUnitLink(productId, pcsUnitId);
-        } catch {}
+        await apiDeleteProductUnitLink(productId, pcsUnitId);
         return;
       }
       await apiUpsertProductUnitLink(productId, {

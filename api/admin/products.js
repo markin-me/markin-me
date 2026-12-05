@@ -208,6 +208,7 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
     let productIds = directMatch ? [Number(directMatch[1])] : [];
     const bodyIds = [
       ...(Array.isArray(req.body?.product_ids) ? req.body.product_ids : []),
+      ...(requestPath === '/sort/prod_products' && Array.isArray(req.body?.orderedProductIds) ? req.body.orderedProductIds : []),
       ...(Array.isArray(req.body?.ids) ? req.body.ids : []),
       ...(Array.isArray(req.body?.items) ? req.body.items.map((item) => item?.product_id || item?.id) : []),
       ...(Array.isArray(req.__catalogAffectedProductIds) ? req.__catalogAffectedProductIds : []),
@@ -5082,7 +5083,7 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
     try {
       await conn.beginTransaction();
       const [existing] = await conn.query(
-        `SELECT id, product_id
+        `SELECT id, product_id, is_active
          FROM prod_variant_assignments
          WHERE tenant_id=? AND variant_group_id=?
            AND product_id IN (${norm.map(() => '?').join(',')})`,
@@ -5091,6 +5092,7 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
       const map = new Map(existing.map((row) => [Number(row.product_id), row]));
 
       const added = [];
+      const reenabled = [];
       const skipped = [];
 
       for (const id of norm) {
@@ -5105,11 +5107,14 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
           added.push(id);
           continue;
         }
-        skipped.push(id);
+        if (Number(row.is_active) !== 1) {
+          await conn.query('UPDATE prod_variant_assignments SET is_active=1 WHERE tenant_id=? AND id=?', [tenantId, row.id]);
+          reenabled.push(id);
+        } else skipped.push(id);
       }
 
       await conn.commit();
-      res.json({ ok: true, added, skipped });
+      res.json({ ok: true, added, reenabled, skipped });
     } catch (e) {
       await conn.rollback();
       console.error(e);

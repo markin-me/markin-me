@@ -7063,7 +7063,7 @@
     if (chatBodyScrollLockState.overflowOnly) {
       bodyStyle.overflow = 'hidden';
       bodyStyle.overscrollBehavior = 'none';
-      if (htmlStyle) { htmlStyle.overflow = 'hidden'; htmlStyle.overscrollBehavior = 'none'; }
+      if (htmlStyle) htmlStyle.overscrollBehavior = 'none';
       return true;
     }
     const expectedTop = "-" + String(lockedY) + "px";
@@ -8511,6 +8511,8 @@
     cancelEditingMessage();
     resetFeedImageDrop();
     releaseFeedEdgeSpring({ immediate: true });
+    // Dismiss the native keyboard before returning to non-input message screens.
+    if (hasFocusedChatTextInput()) document.activeElement.blur();
     unbindMobileKeyboardViewportSync();
     persistFeedScrollPositionSnapshot();
     pendingFeedRestoreState = null;

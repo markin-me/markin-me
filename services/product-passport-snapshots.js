@@ -4,8 +4,8 @@ const catalogSync = require('./catalog-sync');
 
 const SNAPSHOT_SCHEMA_VERSION = 3;
 const BUILD_BATCH_SIZE = 8;
-const memoryCache = new Map();
 const pendingBuilds = new Map();
+const inflightBuilds = new Map();
 let configuredDb = null;
 let configuredBuilder = null;
 let buildTimer = null;
@@ -15,10 +15,6 @@ function positiveIds(values) {
   return [...new Set((Array.isArray(values) ? values : [values])
     .map(Number)
     .filter((id) => Number.isFinite(id) && id > 0))];
-}
-
-function cacheKey(tenantId, storeId, productId) {
-  return `${Number(tenantId)}:${Number(storeId)}:${Number(productId)}`;
 }
 
 function buildGroupKey(tenantId, storeId) {
@@ -34,12 +30,6 @@ function parseSnapshot(value) {
   } catch {
     return null;
   }
-}
-
-function clearMemory(tenantId, storeId, productIds) {
-  positiveIds(productIds).forEach((productId) => {
-    memoryCache.delete(cacheKey(tenantId, storeId, productId));
-  });
 }
 
 function enqueueBuild(tenantId, storeId, productIds) {
@@ -61,30 +51,27 @@ function enqueueBuild(tenantId, storeId, productIds) {
   }
 }
 
-async function persistBuildResult(db, tenantId, storeId, ids, payloads) {
+async function persistBuildResult(db, tenantId, storeId, ids, payloads, revisions) {
   for (const productId of ids) {
+    if (!revisions.has(productId)) continue;
     const passport = payloads?.[String(productId)] || payloads?.[productId] || null;
     if (!passport) {
       await db.query(
         `UPDATE prod_product_passport_snapshots
          SET status='error', last_error='PASSPORT_NOT_BUILT'
-         WHERE tenant_id=? AND store_id=? AND product_id=?`,
-        [tenantId, storeId, productId]
+         WHERE tenant_id=? AND store_id=? AND product_id=? AND source_revision <=> ?`,
+        [tenantId, storeId, productId, revisions.get(productId)]
       );
       continue;
     }
     const serialized = JSON.stringify(passport);
-    const revision = String(passport?.updated_at || passport?.product?.updated_at || "").slice(0, 64) || null;
+    // Only publish the generation read before building; a concurrent save invalidates it.
     await db.query(
-      `INSERT INTO prod_product_passport_snapshots
-        (tenant_id, store_id, product_id, passport_json, status, schema_version, source_revision, generated_at, last_error)
-       VALUES (?, ?, ?, ?, 'ready', ?, ?, CURRENT_TIMESTAMP, NULL)
-       ON DUPLICATE KEY UPDATE
-         passport_json=VALUES(passport_json), status='ready', schema_version=VALUES(schema_version),
-         source_revision=VALUES(source_revision), generated_at=CURRENT_TIMESTAMP, last_error=NULL`,
-      [tenantId, storeId, productId, serialized, SNAPSHOT_SCHEMA_VERSION, revision]
+      `UPDATE prod_product_passport_snapshots
+       SET passport_json=?, status='ready', schema_version=?, generated_at=CURRENT_TIMESTAMP, last_error=NULL
+       WHERE tenant_id=? AND store_id=? AND product_id=? AND source_revision <=> ?`,
+      [serialized, SNAPSHOT_SCHEMA_VERSION, tenantId, storeId, productId, revisions.get(productId)]
     );
-    memoryCache.set(cacheKey(tenantId, storeId, productId), passport);
   }
 }
 
@@ -97,23 +84,9 @@ async function processBuildQueue() {
       const ids = [...group.ids].slice(0, BUILD_BATCH_SIZE);
       ids.forEach((id) => group.ids.delete(id));
       if (!group.ids.size) pendingBuilds.delete(groupKey);
-      await configuredDb.query(
-        `INSERT INTO prod_product_passport_snapshots (tenant_id, store_id, product_id, status, schema_version)
-         SELECT ?, ?, p.id, 'building', ? FROM prod_products p
-         WHERE p.tenant_id=? AND p.id IN (?)
-         ON DUPLICATE KEY UPDATE status='building', last_error=NULL`,
-        [group.tenantId, group.storeId, SNAPSHOT_SCHEMA_VERSION, group.tenantId, ids]
-      );
       try {
-        const payloads = await configuredBuilder(group.tenantId, group.storeId, ids);
-        await persistBuildResult(configuredDb, group.tenantId, group.storeId, ids, payloads);
+        await rebuildPassports(configuredDb, group.tenantId, group.storeId, ids);
       } catch (error) {
-        await configuredDb.query(
-          `UPDATE prod_product_passport_snapshots
-           SET status='error', last_error=?
-           WHERE tenant_id=? AND store_id=? AND product_id IN (?)`,
-          [String(error?.message || error || "BUILD_FAILED").slice(0, 1000), group.tenantId, group.storeId, ids]
-        ).catch(() => {});
         console.error("product passport snapshot build failed:", error);
       }
     }
@@ -123,48 +96,95 @@ async function processBuildQueue() {
   }
 }
 
+async function rebuildPassports(db, tenantId, storeId, ids) {
+  const groupKey = buildGroupKey(tenantId, storeId);
+  const key = id => `${groupKey}:${id}`;
+  const waits = ids.map(id => inflightBuilds.get(key(id))).filter(Boolean);
+  const fresh = ids.filter(id => !inflightBuilds.has(key(id)));
+  if (fresh.length) {
+    const queued = pendingBuilds.get(groupKey);
+    fresh.forEach(id => queued?.ids.delete(id));
+    if (queued && !queued.ids.size) pendingBuilds.delete(groupKey);
+    const request = Promise.resolve().then(async () => {
+      for (let offset = 0; offset < fresh.length; offset += BUILD_BATCH_SIZE) {
+        await buildPassportBatch(db, tenantId, storeId, fresh.slice(offset, offset + BUILD_BATCH_SIZE));
+      }
+    }).finally(() => {
+      fresh.forEach(id => { if (inflightBuilds.get(key(id)) === request) inflightBuilds.delete(key(id)); });
+    });
+    fresh.forEach(id => inflightBuilds.set(key(id), request));
+    waits.push(request);
+  }
+  await Promise.all([...new Set(waits)]);
+}
+
+async function buildPassportBatch(db, tenantId, storeId, ids) {
+  if (!configuredBuilder) throw new Error('PASSPORT_BUILDER_UNAVAILABLE');
+  await db.query(
+    `INSERT INTO prod_product_passport_snapshots (tenant_id, store_id, product_id, status, schema_version, source_revision)
+     SELECT ?, ?, p.id, 'building', ?, UUID() FROM prod_products p
+     WHERE p.tenant_id=? AND p.id IN (?)
+     ON DUPLICATE KEY UPDATE status='building', last_error=NULL`,
+    [tenantId, storeId, SNAPSHOT_SCHEMA_VERSION, tenantId, ids]
+  );
+  const [rows] = await db.query(
+    `SELECT product_id, source_revision FROM prod_product_passport_snapshots
+     WHERE tenant_id=? AND store_id=? AND product_id IN (?)`, [tenantId, storeId, ids]
+  );
+  const revisions = new Map(rows.map(row => [Number(row.product_id), row.source_revision]));
+  try {
+    const payloads = await configuredBuilder(tenantId, storeId, ids);
+    await persistBuildResult(db, tenantId, storeId, ids, payloads, revisions);
+  } catch (error) {
+    for (const [productId, generation] of revisions) {
+      await db.query(
+        `UPDATE prod_product_passport_snapshots SET status='error', last_error=?
+         WHERE tenant_id=? AND store_id=? AND product_id=? AND source_revision <=> ? AND status='building'`,
+        [String(error?.message || error || 'BUILD_FAILED').slice(0, 1000), tenantId, storeId, productId, generation]
+      );
+    }
+    throw error;
+  }
+}
+
 async function readPassports({ db, tenantId, storeId, productIds }) {
   const ids = positiveIds(productIds);
-  const data = {};
-  const missing = [];
-  ids.forEach((productId) => {
-    const cached = memoryCache.get(cacheKey(tenantId, storeId, productId));
-    if (cached) data[String(productId)] = cached;
-    else missing.push(productId);
-  });
-  if (missing.length) {
+  if (!ids.length) return {};
+  // Check persisted status on every read: another server process can invalidate a passport.
+  for (let attempt = 0; attempt < 3; attempt++) {
     const [rows] = await db.query(
       `SELECT product_id, passport_json, status, schema_version
        FROM prod_product_passport_snapshots
-       WHERE tenant_id=? AND store_id=? AND product_id IN (?)`,
-      [tenantId, storeId, missing]
+       WHERE tenant_id=? AND store_id=? AND product_id IN (?)`, [tenantId, storeId, ids]
     );
-    const found = new Set();
+    const data = {};
     for (const row of rows) {
-      const productId = Number(row.product_id || 0);
+      if (row.status !== 'ready' || Number(row.schema_version) !== SNAPSHOT_SCHEMA_VERSION) continue;
       const passport = parseSnapshot(row.passport_json);
-      if (!(productId > 0) || !passport) continue;
-      if (Number(row.schema_version) !== SNAPSHOT_SCHEMA_VERSION) continue;
-      found.add(productId);
-      data[String(productId)] = passport;
-      memoryCache.set(cacheKey(tenantId, storeId, productId), passport);
-      if (row.status !== "ready") enqueueBuild(tenantId, storeId, [productId]);
+      if (passport) data[String(row.product_id)] = passport;
     }
-    const notFound = missing.filter((id) => !found.has(id));
-    if (notFound.length) enqueueBuild(tenantId, storeId, notFound);
+    const missing = ids.filter(id => !data[String(id)]);
+    if (!missing.length) return data;
+    if (attempt === 2) throw new Error('PRODUCT_PASSPORT_CHANGED_DURING_BUILD');
+    await rebuildPassports(db, tenantId, storeId, missing);
+    // Deleted or hidden products legitimately have no public passport.
+    const [existing] = await db.query('SELECT id FROM prod_products WHERE tenant_id=? AND id IN (?) AND is_active=1 AND site_visibility=1', [tenantId, missing]);
+    const existingIds = new Set(existing.map(row => Number(row.id)));
+    for (let index = ids.length - 1; index >= 0; index--) {
+      if (missing.includes(ids[index]) && !existingIds.has(ids[index])) ids.splice(index, 1);
+    }
+    if (!ids.length) return {};
   }
-  return data;
 }
 
 async function markProductsDirty({ db, tenantId, storeId, productIds, catalogChangeScope = null, operation = 'upsert' }) {
   const ids = positiveIds(productIds);
   if (!ids.length) return;
-  clearMemory(tenantId, storeId, ids);
   await db.query(
-    `INSERT INTO prod_product_passport_snapshots (tenant_id, store_id, product_id, status, schema_version)
-     SELECT ?, ?, p.id, 'dirty', ? FROM prod_products p
+    `INSERT INTO prod_product_passport_snapshots (tenant_id, store_id, product_id, status, schema_version, source_revision)
+     SELECT ?, ?, p.id, 'dirty', ?, UUID() FROM prod_products p
      WHERE p.tenant_id=? AND p.id IN (?)
-     ON DUPLICATE KEY UPDATE status='dirty', last_error=NULL`,
+     ON DUPLICATE KEY UPDATE status='dirty', source_revision=UUID(), last_error=NULL`,
     [tenantId, storeId, SNAPSHOT_SCHEMA_VERSION, tenantId, ids]
   );
   enqueueBuild(tenantId, storeId, ids);
@@ -213,10 +233,10 @@ async function prepareRelatedProductsDirty({ db, tenantId, storeId, productIds, 
   const related = await resolveRelatedProductIds({ db, tenantId, productIds });
   if (!related.length) return [];
   await db.query(
-    `INSERT INTO prod_product_passport_snapshots (tenant_id, store_id, product_id, status, schema_version)
-     SELECT ?, ?, p.id, 'dirty', ? FROM prod_products p
+    `INSERT INTO prod_product_passport_snapshots (tenant_id, store_id, product_id, status, schema_version, source_revision)
+     SELECT ?, ?, p.id, 'dirty', ?, UUID() FROM prod_products p
      WHERE p.tenant_id=? AND p.id IN (?)
-     ON DUPLICATE KEY UPDATE status='dirty', last_error=NULL`,
+     ON DUPLICATE KEY UPDATE status='dirty', source_revision=UUID(), last_error=NULL`,
     [tenantId, storeId, SNAPSHOT_SCHEMA_VERSION, tenantId, related]
   );
   if (catalogChangeScope === 'store') {
@@ -230,7 +250,6 @@ async function prepareRelatedProductsDirty({ db, tenantId, storeId, productIds, 
 function activatePreparedProductsDirty({ tenantId, storeId, productIds }) {
   const ids = positiveIds(productIds);
   if (!ids.length) return;
-  clearMemory(tenantId, storeId, ids);
   enqueueBuild(tenantId, storeId, ids);
 }
 

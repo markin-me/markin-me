@@ -353,7 +353,7 @@ html.shop-auth-code-morph::view-transition-old(root){animation:none;opacity:0;}
 }
 
 /* Preserve the entire approved card while fitting above the mobile browser keyboard. */
-html.app-modal-auth-scroll-locked,
+html.app-modal-auth-scroll-locked:not(.shop-ios-standalone),
 html.app-modal-auth-scroll-locked body{
   overflow:hidden;
   overscroll-behavior:none;

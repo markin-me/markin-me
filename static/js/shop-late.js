@@ -334,7 +334,7 @@ window.addEventListener("shop:storefront-catalog-changed", event => {
     for (const id of stockIds) {
       const config = stockConfigs.data?.[id];
       if (!config) throw new Error(`EFFECTIVE_CONFIG_MISSING:${id}`);
-      applyEffectiveStockConfigRow(id, config, effectiveConfigRequests.get(id)?.generation);
+      applyEffectiveStockConfigRow(id, config, stockConfigs.generations[id]);
     }
     if (refresh.length && (isKsoCatalogCache || isStorefrontCartVisible())) await warmupCartProducts();
     if (scope !== storefrontCatalogScope()) return;
@@ -358,13 +358,17 @@ window.addEventListener("shop:storefront-catalog-changed", event => {
       if (!product || Number(product.site_visibility) === 0) continue;
       for (const rawCategoryId of product.category_ids || []) {
         const categoryId = Number(rawCategoryId);
-        if (!(state.productsByCategory.get(categoryId) || []).some(row => Number(row.id) === id)) {
-          reloadCategories.add(categoryId);
-          changedCategories.add(categoryId);
-        }
+        reloadCategories.add(categoryId);
+        changedCategories.add(categoryId);
       }
     }
-    if (reset) await loadProductsByCategory({ force: true, persist: false });
+    if (reset) {
+      await loadCategories();
+      if (scope !== storefrontCatalogScope()) return;
+      renderCategories();
+      renderCategoryChips();
+      await loadProductsByCategory({ force: true, persist: false });
+    }
     else if (reloadCategories.size) await loadProductsByCategory({ categoryIds: [...reloadCategories], persist: false });
     if (scope !== storefrontCatalogScope()) return;
     if (reset) renderProducts();
@@ -377,8 +381,8 @@ window.addEventListener("shop:storefront-catalog-changed", event => {
     const ctx = openProductCtx;
     if (ctx?.container?.isConnected && refreshed.has(Number(ctx.productId))) {
       const product = state.productCache.get(Number(ctx.productId));
-      if (product) await ctx.refreshAvailability?.({ forceNow: true, showToastOnOut: false });
-      else {
+      // Effective configs above already refresh availability for the open product.
+      if (!product) {
         showToast("Товар больше недоступен");
         ctx.onBack?.();
       }
@@ -605,12 +609,13 @@ async function preloadProductPassportsBatch(productIds, opts = {}) {
     await storefrontCheckpointReady;
     const scope = storefrontCatalogScope(), generation = storefrontCatalogGeneration;
     const versions = new Map(ids.map(id => [id, productPassportRequestVersions.get(id)]));
+    const stockGenerations = new Map(ids.map(id => [id, getStockConfigGeneration(id)]));
     const saved = await storefrontPassportStorage(ids, null, scope, storefrontCatalogRevision, { validate: false });
     if (scope !== storefrontCatalogScope()) throw new Error("STOREFRONT_SCOPE_CHANGED");
     if (generation === storefrontCatalogGeneration) {
       ids.forEach(id => {
         if (saved[id] && versions.get(id) === productPassportRequestVersions.get(id) && !productPassportHasDetails(id)) {
-          applyProductPassportPayload(id, saved[id]);
+          applyProductPassportPayload(id, saved[id], { effectiveGeneration: stockGenerations.get(id) });
         }
       });
       ids = ids.filter(id => opts.details ? !productPassportHasDetails(id) : !getProductPassport(id)?.product);
@@ -1068,6 +1073,7 @@ async function resolveComboDetails(comboId, { force = false } = {}) {
       if (storefront && !force) {
         const saved = await storefrontPassportStorage([safeComboId], null, scope, storefrontCatalogRevision, { validate: false, resource: "combo" });
         if (scope !== storefrontCatalogScope()) throw new Error("STOREFRONT_SCOPE_CHANGED");
+        if (comboDetailsCache.get(safeComboId)?.promise !== promise) return resolveComboDetails(safeComboId);
         if (generation !== storefrontCatalogGeneration) continue;
         if (saved[safeComboId]) { data = saved[safeComboId]; break; }
       }
@@ -1086,11 +1092,14 @@ async function resolveComboDetails(comboId, { force = false } = {}) {
           throw error;
         }
       }
+      if (storefront && scope !== storefrontCatalogScope()) throw new Error("STOREFRONT_SCOPE_CHANGED");
+      if (storefront && comboDetailsCache.get(safeComboId)?.promise !== promise) return resolveComboDetails(safeComboId);
+      if (storefront && generation !== storefrontCatalogGeneration) continue;
       break;
     }
     seedComboPreviewCachesFromComboData(data);
     const cachedEntry = comboDetailsCache.get(safeComboId);
-    if (cachedEntry) cachedEntry.data = data;
+    if (cachedEntry?.promise === promise) cachedEntry.data = data;
     if (data && !storefront && typeof window.queueProductStockAvailabilityRefresh === "function") {
       window.queueProductStockAvailabilityRefresh(collectComboProductIds(data), {
         reason: "combo_details",
@@ -2482,6 +2491,8 @@ async function mountProductDetails(options = {}) {
     const useProductOptions = !allowIngredientChanges;
     if (!container) return;
     const catalogOpenSeq = standaloneComboLoadSeq;
+    const comboRenderScope = storefrontCatalogScope();
+    const comboRenderGeneration = storefrontCatalogGeneration;
     const isComboRenderCurrent = () => !document.body.matches(".page-shop:not(.page-kso)")
       || catalogOpenSeq === standaloneComboLoadSeq;
     const isStandaloneComboPage = container === standaloneDetailsContent;
@@ -2738,6 +2749,122 @@ async function mountProductDetails(options = {}) {
       return roundPrice(comboDiscountedPrice(sumOld, discountPercent));
     }
 
+    let comboSavePending = false;
+    async function saveComboToCart({ qty }) {
+      if (!isComboRenderCurrent()) return;
+      const scope = storefrontCatalogScope();
+      const generation = storefrontCatalogGeneration;
+      if (!isKsoCatalogCache && (scope !== comboRenderScope || generation !== comboRenderGeneration)) {
+        showToast('\u041a\u0430\u0442\u0430\u043b\u043e\u0433 \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u0441\u044f. \u041e\u0442\u043a\u0440\u043e\u0439\u0442\u0435 \u043a\u043e\u043c\u0431\u043e \u043f\u043e\u0432\u0442\u043e\u0440\u043d\u043e');
+        return;
+      }
+      const previousCartSnapshot = cloneCartState(state.cart);
+      const cartInputKey = JSON.stringify(previousCartSnapshot);
+      let cartMutated = false;
+      const selections = buildComboSelections();
+      if (!selections.length || selections.length !== blocks.length) {
+        showToast('\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0442\u043e\u0432\u0430\u0440 \u0432 \u043a\u0430\u0436\u0434\u043e\u043c \u0431\u043b\u043e\u043a\u0435 \u043a\u043e\u043c\u0431\u043e');
+        return;
+      }
+      const comboId = combo.id;
+      const desiredQty = Math.max(1, Number(qty) || 1);
+      const draftSumOld = calculateComboOldSum();
+      const draftCart = cloneCartState(state.cart);
+      if (isEditFromCart && cartKey) {
+        const draftItem = draftCart.find((x) => x.key === cartKey);
+        if (!draftItem) return;
+        draftItem.qty = desiredQty;
+        draftItem.selections = selections;
+        draftItem.unit_price_before_discount = roundPrice(draftSumOld);
+      } else {
+        draftCart.push({
+          key: `combo-draft-${comboId}`,
+          type: "combo",
+          combo_id: comboId,
+          combo_title: combo.title || "Комбо",
+          category_id: combo.category_id != null ? Number(combo.category_id) : null,
+          combo_category_id: combo.category_id != null ? Number(combo.category_id) : null,
+          qty: desiredQty,
+          selections,
+          unit_price_before_discount: roundPrice(draftSumOld),
+        });
+      }
+      try {
+        const payload = buildStockCheckItemsPayloadFromResolved(cartItemsResolved(draftCart));
+        const draftCheck = await checkStockForItemsPayload(payload, {
+          showToastOnOut: true,
+          toastMessage: "\u041d\u0435\u0442 \u0432 \u043d\u0430\u043b\u0438\u0447\u0438\u0438",
+          refreshOnOut: false,
+        });
+        if (!draftCheck.available) return;
+      } catch (e) {
+        console.warn("Stock check before combo add failed:", e);
+        return;
+      }
+      if (!isComboRenderCurrent() || scope !== storefrontCatalogScope()) return;
+      if (generation !== storefrontCatalogGeneration || cartInputKey !== JSON.stringify(cloneCartState(state.cart))
+          || JSON.stringify(selections) !== JSON.stringify(buildComboSelections()) || desiredQty !== Math.max(1, Number(comboQty) || 1)) {
+        showToast('\u0414\u0430\u043d\u043d\u044b\u0435 \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u0438\u0441\u044c. \u041f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0435 \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 \u043a\u043e\u043c\u0431\u043e');
+        return;
+      }
+      if (isEditFromCart && cartKey) {
+        const cartItem = state.cart.find((x) => x.key === cartKey);
+        if (cartItem) {
+          const sumOld = draftSumOld;
+          cartItem.qty = desiredQty;
+          cartItem.selections = selections;
+          cartItem.unit_price_before_discount = roundPrice(sumOld);
+          applyAutoAddRules();
+          saveCart();
+          if (typeof scheduleSyncAllProductCardsFromCart === "function") scheduleSyncAllProductCardsFromCart();
+          if (typeof refreshCartUiAfterMutation === "function") {
+            refreshCartUiAfterMutation({
+              reason: "combo.edit",
+              changedCartKeys: [cartKey],
+            });
+          } else {
+            renderCart();
+            updateCartBadge();
+          }
+          cartMutated = true;
+          if (typeof onBack === "function") onBack();
+        }
+      } else {
+        const key = "combo-" + comboId + "-" + Date.now();
+        const sumOld = draftSumOld;
+        state.cart.push({
+          key,
+          type: "combo",
+          combo_id: comboId,
+          combo_title: combo.title || "Комбо",
+          category_id: combo.category_id != null ? Number(combo.category_id) : null,
+          combo_category_id: combo.category_id != null ? Number(combo.category_id) : null,
+          qty: desiredQty,
+          selections,
+          unit_price_before_discount: roundPrice(sumOld),
+        });
+        applyAutoAddRules();
+        saveCart();
+        if (typeof scheduleSyncAllProductCardsFromCart === "function") scheduleSyncAllProductCardsFromCart();
+        if (typeof refreshCartUiAfterMutation === "function") {
+          refreshCartUiAfterMutation({
+            reason: "combo.add",
+            changedCartKeys: [key],
+          });
+        } else {
+          renderCart();
+          updateCartBadge();
+        }
+        cartMutated = true;
+        if (typeof onBack === "function") onBack();
+      }
+      if (cartMutated) {
+        queueCartStockRecheck(previousCartSnapshot, {
+          toastMessage: "Больше нет в наличии",
+        });
+      }
+    }
+
     function renderFooter({ onAdd, actionLabel = "в корзину", onQtyChanged } = {}) {
       const footer = document.createElement("div");
       footer.className = "shop-pd-footer shop-combo-footer";
@@ -2931,8 +3058,18 @@ async function mountProductDetails(options = {}) {
         syncMobileFromFooter();
       }
 
-      actionBtn.addEventListener("click", () => {
-        if (typeof onAdd === "function") onAdd({ qty: comboQty });
+      actionBtn.addEventListener("click", async () => {
+        if (comboSavePending || typeof onAdd !== "function") return;
+        comboSavePending = true;
+        actionBtn.disabled = true;
+        try { await onAdd({ qty: comboQty }); }
+        catch (error) {
+          console.error("Combo cart save failed:", error);
+          showToast("\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0441\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u043a\u043e\u043c\u0431\u043e");
+        } finally {
+          comboSavePending = false;
+          actionBtn.disabled = false;
+        }
       });
 
       footer.appendChild(qtyWrap);
@@ -4098,103 +4235,7 @@ async function mountProductDetails(options = {}) {
       const { footer, updateFooterAction } = renderFooter({
         onQtyChanged: count => comboPackaging?.update(count),
         actionLabel: isEditFromCart ? "Сохранить" : "в корзину",
-        onAdd: async ({ qty }) => {
-          const previousCartSnapshot = cloneCartState(state.cart);
-          let cartMutated = false;
-          const selections = buildComboSelections();
-          if (!selections.length) return;
-          const comboId = combo.id;
-          const desiredQty = Math.max(1, Number(qty) || 1);
-          const draftSumOld = calculateComboOldSum();
-          const draftCart = cloneCartState(state.cart);
-          if (isEditFromCart && cartKey) {
-            const draftItem = draftCart.find((x) => x.key === cartKey);
-            if (!draftItem) return;
-            draftItem.qty = desiredQty;
-            draftItem.selections = selections;
-            draftItem.unit_price_before_discount = roundPrice(draftSumOld);
-          } else {
-            draftCart.push({
-              key: `combo-draft-${comboId}`,
-              type: "combo",
-              combo_id: comboId,
-              combo_title: combo.title || "Комбо",
-              category_id: combo.category_id != null ? Number(combo.category_id) : null,
-              combo_category_id: combo.category_id != null ? Number(combo.category_id) : null,
-              qty: desiredQty,
-              selections,
-              unit_price_before_discount: roundPrice(draftSumOld),
-            });
-          }
-          try {
-            const payload = buildStockCheckItemsPayloadFromResolved(cartItemsResolved(draftCart));
-            const draftCheck = await checkStockForItemsPayload(payload, {
-              showToastOnOut: true,
-              toastMessage: "\u041d\u0435\u0442 \u0432 \u043d\u0430\u043b\u0438\u0447\u0438\u0438",
-      refreshOnOut: false,
-            });
-            if (!draftCheck.available) return;
-          } catch (e) {
-            console.warn("Stock check before combo add failed:", e);
-            return;
-          }
-          if (isEditFromCart && cartKey) {
-            const cartItem = state.cart.find((x) => x.key === cartKey);
-            if (cartItem) {
-              const sumOld = calculateComboOldSum();
-              cartItem.qty = desiredQty;
-              cartItem.selections = selections;
-              cartItem.unit_price_before_discount = roundPrice(sumOld);
-              applyAutoAddRules();
-              saveCart();
-              if (typeof scheduleSyncAllProductCardsFromCart === "function") scheduleSyncAllProductCardsFromCart();
-              if (typeof refreshCartUiAfterMutation === "function") {
-                refreshCartUiAfterMutation({
-                  reason: "combo.edit",
-                  changedCartKeys: [cartKey],
-                });
-              } else {
-                renderCart();
-                updateCartBadge();
-              }
-              cartMutated = true;
-              if (typeof onBack === "function") onBack();
-            }
-          } else {
-            const key = "combo-" + comboId + "-" + Date.now();
-            const sumOld = calculateComboOldSum();
-            state.cart.push({
-              key,
-              type: "combo",
-              combo_id: comboId,
-              combo_title: combo.title || "Комбо",
-              category_id: combo.category_id != null ? Number(combo.category_id) : null,
-              combo_category_id: combo.category_id != null ? Number(combo.category_id) : null,
-              qty: desiredQty,
-              selections,
-              unit_price_before_discount: roundPrice(sumOld),
-            });
-            applyAutoAddRules();
-            saveCart();
-            if (typeof scheduleSyncAllProductCardsFromCart === "function") scheduleSyncAllProductCardsFromCart();
-            if (typeof refreshCartUiAfterMutation === "function") {
-              refreshCartUiAfterMutation({
-                reason: "combo.add",
-                changedCartKeys: [key],
-              });
-            } else {
-              renderCart();
-              updateCartBadge();
-            }
-            cartMutated = true;
-            if (typeof onBack === "function") onBack();
-          }
-          if (cartMutated) {
-            queueCartStockRecheck(previousCartSnapshot, {
-              toastMessage: "Больше нет в наличии",
-            });
-          }
-        },
+        onAdd: saveComboToCart,
       });
 
       const viewWrap = document.createElement("div");
@@ -5301,66 +5342,8 @@ async function mountProductDetails(options = {}) {
             parentTop: parentScrollTop,
           });
         },
-        onAdd: async ({ qty }) => {
-          const previousCartSnapshot = cloneCartState(state.cart);
-          const selections = buildComboSelections();
-          if (!selections.length) return;
-          const comboId = combo.id;
-          const desiredQty = Math.max(1, Number(qty) || 1);
-          const key = "combo-" + comboId + "-" + Date.now();
-          const sumOld = calculateComboOldSum();
-          const draftCart = cloneCartState(state.cart);
-          draftCart.push({
-            key: `combo-draft-${comboId}`,
-            type: "combo",
-            combo_id: comboId,
-            combo_title: combo.title || "Комбо",
-            category_id: combo.category_id != null ? Number(combo.category_id) : null,
-            combo_category_id: combo.category_id != null ? Number(combo.category_id) : null,
-            qty: desiredQty,
-            selections,
-            unit_price_before_discount: roundPrice(sumOld),
-          });
-          try {
-            const payload = buildStockCheckItemsPayloadFromResolved(cartItemsResolved(draftCart));
-            const draftCheck = await checkStockForItemsPayload(payload, {
-              showToastOnOut: true,
-              toastMessage: "\u041d\u0435\u0442 \u0432 \u043d\u0430\u043b\u0438\u0447\u0438\u0438",
-      refreshOnOut: false,
-            });
-            if (!draftCheck.available) return;
-          } catch (e) {
-            console.warn("Stock check before combo add failed:", e);
-            return;
-          }
-          state.cart.push({
-            key,
-            type: "combo",
-            combo_id: comboId,
-            combo_title: combo.title || "Комбо",
-            category_id: combo.category_id != null ? Number(combo.category_id) : null,
-            combo_category_id: combo.category_id != null ? Number(combo.category_id) : null,
-            qty: desiredQty,
-            selections,
-            unit_price_before_discount: roundPrice(sumOld),
-          });
-          applyAutoAddRules();
-          saveCart();
-          if (typeof scheduleSyncAllProductCardsFromCart === "function") scheduleSyncAllProductCardsFromCart();
-          if (typeof refreshCartUiAfterMutation === "function") {
-            refreshCartUiAfterMutation({
-              reason: "combo.picker.add",
-              changedCartKeys: [key],
-            });
-          } else {
-            renderCart();
-            updateCartBadge();
-          }
-          queueCartStockRecheck(previousCartSnapshot, {
-            toastMessage: "Больше нет в наличии",
-          });
-          if (typeof onBack === "function") onBack();
-        },
+        actionLabel: isEditFromCart ? "\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c" : "\u0432 \u043a\u043e\u0440\u0437\u0438\u043d\u0443",
+        onAdd: saveComboToCart,
       });
       pickerFooterUpdate = updateFooterAction;
       updateFooterAction();
@@ -35016,6 +34999,8 @@ function setBottomNavActive(tab) {
       && checkoutSelectionOverlayContainer.classList?.contains("shop-checkout-overlay-panel")
     );
     const usesPageHeader = !bottomSheet && (pageView || usesCheckoutPageHistory);
+    // A full mobile page replaces the cart header/navigation atomically.
+    const usesNativePageTransition = nativePage && pageView;
     const checkoutSelectionOverlayHost = document.createElement("div");
     checkoutSelectionOverlayHost.className = "shop-checkout-benefits-overlay-host";
     checkoutSelectionOverlayHost.classList.toggle("shop-checkout-benefits-overlay-host--page", pageView);
@@ -35041,7 +35026,7 @@ function setBottomNavActive(tab) {
         return;
       }
       const panel = checkoutSelectionOverlayHost.querySelector(".shop-checkout-benefits-overlay-panel");
-      if (immediate || destroyed) window.AppModal?.cancelCloseAnimation(panel);
+      if (immediate || destroyed || usesNativePageTransition) window.AppModal?.cancelCloseAnimation(panel);
       else if (window.AppModal?.animateClose(panel, {
         backdrop: panel?.parentElement,
         onFinish: () => closeCheckoutSelectionSheet({ fromHistory: true, immediate: true }),
@@ -35157,7 +35142,7 @@ function setBottomNavActive(tab) {
       panel.addEventListener("click", (event) => event.stopPropagation());
       checkoutSelectionOverlayHost.appendChild(overlay);
       checkoutSelectionOverlayHost.classList.add("is-active");
-      window.AppModal?.animateOpen(panel, { backdrop: overlay });
+      if (!usesNativePageTransition) window.AppModal?.animateOpen(panel, { backdrop: overlay });
       if (usesCheckoutPageHistory && window.history.state?.shopCheckoutSelection !== true) {
         window.history.pushState(
           { ...(window.history.state || {}), ...historyState },
@@ -39277,7 +39262,6 @@ async function initShopLate() {
       const shopRootHistoryEnabled = !document.body?.classList.contains("page-kso")
         && window.matchMedia?.("(max-width: 768px)").matches === true;
       let shopRootHistoryRestoring = false;
-      let shopExitPromptOpen = false;
       const shopRootTransientHistoryKeys = [
         "sheet",
         "shopBack",
@@ -39351,26 +39335,6 @@ async function initShopLate() {
         window.history.pushState(buildShopRootHistoryState("home", { shopRootGuard: true }), "", window.location.href);
       };
 
-      const openShopExitPrompt = () => {
-        if (shopExitPromptOpen) return;
-        shopExitPromptOpen = true;
-        if (typeof window.openShopExitConfirmation !== "function") {
-          restoreShopRootGuard();
-          shopExitPromptOpen = false;
-          return;
-        }
-        window.openShopExitConfirmation({
-          onStay: () => {
-            if (window.history.state?.shopRootGuard !== true) restoreShopRootGuard();
-            shopExitPromptOpen = false;
-          },
-          onExit: () => {
-            shopExitPromptOpen = false;
-            window.history.go(window.history.state?.shopRootGuard === true ? -2 : -1);
-          },
-        });
-      };
-
       if (shopRootHistoryEnabled && window.history.state?.shopRootPage !== true) {
         const initialState = window.history.state && typeof window.history.state === "object" ? window.history.state : {};
         window.history.replaceState({
@@ -39392,8 +39356,8 @@ async function initShopLate() {
         window.requestShopHomeBack = ({ checkOnly = false } = {}) => {
           if (!elNavMenu?.classList.contains("is-active")
             || window.AppModal?.isOpen?.()
-            || document.body.matches('.shop-details-page-active, .shop-profile-settings-page-active, .shop-address-page-active, .shop-favorites-page-active, .shop-bonus-program-page-active, .shop-profile-page-active, .shop-cart-page-active, .shop-orders-page-active, .shop-company-chat-open, .shop-company-chat-page-active')) return false;
-          if (!checkOnly) openShopExitPrompt();
+            || document.body.matches('.shop-details-page-active, .shop-categories-page-active, .shop-profile-settings-page-active, .shop-address-page-active, .shop-favorites-page-active, .shop-bonus-program-page-active, .shop-profile-page-active, .shop-cart-page-active, .shop-orders-page-active, .shop-company-chat-open, .shop-company-chat-page-active')) return false;
+          if (!checkOnly && window.history.state?.shopRootGuard !== true) restoreShopRootGuard();
           return true;
         };
         document.querySelector(".shop-mobile-bottom-container")?.addEventListener("click", (event) => {
@@ -39429,15 +39393,14 @@ async function initShopLate() {
           if (window.AppModal?.isOpen?.()
             || shopRootTransientHistoryKeys.some(key => Boolean(event.state[key]))
             || document.body.matches('.shop-details-page-active, .shop-profile-settings-page-active, .shop-address-page-active, .shop-favorites-page-active, .shop-bonus-program-page-active')) {
-            if (!shopExitPromptOpen && event.state.shopRootGuard !== true
+            if (event.state.shopRootGuard !== true
               && !shopRootTransientHistoryKeys.some(key => Boolean(event.state[key]))) restoreShopRootGuard();
             return;
           }
           const wasHome = elNavMenu?.classList.contains("is-active")
             && !document.body.matches('.shop-profile-page-active, .shop-cart-page-active, .shop-orders-page-active, .shop-company-chat-open, .shop-company-chat-page-active');
           if (wasHome) {
-            if (shopExitPromptOpen) return;
-            openShopExitPrompt();
+            if (event.state.shopRootGuard !== true) restoreShopRootGuard();
             return;
           }
           shopRootHistoryRestoring = true;
