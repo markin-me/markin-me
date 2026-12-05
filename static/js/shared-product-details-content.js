@@ -1229,6 +1229,7 @@ function buildProductDetailsContent(
       existingCard = null,
     }) => {
       const itemId = Number(item.id);
+      const usePhotoTitleLayout = isStorefront && !document.body.classList.contains('page-kso');
       const variantCtx = getOptionVariantContext(item, groupState, allowVariants);
       const currentVariant = groupState.variantByItemId.get(itemId);
       const variantLabel = variantCtx.hasVariants && variantCtx.selectedIdx != null
@@ -1243,6 +1244,8 @@ function buildProductDetailsContent(
       card.dataset.optionItemId = String(itemId);
       card.__optionCardClick = onCardClick;
       card.className = "shop-pd-option-product-card";
+      card.classList.toggle('shop-pd-option-product-card--photo-title', usePhotoTitleLayout);
+      card.classList.toggle('is-read-only', readOnly);
       card.classList.toggle("is-selected", !!isSelected);
       card.classList.toggle("is-unavailable", !!isUnavailable);
       if (!readOnly) {
@@ -1254,7 +1257,7 @@ function buildProductDetailsContent(
             card.__optionCardClick?.(e);
           });
           card.addEventListener("keydown", (e) => {
-            if (e.key !== "Enter" && e.key !== " ") return;
+            if (e.target !== card || (e.key !== "Enter" && e.key !== " ")) return;
             e.preventDefault();
             card.__optionCardClick?.(e);
           });
@@ -1281,7 +1284,8 @@ function buildProductDetailsContent(
       if (isSelected && photoQty > 0) {
         const qtyOverlay = document.createElement("div");
         qtyOverlay.className = "shop-pd-option-product-photo-qty";
-        qtyOverlay.textContent = variantLabel || String(photoQty);
+        const quantityUnit = runtime.str(item.quantity_unit || item.unit_short_title || item.unit_label || item.unit_code || '\u0448\u0442');
+        qtyOverlay.textContent = usePhotoTitleLayout && readOnly ? `${photoQty} ${quantityUnit}` : (variantLabel || String(photoQty));
         photoWrap.appendChild(qtyOverlay);
       }
       if (photoWrap.parentNode !== card) card.appendChild(photoWrap);
@@ -1316,7 +1320,7 @@ function buildProductDetailsContent(
       spin.className = "shop-pd-option-product-spin";
       const center = document.createElement("div");
       center.className = "shop-pd-option-product-spin-center";
-      if (readOnly) center.style.gridColumn = "2";
+      if (readOnly) center.style.gridColumn = usePhotoTitleLayout ? "1 / -1" : "2";
 
       const canSwitchVariant = (nextIdx) => {
         if (readOnly || !variantCtx.hasVariants) return false;
@@ -1351,13 +1355,13 @@ function buildProductDetailsContent(
         if (typeof onVariantChange === "function") onVariantChange();
       };
 
-      const useQtyButtons = groupType !== "multiple_item";
+      const useQtyButtons = usePhotoTitleLayout ? groupType === "multiple_item" : groupType !== "multiple_item";
       const leftEnabled = variantCtx.hasVariants ? hasPrevVariant : (useQtyButtons && canQtyMinus);
       const rightEnabled = variantCtx.hasVariants ? hasNextVariant : (useQtyButtons && canQtyPlus);
       const leftAction = variantCtx.hasVariants ? () => applyVariantIdx(prevIdx) : onQtyMinus;
       const rightAction = variantCtx.hasVariants ? () => applyVariantIdx(nextIdx) : onQtyPlus;
 
-      if (!readOnly) spin.appendChild(createOptionProductSpinSide("minus", leftEnabled, leftAction));
+      if (!readOnly && (!usePhotoTitleLayout || isSelected)) spin.appendChild(createOptionProductSpinSide("minus", leftEnabled, leftAction));
       renderOptionProductSpinCenter(
         center,
         item,
@@ -1366,8 +1370,20 @@ function buildProductDetailsContent(
         groupType === "multiple_item" ? selectedQty : 1,
         hidePrice
       );
+      if (usePhotoTitleLayout) center.querySelector('.shop-pd-option-product-value')?.remove();
       spin.appendChild(center);
-      if (!readOnly) spin.appendChild(createOptionProductSpinSide("plus", rightEnabled, rightAction));
+      if (usePhotoTitleLayout && !readOnly && !isSelected) {
+        const choose = document.createElement('button');
+        choose.type = 'button';
+        choose.className = 'shop-pd-option-product-choose';
+        choose.textContent = '\u0412\u044b\u0431\u0440\u0430\u0442\u044c';
+        choose.addEventListener('click', event => {
+          event.preventDefault();
+          event.stopPropagation();
+          card.__optionCardClick?.(event);
+        });
+        spin.appendChild(choose);
+      } else if (!readOnly) spin.appendChild(createOptionProductSpinSide("plus", rightEnabled, rightAction));
       card.appendChild(spin);
 
       return card;
