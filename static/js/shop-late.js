@@ -2392,7 +2392,7 @@ async function mountProductDetails(options = {}) {
   async function openStandaloneProductPage(product, { cartKey, prefillItem, readOnly, giftQuantity, onBack, returnTarget, isCurrent } = {}) {
     if (!standaloneDetailsPage || !standaloneDetailsContent) return false;
     const favoriteButton = prepareStandaloneDetailsPage({
-      title: product?.name || product?.title || "Товар",
+      title: document.body.matches('.page-shop:not(.page-kso)') ? '' : (product?.name || product?.title || "Товар"),
       onBack,
       returnTarget,
     });

@@ -873,26 +873,35 @@ function buildProductDetailsContent(
     const unitLabel =
       runtime.str(variantGroup.unit_short_title || variantGroup.unit_code || variantGroup.unit_title || "").trim();
 
+    const useVariantCapsule = isStorefront && !document.body.classList.contains('page-kso');
     const variantWrap = document.createElement("div");
-    variantWrap.className = "shop-pd-options";
+    variantWrap.className = useVariantCapsule ? 'shop-pd-options shop-pd-variants--capsule' : 'shop-pd-options';
 
-    const variantSectionTitle = document.createElement("div");
-    variantSectionTitle.className = "shop-pd-section-title shop-pd-variants-title";
-    variantSectionTitle.textContent = "Варианты товара:";
-    variantWrap.appendChild(variantSectionTitle);
+    if (!useVariantCapsule) {
+      const variantSectionTitle = document.createElement("div");
+      variantSectionTitle.className = "shop-pd-section-title shop-pd-variants-title";
+      variantSectionTitle.textContent = "Варианты товара:";
+      variantWrap.appendChild(variantSectionTitle);
 
-    const variantTitle = document.createElement("div");
-    variantTitle.className = "shop-pd-variant-group-title";
-    variantTitle.textContent = variantGroup.title || "Варианты";
-    variantWrap.appendChild(variantTitle);
+      const variantTitle = document.createElement("div");
+      variantTitle.className = "shop-pd-variant-group-title";
+      variantTitle.textContent = variantGroup.title || "Варианты";
+      variantWrap.appendChild(variantTitle);
+    }
 
     const valuesWrap = document.createElement("div");
-    valuesWrap.className = "shop-pd-option-cards";
-    valuesWrap.style.display = "flex";
-    valuesWrap.style.gap = "8px";
-    valuesWrap.style.overflowX = "auto";
-    valuesWrap.style.flexWrap = "nowrap";
-    valuesWrap.style.paddingBottom = "4px";
+    if (useVariantCapsule) {
+      valuesWrap.className = 'shop-pd-variant-segments';
+      valuesWrap.setAttribute('role', 'group');
+      valuesWrap.setAttribute('aria-label', runtime.str(variantGroup.title || product.name));
+    } else {
+      valuesWrap.className = "shop-pd-option-cards";
+      valuesWrap.style.display = "flex";
+      valuesWrap.style.gap = "8px";
+      valuesWrap.style.overflowX = "auto";
+      valuesWrap.style.flexWrap = "nowrap";
+      valuesWrap.style.paddingBottom = "4px";
+    }
 
     const hasLetters = (v) => /[a-zа-я]/i.test(String(v || ""));
     const formatValueLabel = (val) => {
@@ -916,6 +925,7 @@ function buildProductDetailsContent(
         ? variantAvailabilityByIndex.get(Number(idx)) !== false
         : true;
       const shouldDisable = !knownAvailable && !isSelected;
+      if (useVariantCapsule) btn.setAttribute('aria-pressed', String(isSelected));
       btn.classList.toggle("is-unavailable", shouldDisable);
       btn.disabled = shouldDisable;
       btn.setAttribute("aria-disabled", shouldDisable ? "true" : "false");
