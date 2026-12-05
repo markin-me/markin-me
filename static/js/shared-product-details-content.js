@@ -1228,6 +1228,7 @@ function buildProductDetailsContent(
       onVariantChange,
       selectForSpin,
       resetQty,
+      onRemoveSelection = null,
       selectedQty = 0,
       qtyText = "",
       canQtyMinus = false,
@@ -1291,7 +1292,7 @@ function buildProductDetailsContent(
         placeholder.textContent = "—";
         photoWrap.appendChild(placeholder);
       }
-      if (isSelected && photoQty > 0) {
+      if (!usePhotoTitleLayout && isSelected && photoQty > 0) {
         const qtyOverlay = document.createElement("div");
         qtyOverlay.className = "shop-pd-option-product-photo-qty";
         const quantityUnit = runtime.str(item.quantity_unit || item.unit_short_title || item.unit_label || item.unit_code || '\u0448\u0442');
@@ -1325,10 +1326,17 @@ function buildProductDetailsContent(
       name.className = "shop-pd-option-product-name";
       name.textContent = runtime.str(item.title);
       card.appendChild(name);
+      if (usePhotoTitleLayout) requestAnimationFrame(() => {
+        if (!name.isConnected) return;
+        const truncated = name.scrollHeight > name.clientHeight + 1;
+        name.classList.toggle('is-truncated', truncated);
+        if (truncated) name.title = name.textContent;
+      });
 
       const spin = document.createElement("div");
       spin.className = "shop-pd-option-product-spin";
-      const center = document.createElement("div");
+      const center = document.createElement(usePhotoTitleLayout && !readOnly && isSelected ? 'button' : 'div');
+      if (center.tagName === 'BUTTON') center.type = 'button';
       center.className = "shop-pd-option-product-spin-center";
       if (readOnly) center.style.gridColumn = usePhotoTitleLayout ? "1 / -1" : "2";
 
@@ -1366,10 +1374,20 @@ function buildProductDetailsContent(
       };
 
       const useQtyButtons = usePhotoTitleLayout ? groupType === "multiple_item" : groupType !== "multiple_item";
-      const leftEnabled = variantCtx.hasVariants ? hasPrevVariant : (useQtyButtons && canQtyMinus);
+      const canRemoveSelection = usePhotoTitleLayout && isSelected && typeof onRemoveSelection === 'function';
+      const canDecrease = variantCtx.hasVariants ? hasPrevVariant : (useQtyButtons && canQtyMinus);
+      const leftEnabled = canDecrease || canRemoveSelection;
       const rightEnabled = variantCtx.hasVariants ? hasNextVariant : (useQtyButtons && canQtyPlus);
-      const leftAction = variantCtx.hasVariants ? () => applyVariantIdx(prevIdx) : onQtyMinus;
+      const leftAction = canDecrease ? (variantCtx.hasVariants ? () => applyVariantIdx(prevIdx) : onQtyMinus) : onRemoveSelection;
       const rightAction = variantCtx.hasVariants ? () => applyVariantIdx(nextIdx) : onQtyPlus;
+      if (center.tagName === 'BUTTON') {
+        center.disabled = !rightEnabled;
+        center.addEventListener('click', event => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (rightEnabled) rightAction?.();
+        });
+      }
 
       if (!readOnly && (!usePhotoTitleLayout || isSelected)) spin.appendChild(createOptionProductSpinSide("minus", leftEnabled, leftAction));
       renderOptionProductSpinCenter(
@@ -1380,7 +1398,18 @@ function buildProductDetailsContent(
         groupType === "multiple_item" ? selectedQty : 1,
         hidePrice
       );
-      if (usePhotoTitleLayout) center.querySelector('.shop-pd-option-product-value')?.remove();
+      if (usePhotoTitleLayout) {
+        const prices = document.createElement('div');
+        prices.className = 'shop-pd-option-product-prices';
+        center.querySelectorAll('.shop-pd-option-product-old, .shop-pd-option-product-price').forEach(node => prices.appendChild(node));
+        spin.appendChild(prices);
+        const value = center.querySelector('.shop-pd-option-product-value');
+        if (value) {
+          const quantityUnit = runtime.str(item.quantity_unit || item.unit_short_title || item.unit_label || item.unit_code || '\u0448\u0442');
+          value.textContent = variantLabel || `${photoQty > 0 ? photoQty : 1} ${quantityUnit}`;
+        }
+        center.hidden = !isSelected;
+      }
       spin.appendChild(center);
       if (usePhotoTitleLayout && !readOnly && !isSelected) {
         const choose = document.createElement('button');
@@ -1539,6 +1568,17 @@ function buildProductDetailsContent(
           canQtyPlus,
           onQtyMinus,
           onQtyPlus,
+          onRemoveSelection: !item.is_locked && (
+            groupType === 'single' ? !group?.is_required && minSelect <= 0 :
+            groupType === 'multiple_group' ? groupState.selectedIds.size > minSelect :
+            groupState.qtyById.size > minSelect
+          ) ? () => {
+            if (groupType === 'single') groupState.selectedId = 0;
+            else if (groupType === 'multiple_group') groupState.selectedIds.delete(itemId);
+            else groupState.qtyById.delete(itemId);
+            rerender();
+            notifyChanged();
+          } : null,
           resetQty: groupType === "multiple_item" && groupState.qtyById.size > minSelect ? () => {
             if (item.is_locked || groupState.qtyById.size <= minSelect) return;
             groupState.qtyById.delete(itemId);
@@ -1661,7 +1701,7 @@ function buildProductDetailsContent(
     const packagingBlocks = new Map();
     const packagingAccordion = document.createElement("details");
     packagingAccordion.className = "shop-packaging-accordion";
-    packagingAccordion.open = Boolean(isStorefront || expandOptions);
+    packagingAccordion.open = isStorefront && !document.body.classList.contains('page-kso') ? false : Boolean(isStorefront || expandOptions);
     const packagingSummary = document.createElement("summary");
     packagingSummary.textContent = "\u0423\u043f\u0430\u043a\u043e\u0432\u043a\u0430";
     if (isStorefront) {
@@ -1734,6 +1774,7 @@ function buildProductDetailsContent(
         return card;
       }));
     };
+    const presentationGroups = new Map();
     optionGroups.forEach((group) => {
       const groupState = selectionState.get(group.id);
       if (group.is_packaging) {
@@ -1769,6 +1810,30 @@ function buildProductDetailsContent(
       }
       const groupType = groupState?.type || runtime.getOptionGroupUiType(group);
       const titleText = group.title || "Опция";
+      if (isStorefront && !document.body.classList.contains('page-kso') && group.presentation_group_id != null) {
+        const block = renderProductOptionCardsGroup(group, groupState, groupType, titleText, { append: false });
+        if (block) {
+          const key = String(group.presentation_group_id);
+          let grid = presentationGroups.get(key);
+          if (!grid) {
+            const section = document.createElement('div');
+            section.className = 'shop-pd-option-block shop-pd-option-product-block';
+            const head = document.createElement('div');
+            head.className = 'shop-pd-option-product-head';
+            const title = document.createElement('div');
+            title.className = 'shop-pd-section-title shop-pd-option-product-title';
+            title.textContent = titleText;
+            head.appendChild(title);
+            grid = document.createElement('div');
+            grid.className = 'shop-pd-option-product-cards shop-pd-option-merged-grid';
+            section.append(head, grid);
+            optionsWrap.appendChild(section);
+            presentationGroups.set(key, grid);
+          }
+          grid.appendChild(block);
+          return;
+        }
+      }
       if (renderProductOptionCardsGroup(group, groupState, groupType, titleText)) return;
 
       if (groupType === "single") {

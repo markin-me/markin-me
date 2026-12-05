@@ -44,6 +44,7 @@
       get ensureProduct() { return ensureProduct; },
       get getAvailableStock() { return getAvailableStock; },
       get getCartItemByKey() { return getCartItemByKey; },
+      get getCustomerToken() { return getCustomerToken; },
       get getCatalogProductCartAggregate() { return getCatalogProductCartAggregate; },
       get getConversionFactor() { return getConversionFactor; },
       get getProductPassport() { return getProductPassport; },

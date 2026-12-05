@@ -2236,6 +2236,9 @@ async function mountProductDetails(options = {}) {
     standaloneComboLoadingId = null;
     const backHandler = standaloneDetailsBackHandler;
     const returnTarget = standaloneDetailsReturnTarget;
+    const wasImmersiveProduct = standaloneDetailsPage?.classList.contains('shop-product-immersive');
+    standaloneDetailsContent?.__shopProductPresentationCleanup?.();
+    standaloneDetailsPage?.classList.remove('shop-product-immersive');
     document.body?.classList.remove("shop-details-page-active");
     standaloneDetailsPage?.classList.remove("is-combo-picker");
     standaloneDetailsPage?.classList.add("hidden");
@@ -2257,6 +2260,7 @@ async function mountProductDetails(options = {}) {
       setActiveNav(restore && returnTarget === "cart" ? "cart" : "menu");
     }
     if (restore && typeof backHandler === "function") backHandler();
+    if (wasImmersiveProduct) window.syncShopMobileUiState?.('productDetails.close');
   }
 
   function closeStandaloneDetailsPage({ immediate = false } = {}) {
@@ -2270,6 +2274,8 @@ async function mountProductDetails(options = {}) {
 
   function prepareStandaloneDetailsPage({ title, onBack, returnTarget }) {
     if (!standaloneDetailsPage || !standaloneDetailsContent) return null;
+    standaloneDetailsContent.__shopProductPresentationCleanup?.();
+    standaloneDetailsPage.classList.remove('shop-product-immersive');
     standaloneDetailsAnimateBack = false;
     standaloneDetailsBackHandler = typeof onBack === "function" ? onBack : null;
     standaloneDetailsReturnTarget = returnTarget || "catalog";
@@ -2396,6 +2402,11 @@ async function mountProductDetails(options = {}) {
       onBack,
       returnTarget,
     });
+    if (document.body.matches('.page-shop:not(.page-kso)')) {
+      standaloneDetailsPage.classList.add('shop-product-immersive');
+      const token = getCustomerToken();
+      if (!token || token.startsWith('g_')) favoriteButton?.classList.add('hidden');
+    }
     standaloneDetailsContent.innerHTML = '<div class="shop-combo-picker-expand-loading">\u0417\u0430\u0433\u0440\u0443\u0437\u043a\u0430\u2026</div>';
     await mountProductDetails({ container: standaloneDetailsContent, product, productId: product?.id, mode: cartKey ? 'cart-edit' : 'cart',
       onBack: closeStandaloneDetailsPage,
@@ -2475,6 +2486,32 @@ async function mountProductDetails(options = {}) {
       return;
     }
 
+    if (document.body.matches('.page-shop:not(.page-kso)') && window.AppModal) {
+      const modal = document.getElementById('appModal');
+      const content = document.createElement('div');
+      content.className = 'shop-product-immersive-content';
+      window.AppModal.open({
+        title: p.name, content, presentationClass: 'shop-product-immersive', showCancel: false, showSave: false,
+        closeOnBackdrop: true, closeOnEsc: true,
+        onClose: () => {
+          content.__shopProductPresentationCleanup?.();
+          modal.classList.remove('shop-product-immersive');
+          setSheetHeaderMode('');
+          if (openProductCtx?.container === content) openProductCtx = null;
+          if (hasCustomOnBack) onBack();
+        },
+      });
+      const current = () => loadSeq === standaloneComboLoadSeq && content.isConnected && window.AppModal.isOpen();
+      try {
+        await mountProductDetails({ container: content, product: p, productId: p.id,
+          mode: readOnly ? 'readonly' : (cartKey ? 'cart-edit' : 'cart'),
+          onBack: () => window.AppModal.close('back'), cartKey, prefillItem, readOnly, giftQuantity, isCurrent: current });
+      } catch (error) {
+        console.error('Product details load failed:', error);
+        if (current()) content.textContent = '\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c \u0442\u043e\u0432\u0430\u0440';
+      }
+      return;
+    }
     showProductView(p.name);
     await mountProductDetails({ container: elProductContent, product: p, productId: p?.id, mode: readOnly ? 'readonly' : (cartKey ? 'cart-edit' : 'cart'), onBack: resolvedOnBack, cartKey, prefillItem, readOnly, giftQuantity,
       isCurrent: () => loadSeq === standaloneComboLoadSeq });
