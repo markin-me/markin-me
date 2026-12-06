@@ -31,6 +31,7 @@
             color: var(--color-text, #1F2937);
             font-weight: 600;
         }
+        .auth-container.is-behind-auth-modal { visibility: hidden; pointer-events: none; }
         .auth-input {
             width: 100%;
             padding: 12px;
@@ -170,9 +171,17 @@
         .auth-password-cancel { display: block; margin-top: 12px; text-align: center; color: var(--color-text-muted, #4b5563); }
         .auth-stage-copy { margin: -12px 0 20px; color: var(--color-text-muted, #4b5563); text-align: center; line-height: 1.5; }
         .auth-role-list { display: grid; gap: 10px; }
-        .auth-role-card { width: 100%; text-align: left; padding: 14px; border: 1px solid var(--color-border, #e5e7eb); border-radius: var(--radius-md, 12px); background: var(--color-surface-2, #f3f4f6); color: var(--color-text, #1f2937); cursor: pointer; }
+        .auth-role-card { display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:16px;border:1px solid transparent;border-radius:20px;background:var(--color-surface-2,#f3f4f6);color:var(--color-text,#1f2937);font:inherit;cursor:pointer; }
         .auth-role-card:hover { border-color: var(--color-primary, #f97316); }
-        .auth-role-name { display: block; font-weight: 700; margin-bottom: 4px; }
+        .auth-role-card:focus-visible { outline:2px solid var(--color-primary,#f97316);outline-offset:2px; }
+        .auth-role-card:disabled { opacity:.6;cursor:wait; }
+        .auth-role-card > i:first-child { color:var(--color-primary,#f97316);font-size:20px; }
+        .auth-role-card > i:last-child { margin-left:auto;font-size:12px; }
+        .auth-role-copy { min-width:0;overflow-wrap:anywhere; }
+        .auth-role-name { display: block; font-size:16px;font-weight:600; }
+        .auth-role-error { margin:0;color:var(--color-danger,#dc3545);font-size:14px; }
+        .auth-role-error:empty { display:none; }
+        .shop-auth-role-selection .auth-stage-copy { margin:0 0 16px;font-size:14px; }
         .auth-role-description, .auth-role-route { display: block; color: var(--color-text-muted, #4b5563); font-size: 13px; }
         .auth-button:disabled { cursor: wait; opacity: .7; transform: none; }
         .auth-secondary { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--color-border, #e5e7eb); border-radius: var(--radius-md, 12px); background: var(--color-surface, #fff); color: var(--color-text, #1f2937); font: inherit; font-weight: 500; cursor: pointer; }
@@ -240,6 +249,7 @@
             <div class="auth-stage" id="roleSelectionStage">
                 <div class="auth-stage-copy">У вас назначено несколько ролей. Выберите, в каком режиме продолжить работу.</div>
                 <div class="auth-role-list" id="authRoleList"></div>
+                <p class="auth-role-error" id="authRoleError" role="alert"></p>
             </div>
         <% } %>
 
@@ -320,18 +330,38 @@
         }
         function continueAuth(result) {
             saveAuth(result);
-            window.AppModal?.close('auth-success');
             if (requestedPasswordChange && Number(result.user?.id) > 0) {
+                window.AppModal?.close('auth-success');
                 requestedPasswordChange = false;
                 return showStage('passwordChangeStage', 'Сменить пароль');
             }
             if (result.next === 'select-role') return showRoleSelection(result.roles || []);
+            window.AppModal?.close('auth-success');
             setTimeout(() => { window.location.href = result.redirect || '/dashboard/products'; }, 300);
         }
         function showRoleSelection(roles) {
             showStage('roleSelectionStage', 'Выберите роль');
             const list = document.getElementById('authRoleList');
-            list.innerHTML = roles.map(role => `<button class="auth-role-card" type="button" data-role-id="${Number(role.id)}"><span class="auth-role-name">${escapeHtml(role.name)}</span><span class="auth-role-description">${escapeHtml(role.description)}</span><span class="auth-role-route">Стартовый раздел: ${escapeHtml(role.start_route)}</span></button>`).join('');
+            list.innerHTML = roles.map(role => `<button class="auth-role-card" type="button" data-role-id="${Number(role.id)}"><i class="fas fa-user-shield" aria-hidden="true"></i><span class="auth-role-copy"><span class="auth-role-name">${escapeHtml(role.name)}</span>${role.description ? `<span class="auth-role-description">${escapeHtml(role.description)}</span>` : ''}</span><i class="fas fa-chevron-right" aria-hidden="true"></i></button>`).join('');
+            document.getElementById('authRoleError').textContent = '';
+            if (!window.AppModal) return;
+            employeeAuthCard?.dispose();
+            const stage = document.getElementById('roleSelectionStage');
+            const parent = stage.parentElement;
+            const content = document.createElement('div');
+            content.className = 'shop-auth shop-auth--browser shop-auth--client-layout shop-auth-role-selection';
+            content.dataset.authContext = 'employee';
+            const title = document.createElement('h2'); title.className = 'shop-auth-title'; title.textContent = 'Выберите роль';
+            content.append(title, stage);
+            window.AppModal.open({
+                title: 'Выберите роль', content, showSave: false, showCancel: false, hideFooter: true,
+                closeOnBackdrop: false, closeOnEsc: false,
+                onClose: () => {
+                    parent.append(stage);
+                    document.querySelector('.auth-container')?.classList.remove('is-behind-auth-modal');
+                }
+            });
+            document.querySelector('.auth-container')?.classList.add('is-behind-auth-modal');
         }
 
         document.querySelectorAll('.password-toggle').forEach(btn => btn.addEventListener('click', function() {
@@ -378,8 +408,12 @@
                     hideFooter: true,
                     closeOnBackdrop: false,
                     closeOnEsc: false,
-                    onClose: () => employeeAuthCard?.dispose()
+                    onClose: () => {
+                        document.querySelector('.auth-container')?.classList.remove('is-behind-auth-modal');
+                        employeeAuthCard?.dispose();
+                    }
                 });
+                document.querySelector('.auth-container')?.classList.add('is-behind-auth-modal');
             } else {
                 document.getElementById('employeeAuthCardMount').replaceChildren(employeeAuthCard);
             }
@@ -426,12 +460,17 @@
         const roleList = document.getElementById('authRoleList');
         if (roleList) roleList.addEventListener('click', async event => {
             const card = event.target.closest('[data-role-id]'); if (!card) return;
+            if (card.disabled) return;
+            const notice = document.getElementById('authRoleError');
+            notice.textContent = '';
+            roleList.querySelectorAll('button').forEach(button => { button.disabled = true; });
             try {
                 const response = await fetch('/api/auth/active-role', { method:'POST', headers:{'Content-Type':'application/json','Authorization':'Bearer '+localStorage.getItem('authToken')}, body:JSON.stringify({role_id:Number(card.dataset.roleId)}) });
                 const result = await response.json();
-                if (!response.ok || !result.ok) return showError(errorText(result.error));
+                if (!response.ok || !result.ok) { notice.textContent = errorText(result.error); return; }
                 continueAuth({...result, next:'dashboard'});
-            } catch (error) { console.error(error); showError('Ошибка соединения с сервером'); }
+            } catch (error) { console.error(error); notice.textContent = 'Ошибка соединения с сервером'; }
+            finally { roleList.querySelectorAll('button').forEach(button => { button.disabled = false; }); }
         });
 
         if (mode === 'login') {

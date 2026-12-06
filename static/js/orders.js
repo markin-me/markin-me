@@ -2149,13 +2149,13 @@
       const name=document.createElement('span');name.textContent=connection.display_name||`Подключение #${connection.token_id}`;
       const counts=document.createElement('span');counts.textContent=`${Number(connection.queue_count||0)} / ${Number(connection.failed_count||0)}`;counts.title='Очередь / ошибки';row.append(dot,name,counts);
       row.addEventListener('click',async()=>{
-        menu.hidePopover();button.setAttribute('aria-expanded','false');
+        sharedOrderPanel.closeRowPopover(menu);button.setAttribute('aria-expanded','false');
         await ordersPrintPanel.openPrintApiForStore(Number(connection.store_id),connection.display_name,Number(connection.token_id));
         ordersPrintPanel.showPrintQueueView('all');
       });menu.append(row);
     }
   }
-  document.addEventListener('tenantStoreChanged',()=>{document.getElementById('ordersPrintConnections')?.hidePopover();renderOrdersPrintButton();});
+  document.addEventListener('tenantStoreChanged',()=>{sharedOrderPanel.closeRowPopover(document.getElementById('ordersPrintConnections'));renderOrdersPrintButton();});
   async function initOrdersPrintPanel(){
     if(!document.getElementById('ordersPrintApiHost'))return;
     ordersPrintPanel=window.SharedPrintApiPanel.create({
@@ -2169,11 +2169,11 @@
     });
     const button=document.getElementById('ordersPrintQueueBtn'),menu=document.getElementById('ordersPrintConnections');
     button.addEventListener('click',()=>{
-      if(menu.matches(':popover-open')){menu.hidePopover();button.setAttribute('aria-expanded','false');return;}
-      renderOrdersPrintButton();menu.showPopover();const rect=button.getBoundingClientRect();menu.style.width='min(360px,calc(100vw - 24px))';menu.style.left=Math.max(12,Math.min(rect.left,innerWidth-menu.offsetWidth-12))+'px';menu.style.top=rect.bottom+6+'px';button.setAttribute('aria-expanded','true');
+      if(sharedOrderPanel.isRowPopoverOpen(menu)){sharedOrderPanel.closeRowPopover(menu);button.setAttribute('aria-expanded','false');return;}
+      renderOrdersPrintButton();menu.style.width='min(360px,calc(100vw - 24px))';sharedOrderPanel.openRowPopover(menu,button);
     });
-    document.addEventListener('click',event=>{if(menu.matches(':popover-open')&&!menu.contains(event.target)&&!button.contains(event.target)){menu.hidePopover();button.setAttribute('aria-expanded','false');}});
-    menu.addEventListener('keydown',event=>{if(event.key==='Escape'){menu.hidePopover();button.setAttribute('aria-expanded','false');button.focus();}});
+    document.addEventListener('click',event=>{if(sharedOrderPanel.isRowPopoverOpen(menu)&&!menu.contains(event.target)&&!button.contains(event.target)){sharedOrderPanel.closeRowPopover(menu);button.setAttribute('aria-expanded','false');}});
+    menu.addEventListener('keydown',event=>{if(event.key==='Escape'){sharedOrderPanel.closeRowPopover(menu);button.setAttribute('aria-expanded','false');button.focus();}});
     await ordersPrintPanel.loadPrintApiCards();
   }
 

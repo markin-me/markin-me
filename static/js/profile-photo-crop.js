@@ -1,8 +1,33 @@
 (function () {
-  window.cropProfilePhoto = async function (file) {
-    const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  window.cropProfilePhoto = async function (file, { container, saveButton, signal }) {
+    if (signal.aborted) return null;
+    const sourceUrl = URL.createObjectURL(file);
+    const bitmap = new Image();
+    const releaseImage = () => { bitmap.src = ''; URL.revokeObjectURL(sourceUrl); };
+    try {
+      await new Promise((resolve, reject) => {
+        const cleanup = () => {
+          bitmap.onload = bitmap.onerror = null;
+          signal.removeEventListener('abort', abort);
+        };
+        const abort = () => { cleanup(); resolve(); };
+        bitmap.onload = () => { cleanup(); resolve(); };
+        bitmap.onerror = () => { cleanup(); reject(new Error('PHOTO_DECODE_FAILED')); };
+        signal.addEventListener('abort', abort, { once: true });
+        bitmap.src = sourceUrl;
+      });
+    } catch (error) {
+      releaseImage();
+      throw error;
+    }
+    if (signal.aborted) { releaseImage(); return null; }
     return new Promise((resolve, reject) => {
+      let settled = false;
+      const previousText = saveButton.textContent;
+      const previousHidden = saveButton.classList.contains('hidden');
+      const previousDisabled = saveButton.disabled;
       const canvas = document.createElement('canvas');
+      canvas.className = 'shop-profile-photo-crop';
       const scale = Math.min(1, 700 / Math.max(bitmap.width, bitmap.height));
       canvas.width = Math.round(bitmap.width * scale);
       canvas.height = Math.round(bitmap.height * scale);
@@ -75,10 +100,25 @@
         draw();
       });
       canvas.addEventListener('lostpointercapture', () => { drag = null; });
-      try {
-        window.AppModal.open({
-          title: 'Обрезать фото', content: canvas, saveText: 'Использовать фото', cancelText: 'Отмена',
-          onSave: async () => {
+      function finish(result, error) {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', cancel);
+        saveButton.removeEventListener('click', save);
+        saveButton.textContent = previousText;
+        saveButton.classList.toggle('hidden', previousHidden);
+        saveButton.disabled = previousDisabled;
+        canvas.remove();
+        releaseImage();
+        if (error) reject(error);
+        else resolve(result);
+      }
+      const cancel = () => finish(null);
+      const save = async (event) => {
+          event.preventDefault();
+          if (settled || saveButton.disabled) return;
+          saveButton.disabled = true;
+          try {
             const output = document.createElement('canvas');
             output.width = output.height = 512;
             output.getContext('2d').drawImage(bitmap,
@@ -86,13 +126,19 @@
               size * bitmap.width / canvas.width, size * bitmap.height / canvas.height, 0, 0, 512, 512);
             const blob = await new Promise((done) => output.toBlob(done, 'image/png'));
             if (!blob) throw new Error('PHOTO_CROP_FAILED');
-            resolve(new File([blob], 'profile-photo.png', { type: 'image/png' }));
-          },
-          onClose: () => { bitmap.close(); resolve(null); },
-        });
+            finish(new File([blob], 'profile-photo.png', { type: 'image/png' }));
+          } catch (error) { finish(null, error); }
+      };
+      try {
+        container.prepend(canvas);
+        saveButton.textContent = 'Сохранить';
+        saveButton.classList.remove('hidden');
+        saveButton.disabled = false;
+        saveButton.addEventListener('click', save);
+        signal.addEventListener('abort', cancel, { once: true });
         draw();
       } catch (error) {
-        bitmap.close(); reject(error);
+        finish(null, error);
       }
     });
   };

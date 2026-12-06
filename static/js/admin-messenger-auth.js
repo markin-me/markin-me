@@ -407,20 +407,40 @@
       const hint = document.createElement('p'); hint.className = 'muted';
       hint.textContent = 'Уведомления в привязанных мессенджерах через бота компании. Только о заказах, доступных вашей роли.';
       panel.append(label, hint);
+      const channelList = document.createElement('div'); channelList.className = 'messenger-security-list';
+      const controls = [{ input, provider: null }];
+      for (const provider of ['tg', 'max']) {
+        if (!state.linked[provider]) continue;
+        const channelLabel = document.createElement('label'); channelLabel.className = 'switch';
+        const channelInput = document.createElement('input'); channelInput.type = 'checkbox'; channelInput.className = 'switch-input';
+        channelInput.checked = state.providers[provider];
+        const channelUi = document.createElement('span'); channelUi.className = 'switch-ui';
+        const channelText = document.createElement('span'); channelText.className = 'switch-text'; channelText.textContent = labels[provider];
+        channelLabel.append(channelInput, channelUi, channelText);
+        channelList.append(channelLabel);
+        controls.push({ input: channelInput, provider });
+      }
+      if (controls.length === 1) hint.textContent = 'Чтобы получать уведомления о заказах, привяжите Telegram или MAX в разделе «Мессенджеры».';
+      panel.append(channelList);
       notice.textContent = '';
-      input.addEventListener('change', async () => {
-          const enabled = input.checked;
-          input.disabled = true;
+      let saving = false;
+      const syncControls = () => controls.forEach(control => { control.input.disabled = saving || Boolean(control.provider && !input.checked); });
+      syncControls();
+      for (const control of controls) control.input.addEventListener('change', async () => {
+          const enabled = control.input.checked;
+          saving = true;
+          syncControls();
           notice.textContent = '';
           notice.classList.remove('is-error');
           try {
-            await api('/api/auth/me/notifications', { method: 'PUT', body: JSON.stringify({ enabled }) });
+            await api('/api/auth/me/notifications', { method: 'PUT', body: JSON.stringify({ enabled, ...(control.provider ? { provider: control.provider } : {}) }) });
           } catch (error) {
-            input.checked = !enabled;
+            control.input.checked = !enabled;
             notice.classList.add('is-error');
             notice.textContent = 'Не удалось сохранить настройки уведомлений.';
           } finally {
-            input.disabled = false;
+            saving = false;
+            syncControls();
           }
       });
     } catch (error) {

@@ -433,41 +433,69 @@
 
   var rowStageTooltip=null;
   var rowPopoverPress=null;
+  function isRowPopoverOpen(node) {return !!node && node.classList.contains('is-open');}
+  function closeRowPopover(node) {
+    if(!node)return;
+    node.classList.remove('is-open');
+    node.setAttribute('aria-hidden','true');
+    node._orderPopoverAnchor?.setAttribute('aria-expanded','false');
+    if(node._orderPopoverHome) {
+      var home=node._orderPopoverHome;
+      home.parent.insertBefore(node,home.next?.parentNode===home.parent?home.next:null);
+      node._orderPopoverHome=null;
+    }
+  }
+  function closeRowPopovers() {document.querySelectorAll('.order-row-popover.is-open').forEach(closeRowPopover);}
   document.addEventListener('pointerdown',function(event) {
     var trigger=event.target.closest('[data-order-row-popover]');
-    rowPopoverPress=trigger?{trigger:trigger,open:trigger.parentElement.querySelector('[popover]').matches(':popover-open')}:null;
+    rowPopoverPress=trigger?{trigger:trigger,open:isRowPopoverOpen(trigger._orderRowPopover || trigger.parentElement.querySelector('.order-row-popover'))}:null;
   },true);
-  document.addEventListener('toggle',function(event) {
-    if(!event.target.matches?.('.order-row-popover-wrap > [popover]'))return;
-    event.target.parentElement.querySelector('[data-order-row-popover]').setAttribute('aria-expanded',event.newState==='open'?'true':'false');
-  },true);
-  function closeRowStageTooltip() {if(rowStageTooltip?.matches(':popover-open'))rowStageTooltip.hidePopover();}
+  function closeRowStageTooltip() {closeRowPopover(rowStageTooltip);}
   function openRowPopover(popover,anchor) {
-    closeRowStageTooltip();
-    popover.showPopover();
-    var rect=anchor.getBoundingClientRect(),width=popover.offsetWidth,height=popover.offsetHeight;
-    popover.style.left=Math.max(12,Math.min(rect.left,window.innerWidth-width-12))+'px';
-    popover.style.top=Math.max(12,rect.bottom+height+8>window.innerHeight?rect.top-height-8:rect.bottom+8)+'px';
+    closeRowPopovers();
+    popover._orderPopoverAnchor=anchor;
+    anchor._orderRowPopover=popover;
+    if(popover.parentElement!==document.body) {
+      popover._orderPopoverHome={parent:popover.parentNode,next:popover.nextSibling};
+      document.body.append(popover);
+    }
+    popover.classList.add('is-open');
+    popover.setAttribute('aria-hidden','false');
+    anchor.setAttribute('aria-expanded','true');
+    var viewport=window.visualViewport;
+    var left=viewport?.offsetLeft || 0,top=viewport?.offsetTop || 0;
+    var viewportWidth=viewport?.width || document.documentElement.clientWidth;
+    var viewportHeight=viewport?.height || window.innerHeight;
+    popover.style.maxWidth=Math.max(0,viewportWidth-24)+'px';
+    popover.style.maxHeight=Math.max(0,viewportHeight-24)+'px';
+    var rect=anchor.getBoundingClientRect(),box=popover.getBoundingClientRect();
+    popover.style.left=Math.max(left+12,Math.min(rect.left,left+viewportWidth-box.width-12))+'px';
+    var desiredTop=rect.bottom+box.height+8>top+viewportHeight?rect.top-box.height-8:rect.bottom+8;
+    popover.style.top=Math.max(top+12,Math.min(desiredTop,top+viewportHeight-box.height-12))+'px';
   }
   document.addEventListener('click',function(event) {
     var trigger=event.target.closest('[data-order-row-popover]');
     if(trigger) {
       event.preventDefault();event.stopPropagation();
-      var popover=trigger.parentElement.querySelector('[popover]');
-      var wasOpen=popover.matches(':popover-open') || (rowPopoverPress?.trigger===trigger && rowPopoverPress.open);
+      var popover=trigger._orderRowPopover || trigger.parentElement.querySelector('.order-row-popover');
+      var wasOpen=isRowPopoverOpen(popover) || (rowPopoverPress?.trigger===trigger && rowPopoverPress.open);
       rowPopoverPress=null;
-      if(wasOpen){if(popover.matches(':popover-open'))popover.hidePopover();}else openRowPopover(popover,trigger);
+      if(wasOpen)closeRowPopover(popover);else openRowPopover(popover,trigger);
       return;
     }
     if(event.target.closest('[data-row-status-options] [data-action="order-status-menu-select"]')) {
-      event.target.closest('[popover]').hidePopover();
+      closeRowPopover(event.target.closest('.order-row-popover'));
     }
+    document.querySelectorAll('.order-row-popover.is-open').forEach(function(node){
+      if(!node.contains(event.target) && !node._orderPopoverAnchor?.contains(event.target))closeRowPopover(node);
+    });
   },true);
   function showRowStageTooltip(event) {
     var trigger=event.target.closest('[data-stage-tooltip]');
-    if(!trigger || document.querySelector('.order-row-popover:popover-open'))return;
+    if(!trigger || document.querySelector('.order-row-popover.is-open'))return;
+    if(event.type==='mouseover' && !window.matchMedia('(hover:hover)').matches)return;
     if(event.relatedTarget && trigger.contains(event.relatedTarget))return;
-    if(!rowStageTooltip){rowStageTooltip=document.createElement('div');rowStageTooltip.className='order-row-popover order-row-stage-tooltip';rowStageTooltip.setAttribute('popover','manual');rowStageTooltip.setAttribute('role','tooltip');document.body.append(rowStageTooltip);}
+    if(!rowStageTooltip){rowStageTooltip=document.createElement('div');rowStageTooltip.className='order-row-popover order-row-stage-tooltip';rowStageTooltip.setAttribute('role','tooltip');document.body.append(rowStageTooltip);}
     rowStageTooltip.textContent=trigger.dataset.stageTooltip;
     openRowPopover(rowStageTooltip,trigger);
   }
@@ -476,15 +504,12 @@
   document.addEventListener('mouseout',function(event){var trigger=event.target.closest('[data-stage-tooltip]');if(trigger && !trigger.contains(event.relatedTarget))closeRowStageTooltip();});
   document.addEventListener('focusout',function(event){if(event.target.closest('[data-stage-tooltip]'))closeRowStageTooltip();});
   document.addEventListener('keydown',function(event){
-    if(event.key!=='Escape')return;
-    var opened=document.querySelectorAll('.order-row-popover:popover-open');
-    if(!opened.length)return;
-    event.preventDefault();event.stopPropagation();
-    opened.forEach(function(node){node.hidePopover();});
+    if(event.key!=='Escape' || !document.querySelector('.order-row-popover.is-open'))return;
+    event.preventDefault();event.stopPropagation();closeRowPopovers();
   },true);
   document.addEventListener('click',closeRowStageTooltip);
-  window.addEventListener('resize',function(){document.querySelectorAll('.order-row-popover:popover-open').forEach(function(node){node.hidePopover();});});
-  document.addEventListener('scroll',function(event){if(!event.target.closest?.('.order-row-popover'))document.querySelectorAll('.order-row-popover:popover-open').forEach(function(node){node.hidePopover();});},true);
+  window.addEventListener('resize',closeRowPopovers);
+  document.addEventListener('scroll',function(event){if(!event.target.closest?.('.order-row-popover'))closeRowPopovers();},true);
 
   function renderOrderRowAssignment(config) {
     var order=config.order,statuses=config.statuses || [];
@@ -493,8 +518,8 @@
     var title=order.status_title || current?.title || 'Статус';
     var options=statuses.map(function(status){return '<button type="button" class="order-status-inline-option'+(Number(status.id)===Number(order.status_id)?' is-selected':'')+'" data-action="order-status-menu-select" data-order-id="'+escapeHtml(order.id)+'" data-status-id="'+escapeHtml(status.id)+'" role="option" aria-selected="'+(Number(status.id)===Number(order.status_id))+'">'+escapeHtml(status.title)+'</button>';}).join('');
     var courier=order.assigned_user_name || order.courier_name || (order.assigned_user_id?'Курьер #'+order.assigned_user_id:'Не назначен');
-    return '<div class="order-col order-assignment"><div class="order-row-popover-wrap"><button type="button" class="order-row-text-action" data-order-row-popover aria-haspopup="listbox"'+(options?'':' disabled')+'><i class="'+escapeHtml(icon)+'" aria-hidden="true"></i><span>'+escapeHtml(title)+'</span></button><div class="order-row-popover" popover="auto" data-row-status-options role="listbox" aria-label="Статус заказа">'+options+'</div></div>'+
-      '<div class="order-row-popover-wrap"><button type="button" class="order-row-text-action" data-order-row-popover aria-haspopup="dialog"><i class="fas fa-user" aria-hidden="true"></i><span>'+escapeHtml(courier)+'</span></button><div class="order-row-popover" popover="auto" role="dialog" aria-label="Назначение курьера"><strong>Назначение курьера</strong><p>Будет реализовано позже.</p></div></div></div>';
+    return '<div class="order-col order-assignment"><div class="order-row-popover-wrap"><button type="button" class="order-row-text-action" data-order-row-popover aria-haspopup="listbox"'+(options?'':' disabled')+'><i class="'+escapeHtml(icon)+'" aria-hidden="true"></i><span>'+escapeHtml(title)+'</span></button><div class="order-row-popover" aria-hidden="true" data-row-status-options role="listbox" aria-label="Статус заказа">'+options+'</div></div>'+
+      '<div class="order-row-popover-wrap"><button type="button" class="order-row-text-action" data-order-row-popover aria-haspopup="dialog"><i class="fas fa-user" aria-hidden="true"></i><span>'+escapeHtml(courier)+'</span></button><div class="order-row-popover" aria-hidden="true" role="dialog" aria-label="Назначение курьера"><strong>Назначение курьера</strong><p>Будет реализовано позже.</p></div></div></div>';
   }
 
   function buildOrderListRowInnerHtml(options) {
@@ -1594,6 +1619,9 @@
   }
 
   window.SharedOrderPanel = {
+    openRowPopover: openRowPopover,
+    closeRowPopover: closeRowPopover,
+    isRowPopoverOpen: isRowPopoverOpen,
     createStatusQueue: createStatusQueue,
     ensureAdminAsset: ensureAdminAsset,
     bindTabsWheelScroll: bindTabsWheelScroll,

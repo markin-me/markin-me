@@ -639,8 +639,9 @@ module.exports = function makeAuthRouter({ db, helpers }) {
     try {
       const state = await require('./helpers/employeeOrderNotifications').available(db, req.user.tenantId, req.user.userId || req.user.sessionUserId);
       if (!state) return res.status(403).json({ ok: false, error: 'EMPLOYEE_ACCOUNT_REQUIRED' });
+      const channels = await getAccountChannels(db, currentEmployeeScope(req));
       res.set('Cache-Control', 'no-store');
-      return res.json({ ok: true, ...state });
+      return res.json({ ok: true, ...state, linked: { tg: channels.some(channel => channel.provider === 'tg'), max: channels.some(channel => channel.provider === 'max') } });
     } catch (error) {
       console.error('EMPLOYEE_NOTIFICATIONS_READ_FAILED:', error.code || error.name);
       return res.status(500).json({ ok: false, error: 'DB_ERROR' });
@@ -648,11 +649,20 @@ module.exports = function makeAuthRouter({ db, helpers }) {
   });
   router.put('/me/notifications', authMiddleware, async (req, res) => {
     if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ ok: false, error: 'INVALID_NOTIFICATION_SETTING' });
+    const provider = req.body.provider;
+    if (provider !== undefined && !['tg', 'max'].includes(provider)) return res.status(400).json({ ok: false, error: 'INVALID_NOTIFICATION_PROVIDER' });
+    const column = provider === undefined ? 'order_notifications_enabled'
+      : { tg: 'order_notifications_tg_enabled', max: 'order_notifications_max_enabled' }[provider];
+    if (!column) return res.status(400).json({ ok: false, error: 'INVALID_NOTIFICATION_PROVIDER' });
     try {
       const userId = req.user.userId || req.user.sessionUserId;
       const state = await require('./helpers/employeeOrderNotifications').available(db, req.user.tenantId, userId);
       if (!state?.available) return res.status(403).json({ ok: false, error: 'FORBIDDEN' });
-      const [result] = await db.query("UPDATE app_users SET order_notifications_enabled=? WHERE tenant_id=? AND id=? AND is_active=1 AND employee_status='active' AND auth_version=?",
+      if (provider && req.body.enabled) {
+        const channels = await getAccountChannels(db, currentEmployeeScope(req));
+        if (!channels.some(channel => channel.provider === provider)) return res.status(409).json({ ok: false, error: 'MESSENGER_NOT_LINKED' });
+      }
+      const [result] = await db.query(`UPDATE app_users SET ${column}=? WHERE tenant_id=? AND id=? AND is_active=1 AND employee_status='active' AND auth_version=?`,
         [req.body.enabled ? 1 : 0, req.user.tenantId, userId, req.user.authVersion]);
       if (!result.affectedRows) return res.status(401).json({ ok: false, error: 'SESSION_REVOKED' });
       return res.json({ ok: true, enabled: req.body.enabled });
