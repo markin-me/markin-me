@@ -695,8 +695,6 @@
             if (allowedStoreIds instanceof Set) {
               stores = stores.filter(function (store) { return allowedStoreIds.has(String(store.id)); });
             }
-            if (storeSection) storeSection.style.display = '';
-
             // Если точек нет, скрыть секцию
             if (stores.length === 0) {
               if (storeSection) storeSection.style.display = 'none';
@@ -721,6 +719,7 @@
 
             updateStoreName(currentStore);
             renderStoreOptions();
+            if (storeSection) storeSection.style.display = '';
         }
 
         function updateStoreName(store) {

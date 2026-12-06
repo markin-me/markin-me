@@ -21,7 +21,7 @@ function botKey(token) {
 
 function pollingOwnsToken(token, env = process.env) {
   return env.TELEGRAM_ON_DEMAND_POLLING === '1'
-    && String(env.TELEGRAM_POLLING_BOT_IDS || '').split(',').map(s => s.trim()).includes(botIdentity(token));
+    && Boolean(botIdentity(token));
 }
 
 // Source states, rather than message-deletion jobs, determine demand. An issued
@@ -139,6 +139,8 @@ function createTelegramPolling(db, handleUpdate, options = {}) {
     const localReason = ['TELEGRAM_WEBHOOK_ACTIVE', 'TELEGRAM_POLLING_LEASE_LOST', 'TELEGRAM_POLLING_SCOPE_REFUSED', 'TELEGRAM_UPDATE_INVALID'];
     console.error('TELEGRAM_ON_DEMAND_POLLING_FAILED', {
       reason: localReason.includes(error?.code || error?.message) ? error.code || error.message : telegramErrorReason(error),
+      phase: /^[a-z_]+$/.test(error?.phase || '') ? error.phase : undefined,
+      causeCode: /^[A-Z0-9_]+$/.test(error?.causeCode || '') ? error.causeCode : undefined,
     });
   }
 
@@ -272,7 +274,9 @@ function createTelegramPolling(db, handleUpdate, options = {}) {
     async start() {
       if (env.TELEGRAM_ON_DEMAND_POLLING !== '1' || !stopped) return;
       const [[scope]] = await db.query('SELECT DATABASE() name');
-      if (scope.name !== 'a1186497_test' || !String(env.TELEGRAM_POLLING_BOT_IDS || '').trim()) throw new Error('TELEGRAM_POLLING_SCOPE_REFUSED');
+      if (scope.name !== (env.DB_NAME || 'test_shop')) {
+        throw new Error('TELEGRAM_POLLING_SCOPE_REFUSED');
+      }
       stopped = false;
       schedule(); // Reconciliation also recovers operations created before restart.
     },

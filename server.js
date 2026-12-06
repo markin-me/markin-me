@@ -18,21 +18,9 @@ const helpers = require('./api/helpers');
 const { createOrdersEventsHub } = require('./api/ordersEvents');
 const { createStockWebSocketHub, createOrdersWebSocketHub, createAdminOrderCommandsHub } = require('./services/stock-websocket');
 const {
-  handleWebhookUpdate: handleTelegramWebhookUpdate,
-  setWebhook: setTelegramWebhook,
-  deleteWebhook: deleteTelegramWebhook
-} = require('./api/telegramBot');
-const {
-  handleWebhookUpdate: handleSystemMaxWebhookUpdate,
-  setWebhook: setSystemMaxWebhook,
-  deleteWebhook: deleteSystemMaxWebhook
-} = require('./api/systemMaxBot');
-const {
   processWebhookEvent,
 } = require('./api/messengerAuth');
 const {
-  getWebhookSecret,
-  verifyWebhookSecret,
   getTenantBotConfig,
   getTenantWebhookSecret,
   verifyTenantWebhookSecret,
@@ -44,19 +32,7 @@ const {
   createMessengerCleanupWorker,
 } = require('./api/messengerCleanup');
 const { createCampaignDeliveryWorker } = require('./api/campaignDelivery');
-const {
-  readSystemSettings,
-  writeSystemSettings,
-  getBootstrappedPollingState,
-  getEffectiveTelegramBotConfig,
-  getEffectiveMaxBotConfig,
-  normalizeTelegramBotUsername,
-  normalizeTelegramBotToken,
-  normalizeTelegramWebhookUrl,
-  normalizeMaxBotId,
-  normalizeMaxBotToken,
-  normalizeMaxWebhookUrl,
-} = require('./data/system-settings');
+
 const {
   getTenantMapConfig,
   normalizeTenantMapConfig,
@@ -171,11 +147,6 @@ const PERF_CONSOLE_LOGS_ENABLED = String(process.env.ENABLE_PERF_LOGS || '').tri
 const TENANT_LOOKUP_CACHE_MS = Number(process.env.TENANT_LOOKUP_CACHE_MS || 60_000);
 const STATIC_FILE_VERSION_CACHE_MS = Number(process.env.STATIC_FILE_VERSION_CACHE_MS || 300_000);
 const SLOW_REQUEST_LOG_MS = Math.max(0, Number(process.env.SLOW_REQUEST_LOG_MS || 1200) || 1200);
-const runtimePollingState = {
-  telegram_env_enabled: String(process.env.DISABLE_TELEGRAM_POLLING || '').trim() !== '1',
-  telegram_tenant_enabled: false,
-  max_env_enabled: String(process.env.DISABLE_MAX_POLLING || '').trim() !== '1',
-};
 const tenantLookupCache = new Map();
 const tenantLookupInflight = new Map();
 const staticVersionCache = new Map();
@@ -697,35 +668,6 @@ process.on('uncaughtException', (err) => {
   }
   process.exit(1);
 });
-
-Object.assign(runtimePollingState, getBootstrappedPollingState(runtimePollingState));
-runtimePollingState.telegram_tenant_enabled = false;
-
-function getSystemTelegramConfig(sourceState = readSystemSettings()) {
-  return getEffectiveTelegramBotConfig(sourceState);
-}
-
-function getSystemMaxConfig(sourceState = readSystemSettings()) {
-  return getEffectiveMaxBotConfig(sourceState);
-}
-
-async function removeTelegramWebhook(token) {
-  if (!token) return;
-  try {
-    await deleteTelegramWebhook(token);
-  } catch (e) {
-    console.error('Telegram deleteWebhook error:', e.message || e);
-  }
-}
-
-async function removeSystemMaxWebhook(token) {
-  if (!token) return;
-  try {
-    await deleteSystemMaxWebhook(token);
-  } catch (e) {
-    console.error('System MAX deleteWebhook error:', e.message || e);
-  }
-}
 
 // Инициализация с обработкой ошибок
 let ordersEvents;
@@ -2135,9 +2077,7 @@ app.get('/dashboard/chat', (req, res) => {
 app.get('/dashboard/team', (req, res) => res.render('pages/home', { activePage: 'team' }));
 app.get('/dashboard/settings', (req, res) =>
   res.render('pages/home', {
-    activePage: 'settings',
-    telegramBotUsername: getSystemTelegramConfig().telegram_bot_username,
-    systemMaxBotId: getSystemMaxConfig().max_bot_id
+    activePage: 'settings'
   })
 );
 
@@ -2252,73 +2192,6 @@ app.get('/api/max/webhook-health', (req,res) => {
 app.post('/api/max/bots/:botKey/webhook', (req,res) => {
   if (!/^[a-f0-9]{64}$/.test(req.params.botKey)) return res.status(404).end();
   return handleTenantBotWebhook(req,res,'max',req.params.botKey);
-});
-
-app.post('/api/telegram/webhook', async (req, res) => {
-  const token = getSystemTelegramConfig().telegram_bot_token;
-  const update = req.body;
-  const timing = beginTelegramWebhookTiming(req, res, update);
-  if (!req.secure) {
-    timing.result = 'rejected';
-    timing.error = 'HTTPS_REQUIRED';
-    return res.status(426).json({ ok: false, error: 'HTTPS_REQUIRED' });
-  }
-  if (!token || !update) {
-    timing.result = 'rejected';
-    timing.error = 'WEBHOOK_NOT_CONFIGURED';
-    return res.status(503).json({ ok: false, error: 'WEBHOOK_NOT_CONFIGURED' });
-  }
-  if (!verifyWebhookSecret('tg', req.get('x-telegram-bot-api-secret-token'))) {
-    timing.result = 'rejected';
-    timing.error = 'WEBHOOK_UNAUTHORIZED';
-    return res.status(401).json({ ok: false, error: 'WEBHOOK_UNAUTHORIZED' });
-  }
-  try {
-    // A tenant bot must not also be consumed by the legacy system dispatcher.
-    const [tenantBots] = await db.query(
-      'SELECT id FROM ten_tenants WHERE is_active=1 AND telegram_bot_token=? LIMIT 1', [token]
-    );
-    if (tenantBots.length) {
-      timing.result = 'rejected';
-      timing.error = 'TENANT_WEBHOOK_REQUIRED';
-      return res.status(409).json({ ok: false, error: 'TENANT_WEBHOOK_REQUIRED' });
-    }
-    if (pollingOwnsToken(token)) return res.status(409).json({ ok: false, error: 'TELEGRAM_POLLING_ENABLED' });
-    const webhookResult = await processWebhookEvent(db, 'tg', update, (eventDb) => handleTelegramWebhookUpdate(eventDb, token, update, {
-      onAuthLink: async () => ({ ok: false }),
-      onTelegramApiTiming: timing.addTelegramApi,
-    }), '', {
-      onEventLockWait: durationMs => { timing.eventLockWaitMs += Math.max(0, Number(durationMs) || 0); },
-    });
-    timing.duplicate = Boolean(webhookResult?.duplicate);
-    timing.result = timing.duplicate ? 'duplicate' : 'processed';
-    return res.sendStatus(200);
-  } catch (err) {
-    const reason = telegramErrorReason(err);
-    timing.result = 'error';
-    timing.error = /^[A-Z0-9_]+$/i.test(reason) ? reason : 'UNKNOWN';
-    console.error('Telegram webhook:', timing.error);
-    return res.sendStatus(500);
-  }
-});
-
-app.post('/api/max/webhook', async (req, res) => {
-  const token = getSystemMaxConfig().max_bot_token;
-  const update = req.body;
-  if (!req.secure) return res.status(426).json({ ok: false, error: 'HTTPS_REQUIRED' });
-  if (!token || !update) return res.status(503).json({ ok: false, error: 'WEBHOOK_NOT_CONFIGURED' });
-  if (!verifyWebhookSecret('max', req.get('x-max-bot-api-secret'))) {
-    return res.status(401).json({ ok: false, error: 'WEBHOOK_UNAUTHORIZED' });
-  }
-  try {
-    await processWebhookEvent(db, 'max', update, (eventDb) => handleSystemMaxWebhookUpdate(eventDb, token, update, {
-      onAuthLink: async () => ({ ok: false }),
-    }));
-    return res.sendStatus(200);
-  } catch (err) {
-    console.error('System MAX webhook:', err.code || err.name || 'WEBHOOK_PROCESSING_FAILED');
-    return res.sendStatus(500);
-  }
 });
 
 // ------------------------------
@@ -2867,275 +2740,6 @@ app.use((err, req, res, next) => {
 
   console.error(err);
   return res.status(500).json({ ok: false, error: 'SERVER_ERROR' });
-});
-
-async function syncSystemTelegramRuntime(previousConfig = null) {
-  const nextConfig = getSystemTelegramConfig();
-  const previousToken = previousConfig && typeof previousConfig === 'object'
-    ? String(previousConfig.telegram_bot_token || '').trim()
-    : '';
-  const previousWebhookUrl = previousConfig && typeof previousConfig === 'object'
-    ? String(previousConfig.telegram_webhook_url || '').trim()
-    : '';
-  const nextToken = String(nextConfig.telegram_bot_token || '').trim();
-  const nextWebhookUrl = String(nextConfig.telegram_webhook_url || '').trim();
-
-  if (previousToken && previousToken !== nextToken) {
-    await removeTelegramWebhook(previousToken);
-  }
-
-  if (!runtimePollingState.telegram_env_enabled || !nextToken) {
-    const tokenToDisable = nextToken || previousToken;
-    if (tokenToDisable && (nextWebhookUrl || previousWebhookUrl)) {
-      await removeTelegramWebhook(tokenToDisable);
-    }
-    return nextConfig;
-  }
-
-  if (nextWebhookUrl) {
-    await setTelegramWebhook(nextToken, nextWebhookUrl, getWebhookSecret('tg', nextToken));
-    return nextConfig;
-  }
-
-  if (previousWebhookUrl) await removeTelegramWebhook(nextToken || previousToken);
-  return nextConfig;
-}
-
-async function syncSystemMaxRuntime(previousConfig = null) {
-  const nextConfig = getSystemMaxConfig();
-  const previousToken = previousConfig && typeof previousConfig === 'object'
-    ? String(previousConfig.max_bot_token || '').trim()
-    : '';
-  const previousWebhookUrl = previousConfig && typeof previousConfig === 'object'
-    ? String(previousConfig.max_webhook_url || '').trim()
-    : '';
-  const nextToken = String(nextConfig.max_bot_token || '').trim();
-  const nextWebhookUrl = String(nextConfig.max_webhook_url || '').trim();
-
-  if (previousToken && previousToken !== nextToken) {
-    await removeSystemMaxWebhook(previousToken);
-  }
-
-  if (!runtimePollingState.max_env_enabled || !nextToken) {
-    const tokenToDisable = nextToken || previousToken;
-    if (tokenToDisable && (nextWebhookUrl || previousWebhookUrl)) {
-      await removeSystemMaxWebhook(tokenToDisable);
-    }
-    return nextConfig;
-  }
-
-  if (nextWebhookUrl) {
-    await setSystemMaxWebhook(nextToken, nextWebhookUrl, getWebhookSecret('max', nextToken));
-    return nextConfig;
-  }
-
-  if (previousWebhookUrl) await removeSystemMaxWebhook(nextToken || previousToken);
-  return nextConfig;
-}
-
-app.use(['/api/admin/system/telegram-bot', '/api/admin/system/max-bot'], authMiddleware, requirePermission('settings.system.integrations'));
-
-app.get('/api/admin/system/polling', authMiddleware, (req, res) => {
-  return res.json({
-    ok: true,
-    data: {
-      telegram_env_enabled: Boolean(runtimePollingState.telegram_env_enabled),
-      telegram_tenant_enabled: Boolean(runtimePollingState.telegram_tenant_enabled),
-    },
-  });
-});
-
-app.put('/api/admin/system/polling', authMiddleware, async (req, res) => {
-  const hasEnv = Object.prototype.hasOwnProperty.call(req.body || {}, 'telegram_env_enabled');
-  const hasTenant = Object.prototype.hasOwnProperty.call(req.body || {}, 'telegram_tenant_enabled');
-
-  if (!hasEnv && !hasTenant) {
-    return res.status(400).json({ ok: false, error: 'NO_FIELDS' });
-  }
-
-  const previousConfig = hasEnv ? getSystemTelegramConfig() : null;
-
-  if (hasEnv) {
-    runtimePollingState.telegram_env_enabled = Boolean(req.body.telegram_env_enabled);
-  }
-
-  if (hasTenant) {
-    if (Boolean(req.body.telegram_tenant_enabled)) {
-      return res.status(400).json({ ok: false, error: 'POLLING_NOT_SUPPORTED' });
-    }
-    runtimePollingState.telegram_tenant_enabled = false;
-  }
-
-  writeSystemSettings(runtimePollingState, { defaults: runtimePollingState });
-
-  if (hasEnv) {
-    await syncSystemTelegramRuntime(previousConfig);
-  }
-
-  return res.json({
-    ok: true,
-    data: {
-      telegram_env_enabled: Boolean(runtimePollingState.telegram_env_enabled),
-      telegram_tenant_enabled: Boolean(runtimePollingState.telegram_tenant_enabled),
-    },
-  });
-});
-
-app.get('/api/admin/system/telegram-bot', authMiddleware, (req, res) => {
-  return res.json({
-    ok: true,
-    data: {
-      ...getSystemTelegramConfig(),
-      telegram_env_enabled: Boolean(runtimePollingState.telegram_env_enabled),
-      telegram_tenant_enabled: Boolean(runtimePollingState.telegram_tenant_enabled),
-    },
-  });
-});
-
-app.get('/api/admin/system/max-bot', authMiddleware, (req, res) => {
-  return res.json({
-    ok: true,
-    data: {
-      ...getSystemMaxConfig(),
-      max_env_enabled: Boolean(runtimePollingState.max_env_enabled),
-    },
-  });
-});
-
-app.put('/api/admin/system/telegram-bot', authMiddleware, async (req, res) => {
-  const body = req.body || {};
-  const hasUsername = hasOwn(body, 'telegram_bot_username');
-  const hasToken = hasOwn(body, 'telegram_bot_token');
-  const hasWebhook = hasOwn(body, 'telegram_webhook_url');
-  const hasEnvEnabled = hasOwn(body, 'telegram_env_enabled');
-  const hasTenantEnabled = hasOwn(body, 'telegram_tenant_enabled');
-  const hasConfigFields = hasUsername || hasToken || hasWebhook;
-
-  if (!hasConfigFields && !hasEnvEnabled && !hasTenantEnabled) {
-    return res.status(400).json({ ok: false, error: 'NO_FIELDS' });
-  }
-
-  const previousConfig = getSystemTelegramConfig();
-  const telegramBotUsername = hasUsername
-    ? normalizeTelegramBotUsername(body.telegram_bot_username)
-    : previousConfig.telegram_bot_username;
-  const telegramBotToken = hasToken
-    ? normalizeTelegramBotToken(body.telegram_bot_token)
-    : previousConfig.telegram_bot_token;
-  const telegramWebhookUrl = hasWebhook
-    ? normalizeTelegramWebhookUrl(body.telegram_webhook_url)
-    : previousConfig.telegram_webhook_url;
-  const isClearingConfig = !telegramBotUsername && !telegramBotToken && !telegramWebhookUrl;
-
-  if (hasConfigFields && !telegramBotToken && !isClearingConfig) {
-    return res.status(400).json({ ok: false, error: 'TOKEN_REQUIRED' });
-  }
-
-  if (telegramWebhookUrl && !isAbsoluteHttpsUrl(telegramWebhookUrl)) {
-    return res.status(400).json({ ok: false, error: 'INVALID_WEBHOOK_URL' });
-  }
-
-  if (hasEnvEnabled) {
-    runtimePollingState.telegram_env_enabled = Boolean(body.telegram_env_enabled);
-  }
-
-  if (hasTenantEnabled) {
-    if (Boolean(body.telegram_tenant_enabled)) {
-      return res.status(400).json({ ok: false, error: 'POLLING_NOT_SUPPORTED' });
-    }
-    runtimePollingState.telegram_tenant_enabled = false;
-  }
-
-  const savedState = writeSystemSettings(
-    {
-      telegram_bot_username: telegramBotUsername,
-      telegram_bot_token: telegramBotToken,
-      telegram_webhook_url: telegramWebhookUrl,
-      telegram_env_enabled: runtimePollingState.telegram_env_enabled,
-      telegram_tenant_enabled: runtimePollingState.telegram_tenant_enabled,
-    },
-    { defaults: runtimePollingState }
-  );
-
-  if (!savedState) {
-    return res.status(500).json({ ok: false, error: 'SYSTEM_SETTINGS_WRITE_FAILED' });
-  }
-
-  if (hasConfigFields || hasEnvEnabled) {
-    await syncSystemTelegramRuntime(previousConfig);
-  }
-
-  return res.json({
-    ok: true,
-    data: {
-      ...getSystemTelegramConfig(savedState),
-      telegram_env_enabled: Boolean(runtimePollingState.telegram_env_enabled),
-      telegram_tenant_enabled: Boolean(runtimePollingState.telegram_tenant_enabled),
-    },
-  });
-});
-
-app.put('/api/admin/system/max-bot', authMiddleware, async (req, res) => {
-  const body = req.body || {};
-  const hasBotId = hasOwn(body, 'max_bot_id');
-  const hasToken = hasOwn(body, 'max_bot_token');
-  const hasWebhook = hasOwn(body, 'max_webhook_url');
-  const hasEnvEnabled = hasOwn(body, 'max_env_enabled');
-  const hasConfigFields = hasBotId || hasToken || hasWebhook;
-
-  if (!hasConfigFields && !hasEnvEnabled) {
-    return res.status(400).json({ ok: false, error: 'NO_FIELDS' });
-  }
-
-  const previousConfig = getSystemMaxConfig();
-  const maxBotId = hasBotId
-    ? normalizeMaxBotId(body.max_bot_id)
-    : previousConfig.max_bot_id;
-  const maxBotToken = hasToken
-    ? normalizeMaxBotToken(body.max_bot_token)
-    : previousConfig.max_bot_token;
-  const maxWebhookUrl = hasWebhook
-    ? normalizeMaxWebhookUrl(body.max_webhook_url)
-    : previousConfig.max_webhook_url;
-  const isClearingConfig = !maxBotId && !maxBotToken && !maxWebhookUrl;
-
-  if (hasConfigFields && !maxBotToken && !isClearingConfig) {
-    return res.status(400).json({ ok: false, error: 'TOKEN_REQUIRED' });
-  }
-
-  if (maxWebhookUrl && !isAbsoluteHttpsUrl(maxWebhookUrl)) {
-    return res.status(400).json({ ok: false, error: 'INVALID_WEBHOOK_URL' });
-  }
-
-  if (hasEnvEnabled) {
-    runtimePollingState.max_env_enabled = Boolean(body.max_env_enabled);
-  }
-
-  const savedState = writeSystemSettings(
-    {
-      max_bot_id: maxBotId,
-      max_bot_token: maxBotToken,
-      max_webhook_url: maxWebhookUrl,
-      max_env_enabled: runtimePollingState.max_env_enabled,
-    },
-    { defaults: runtimePollingState }
-  );
-
-  if (!savedState) {
-    return res.status(500).json({ ok: false, error: 'SYSTEM_SETTINGS_WRITE_FAILED' });
-  }
-
-  if (hasConfigFields || hasEnvEnabled) {
-    await syncSystemMaxRuntime(previousConfig);
-  }
-
-  return res.json({
-    ok: true,
-    data: {
-      ...getSystemMaxConfig(savedState),
-      max_env_enabled: Boolean(runtimePollingState.max_env_enabled),
-    },
-  });
 });
 
 app.get('/api/admin/system/map-provider', authMiddleware, async (req, res) => {

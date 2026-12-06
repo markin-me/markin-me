@@ -756,7 +756,7 @@ body[data-admin-active-page] .shop-header-profile-img{width:24px;height:24px;fle
 .app-modal.messenger-settings-modal>.app-modal-body{padding:0;overflow-y:auto;background:var(--color-surface)}
 .app-modal.messenger-settings-modal>.app-modal-body::after{display:none}
 .messenger-security-content{min-height:100%;padding:16px 10px 24px;box-sizing:border-box}
-body[data-admin-active-page] .is-messengers-screen>.messenger-security-content{height:100%;display:grid;grid-template-rows:minmax(52px,1fr) auto minmax(0,1fr)}
+body[data-admin-active-page] .is-messengers-screen>.messenger-security-content{height:100%;display:grid;grid-template-rows:52px auto auto;align-content:start}
 body[data-admin-active-page] .is-messengers-screen>.messenger-security-content>.messenger-security-toolbar{align-self:start}
 body[data-admin-active-page] .is-messengers-screen>.messenger-security-content>.messenger-security-notice{align-self:start}
 body[data-admin-active-page] .user-menu-dropdown.is-messengers-screen{background:var(--color-surface)}
@@ -36878,17 +36878,17 @@ body.page-products .products-main-toolbar > .products-bulk-toolbar{flex:1;width:
   #userMenuDropdown:is(.admin-profile-page,.admin-profile-desktop) .admin-profile-phone-status{display:flex;align-items:center;justify-content:center;gap:8px;order:1;color:var(--color-text-muted);font-size:12px;line-height:1.35}
   #userMenuDropdown .admin-profile-phone-mark{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;color:var(--color-success,#16a34a);font-size:22px}
   #userMenuDropdown:is(.admin-profile-page,.admin-profile-desktop) .user-menu-actions{display:grid;gap:12px;padding:0}
-  #userMenuDropdown:is(.admin-profile-page,.admin-profile-desktop) :is(#userMenuChangePassword,#userMenuMessengerSecurity,#userMenuRoleButton){position:relative;display:flex;align-items:center;min-height:58px;height:auto;width:100%;margin:0;border:0;border-radius:22px;padding:15px 18px;gap:14px;font:inherit;font-size:16px;background:var(--color-surface-2);color:var(--color-text);box-shadow:none;text-decoration:none;box-sizing:border-box;transition:transform 320ms cubic-bezier(.2,.8,.2,1)}
-  #userMenuDropdown:is(.admin-profile-page,.admin-profile-desktop) :is(#userMenuChangePassword,#userMenuMessengerSecurity,#userMenuRoleButton) > span{flex:1;min-width:0;font-weight:600;text-align:left;overflow-wrap:anywhere}
-  #userMenuDropdown:is(.admin-profile-page,.admin-profile-desktop) :is(#userMenuChangePassword,#userMenuMessengerSecurity,#userMenuRoleButton) > i:first-child{width:20px;text-align:center;color:var(--color-primary);flex-shrink:0}
+  #userMenuDropdown:is(.admin-profile-page,.admin-profile-desktop) :is(#userMenuChangePassword,#userMenuMessengerSecurity,#userMenuNotifications,#userMenuRoleButton){position:relative;display:flex;align-items:center;min-height:58px;height:auto;width:100%;margin:0;border:0;border-radius:22px;padding:15px 18px;gap:14px;font:inherit;font-size:16px;background:var(--color-surface-2);color:var(--color-text);box-shadow:none;text-decoration:none;box-sizing:border-box;transition:transform 320ms cubic-bezier(.2,.8,.2,1)}
+  #userMenuDropdown:is(.admin-profile-page,.admin-profile-desktop) :is(#userMenuChangePassword,#userMenuMessengerSecurity,#userMenuNotifications,#userMenuRoleButton) > span{flex:1;min-width:0;font-weight:600;text-align:left;overflow-wrap:anywhere}
+  #userMenuDropdown:is(.admin-profile-page,.admin-profile-desktop) :is(#userMenuChangePassword,#userMenuMessengerSecurity,#userMenuNotifications,#userMenuRoleButton) > i:first-child{width:20px;text-align:center;color:var(--color-primary);flex-shrink:0}
   #userMenuDropdown:is(.admin-profile-page,.admin-profile-desktop) .admin-profile-nav-arrow{display:block;font-size:12px;color:var(--color-text-muted);flex-shrink:0}
-  #userMenuDropdown:is(.admin-profile-page,.admin-profile-desktop) :is(#userMenuChangePassword,#userMenuMessengerSecurity,#userMenuRoleButton):focus-visible{outline:2px solid var(--color-primary);outline-offset:2px}
+  #userMenuDropdown:is(.admin-profile-page,.admin-profile-desktop) :is(#userMenuChangePassword,#userMenuMessengerSecurity,#userMenuNotifications,#userMenuRoleButton):focus-visible{outline:2px solid var(--color-primary);outline-offset:2px}
 }
 @media (hover:hover){
-  #userMenuDropdown:is(.admin-profile-page,.admin-profile-desktop) :is(#userMenuChangePassword,#userMenuMessengerSecurity,#userMenuRoleButton):hover{transform:translateY(-2px);box-shadow:none;background:var(--color-surface)}
+  #userMenuDropdown:is(.admin-profile-page,.admin-profile-desktop) :is(#userMenuChangePassword,#userMenuMessengerSecurity,#userMenuNotifications,#userMenuRoleButton):hover{transform:translateY(-2px);box-shadow:none;background:var(--color-surface)}
 }
 @media (prefers-reduced-motion:reduce){
-  #userMenuDropdown:is(.admin-profile-page,.admin-profile-desktop) :is(#userMenuChangePassword,#userMenuMessengerSecurity,#userMenuRoleButton){transition:none}
+  #userMenuDropdown:is(.admin-profile-page,.admin-profile-desktop) :is(#userMenuChangePassword,#userMenuMessengerSecurity,#userMenuNotifications,#userMenuRoleButton){transition:none}
 }
 
 @media all{

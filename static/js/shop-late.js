@@ -30831,7 +30831,19 @@ function renderSheetAddressList() {
         return;
       }
 
-      const tempUrl = URL.createObjectURL(file);
+      let croppedFile;
+      photoBtn.disabled = true;
+      try {
+        croppedFile = await window.cropProfilePhoto(file);
+      } catch (error) {
+        showProfileWarning("Не удалось открыть фото для обрезки");
+        return;
+      } finally {
+        photoBtn.disabled = false;
+      }
+      if (!croppedFile) return;
+
+      const tempUrl = URL.createObjectURL(croppedFile);
       setProfilePhoto(tempUrl);
 
       photoBtn.disabled = true;
@@ -30840,7 +30852,7 @@ function renderSheetAddressList() {
         const token = getCustomerToken();
         if (!token) throw new Error("UNAUTHORIZED");
         const fd = new FormData();
-        fd.append("photo", file);
+        fd.append("photo", croppedFile);
         const res = await fetch("/api/public/me/photo", {
           method: "POST",
           headers: { "x-customer-token": token, "x-tenant-id": String(tenantId) },

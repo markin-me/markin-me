@@ -109,7 +109,7 @@
           <div class="user-menu-divider"></div>
 
           <!-- Селектор точек продаж -->
-          <div class="user-menu-section" id="userMenuStoreSection">
+          <div class="user-menu-section" id="userMenuStoreSection" style="display:none">
             <div class="user-menu-section-title">Филиал</div>
             <div class="user-menu-store-selector" id="userMenuStoreSelector">
               <button class="user-menu-store-btn" id="userMenuStoreButton" type="button">
@@ -144,6 +144,10 @@
               <button class="user-menu-btn" id="userMenuMessengerSecurity" type="button">
                 <i class="fas fa-link" aria-hidden="true"></i>
                 <span>Мессенджеры</span>
+              </button>
+              <button class="user-menu-btn hidden" id="userMenuNotifications" type="button">
+                <i class="fas fa-bell" aria-hidden="true"></i>
+                <span>Уведомления</span>
               </button>
             <% } %>
             <button class="user-menu-btn" id="userMenuLogout">

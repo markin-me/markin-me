@@ -18,15 +18,17 @@ async function fetchBotIdentity(config) {
   if (cached && cached.expiresAt > Date.now()) return cached.value;
 
   const response = provider === 'tg'
-    ? await fetch(`https://api.telegram.org/bot${token}/getMe`, { signal: AbortSignal.timeout(10000) })
+    ? null
     : await require('./maxIntegration').fetchMaxApi(`${String(process.env.MAX_API_BASE_URL || 'https://platform-api2.max.ru').replace(/\/+$/, '')}/me`, {
       headers: { Authorization: token },
       signal: AbortSignal.timeout(10000),
     });
-  const payload = await response.json().catch(() => null);
+  const payload = provider === 'tg'
+    ? await require('./telegramApi').requestTelegramApi(`https://api.telegram.org/bot${token}`, 'getMe', {})
+    : await response.json().catch(() => null);
   const source = provider === 'tg' ? payload?.result : payload;
   const id = String(provider === 'tg' ? source?.id : source?.user_id || '').trim();
-  if (!response.ok || (provider === 'tg' && payload?.ok !== true) || source?.is_bot !== true || !/^\d+$/.test(id)) {
+  if ((provider === 'tg' ? payload?.ok !== true : !response.ok) || source?.is_bot !== true || !/^\d+$/.test(id)) {
     const error = new Error('BOT_IDENTITY_UNAVAILABLE');
     error.code = 'BOT_IDENTITY_UNAVAILABLE';
     throw error;

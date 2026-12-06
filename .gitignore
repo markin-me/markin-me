@@ -68,3 +68,4 @@ a1186497_markin_me.sql
 !migrations/2026-11-22_chat_guest_profile.js
 !migrations/2026-11-22_chat_message_origin.js
 !migrations/2026-11-23_chat_guest_sessions.js
+!migrations/2026-12-06_employee_order_notifications.js

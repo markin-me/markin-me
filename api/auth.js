@@ -635,6 +635,33 @@ module.exports = function makeAuthRouter({ db, helpers }) {
     }
   });
 
+  router.get('/me/notifications', authMiddleware, async (req, res) => {
+    try {
+      const state = await require('./helpers/employeeOrderNotifications').available(db, req.user.tenantId, req.user.userId || req.user.sessionUserId);
+      if (!state) return res.status(403).json({ ok: false, error: 'EMPLOYEE_ACCOUNT_REQUIRED' });
+      res.set('Cache-Control', 'no-store');
+      return res.json({ ok: true, ...state });
+    } catch (error) {
+      console.error('EMPLOYEE_NOTIFICATIONS_READ_FAILED:', error.code || error.name);
+      return res.status(500).json({ ok: false, error: 'DB_ERROR' });
+    }
+  });
+  router.put('/me/notifications', authMiddleware, async (req, res) => {
+    if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ ok: false, error: 'INVALID_NOTIFICATION_SETTING' });
+    try {
+      const userId = req.user.userId || req.user.sessionUserId;
+      const state = await require('./helpers/employeeOrderNotifications').available(db, req.user.tenantId, userId);
+      if (!state?.available) return res.status(403).json({ ok: false, error: 'FORBIDDEN' });
+      const [result] = await db.query("UPDATE app_users SET order_notifications_enabled=? WHERE tenant_id=? AND id=? AND is_active=1 AND employee_status='active' AND auth_version=?",
+        [req.body.enabled ? 1 : 0, req.user.tenantId, userId, req.user.authVersion]);
+      if (!result.affectedRows) return res.status(401).json({ ok: false, error: 'SESSION_REVOKED' });
+      return res.json({ ok: true, enabled: req.body.enabled });
+    } catch (error) {
+      console.error('EMPLOYEE_NOTIFICATIONS_UPDATE_FAILED:', error.code || error.name);
+      return res.status(500).json({ ok: false, error: 'DB_ERROR' });
+    }
+  });
+
   router.get('/me/photo', authMiddleware, async (req, res) => {
     try {
       const userId = Number(req.user.userId || req.user.sessionUserId || 0);
@@ -694,7 +721,8 @@ module.exports = function makeAuthRouter({ db, helpers }) {
           if (Number(decoded.authVersion || 0) !== Number(legacyOwner.auth_version)) return res.status(401).json({ ok: false, error: 'SESSION_REVOKED' });
         }
         const [stores] = await db.query('SELECT id, name FROM ten_stores WHERE tenant_id=? AND is_active=1 ORDER BY name, id', [tenant.id]);
-        return res.json({ ok: true, user: { id: null, email: tenant.email, name: `${tenant.name} (Магазин)`, profile_name: legacyOwner?.name || null, last_name: legacyOwner?.last_name || null, first_name: legacyOwner?.first_name || null, patronymic: legacyOwner?.patronymic || null, photo_revision: legacyOwner?.photo_revision || null, phone: legacyOwner?.phone || null, phone_verified: await employeePhoneVerified(tenant.id, legacyOwner?.id, legacyOwner?.phone), tenant_id: Number(tenant.id) }, tenant: { id: Number(tenant.id), name: tenant.name, slug: tenant.slug }, roles: [], permissions: ['*'], stores });
+        const notificationSettings = legacyOwner ? await require('./helpers/employeeOrderNotifications').available(db, tenant.id, legacyOwner.id) : null;
+        return res.json({ ok: true, notifications_available: Boolean(notificationSettings?.available), user: { id: null, email: tenant.email, name: `${tenant.name} (Магазин)`, profile_name: legacyOwner?.name || null, last_name: legacyOwner?.last_name || null, first_name: legacyOwner?.first_name || null, patronymic: legacyOwner?.patronymic || null, photo_revision: legacyOwner?.photo_revision || null, phone: legacyOwner?.phone || null, phone_verified: await employeePhoneVerified(tenant.id, legacyOwner?.id, legacyOwner?.phone), tenant_id: Number(tenant.id) }, tenant: { id: Number(tenant.id), name: tenant.name, slug: tenant.slug }, roles: [], permissions: ['*'], stores });
       }
       const [users] = await db.query(
         `SELECT u.id, u.tenant_id, u.email, u.login, u.name, u.last_name, u.first_name, u.patronymic, u.phone, u.photo_revision, u.role, u.is_active, u.employee_status, u.auth_version, u.must_change_password,
@@ -733,6 +761,7 @@ module.exports = function makeAuthRouter({ db, helpers }) {
         tenant: { id: Number(user.tenant_id), name: user.tenant_name, slug: user.tenant_slug },
         roles: roles.map(publicRole),
         active_role: activeRole ? publicRole(activeRole) : null,
+        notifications_available: Boolean((await require('./helpers/employeeOrderNotifications').available(db, user.tenant_id, user.id))?.available),
         permissions: permissionRows.map((permission) => ({ key: permission.permission_key, access_rule: permission.access_rule })),
         stores,
       });

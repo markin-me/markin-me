@@ -5,6 +5,7 @@
   margin: 40px auto 0;
   text-align: center;
 }
+.shop-auth[data-auth-context="employee"]:focus{outline:none;}
 .shop-auth-methods{display:grid;gap:12px;}
 .shop-auth .shop-auth-method{width:100%;display:flex;justify-content:center;align-items:center;gap:12px;font:inherit;}
 .shop-auth .shop-auth-method img{width:32px;height:32px;object-fit:contain;}

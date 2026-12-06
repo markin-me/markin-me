@@ -68,7 +68,7 @@
   const phoneHint = document.createElement('span');
   phoneStatus.append(phoneMark, phoneHint);
   phoneLabel.after(phoneStatus);
-  for (const id of ['userMenuChangePassword', 'userMenuMessengerSecurity']) {
+  for (const id of ['userMenuChangePassword', 'userMenuMessengerSecurity', 'userMenuNotifications']) {
     const button = document.getElementById(id);
     const arrow = document.createElement('i');
     arrow.className = 'fas fa-chevron-right admin-profile-nav-arrow';
@@ -98,6 +98,7 @@
         result = await phoneStatusRequest.promise;
       }
       if (token !== localStorage.getItem('authToken')) return;
+      syncNotificationsButton(result);
       if (typeof result?.user?.phone_verified !== 'boolean') throw new Error('INVALID_PHONE_VERIFICATION_STATUS');
       phoneStatusCache = { token, result };
       if (force && window.AdminAccessContext?.user) {
@@ -356,6 +357,77 @@
       return data;
     });
   }
+
+  const notificationsButton = document.getElementById('userMenuNotifications');
+  function syncNotificationsButton(context) {
+    if (typeof context?.notifications_available === 'boolean') {
+      notificationsButton.classList.toggle('hidden', !context.notifications_available);
+    }
+  }
+  syncNotificationsButton(window.AdminAccessContext);
+  window.addEventListener('admin:access-context', event => syncNotificationsButton(event.detail));
+  notificationsButton.addEventListener('click', async (event) => {
+    event.stopPropagation();
+    profileOpenVersion++;
+    const profileNodes = Array.from(profileMenu.childNodes);
+    const restoreContent = () => {
+      profileMenu.replaceChildren(...profileNodes);
+      profileMenu.classList.remove('is-messengers-screen');
+      notificationsButton.focus();
+    };
+    const content = document.createElement('div'); content.className = 'messenger-security-content';
+    const toolbar = document.createElement('div'); toolbar.className = 'messenger-security-toolbar';
+    const back = document.createElement('button'); back.type = 'button'; back.className = 'messenger-security-back';
+    back.setAttribute('aria-label', 'Назад');
+    back.innerHTML = '<i class="fas fa-arrow-left" aria-hidden="true"></i>';
+    back.addEventListener('click', event => {
+      event.stopPropagation();
+      if (mobileProfile()) window.__adminMobilePages.back();
+      else restoreContent();
+    });
+    const heading = document.createElement('h2'); heading.textContent = 'Уведомления';
+    toolbar.append(back, heading);
+    const panel = document.createElement('div'); panel.className = 'messenger-security-panel';
+    const notice = document.createElement('p'); notice.className = 'messenger-security-notice'; notice.setAttribute('role', 'status');
+    notice.textContent = 'Загрузка…';
+    content.append(toolbar, panel, notice);
+    profileMenu.classList.add('is-messengers-screen');
+    profileMenu.replaceChildren(content);
+    openProfileSection(heading.textContent, restoreContent);
+    try {
+      const state = await api('/api/auth/me/notifications');
+      if (!state.available) throw new Error('FORBIDDEN');
+      const label = document.createElement('label');
+      label.className = 'switch';
+      const input = document.createElement('input');
+      input.type = 'checkbox'; input.className = 'switch-input'; input.checked = state.enabled;
+      const switchUi = document.createElement('span'); switchUi.className = 'switch-ui';
+      const text = document.createElement('span'); text.className = 'switch-text'; text.textContent = 'Новые заказы';
+      label.append(input, switchUi, text);
+      const hint = document.createElement('p'); hint.className = 'muted';
+      hint.textContent = 'Уведомления в привязанных мессенджерах через бота компании. Только о заказах, доступных вашей роли.';
+      panel.append(label, hint);
+      notice.textContent = '';
+      input.addEventListener('change', async () => {
+          const enabled = input.checked;
+          input.disabled = true;
+          notice.textContent = '';
+          notice.classList.remove('is-error');
+          try {
+            await api('/api/auth/me/notifications', { method: 'PUT', body: JSON.stringify({ enabled }) });
+          } catch (error) {
+            input.checked = !enabled;
+            notice.classList.add('is-error');
+            notice.textContent = 'Не удалось сохранить настройки уведомлений.';
+          } finally {
+            input.disabled = false;
+          }
+      });
+    } catch (error) {
+      notice.classList.add('is-error');
+      notice.textContent = 'Не удалось загрузить настройки уведомлений.';
+    }
+  });
 
   function errorText(code) {
     return ({
