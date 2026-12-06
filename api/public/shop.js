@@ -6204,6 +6204,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
   }
 
   async function fetchOrderPayload(tenantId, storeId, id, opts = {}) {
+    const { orderCustomerDisplayNameSql } = require('../helpers/orderCustomerDisplay');
     await ensureOrderStatusCustomerProgressColumn();
     const storeTimezone = opts.storeTimezone ?? await getStoreTimezone(tenantId, storeId);
     const hasBenefitsMetaColumn = await ensureOrderBenefitsMetaColumn();
@@ -6215,7 +6216,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_utc,
         DATE_FORMAT(DATE_ADD(o.created_at, INTERVAL 10 MINUTE), '%Y-%m-%dT%H:%i:%sZ') AS payment_method_deadline,
         o.customer_id,
-        o.customer_name,
+        ${orderCustomerDisplayNameSql} AS customer_name,
         o.customer_phone,
         c.photo AS customer_photo,
         o.pickup_store_id,
@@ -8779,6 +8780,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         const deleteOriginal = (imgSettings.img_delete_original ?? 1) == 1;
 
         const convertedPath = await helpers.ensureWebpVariant(originalPath, {
+          autoRotate: true,
           quality: webpQuality,
           width: mainWidth,
           aggressive: webpAggressive,

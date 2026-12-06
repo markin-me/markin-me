@@ -34795,6 +34795,13 @@ body:is(.page-new-order,.new-order-editor-active) .page-col-left > .panel:not(#c
     min-width:0;
   }
 
+  .admin-mobile-header-copy:has(> #clientsImportantMessagesSwitchWrap:not(.hidden)){
+    display:flex;
+    align-items:center;
+    gap:6px;
+  }
+  .admin-mobile-header-copy > #clientsImportantMessagesSwitchWrap{flex:none}
+
   .admin-mobile-header-title{
     min-width:0;
     overflow:hidden;
