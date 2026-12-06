@@ -18211,24 +18211,24 @@ input[type=number]{ -moz-appearance:textfield; appearance:textfield; }
 .option-picker-panel{
   overflow-x:hidden;
 }
-#discountProductPicker:not(.hidden){
+:is(#discountProductPicker,#discountCustomerPicker):not(.hidden){
   display:flex;
   flex:1 1 auto;
   min-height:0;
   overflow:hidden;
   overflow-x:hidden;
 }
-#discountProductPicker:not(.hidden) .option-picker-panel{
+:is(#discountProductPicker,#discountCustomerPicker):not(.hidden) .option-picker-panel{
   display:flex;
   flex-direction:column;
   flex:1 1 auto;
   min-height:0;
 }
-#discountProductPicker:not(.hidden) .option-picker-tabs,
-#discountProductPicker:not(.hidden) .option-picker-controls{
+:is(#discountProductPicker,#discountCustomerPicker):not(.hidden) .option-picker-tabs,
+:is(#discountProductPicker,#discountCustomerPicker):not(.hidden) .option-picker-controls{
   flex:0 0 auto;
 }
-#discountProductPicker:not(.hidden) .option-picker-list{
+:is(#discountProductPicker,#discountCustomerPicker):not(.hidden) .option-picker-list{
   flex:1 1 auto;
   min-height:0;
   overflow-y:auto;
@@ -18236,7 +18236,7 @@ input[type=number]{ -moz-appearance:textfield; appearance:textfield; }
   scrollbar-width:none;
   -ms-overflow-style:none;
 }
-#discountProductPicker:not(.hidden) .option-picker-list::-webkit-scrollbar{width:0;height:0;display:none}
+:is(#discountProductPicker,#discountCustomerPicker):not(.hidden) .option-picker-list::-webkit-scrollbar{width:0;height:0;display:none}
 .inline-modal-footer{
   display:flex;
   justify-content:flex-end;
