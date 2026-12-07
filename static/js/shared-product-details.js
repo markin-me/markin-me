@@ -477,7 +477,7 @@
     } while (pending.length);
   }
 
-  function getSelection(id, selected) {
+  function getSelection(id, selected, includePackaging = true) {
     const passport = getPassport(id);
     if (!passport?.product) return null;
     let cached = selectionDetails.get(Number(id));
@@ -487,6 +487,23 @@
     }
     const details = cached.details;
     const configuration = JSON.parse(JSON.stringify({ ...(passport.defaultConfig || {}), ...(selected || {}) }));
+    const optionGroups = details.optionGroups || [];
+    const assignedGroups = new Set((passport.optionAssignments || [])
+      .filter(assignment => Number(assignment.is_active ?? 1) === 1).map(assignment => Number(assignment.group_id)));
+    optionGroups.forEach(group => assignedGroups.add(Number(group.id || group.group_id || group.group?.id)));
+    const optionsById = new Map(optionGroups.flatMap(group => (group.items || []).map(item => [Number(item.id), { group, item }])));
+    configuration.option_items = (configuration.option_items || []).filter(option => {
+      if (optionsById.has(Number(option.id))) return true;
+      return !Array.isArray(passport.optionAssignments) || option.group_id == null || assignedGroups.has(Number(option.group_id));
+    });
+    const selectedOptionIds = new Set(configuration.option_items.map(option => Number(option.id)));
+    for (const [optionId, { group, item }] of optionsById) {
+      if (!item.is_locked || selectedOptionIds.has(optionId) || (!includePackaging && Number(group.is_packaging) === 1)) continue;
+      const current = (passport.defaultConfig?.option_items || []).find(option => Number(option.id) === optionId);
+      if (!current) throw new Error(`OPTION_CONFIGURATION_UNAVAILABLE:product=${id},option=${optionId},group=${group.id || group.group_id}`);
+      configuration.option_items.push(JSON.parse(JSON.stringify(current)));
+    }
+    configuration.option_item_ids = configuration.option_items.map(option => Number(option.id));
     const ingredients = (details.ingredients || []).map(ingredient => {
       const choice = (configuration.ingredients || []).find(row => Number(row.ingredient_id) === Number(ingredient.ingredient_id));
       const variable = ingredient.is_variable == null || Number(ingredient.is_variable) === 1;
@@ -568,7 +585,8 @@
 
   function getPackagingSelection(id, configuration, includePackaging) {
     const passport = getPassport(id);
-    const chosen = { ...(passport?.defaultConfig || {}), ...(configuration || {}) };
+    if (!passport) return { ...(configuration || {}) };
+    const chosen = getSelection(id, configuration, includePackaging).configuration;
     if (includePackaging) return chosen;
     const groups = passport ? resolveSelectionPassportDetails(passport, getRuntime()).optionGroups : [];
     const packagingGroups = groups.filter(group => Number(group.is_packaging ?? group.group?.is_packaging) === 1);
@@ -702,7 +720,7 @@
   }
 
   function getSelectionPresentation(id, configuration, includePackaging = true) {
-    const selection = getSelection(id, getPackagingSelection(id, configuration, includePackaging));
+    const selection = getSelection(id, getPackagingSelection(id, configuration, includePackaging), includePackaging);
     if (!selection) return null;
     const ui = getRuntime(), product = selection.passport.product;
     const details = selectionDetails.get(Number(id)).details;

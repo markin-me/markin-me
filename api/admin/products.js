@@ -1,6 +1,7 @@
 const express = require('express');
 const path = require('path');
 const crypto = require('crypto');
+const { isDeepStrictEqual } = require('node:util');
 const fs = require('fs');
 const multer = require('multer');
 const productPassportSnapshots = require('../../services/product-passport-snapshots');
@@ -115,14 +116,6 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
         catalogChangeScope: 'store',
         operation: 'stock',
       });
-      await catalogSync.recordTenantChanges({
-        db: conn,
-        tenantId,
-        entityType: 'product',
-        operation: 'upsert',
-        deferEmit: true,
-        pendingChanges: pendingCatalogChanges,
-      }, affectedProductIds);
       await catalogSync.recordScopeChanges({
         db: conn,
         tenantId,
@@ -178,36 +171,100 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
     return Number.isFinite(requested) && requested > 0 ? requested : helpers.getStoreId(req);
   }
 
+  async function prepareStorefrontProductPassports(tenantId, storeId, productIds, { buildMissing = true, waitForCatalog = true } = {}) {
+    const ids = [...new Set(productIds.map(Number).filter(id => id > 0))];
+    const [products] = ids.length ? await db.query(
+      'SELECT id FROM prod_products WHERE tenant_id=? AND id IN (?) AND is_active=1 AND site_visibility=1',
+      [tenantId, ids]
+    ) : [[]];
+    const selectedIds = products.map(product => Number(product.id));
+    if (buildMissing) {
+      const [stores] = await db.query('SELECT id FROM ten_stores WHERE tenant_id=?', [tenantId]);
+      for (const store of stores) await productPassportSnapshots.releaseCatalogSave({ tenantId, storeId: store.id, productIds: ids });
+      await productPassportSnapshots.queueCatalogBuild({ tenantId, storeId, wait: waitForCatalog });
+      for (const store of stores) if (Number(store.id) !== Number(storeId)) await productPassportSnapshots.queueCatalogBuild({ tenantId, storeId: store.id });
+    }
+    const passports = await productPassportSnapshots.readPassports({
+      db, tenantId, storeId, productIds: selectedIds, buildMissing: buildMissing && waitForCatalog, includeRevision: true,
+    });
+    const published = await productPassportSnapshots.readPublishedCatalog({ db, tenantId, storeId, required: false });
+    const publishedIds = selectedIds.filter(id => published?.refs.product?.[id]);
+    const records = await productPassportSnapshots.readCatalogRecords({ db, tenantId, storeId, snapshotIds: publishedIds.map(id => published.refs.product[id]) });
+    const confirmed = Object.fromEntries([...records.values()].filter(row => passports[row.entityId]?.storefront_revision === row.payload.storefront_revision)
+      .map(row => [row.entityId, row.payload]));
+    return { schema_version: productPassportSnapshots.schemaVersion, tenant_id: tenantId, store_id: storeId,
+      product_ids: selectedIds, affected_product_ids: ids, ready_ids: Object.keys(confirmed).map(Number),
+      ...(buildMissing && !waitForCatalog ? { publication_queued: true } : {}),
+      ready_revisions: Object.fromEntries(Object.entries(confirmed).map(([id, passport]) => [id, passport.storefront_revision])) };
+  }
+
+  function queueRelatedProductPassports(tenantId, storeId, productIds) {
+    void productPassportSnapshots.resolveRelatedProductIds({ db, tenantId, productIds })
+      .then(related => productPassportSnapshots.activatePreparedProductsDirty({ tenantId, storeId, productIds: related }))
+      .catch(error => console.error('Related product passport scheduling failed:', error));
+  }
+
+  async function buildEditorProductPassports(tenantId, storeId, ids, confirmation, requireMatchingRevision = false) {
+    if (typeof buildAdminFullProductPassports !== 'function') throw new Error('PASSPORT_BUILDER_UNAVAILABLE');
+    const payload = await buildAdminFullProductPassports({ tenantId, storeId, productIds: ids });
+    for (const passport of Object.values(payload.data || {})) {
+      const optionDetails = {};
+      const assignments = (passport.optionAssignments || []).filter(row => Number(row.is_active) === 1);
+      for (const assignment of assignments) {
+        optionDetails[Number(assignment.group_id)] = await getAdminOptionGroupDetails(tenantId,
+          Number(assignment.group_id), Number(passport.product.id));
+      }
+      passport.editor.option_details = optionDetails;
+      passport.editor.catalog_details_version = 3;
+    }
+    const verified = await prepareStorefrontProductPassports(tenantId, storeId, ids, { buildMissing: false });
+    const matchingIds = [];
+    for (const id of ids) {
+      const expected = confirmation.ready_revisions[id];
+      const passport = payload.data?.[id];
+      const matches = typeof expected === 'string' && expected === verified.ready_revisions[id];
+      if (requireMatchingRevision && confirmation.product_ids.includes(id) && (!passport || !matches)) {
+        throw new Error(`PRODUCT_PASSPORT_CHANGED_DURING_PREPARATION:${id}`);
+      }
+      if (passport && matches) {
+        passport.revision = { ...passport.revision, storefront_revision: expected };
+        matchingIds.push(Number(id));
+      }
+    }
+    payload.storefront_passports = confirmation.publication_queued ? {
+      ...verified,
+      ready_ids: matchingIds,
+      ready_revisions: Object.fromEntries(matchingIds.map(id => [id, verified.ready_revisions[id]])),
+      pending_ids: verified.product_ids.filter(id => !matchingIds.includes(Number(id))),
+    } : verified;
+    return payload;
+  }
+
   async function invalidateProductPassportsForMutation(req) {
     if (req.__catalogMutationHandled === true) return;
     const method = String(req.method || '').toUpperCase();
     if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) return;
     const requestPath = String(req.path || req.originalUrl || '');
     if (!/(prod_products|prod_categories|admin\/products|admin\/options|admin\/variants|admin\/units|admin\/combos|admin\/combo-blocks|unit-conversions|unit-links|ingredients|sort\/prod_)/.test(requestPath)) return;
+    req.__catalogPendingChanges = [];
+    const deferred = { deferEmit: true, pendingChanges: req.__catalogPendingChanges };
     const tenantId = helpers.getTenantId(req);
     const storeId = helpers.getStoreId(req);
     const directMatch = requestPath.match(/(?:prod_products|admin\/products)\/(\d+)/);
-    if (directMatch) {
-      const [optionGroups] = await db.query(
-        `SELECT DISTINCT group_id FROM prod_option_items WHERE tenant_id=? AND target_product_id=?
-         UNION SELECT group_id FROM prod_option_assignments WHERE tenant_id=? AND assign_type='product' AND assign_id=?`,
-        [tenantId, Number(directMatch[1]), tenantId, Number(directMatch[1])]
-      );
-      if (optionGroups.length) await catalogSync.recordTenantChanges(
-        { db, tenantId, entityType: 'option-group', operation: 'upsert' }, optionGroups.map(row => row.group_id)
-      );
-    }
+    // Product mutations publish affected product IDs below. Only changes to an
+    // option group itself should publish an option-group structural event.
     if (/^\/admin\/options\//.test(requestPath)) {
       let groupId = Number(requestPath.match(/^\/admin\/options\/groups\/(\d+)/)?.[1] || 0);
       if (!groupId && requestPath === '/admin/options/groups') groupId = Number(req.__catalogResponseId || 0);
       await catalogSync.recordTenantChange({
-        db, tenantId, entityType: 'option-group', entityId: groupId || null,
+        db, ...deferred, tenantId, entityType: 'option-group', entityId: groupId || null,
         operation: method === 'DELETE' && /^\/admin\/options\/groups\/\d+$/.test(requestPath) ? 'delete' : 'upsert',
       });
     }
     let productIds = directMatch ? [Number(directMatch[1])] : [];
     const bodyIds = [
       ...(Array.isArray(req.body?.product_ids) ? req.body.product_ids : []),
+      ...(requestPath === '/sort/prod_products' && Array.isArray(req.body?.orderedProductIds) ? req.body.orderedProductIds : []),
       ...(Array.isArray(req.body?.ids) ? req.body.ids : []),
       ...(Array.isArray(req.body?.items) ? req.body.items.map((item) => item?.product_id || item?.id) : []),
       ...(Array.isArray(req.__catalogAffectedProductIds) ? req.__catalogAffectedProductIds : []),
@@ -233,7 +290,7 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       const blockMatch = requestPath.match(/admin\/combo-blocks\/(\d+)/);
       const entityId = Number(blockMatch?.[1] || comboMatch?.[1] || req.__catalogResponseId || 0) || null;
       await catalogSync.recordTenantChange({
-        db,
+        db, ...deferred,
         tenantId,
         entityType: blockMatch ? 'combo-block' : 'combo',
         entityId,
@@ -241,25 +298,25 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       });
       if (Array.isArray(req.__catalogAffectedComboIds) && req.__catalogAffectedComboIds.length) {
         await catalogSync.recordTenantChanges(
-          { db, tenantId, entityType: 'combo', operation: 'upsert' },
+          { db, ...deferred, tenantId, entityType: 'combo', operation: 'upsert' },
           req.__catalogAffectedComboIds
         );
       }
     }
-    const related = await productPassportSnapshots.markRelatedProductsDirty({ db, tenantId, storeId, productIds }) || [];
+    const related = await productPassportSnapshots.markRelatedProductsDirty({ db, tenantId, storeId, productIds, queueBuild: false }) || [];
     const deletedProductId = method === 'DELETE' ? Number(directMatch?.[1] || 0) : 0;
     if (deletedProductId > 0 && /prod_products/.test(requestPath)) {
-      await catalogSync.recordTenantChanges({ db, tenantId, entityType: 'product', operation: 'delete' }, [deletedProductId]);
+      await catalogSync.recordTenantChanges({ db, ...deferred, tenantId, entityType: 'product', operation: 'delete' }, [deletedProductId]);
       await catalogSync.recordTenantChanges(
-        { db, tenantId, entityType: 'product', operation: 'upsert' },
+        { db, ...deferred, tenantId, entityType: 'product', operation: 'upsert' },
         related.filter((id) => Number(id) !== deletedProductId)
       );
     } else {
-      await catalogSync.recordTenantChanges({ db, tenantId, entityType: 'product', operation: 'upsert' }, related);
+      await catalogSync.recordTenantChanges({ db, ...deferred, tenantId, entityType: 'product', operation: 'upsert' }, related);
     }
     if (Object.prototype.hasOwnProperty.call(req.body || {}, 'stock')) {
       await catalogSync.recordScopeChanges({
-        db,
+        db, ...deferred,
         tenantId,
         storeId,
         entityType: 'inventory',
@@ -269,14 +326,15 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
     if (/prod_categories|sort\/prod_categories/.test(requestPath)) {
       const categoryId = Number(requestPath.match(/prod_categories\/(\d+)/)?.[1] || req.body?.id || 0) || null;
       await catalogSync.recordTenantChange({
-        db, tenantId, entityType: 'category',
+        db, ...deferred, tenantId, entityType: 'category',
         entityId: categoryId,
         operation: method === 'DELETE' ? 'delete' : 'upsert',
       });
     }
     if (req.__catalogReferenceChanged === true) {
-      await catalogSync.recordTenantChange({ db, tenantId, entityType: 'reference', entityId: null, operation: 'upsert' });
+      await catalogSync.recordTenantChange({ db, ...deferred, tenantId, entityType: 'reference', entityId: null, operation: 'upsert' });
     }
+    return related;
   }
 
   router.use(async (req, res, next) => {
@@ -380,7 +438,8 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
           rows.push(...unitProductRows);
         }
       }
-      if (/\/unit-links(?:\/|$)/.test(requestPath)) req.__catalogReferenceChanged = true;
+      // Product unit links invalidate that product and its dependents below;
+      // shared units and conversions alone publish a reference-wide change.
       const assignmentIds = [
         ...(Array.isArray(req.body?.assign_ids) ? req.body.assign_ids : []),
         ...(Array.isArray(req.body?.assignments) ? req.body.assignments : []),
@@ -405,7 +464,40 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       if (catalogFinalizing || res.statusCode < 200 || res.statusCode >= 300) return originalJson(payload);
       catalogFinalizing = true;
       try {
-        await invalidateProductPassportsForMutation(req);
+        const affectedIds = await invalidateProductPassportsForMutation(req) || [];
+        const tenantId = helpers.getTenantId(req);
+        const storeId = helpers.getStoreId(req);
+        const savingProductId = Number(req.headers['x-product-passport-save'] || 0);
+        const deferPreparation = req.body?.defer_passport_preparation === true
+          || (savingProductId > 0 && affectedIds.includes(savingProductId));
+        const savedProductId = Number(req.path.match(/^\/prod_products\/(\d+)$/)?.[1] || req.__createdProductId || 0);
+        if (deferPreparation && (savingProductId || savedProductId) > 0 && req.__catalogPendingChanges?.length) {
+          const [stores] = await db.query('SELECT id FROM ten_stores WHERE tenant_id=?', [tenantId]);
+          for (const store of stores) await productPassportSnapshots.holdCatalogSave({ tenantId, storeId: store.id, productId: savingProductId || savedProductId });
+        }
+        if (req.method === 'DELETE' && savedProductId > 0) {
+          const [stores] = await db.query('SELECT id FROM ten_stores WHERE tenant_id=?', [tenantId]);
+          for (const store of stores) await productPassportSnapshots.releaseCatalogSave({ tenantId, storeId: store.id, productIds: [savedProductId] });
+        }
+        catalogSync.publishCommittedChanges(req.__catalogPendingChanges || []);
+        try {
+          if (payload?.ok === true && ['POST', 'PUT'].includes(req.method) && savedProductId > 0
+              && !deferPreparation) {
+            payload.storefront_passports = await prepareStorefrontProductPassports(tenantId, storeId, [savedProductId], { waitForCatalog: false });
+            if (req.body?.return_editor_passport === true) {
+              const editor = await buildEditorProductPassports(tenantId, storeId, [savedProductId], payload.storefront_passports);
+              payload.editor_passport = editor.data[savedProductId];
+              payload.storefront_passports = editor.storefront_passports;
+            }
+          }
+        } catch (error) {
+          console.error('Saved product passport preparation failed:', error);
+          payload.storefront_passports = { error: 'PASSPORT_PREPARATION_FAILED', message: String(error.message || error) };
+        } finally {
+          if (affectedIds.length && !deferPreparation) {
+            productPassportSnapshots.activatePreparedProductsDirty({ tenantId, storeId, productIds: affectedIds });
+          }
+        }
         return originalJson(payload);
       } catch (error) {
         console.error('product catalog change recording failed:', error);
@@ -1624,9 +1716,16 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       const productIds = (Array.isArray(rows) ? rows : [])
         .map((row) => Number(row?.id || 0))
         .filter((id) => id > 0);
+      let categoryProductIds;
+      if (req.body?.include_category_membership === true) {
+        const [links] = await db.query('SELECT category_id,product_id FROM prod_product_categories WHERE tenant_id=?', [tenantId]);
+        categoryProductIds = {};
+        for (const link of links) (categoryProductIds[link.category_id] ||= []).push(Number(link.product_id));
+      }
       return res.json({
         ok: true,
         data: {
+          category_product_ids: categoryProductIds,
           product_ids: productIds,
           total: productIds.length,
           tenant_id: tenantId,
@@ -1668,6 +1767,88 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
     }
   });
 
+  router.post('/admin/catalog/storefront/prepare', async (req, res) => {
+    try {
+      const tenantId = helpers.getTenantId(req), storeId = helpers.getStoreId(req);
+      if (!(await hasCatalogStoreScope(tenantId, storeId))) return res.status(404).json({ ok: false, error: 'STORE_NOT_FOUND' });
+      const catalog = await productPassportSnapshots.queueCatalogBuild({ tenantId, storeId, wait: true });
+      res.set('Cache-Control', 'no-store');
+      return res.json({ ok: true, catalog_id: catalog.id, revision: catalog.source_revision, counts: catalog.payload.counts });
+    } catch (error) {
+      console.error('Storefront catalog preparation failed:', error);
+      return res.status(error.httpStatus || 500).json({ ok: false, error: error.code || error.message || 'CATALOG_PREPARATION_FAILED' });
+    }
+  });
+
+  router.post('/admin/catalog/product-passports/status', async (req, res) => {
+    try {
+      const tenantId = helpers.getTenantId(req);
+      const storeId = helpers.getStoreId(req);
+      if (!(await hasCatalogStoreScope(tenantId, storeId))) return res.status(404).json({ ok: false, error: 'STORE_NOT_FOUND' });
+      let ids = [...new Set((Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number)
+        .filter(id => Number.isSafeInteger(id) && id > 0))];
+      if (req.body?.catalog === true) {
+        const [products] = await db.query('SELECT id FROM prod_products WHERE tenant_id=? AND is_active=1 AND site_visibility=1 ORDER BY id', [tenantId]);
+        ids = products.map(product => Number(product.id));
+      } else if (ids.length > 100) return res.status(400).json({ ok: false, error: 'TOO_MANY' });
+      const catalog = await productPassportSnapshots.readPublishedCatalog({ db, tenantId, storeId, required: false });
+      const records = await productPassportSnapshots.readCatalogRecords({ db, tenantId, storeId,
+        snapshotIds: ids.map(id => catalog?.refs.product?.[id]).filter(Boolean) });
+      const readyRevisions = Object.fromEntries([...records.values()].map(row => [row.entityId, row.payload.storefront_revision]));
+      res.set('Cache-Control', 'no-store');
+      return res.json({ ok: true, product_ids: ids, ready_ids: Object.keys(readyRevisions).map(Number), ready_revisions: readyRevisions,
+        schema_version: productPassportSnapshots.schemaVersion, tenant_id: tenantId, store_id: storeId });
+    } catch (error) {
+      console.error('Product passport status failed:', error);
+      return res.status(500).json({ ok: false, error: 'PASSPORT_STATUS_FAILED' });
+    }
+  });
+
+  router.post('/admin/catalog/product-passports/prepare', async (req, res) => {
+    try {
+      const tenantId = helpers.getTenantId(req);
+      const storeId = helpers.getStoreId(req);
+      if (!(await hasCatalogStoreScope(tenantId, storeId))) return res.status(404).json({ ok: false, error: 'STORE_NOT_FOUND' });
+      const ids = [...new Set((Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number)
+        .filter(id => Number.isSafeInteger(id) && id > 0))];
+      if (!ids.length || ids.length > 100) return res.status(400).json({ ok: false, error: ids.length ? 'TOO_MANY' : 'EMPTY_SELECTION' });
+      const [rows] = await db.query('SELECT id,is_active,site_visibility FROM prod_products WHERE tenant_id=? AND id IN (?)', [tenantId, ids]);
+      const eligibleIds = rows.filter(row => Number(row.is_active) === 1 && Number(row.site_visibility) === 1).map(row => Number(row.id));
+      const skippedIds = rows.filter(row => !eligibleIds.includes(Number(row.id))).map(row => Number(row.id));
+      const errors = {};
+      ids.filter(id => !rows.some(row => Number(row.id) === id)).forEach(id => { errors[id] = 'PRODUCT_NOT_FOUND'; });
+      let confirmation;
+      try {
+        confirmation = await prepareStorefrontProductPassports(tenantId, storeId, eligibleIds);
+      } catch (error) {
+        console.error('Selected product passport build failed:', error);
+        confirmation = await prepareStorefrontProductPassports(tenantId, storeId, eligibleIds, { buildMissing: false });
+        eligibleIds.filter(id => !confirmation.ready_ids.includes(id)).forEach(id => {
+          errors[id] = String(error.code || error.message || 'PASSPORT_PREPARATION_FAILED').slice(0, 1000);
+        });
+      }
+      const known = req.body?.known_revisions && typeof req.body.known_revisions === 'object' ? req.body.known_revisions : {};
+      const changedIds = confirmation.ready_ids.filter(id => known[id] !== confirmation.ready_revisions[id]);
+      let data = {};
+      if (changedIds.length) {
+        try {
+          const editorPayload = await buildEditorProductPassports(tenantId, storeId, changedIds, confirmation, true);
+          data = editorPayload.data;
+        } catch (error) {
+          console.error('Prepared editor passport build failed:', error);
+          changedIds.forEach(id => { errors[id] = String(error.code || error.message || 'EDITOR_PASSPORT_PREPARATION_FAILED').slice(0, 1000); });
+        }
+      }
+      queueRelatedProductPassports(tenantId, storeId, confirmation.ready_ids);
+      res.set('Cache-Control', 'no-store');
+      return res.json({ ok: true, ...confirmation, data, skipped_ids: skippedIds, errors,
+        prepared: confirmation.ready_ids.length, prepared_selected: confirmation.ready_ids.length, selected: ids.length });
+    } catch (error) {
+      console.error('Product passport preparation failed:', error);
+      return res.status(500).json({ ok: false, error: 'PASSPORT_PREPARATION_FAILED', message: String(error?.message || error).slice(0, 1000) });
+    }
+  });
+
   router.post('/admin/catalog/product-passports', async (req, res) => {
     try {
       const tenantId = helpers.getTenantId(req);
@@ -1682,17 +1863,11 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       if (typeof buildAdminFullProductPassports !== 'function') {
         return res.status(503).json({ ok: false, error: 'PASSPORT_BUILDER_UNAVAILABLE' });
       }
-      const payload = await buildAdminFullProductPassports({ tenantId, storeId, productIds: ids });
-      for (const passport of Object.values(payload.data || {})) {
-        const optionDetails = {};
-        const assignments = (passport.optionAssignments || []).filter(row => Number(row.is_active) === 1);
-        for (const assignment of assignments) {
-          optionDetails[Number(assignment.group_id)] = await getAdminOptionGroupDetails(tenantId,
-            Number(assignment.group_id), Number(passport.product.id));
-        }
-        passport.editor.option_details = optionDetails;
-        passport.editor.catalog_details_version = 3;
-      }
+      const prepare = req.body?.prepare_storefront === true;
+      const confirmation = await prepareStorefrontProductPassports(tenantId, storeId, ids, { buildMissing: prepare, waitForCatalog: false });
+      const payload = await buildEditorProductPassports(tenantId, storeId, ids, confirmation);
+      if (prepare) queueRelatedProductPassports(tenantId, storeId, confirmation.ready_ids);
+      res.set('Cache-Control', 'no-store');
       return res.json(payload);
     } catch (e) {
       console.error(e);
@@ -3697,6 +3872,9 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
         [tenantId, id]
       );
 
+      if (scopedProductId > 0 && Number(group.is_composition) === 1 && !assignments.some(assignment => Number(assignment.assign_id) === scopedProductId)) {
+        excludedItemIds = new Set(items.map(item => Number(item.id)));
+      }
       const normalizedItems = items.map((item) => ({
         ...item,
         product_configuration_json: productSettingMap.get(Number(item.id))?.configuration_json ?? null,
@@ -3773,6 +3951,33 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
     }
   });
 
+// Initialize only new composition relations; existing per-product choices stay intact.
+async function excludeNewCompositionItems(conn, tenantId, groupId, { productIds = [], targetIds = [] } = {}) {
+  if (!productIds.length && !targetIds.length) return;
+  const conditions = [];
+  const params = [tenantId, groupId];
+  if (productIds.length) {
+    conditions.push(`a.assign_id IN (${productIds.map(() => '?').join(',')})`);
+    params.push(...productIds);
+  }
+  if (targetIds.length) {
+    conditions.push(`i.target_product_id IN (${targetIds.map(() => '?').join(',')})`);
+    params.push(...targetIds);
+  }
+  await conn.query(
+    `INSERT INTO prod_option_item_exclusions (tenant_id, product_id, group_id, option_item_id)
+     SELECT a.tenant_id, a.assign_id, a.group_id, i.id
+     FROM prod_option_assignments a
+     JOIN prod_option_groups g ON g.tenant_id=a.tenant_id AND g.id=a.group_id AND g.is_composition=1
+     JOIN prod_option_items i ON i.tenant_id=a.tenant_id AND i.group_id=a.group_id
+     WHERE a.tenant_id=? AND a.group_id=? AND a.assign_type='product' AND a.is_active=1
+       AND i.target_type='product' AND (${conditions.join(' OR ')})
+       AND NOT EXISTS (SELECT 1 FROM prod_option_item_exclusions e
+         WHERE e.tenant_id=a.tenant_id AND e.product_id=a.assign_id AND e.group_id=a.group_id AND e.option_item_id=i.id)`,
+    params
+  );
+}
+
 router.post('/admin/options/group-bundle', async (req, res) => {
   const tenantId = helpers.getTenantId(req);
   const group = req.body.group || req.body || {};
@@ -3786,7 +3991,8 @@ router.post('/admin/options/group-bundle', async (req, res) => {
   const componentDefault = !isPackaging && helpers.toBool(group.is_component_default, true);
   const hidePackagingPrice = isPackaging && helpers.toBool(group.hide_packaging_price, false);
   const packagingAddSeparately = isPackaging && helpers.toBool(group.packaging_add_separately, false);
-  const selectionType = isPackaging || group.selection_type === 'multiple' ? 'multiple' : 'single';
+  const isComposition = !isPackaging && helpers.toBool(group.is_composition, false);
+  const selectionType = isPackaging || isComposition || group.selection_type === 'multiple' ? 'multiple' : 'single';
 
   const minSelect = helpers.numOrNull(group.min_select) ?? 0;
   const maxSelect = helpers.numOrNull(group.max_select);
@@ -3869,10 +4075,10 @@ router.post('/admin/options/group-bundle', async (req, res) => {
 
     const [result] = await conn.query(
       `INSERT INTO prod_option_groups
-       (tenant_id, title, selection_type, min_select, max_select, is_active, is_required, allow_variants, out_of_stock_action, sort_order, is_packaging, is_component_default, hide_packaging_price, packaging_add_separately)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       (tenant_id, title, selection_type, min_select, max_select, is_active, is_required, allow_variants, out_of_stock_action, sort_order, is_packaging, is_component_default, hide_packaging_price, packaging_add_separately, is_composition)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [tenantId, title, selectionType, minSelect, maxSelect, isActive, isRequired, allowVariants, outOfStockAction,
-        sortOrder, Number(isPackaging), Number(componentDefault), Number(hidePackagingPrice), Number(packagingAddSeparately)]
+        sortOrder, Number(isPackaging), Number(componentDefault), Number(hidePackagingPrice), Number(packagingAddSeparately), Number(isComposition)]
     );
     const groupId = result.insertId;
 
@@ -3946,6 +4152,7 @@ router.post('/admin/options/group-bundle', async (req, res) => {
       );
     }
 
+    await excludeNewCompositionItems(conn, tenantId, groupId, { productIds: assignedProductIds });
     await conn.commit();
     req.__catalogAffectedProductIds = assignedProductIds;
     res.json({ ok: true, id: groupId, replaced });
@@ -4090,7 +4297,7 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
     try {
       await conn.beginTransaction();
       const [[currentGroup]] = await conn.query(
-        'SELECT id, is_packaging, is_component_default, hide_packaging_price, packaging_add_separately FROM prod_option_groups WHERE tenant_id=? AND id=? LIMIT 1 FOR UPDATE',
+        'SELECT id, is_packaging, is_composition, is_component_default, hide_packaging_price, packaging_add_separately FROM prod_option_groups WHERE tenant_id=? AND id=? LIMIT 1 FOR UPDATE',
         [tenantId, groupId]
       );
       if (!currentGroup) {
@@ -4102,7 +4309,8 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
       const componentDefault = !isPackaging && helpers.toBool(groupInput.is_component_default, Number(currentGroup.is_component_default) === 1);
       const hidePackagingPrice = isPackaging && helpers.toBool(groupInput.hide_packaging_price, Number(currentGroup.hide_packaging_price) === 1);
       const packagingAddSeparately = isPackaging && helpers.toBool(groupInput.packaging_add_separately, Number(currentGroup.packaging_add_separately) === 1);
-      const selectionType = isPackaging || groupInput.selection_type === 'multiple' ? 'multiple' : 'single';
+      const isComposition = !isPackaging && helpers.toBool(groupInput.is_composition, Number(currentGroup.is_composition) === 1);
+      const selectionType = isPackaging || isComposition || groupInput.selection_type === 'multiple' ? 'multiple' : 'single';
       const minSelect = helpers.numOrNull(groupInput.min_select) ?? 0;
       const maxSelect = helpers.numOrNull(groupInput.max_select);
       const allowVariants = helpers.toBool(groupInput.allow_variants, false) ? 1 : 0;
@@ -4173,23 +4381,30 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
       await conn.query(
         `UPDATE prod_option_groups
          SET title=?, selection_type=?, min_select=?, max_select=?, is_active=?, is_required=?,
-             allow_variants=?, out_of_stock_action=?, sort_order=?, is_packaging=?, is_component_default=?, hide_packaging_price=?, packaging_add_separately=?
+             allow_variants=?, out_of_stock_action=?, sort_order=?, is_packaging=?, is_component_default=?, hide_packaging_price=?, packaging_add_separately=?, is_composition=?
          WHERE tenant_id=? AND id=?`,
         [title, selectionType, minSelect, maxSelect,
           helpers.toBool(groupInput.is_active, true) ? 1 : 0,
           isPackaging || (selectionType === 'single' && helpers.toBool(groupInput.is_required, true)) ? 1 : 0,
           allowVariants, helpers.numOrNull(groupInput.out_of_stock_action) ?? 1,
           helpers.numOrNull(groupInput.sort_order) ?? 0, Number(isPackaging), Number(componentDefault),
-          Number(hidePackagingPrice), Number(packagingAddSeparately), tenantId, groupId]
+          Number(hidePackagingPrice), Number(packagingAddSeparately), Number(isComposition), tenantId, groupId]
       );
       const [oldItems] = await conn.query(
-        "SELECT id, target_product_id FROM prod_option_items WHERE tenant_id=? AND group_id=? AND target_type='product' FOR UPDATE",
+        "SELECT * FROM prod_option_items WHERE tenant_id=? AND group_id=? AND target_type='product' FOR UPDATE",
         [tenantId, groupId]
       );
+      const newTargetIds = targetIds.filter(id => !oldItems.some(item => Number(item.target_product_id) === id));
       const oldItemByProduct = new Map(oldItems.map((row) => [Number(row.target_product_id), Number(row.id)]));
+      const oldItemRows = new Map(oldItems.map(row => [Number(row.target_product_id), row]));
       for (const [index, item] of items.entries()) {
         const productId = Number(item.target_product_id);
-        const configuration = await normalizeProductConfiguration(conn, tenantId, productId, item.configuration);
+        const oldItem = oldItemRows.get(productId);
+        const oldConfiguration = typeof oldItem?.configuration_json === 'string'
+          ? JSON.parse(oldItem.configuration_json) : oldItem?.configuration_json ?? null;
+        const sameConfiguration = !!oldItem && isDeepStrictEqual(oldConfiguration, item.configuration ?? null);
+        const configuration = sameConfiguration ? oldConfiguration
+          : await normalizeProductConfiguration(conn, tenantId, productId, item.configuration);
         const priceMode = item.price_mode === 'fixed' ? 'fixed' : 'from_target';
         const values = [priceMode, priceMode === 'fixed' ? Number(item.price_value) : 0,
           helpers.numOrNull(item.qty_min) ?? 1, helpers.numOrNull(item.qty_max) ?? 1,
@@ -4199,6 +4414,13 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
           helpers.numOrNull(item.sort_order) ?? index * 10, configuration == null ? null : JSON.stringify(configuration)];
         const oldId = oldItemByProduct.get(productId);
         if (oldId) {
+          const fields = ['price_mode', 'price_value', 'qty_min', 'qty_max', 'default_selected',
+            'default_variant_group_id', 'default_variant_value_index', 'sort_order'];
+          if (sameConfiguration && fields.every((field, index) => values[index] == null
+              ? oldItem[field] == null : String(values[index]) === String(oldItem[field]))) {
+            oldItemByProduct.delete(productId);
+            continue;
+          }
           await conn.query(
             `UPDATE prod_option_items SET price_mode=?, price_value=?, qty_min=?, qty_max=?,
                default_selected=?, default_variant_group_id=?, default_variant_value_index=?, sort_order=?, configuration_json=?
@@ -4266,6 +4488,10 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
           [tenantId, groupId]
         );
       }
+      await excludeNewCompositionItems(conn, tenantId, groupId, {
+        productIds: assignedIds.filter(id => !oldAssignments.some(row => Number(row.assign_id) === id)),
+        targetIds: newTargetIds,
+      });
       await conn.commit();
       req.__catalogAffectedProductIds = [...assignedIds, ...oldAssignmentByProduct.keys()];
       return res.json({ ok: true, replaced });
@@ -4418,6 +4644,7 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
         updated.push(targetId);
       }
 
+      await excludeNewCompositionItems(conn, tenantId, groupId, { targetIds: added });
       await conn.commit();
       res.json({ ok: true, added, updated });
     } catch (e) {
@@ -4563,6 +4790,7 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
       }
 
       const replaced = Number(group?.is_packaging) === 1 ? await replaceProductPackaging(conn, tenantId, groupId, added) : [];
+      await excludeNewCompositionItems(conn, tenantId, groupId, { productIds: added.filter(id => !map.has(id)) });
       await conn.commit();
       req.__catalogAffectedProductIds = added;
       res.json({ ok: true, added, skipped, replaced });
@@ -5082,7 +5310,7 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
     try {
       await conn.beginTransaction();
       const [existing] = await conn.query(
-        `SELECT id, product_id
+        `SELECT id, product_id, is_active
          FROM prod_variant_assignments
          WHERE tenant_id=? AND variant_group_id=?
            AND product_id IN (${norm.map(() => '?').join(',')})`,
@@ -5091,6 +5319,7 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
       const map = new Map(existing.map((row) => [Number(row.product_id), row]));
 
       const added = [];
+      const reenabled = [];
       const skipped = [];
 
       for (const id of norm) {
@@ -5105,11 +5334,14 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
           added.push(id);
           continue;
         }
-        skipped.push(id);
+        if (Number(row.is_active) !== 1) {
+          await conn.query('UPDATE prod_variant_assignments SET is_active=1 WHERE tenant_id=? AND id=?', [tenantId, row.id]);
+          reenabled.push(id);
+        } else skipped.push(id);
       }
 
       await conn.commit();
-      res.json({ ok: true, added, skipped });
+      res.json({ ok: true, added, reenabled, skipped });
     } catch (e) {
       await conn.rollback();
       console.error(e);
@@ -5985,6 +6217,7 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
   });
 
   router.patch('/admin/combo-blocks/:id', async (req, res) => {
+    let conn;
     try {
       const tenantId = helpers.getTenantId(req);
       const id = Number(req.params.id);
@@ -6001,20 +6234,22 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
       const sortOrder = helpers.numOrNull(req.body.sort_order);
       const minSelect = req.body.min_select !== undefined ? Math.max(0, parseInt(req.body.min_select, 10) || 1) : null;
       const maxSelect = req.body.max_select !== undefined ? Math.max(1, parseInt(req.body.max_select, 10) || 1) : null;
+      conn = await db.getConnection();
+      await conn.beginTransaction();
       if (title !== null) {
-        await db.query('UPDATE prod_combo_blocks SET title=? WHERE tenant_id=? AND id=?', [title.trim(), tenantId, id]);
+        await conn.query('UPDATE prod_combo_blocks SET title=? WHERE tenant_id=? AND id=?', [title.trim(), tenantId, id]);
       }
       if (sortOrder !== undefined && sortOrder !== null) {
-        await db.query('UPDATE prod_combo_blocks SET sort_order=? WHERE tenant_id=? AND id=?', [sortOrder, tenantId, id]);
+        await conn.query('UPDATE prod_combo_blocks SET sort_order=? WHERE tenant_id=? AND id=?', [sortOrder, tenantId, id]);
       }
       if (minSelect !== null) {
-        await db.query('UPDATE prod_combo_blocks SET min_select=? WHERE tenant_id=? AND id=?', [minSelect, tenantId, id]);
+        await conn.query('UPDATE prod_combo_blocks SET min_select=? WHERE tenant_id=? AND id=?', [minSelect, tenantId, id]);
       }
       if (maxSelect !== null) {
-        await db.query('UPDATE prod_combo_blocks SET max_select = GREATEST(COALESCE(min_select,1), ?) WHERE tenant_id=? AND id=?', [maxSelect, tenantId, id]);
+        await conn.query('UPDATE prod_combo_blocks SET max_select = GREATEST(COALESCE(min_select,1), ?) WHERE tenant_id=? AND id=?', [maxSelect, tenantId, id]);
       }
       if (Array.isArray(req.body.products)) {
-        await db.query('DELETE FROM prod_combo_block_products WHERE tenant_id=? AND block_id=?', [tenantId, id]);
+        await conn.query('DELETE FROM prod_combo_block_products WHERE tenant_id=? AND block_id=?', [tenantId, id]);
         const products = configuredProducts;
         let defaultSet = false;
         for (let i = 0; i < products.length; i++) {
@@ -6022,18 +6257,21 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
           const productId = Number(p.product_id);
           if (!Number.isFinite(productId) || productId <= 0) continue;
           const isDefault = p.is_default ? 1 : (defaultSet ? 0 : (defaultSet = true, 1));
-          await db.query(
+          await conn.query(
             'INSERT INTO prod_combo_block_products (tenant_id, block_id, product_id, sort_order, is_default, configuration_json) VALUES (?,?,?,?,?,?)',
             [tenantId, id, productId, Number(p.sort_order) ?? i, isDefault, p.configuration == null ? null : JSON.stringify(p.configuration)]
           );
         }
       }
-      const [[block]] = await db.query(
+      const [[block]] = await conn.query(
         'SELECT id, title, sort_order, min_select, max_select, created_at, updated_at FROM prod_combo_blocks WHERE id=? LIMIT 1',
         [id]
       );
-      res.json({ ok: true, data: block });
+      await conn.commit();
+      conn.release(); conn = null;
+      return res.json({ ok: true, data: block });
     } catch (e) {
+      if (conn) { try { await conn.rollback(); } finally { conn.release(); } }
       console.error(e);
       res.status(e.status || 500).json({ ok: false, error: e.status ? e.message : 'DB_ERROR' });
     }
@@ -6220,32 +6458,38 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
   });
 
   router.put('/admin/combos/:id/blocks', async (req, res) => {
+    let conn;
     try {
       const tenantId = helpers.getTenantId(req);
       const comboId = Number(req.params.id);
       if (!Number.isFinite(comboId) || comboId <= 0) return res.status(400).json({ ok: false, error: 'BAD_ID' });
       const [[combo]] = await db.query('SELECT id FROM prod_combos WHERE tenant_id=? AND id=? LIMIT 1', [tenantId, comboId]);
       if (!combo) return res.status(404).json({ ok: false, error: 'NOT_FOUND' });
-      await db.query('DELETE FROM prod_combo_set_blocks WHERE tenant_id=? AND combo_id=?', [tenantId, comboId]);
+      conn = await db.getConnection();
+      await conn.beginTransaction();
+      await conn.query('DELETE FROM prod_combo_set_blocks WHERE tenant_id=? AND combo_id=?', [tenantId, comboId]);
       const blocks = Array.isArray(req.body.blocks) ? req.body.blocks : [];
       for (let i = 0; i < blocks.length; i++) {
         const b = blocks[i];
         const blockId = Number(b.block_id);
         if (!Number.isFinite(blockId) || blockId <= 0) continue;
-        await db.query(
+        await conn.query(
           'INSERT INTO prod_combo_set_blocks (tenant_id, combo_id, block_id, sort_order) VALUES (?,?,?,?)',
           [tenantId, comboId, blockId, Number(b.sort_order) ?? i]
         );
       }
-      const [rows] = await db.query(
+      const [rows] = await conn.query(
         `SELECT sb.id, sb.combo_id, sb.block_id, sb.sort_order, b.title AS block_title
          FROM prod_combo_set_blocks sb
          JOIN prod_combo_blocks b ON b.id = sb.block_id AND b.tenant_id = sb.tenant_id
          WHERE sb.tenant_id=? AND sb.combo_id=? ORDER BY sb.sort_order ASC, sb.id ASC`,
         [tenantId, comboId]
       );
-      res.json({ ok: true, data: rows });
+      await conn.commit();
+      conn.release(); conn = null;
+      return res.json({ ok: true, data: rows });
     } catch (e) {
+      if (conn) { try { await conn.rollback(); } finally { conn.release(); } }
       console.error(e);
       res.status(500).json({ ok: false, error: 'DB_ERROR' });
     }
@@ -6388,6 +6632,7 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
       }
 
       const replaced = lastPackaging ? await replaceProductPackaging(conn, tenantId, lastPackaging, [productId]) : [];
+      for (const groupId of added) await excludeNewCompositionItems(conn, tenantId, groupId, { productIds: [productId] });
       await conn.commit();
       res.json({ ok: true, added, reenabled, skipped, replaced });
     } catch (e) {

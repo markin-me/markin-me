@@ -918,6 +918,9 @@ function createCatalogProductCard(p, overrides = {}) {
       if (btnPlus.disabled) return;
       btnPlus.disabled = true;
       btnPlus.classList.add("is-disabled");
+      const quantityBeforeAdd = Number(context.getQty(id) || 0);
+      const flightImage = media.querySelector('img.sp-img-full');
+      const flight = { productId: id, prepared: runtime.prepareProductCartFlight(flightImage), origin: media.getBoundingClientRect() };
       let added = false;
       try { added = (await context.onAdd(p, card)) !== false; }
       catch (error) {
@@ -925,6 +928,9 @@ function createCatalogProductCard(p, overrides = {}) {
         else throw error;
       }
       finally { runtime.applyCardState(card, p, context.getQty(id), added ? "inc" : null, context); }
+      if (added && !overrides.onAdd && Number(context.getQty(id) || 0) > quantityBeforeAdd) {
+        void runtime.animateProductCartFlight(flight);
+      }
     });
     btnMinus.addEventListener("click", (e) => {
       e.stopPropagation();

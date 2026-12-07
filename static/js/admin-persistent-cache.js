@@ -41,12 +41,23 @@
 
   function currentIdentity() {
     let storeId = null;
-    try { storeId = window.localStorage.getItem("activeStoreId") || null; } catch (_) {}
+    try {
+      // Use the same active store as authenticated API requests, including the
+      // application's default store before a selection is persisted.
+      storeId = typeof window.getActiveStoreId === "function"
+        ? window.getActiveStoreId() : (window.localStorage.getItem("activeStoreId") || null);
+    } catch (_) {}
     const user = readJsonStorage("user");
     const tenant = readJsonStorage("tenant");
+    const userId = readId(user, ["id", "user_id"]);
+    const tenantId = readId(tenant, ["id", "tenant_id"]) ?? readId(user, ["tenant_id"]);
+    // Tenant-account login intentionally has user.id=null in /api/auth/me.
+    // Give that principal its own namespace instead of requiring an employee ID.
+    const tenantAccount = userId == null && user?.id === null
+      && Number(tenantId) > 0 && Number(user.tenant_id) === Number(tenantId);
     return {
-      userId: readId(user, ["id", "user_id"]),
-      tenantId: readId(tenant, ["id", "tenant_id"]) ?? readId(user, ["tenant_id"]),
+      userId: tenantAccount ? `tenant:${tenantId}` : userId,
+      tenantId,
       storeId,
     };
   }

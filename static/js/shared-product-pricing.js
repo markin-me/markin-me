@@ -468,7 +468,16 @@ function getItemUnitParts(item) {
     const rawConfig = item?.product?.pricing_config_json;
     const config = typeof rawConfig === 'string' ? JSON.parse(rawConfig) : rawConfig;
     if (config?.mode === 'auto' && config.target_margin != null && item.unit_price_override == null) {
-      const price = window.SharedProductDetails.getTargetMarginPrice(item.product_id || item.product.id, item);
+      const groupId = item.variant_group_id ?? item.pricing?.variant_group?.id ?? item.pricing?.variant_group?.variant_group_id ?? item.variant?.group_id;
+      const selectedIndex = item.variant_value_index ?? item.variant?.selected_index ?? item.variantState?.selectedIndex;
+      const price = window.SharedProductDetails.getTargetMarginPrice(item.product_id || item.product.id, {
+        ...item,
+        ...(groupId != null ? { variant_group_id: groupId } : {}),
+        ...(selectedIndex != null ? { variant_value_index: selectedIndex } : {}),
+        ...(Array.isArray(item.option_items) ? {
+          option_items: item.option_items.map(row => ({ ...row, variant_value_index: row.variantIndex ?? row.variant_value_index })),
+        } : {}),
+      });
       return { baseProductUnit: price, optionTotal: 0, ingredientDiff: 0, baseUnit: price };
     }
     // ????? ????: unit_price_override ??? ????????? variant_unit_price; ????? ? ???? ???????? (????? ??? ?????????????? ? variant_unit_price: 0)

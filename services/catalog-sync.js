@@ -136,7 +136,8 @@ async function recordTenantChange(options) {
     revision: revisionOffset(result.insertId, index), tenant_id: tenant, store_id: Number(row.id),
     entity_type: String(options.entityType || 'product'), entity_id: id(options.entityId), operation: String(options.operation || 'upsert'),
   }));
-  scheduleAfterCommit(options.db, changes);
+  if (Array.isArray(options.pendingChanges)) options.pendingChanges.push(...changes);
+  if (options.deferEmit !== true) scheduleAfterCommit(options.db, changes);
   return changes;
 }
 

@@ -4,6 +4,13 @@
     <div class="product-tabs" id="productTabs"></div>
   </div>
 
+  <div class="shop-checkout-sending-overlay product-tab-saving-overlay hidden" id="productTabSavingOverlay" role="status" aria-live="polite">
+    <div class="shop-checkout-sending-card">
+      <div class="shop-checkout-sending-spinner" aria-hidden="true"></div>
+      <div class="shop-checkout-sending-text">Сохраняем товар…</div>
+    </div>
+  </div>
+
   <div class="panel-body no-scrollbar" id="productInfoBody">
     <div id="badgeDetails" class="hidden"></div>
     <div id="badgeEmpty" class="empty-state hidden">
@@ -190,6 +197,7 @@
                   <option value="single">Один</option>
                   <option value="multiple_group">Несколько (лимит группы)</option>
                   <option value="multiple_item">Несколько (лимит на товар)</option>
+                  <option value="composition">Состав товара</option>
                   <option value="packaging">Упаковка</option>
                 </select>
                 <div class="new-order-right-select-wrap product-fulfillment-select" id="optionGroupTypeSelect">
@@ -314,15 +322,15 @@
             <div class="option-picker-layout">
               <div class="option-picker-parents" id="optionPickerParents"></div>
               <div class="option-picker-main">
-                <div class="option-picker-top">
-                  <button class="btn btn-icon" id="optionPickerSearchToggle" type="button" title="Поиск" aria-label="Поиск"><i class="fas fa-search"></i></button>
-                  <input class="control" id="optionPickerSearch" type="search" placeholder="Поиск по названию" />
-                  <div class="option-picker-tabs" id="optionPickerTabs"></div>
-                </div>
+                <div class="option-picker-tabs" id="optionPickerTabs"></div>
                 <div class="option-picker-controls">
-                  <label class="option-picker-select-all" for="optionPickerSelectAll">
+                  <label class="option-picker-select-all" for="optionPickerSelectAll" title="Выделить все">
                     <input id="optionPickerSelectAll" type="checkbox" aria-label="Выделить все в категории" />
-                    <span id="optionPickerSelectAllLabel">Выделить все</span>
+                    <span id="optionPickerSelectAllLabel" class="hidden">Выделить все</span>
+                  </label>
+                  <label class="option-picker-search">
+                    <i class="fas fa-search" aria-hidden="true"></i>
+                    <input class="control" id="optionPickerSearch" type="search" placeholder="Поиск по названию" aria-label="Поиск по названию" />
                   </label>
                 </div>
                 <div class="option-picker-list" id="optionPickerList"></div>

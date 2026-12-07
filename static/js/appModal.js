@@ -19,6 +19,7 @@
   let currentOnSave = null;
   let currentOnSecondarySave = null;
   let currentOnClose = null;
+  let currentPresentationClass = null;
   let closeSeq = 0;
   let dismissConfirmation = null;
 
@@ -266,6 +267,7 @@
   }
 
   function clearBody() {
+    for (const child of bodyEl.children) child.__shopProductPresentationCleanup?.();
     bodyEl.innerHTML = "";
   }
 
@@ -364,6 +366,9 @@
 
     setTitle(options.title || "");
     setContent(options.content || "");
+    if (currentPresentationClass) modal.classList.remove(currentPresentationClass);
+    currentPresentationClass = options.presentationClass || null;
+    if (currentPresentationClass) modal.classList.add(currentPresentationClass);
     setHeaderNotice(options.headerNotice || "");
     setFooterNotice("");
     modal.classList.toggle("app-modal-footer-hidden", options.hideFooter === true);

@@ -35,7 +35,7 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
     container.__shopRenderedComboMain = false;
   }
 
-  container.innerHTML = "";
+  container.__shopProductPresentationCleanup?.();
 
   if (!['order', 'preorder'].includes(product.sale_mode)) product = await runtime.ensureProduct(product.id);
   if (!product || !['order', 'preorder'].includes(product.sale_mode)) throw new Error('PREORDER_SETTINGS_INVALID');
@@ -119,6 +119,7 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
       ...locked.map(item => ({
         ...group,
         id: `locked:${group.id}:${item.id}`,
+        presentation_group_id: group.id,
         title: document.body?.matches(".page-shop") ? group.title : group.title + " · Закреплено",
         selection_type: "single",
         is_required: true,
@@ -126,7 +127,7 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
         max_select: 1,
         items: [item],
       })),
-      ...(choices.length || Number(group.min_select) > 0 ? [{ ...group, is_required: false, items: choices }] : []),
+      ...(choices.length || Number(group.min_select) > 0 ? [{ ...group, presentation_group_id: group.id, is_required: false, items: choices }] : []),
     ];
   });
   const allowPreorderOptions = runtime.getProductPreorderProducts(product).length > 0;
@@ -181,7 +182,7 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
     });
   });
 
-  const editingItem = cartKey ? runtime.getCartItemByKey(cartKey) : null;
+  let editingItem = cartKey ? runtime.getCartItemByKey(cartKey) : null;
   const giftItem = editingItem || prefillItem;
   const isAutoAddGift = Number(giftItem?.auto_add) === 1 && Number(giftItem?.auto_add_group_id) > 0;
   const isReadOnlyView = readOnly === true || isAutoAddGift || Number(giftItem?.is_gift_reward) === 1;
@@ -497,10 +498,13 @@ optionGroups.forEach((group) => {
   // 3) округляем скидку до 2 знаков
   const calculateProductDiscountAmount = runtime.calculateProductDiscountAmount;
 
+  let syncImmersiveHeader = () => {};
+  let queueProductCartFlight = () => {};
   let refreshPackagingUi = () => {};
   let refreshPreorderUi = () => {};
   let updateActionText = () => {
     if (!isRenderCurrent() || !container.isConnected) return;
+    syncImmersiveHeader();
     refreshPackagingUi();
     selectedPreorderInfo = runtime.getProductPreorderInfo(product, { option_items: runtime.collectSelectedOptionItems(optionGroups, selectionState) });
     available = baseAvailable && (configurationOnly || isSelectionMode || selectedPreorderInfo?.isOpen !== false);
@@ -1227,7 +1231,8 @@ optionGroups.forEach((group) => {
   // На мобильных: синхронизируем кнопки с единым блоком
   const isMobile = window.matchMedia("(max-width: 768px)").matches || (document.body?.classList.contains("page-kso") && container.id === "shopDetailsPageContent");
   if (isMobile && runtime.elMobileProductActions) {
-    runtime.elMobileProductActions.classList.remove("is-read-only-back");
+    runtime.elMobileProductActions.classList.remove("is-read-only-back", 'is-combo-return');
+    if (runtime.elMobileQtyWrap) runtime.elMobileQtyWrap.hidden = false;
   }
   if (inlineActions && runtime.elMobileProductActions) runtime.elMobileProductActions.classList.add("hidden");
   if (isMobile && !inlineActions && !isReadOnlyView && runtime.elMobileProductActions && runtime.elMobileQtyWrap && runtime.elMobileAddToCartBtn) {
@@ -1461,7 +1466,7 @@ optionGroups.forEach((group) => {
 
   // Привязка избранного к десктопной кнопке в хедере правой панели
   const desktopFavBtn = document.getElementById("shopCartFavBtn");
-  if (desktopFavBtn) {
+  if (desktopFavBtn && !container.closest('.shop-product-immersive')) {
     const freshBtn = desktopFavBtn.cloneNode(true);
     desktopFavBtn.replaceWith(freshBtn);
     freshBtn.classList.remove("is-active", "is-busy");
@@ -1482,7 +1487,139 @@ optionGroups.forEach((group) => {
   }
 
   if (!isRenderCurrent()) return;
-  container.appendChild(wrap);
+  container.replaceChildren(wrap);
+
+  const immersiveShell = container.closest('.shop-product-immersive');
+  if (immersiveShell && document.body.matches('.page-shop:not(.page-kso)')) {
+    wrap.classList.add('shop-pd--immersive');
+    const scroller = wrap.querySelector('.shop-pd-scroll');
+    const mainTitle = wrap.querySelector('.shop-pd-title');
+    const header = immersiveShell.querySelector('.shop-details-page-header, .app-modal-header');
+    const headerTitle = header?.querySelector('.shop-details-page-header-title, .app-modal-title');
+    const favoriteControl = header?.querySelector('#shopDetailsPageFavoriteBtn, #shopSheetFavBtn');
+    const favoriteRestricted = favoriteControl?.disabled === true;
+    const syncFavoriteVisibility = () => {
+      const token = runtime.getCustomerToken();
+      favoriteControl?.classList.toggle('hidden', !token || token.startsWith('g_') || favoriteRestricted);
+    };
+    syncFavoriteVisibility();
+    window.addEventListener('shop:customer-profile-changed', syncFavoriteVisibility);
+    let cartFlight = null;
+    const flightPhoto = heroMedia.querySelector('img');
+    let preparedFlightPhoto = null;
+    const prepareFlightPhoto = () => {
+      preparedFlightPhoto = runtime.prepareProductCartFlight(flightPhoto);
+    };
+    prepareFlightPhoto();
+    flightPhoto?.addEventListener('load', prepareFlightPhoto);
+    queueProductCartFlight = () => {
+      if (editMode || isReadOnlyView || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      if (preparedFlightPhoto?.image.src !== (flightPhoto?.currentSrc || flightPhoto?.src)) prepareFlightPhoto();
+      cartFlight = { productId: Number(product.id), prepared: preparedFlightPhoto };
+    };
+
+    headerTitle?.classList.remove('hidden');
+    if (immersiveShell.id === 'appModal') {
+      const closeButton = header?.querySelector('#shopSheetBackBtn');
+      if (closeButton) {
+        closeButton.innerHTML = '<i class="fas fa-xmark" aria-hidden="true"></i>';
+        closeButton.setAttribute('aria-label', '\u0417\u0430\u043a\u0440\u044b\u0442\u044c');
+      }
+    }
+    const hero = scroller.querySelector('.shop-product-hero');
+    const heroTools = document.createElement('div');
+    heroTools.className = 'shop-product-hero-tools';
+    const heroBadges = document.createElement('div');
+    heroBadges.className = 'shop-product-hero-badges';
+    heroMedia.querySelectorAll('.sp-media-pill.is-preorder, .shop-product-hero-discount-badge, .shop-product-hero-bogo-badge').forEach(badge => heroBadges.appendChild(badge));
+    heroTools.appendChild(heroBadges);
+    const configurationLabel = runtime.getCatalogMediaPillLabel(product, true, 0, { configurationOnly: true, showIngredientControls });
+    if (configurationLabel) {
+      const cloud = document.createElement('button');
+      cloud.type = 'button';
+      cloud.className = 'shop-product-hero-configure';
+      const icon = document.createElement('i');
+      icon.className = 'fas fa-pen';
+      icon.setAttribute('aria-hidden', 'true');
+      const cloudContent = document.createElement('span');
+      cloudContent.className = 'shop-product-hero-configure-content';
+      cloudContent.append(icon, document.createTextNode('\u041d\u0430\u0441\u0442\u0440\u043e\u0438\u0442\u044c \u0441\u043e\u0441\u0442\u0430\u0432'));
+      cloud.appendChild(cloudContent);
+      cloud.addEventListener('click', event => {
+        event.stopPropagation();
+        const target = surface.querySelector('.shop-pd-variants--capsule, .shop-pd-option-product-block, .shop-pd-ingredients');
+        if (!target) return;
+        const offset = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+        scroller.scrollTo({ top: Math.max(0, offset - (header?.offsetHeight || 74) - 12), behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+      });
+      heroTools.appendChild(cloud);
+    }
+    heroMedia.appendChild(heroTools);
+    const heroCloud = heroTools.querySelector('.shop-product-hero-configure');
+    let lastCloudOpacity = '';
+    const surface = document.createElement('div');
+    surface.className = 'shop-product-immersive-surface';
+    Array.from(scroller.children).forEach((child) => {
+      if (child !== hero) surface.appendChild(child);
+    });
+    scroller.appendChild(surface);
+    let frame = 0, start = 0, distance = 1, lastProgress = '', lastBlur = '';
+    const updateProgress = () => {
+      frame = 0;
+      if (!isRenderCurrent() || !container.isConnected) return;
+      const scrollOffset = Math.max(0, scroller.scrollTop);
+      const blur = `${Math.min(24, 10 + scrollOffset / 6).toFixed(2)}px`;
+      const cloudOpacity = Math.max(0, 1 - scrollOffset / 100).toFixed(3);
+      if (heroCloud && cloudOpacity !== lastCloudOpacity) {
+        heroCloud.style.opacity = cloudOpacity;
+        heroCloud.inert = Number(cloudOpacity) === 0;
+        lastCloudOpacity = cloudOpacity;
+      }
+      if (blur !== lastBlur) {
+        wrap.style.setProperty('--product-photo-blur', blur);
+        lastBlur = blur;
+      }
+      const progress = String(Math.max(0, Math.min(1, (scroller.scrollTop - start) / distance)).toFixed(3));
+      if (progress !== lastProgress) {
+        immersiveShell.style.setProperty('--product-header-progress', progress);
+        lastProgress = progress;
+      }
+    };
+    const scheduleProgress = () => { if (!frame) frame = requestAnimationFrame(updateProgress); };
+    const measure = () => {
+      const titleTop = mainTitle.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+      const headerHeight = header?.getBoundingClientRect().height || 64;
+      start = Math.max(0, titleTop - headerHeight - 36);
+      distance = Math.max(36, mainTitle.offsetHeight + 36);
+      scheduleProgress();
+    };
+    syncImmersiveHeader = () => {
+      const label = [product.name, variantState.label].filter(Boolean).join(' \u00b7 ');
+      if (headerTitle && headerTitle.textContent !== label) headerTitle.textContent = label;
+    };
+    syncImmersiveHeader();
+    scroller.addEventListener('scroll', scheduleProgress, { passive: true });
+    const resizeObserver = new ResizeObserver(measure);
+    resizeObserver.observe(scroller);
+    resizeObserver.observe(mainTitle);
+    measure();
+    container.__shopProductPresentationCleanup = () => {
+      cancelAnimationFrame(frame);
+      resizeObserver.disconnect();
+      window.removeEventListener('shop:customer-profile-changed', syncFavoriteVisibility);
+      flightPhoto?.removeEventListener('load', prepareFlightPhoto);
+      if (cartFlight) {
+        const flight = cartFlight;
+        cartFlight = null;
+        requestAnimationFrame(() => requestAnimationFrame(() => runtime.animateProductCartFlight(flight)));
+      }
+      queueProductCartFlight = () => {};
+      scroller.removeEventListener('scroll', scheduleProgress);
+      immersiveShell.style.removeProperty('--product-header-progress');
+      syncImmersiveHeader = () => {};
+      delete container.__shopProductPresentationCleanup;
+    };
+  }
 
   actionBtn.addEventListener("click", async () => {
     if (isReadOnlyView) {
@@ -1654,6 +1791,12 @@ optionGroups.forEach((group) => {
       return;
     }
     if (editMode && editingItem) {
+      const currentEditingItem = runtime.getCartItemByKey(cartKey);
+      if (!currentEditingItem) {
+        runtime.showToast('Позиция больше не находится в корзине. Откройте её заново.');
+        return;
+      }
+      editingItem = currentEditingItem;
       // режим редактирования: обновляем qty и конфигурацию, с merge если совпало
       const sameItem = runtime.getCartItemByKey(nextKey);
 
@@ -1791,6 +1934,7 @@ optionGroups.forEach((group) => {
     }
 
     // Закрываем карточку и показываем корзину
+    queueProductCartFlight();
     if (onBack && typeof onBack === "function") {
       onBack();
     } else {
@@ -1801,7 +1945,7 @@ optionGroups.forEach((group) => {
   if (isReadOnlyView) {
     wrap.classList.add("shop-pd-read-only-gift");
     if (Array.isArray(variants) && variants.length) {
-      const topVariantSection = wrap.querySelector(".shop-pd-scroll > .shop-pd-options");
+      const topVariantSection = wrap.querySelector(".shop-pd-scroll > .shop-pd-options, .shop-product-immersive-surface > .shop-pd-options");
       if (topVariantSection) {
         const variantNodes = Array.from(topVariantSection.querySelectorAll("[data-variant-index]"));
         const selectedNode = variantNodes.find((node) => node.classList.contains("is-selected")) || variantNodes[0] || null;

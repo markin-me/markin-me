@@ -2983,6 +2983,7 @@
         unit_id: Number(primaryVariantGroup?.unit_id || product?.base_unit_id || product?.unit_id || 0),
         base_qty: Number(product?.base_qty || 1),
         variant_group: primaryVariantGroup ? {
+          id: Number(primaryVariantGroup?.id || primaryVariantGroup?.variant_group_id || 0),
           unit_id: Number(primaryVariantGroup?.unit_id || 0),
           default_value_index: Number(primaryVariantGroup?.default_value_index || 0),
           values: Array.isArray(primaryVariantGroup?.values) ? [...primaryVariantGroup.values] : [],
@@ -7048,6 +7049,8 @@
               name: String(ing?.name || ""),
             }))
             : [],
+          option_items: cloneComboValue(row.option_items || []),
+          option_item_ids: (row.option_items || []).map(option => Number(option.id)),
           unit_price_override: row?.unit_price_override != null ? Number(row.unit_price_override) : null,
         })).filter((row) => Number(row.product_id || 0) > 0);
 
@@ -7104,7 +7107,8 @@
           const optionQty = Math.max(0, Number(opt?.qty || 0));
           if (!(optionId > 0) || !(optionQty > 0)) return null;
           const groupId = Number(opt?.group_id || 0);
-          const variantValueIndex = Number.isFinite(Number(opt?.variantIndex)) ? Number(opt.variantIndex) : null;
+          const rawVariantIndex = opt?.variantIndex ?? opt?.variant_value_index;
+          const variantValueIndex = rawVariantIndex != null && Number.isFinite(Number(rawVariantIndex)) ? Number(rawVariantIndex) : null;
           const variantGroupId = Number(opt.variant_group_id || 0) || resolveOptionItemVariantGroupId(groupId, optionId);
           let variantLabel = String(opt.variant_label || '').trim();
           if (variantValueIndex != null) {
@@ -7489,21 +7493,49 @@
     let paymentDeferred = false;
     const id = Number(orderId || 0);
     if (!(id > 0)) return;
-    if (state.rightCheckoutSubmittingByOrder.get(id)) return;
-    const index = getRightOrderIndexById(id);
+    let index = getRightOrderIndexById(id);
     if (index < 0) return;
+    const sessionRevision = checkoutSessionRevision;
+    const submitScope = `${getTenantIdFromStorage()}:${getStoreIdFromStorage()}`;
+    const isSubmitContextCurrent = () => sessionRevision === checkoutSessionRevision
+      && submitScope === `${getTenantIdFromStorage()}:${getStoreIdFromStorage()}`;
     let order = state.rightOrders[index] || {};
+    state.rightCheckoutSubmittingByOrder.set(id, true);
     try {
       await loadRightAutoAdd({ force: true, order });
     } catch (error) {
+      if (!isSubmitContextCurrent()) return;
       console.error('Auto-add order refresh failed', error);
       showNewOrderAlert("Не удалось проверить условия автодобавления. Повторите сохранение.");
       return;
     }
+    if (!isSubmitContextCurrent()) return;
+    index = getRightOrderIndexById(id);
+    if (index < 0) return;
+    order = state.rightOrders[index] || {};
     const form = order.form && typeof order.form === "object" ? { ...order.form } : {};
     form.cartItems = normalizeRightOrderCartItemsWithAutoAdd(id, Array.isArray(form.cartItems) ? form.cartItems : []);
     state.rightOrders[index] = { ...order, form };
     order = state.rightOrders[index] || order;
+    const formInputKey = current => JSON.stringify({
+      fields: { ...(current?.form || {}), cartItems: undefined },
+      cart: (current?.form?.cartItems || []).map(item => serializeDurableCartIntent(item, { includeAutomatic: true })).filter(Boolean),
+      bonusRequested: state.rightBonusRedeemEnabledByOrder.get(id) === true,
+      bonusAmount: Number(state.rightBonusRedeemAmountByOrder.get(id) || 0),
+    });
+    const initialInputKey = formInputKey(order);
+    const isSubmitFormCurrent = () => {
+      if (!isSubmitContextCurrent()) return false;
+      const current = state.rightOrders.find(row => Number(row.id) === id);
+      if (current && formInputKey(current) === initialInputKey) {
+        index = getRightOrderIndexById(id);
+        order = current;
+        return true;
+      }
+      setRightOrderSubmitFeedback(id, false);
+      showNewOrderAlert('Данные заказа изменились во время подготовки. Проверьте их и повторите сохранение.');
+      return false;
+    };
     const submitMode = String(order?.mode || "add").toLowerCase();
     const editOrderId = Number(order?.editOrderId || 0);
     const isEditSubmit = submitMode === "edit" && editOrderId > 0;
@@ -7567,22 +7599,27 @@
         clientId > 0 ? measureOrderStage('prepare-bonus', editOrderId || id, () => ensureRightBonusCardLoaded(clientId, { strict: true })) : Promise.resolve(null),
 
       ]);
+      if (!isSubmitFormCurrent()) return;
       order = state.rightOrders[index] || order;
       const resolvedClientId = Number(order?.form?.clientId || 0);
       if (resolvedClientId > 0 && !state.rightBonusCardByClientId.has(resolvedClientId)) {
         await measureOrderStage('prepare-resolved-client-bonus', editOrderId || id, () => ensureRightBonusCardLoaded(resolvedClientId));
+        if (!isSubmitFormCurrent()) return;
         order = state.rightOrders[index] || order;
       }
       // Benefits can change the subtotal used by delivery pricing.
       if (isDeliveryMethod) {
         await measureOrderStage('prepare-delivery-after-benefits', editOrderId || id, () => ensureRightDeliveryQuoteFresh(order, getRightOrderLiveSummary(order, { force: true }), { render: true }));
+        if (!isSubmitFormCurrent()) return;
         order = state.rightOrders[index] || order;
       }
     } catch (error) {
+      if (!isSubmitContextCurrent()) return;
       setRightOrderSubmitFeedback(id, false);
       showNewOrderAlert(getRightOrderBenefitsActionErrorMessage(error));
       return;
     }
+    if (!isSubmitFormCurrent()) return;
     if (cartItems.some((item) => String(item?.durableDraftIssue || "").trim())) {
       setRightOrderSubmitFeedback(id, false);
       showNewOrderAlert("В восстановленном черновике есть недоступные товары или параметры. Исправьте позиции перед оформлением.");
@@ -7622,6 +7659,7 @@
     }
 
     const preorderAvailability = await ensureRightPreorderAvailability(order,{force:true});
+    if (!isSubmitFormCurrent()) return;
     if (preorderAvailability.data) timeOptionCode = 'on_date';
     if (preorderAvailability.error || (preorderAvailability.data && !preorderAvailability.data.dates.length)) {
       setRightOrderSubmitFeedback(id, false);
@@ -7848,6 +7886,7 @@
 
     {
       const paymentPayload = await openRightOrderPaymentDraft(order);
+      if (!isSubmitFormCurrent()) return;
       if (!paymentPayload) {
         setRightOrderSubmitFeedback(id, false);
         return;
@@ -7901,6 +7940,7 @@
         submittedOrder = json?.data?.order || null;
         if (json?.data?.operationError) paymentStepError = json.data.operationError;
       }
+      if (!isSubmitContextCurrent()) return;
       if (!isEditSubmit && submittedStockLevels.length) applyAuthoritativeOrderStockLevels(submittedStockLevels);
       if (submittedOrder) {
         document.dispatchEvent(new CustomEvent("dashboard:order-updated", { detail: { order: submittedOrder } }));
@@ -7952,6 +7992,7 @@
         showNewOrderAlert(`\u0417\u0430\u043a\u0430\u0437 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d, \u043d\u043e \u043e\u043f\u0435\u0440\u0430\u0446\u0438\u044f ${paymentStepError.stage || "payment"} \u043d\u0435 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043d\u0430: ${paymentStepError.error || paymentStepError.message || "UNKNOWN"}`);
       }
     } catch (e) {
+      if (!isSubmitContextCurrent()) return;
       if (String(e?.message || '').startsWith('AUTO_ADD_')) {
         await loadRightAutoAdd({ force: true });
         queueRenderRightOrderTabs();
@@ -7983,15 +8024,24 @@
           : (e?.message || "UNKNOWN");
       showNewOrderAlert(`\u041e\u0448\u0438\u0431\u043a\u0430 ${action} \u0437\u0430\u043a\u0430\u0437\u0430: ${errorMessage}`);
     } finally {
-      setRightOrderSubmitFeedback(id, false);
+      if (isSubmitContextCurrent()) setRightOrderSubmitFeedback(id, false);
     }
   }
 
   function submitRightOrder(orderId, options = {}) {
-    const run = () => submitRightOrderTask(orderId, options);
-    return window.CatalogRepository?.withForegroundWork
+    const id = Number(orderId || 0);
+    if (!(id > 0) || state.rightCheckoutSubmittingByOrder.get(id)) return Promise.resolve();
+    const sessionRevision = checkoutSessionRevision;
+    const submitScope = `${getTenantIdFromStorage()}:${getStoreIdFromStorage()}`;
+    const isCurrent = () => sessionRevision === checkoutSessionRevision
+      && submitScope === `${getTenantIdFromStorage()}:${getStoreIdFromStorage()}`;
+    state.rightCheckoutSubmittingByOrder.set(id, true);
+    const run = () => isCurrent() ? submitRightOrderTask(id, options) : undefined;
+    return Promise.resolve().then(() => window.CatalogRepository?.withForegroundWork
       ? window.CatalogRepository.withForegroundWork(run)
-      : run();
+      : run()).finally(() => {
+        if (isCurrent() && state.rightCheckoutSubmittingByOrder.get(id)) setRightOrderSubmitFeedback(id, false);
+      });
   }
 
   function getTenantIdFromStorage() {
@@ -8041,12 +8091,28 @@
     return { ingredient_id: ingredientId, quantity };
   }
 
-  function serializeDurableCartIntent(item) {
-    if (isGiftRewardCartItem(item) || Number(item?.auto_add || 0) === 1) return null;
+  function serializeDurableOptionIntent(row) {
+    const id = Number(row?.id || row?.option_item_id || 0);
+    const qty = Number(row?.qty ?? row?.quantity ?? 1);
+    if (!(id > 0) || !(qty > 0)) return null;
+    const index = row?.variantIndex ?? row?.variant_value_index;
+    return {
+      id, qty,
+      group_id: Number(row?.group_id || 0) || null,
+      target_product_id: Number(row?.target_product_id || row?.product_id || 0) || null,
+      variant_group_id: Number(row?.variant_group_id || 0) || null,
+      variant_value_index: index != null && Number.isFinite(Number(index)) ? Number(index) : null,
+      ingredients: (row?.ingredients || []).map(serializeDurableIngredientIntent).filter(Boolean),
+      ...(Array.isArray(row?.option_items) ? { option_items: row.option_items.map(serializeDurableOptionIntent).filter(Boolean) } : {}),
+    };
+  }
+
+  function serializeDurableCartIntent(item, options = {}) {
+    if (options.includeAutomatic !== true && (isGiftRewardCartItem(item) || Number(item?.auto_add || 0) === 1)) return null;
     const qty = Math.max(1, Number(item?.qty || item?.quantity || 1));
     if (String(item?.type || "") === "combo") {
       const comboId = Number(item?.combo_id || 0);
-      const selections = (Array.isArray(item?.selections) ? item.selections : [])
+      const selections = getComboSeedSelectionsFromCartItem(item)
         .map((row, index) => ({
           block_index: Number.isFinite(Number(row?.block_index)) ? Number(row.block_index) : index,
           block_id: Number(row?.block_id || 0) || null,
@@ -8055,6 +8121,7 @@
           variant_value_index: Number.isFinite(Number(row?.variant_value_index)) ? Number(row.variant_value_index) : null,
           ingredients_display: (Array.isArray(row?.ingredients_display) ? row.ingredients_display : [])
             .map(serializeDurableIngredientIntent).filter(Boolean),
+          option_items: (row?.option_items || []).map(serializeDurableOptionIntent).filter(Boolean),
         }))
         .filter((row) => row.product_id > 0);
       if (!(comboId > 0) && !selections.length) return null;
@@ -8079,13 +8146,7 @@
       variant_value_index: variantGroupId && Number.isFinite(Number(item?.variant?.selected_index))
         ? Number(item.variant.selected_index)
         : null,
-      option_items: (Array.isArray(item?.option_items) ? item.option_items : []).map((row) => ({
-        id: Number(row?.id || 0),
-        group_id: Number(row?.group_id || 0) || null,
-        qty: Math.max(0, Number(row?.qty || 0)),
-        variant_value_index: Number.isFinite(Number(row?.variantIndex)) ? Number(row.variantIndex) : null,
-        ingredients: (Array.isArray(row?.ingredients) ? row.ingredients : []).map(serializeDurableIngredientIntent).filter(Boolean),
-      })).filter((row) => row.id > 0 && row.qty > 0),
+      option_items: (Array.isArray(item?.option_items) ? item.option_items : []).map(serializeDurableOptionIntent).filter(Boolean),
       ingredients: (Array.isArray(item?.ingredients) ? item.ingredients : [])
         .map(serializeDurableIngredientIntent).filter(Boolean),
       comment: String(item?.comment || "").trim() || null,
@@ -14947,6 +15008,7 @@
         baseQty: Number(selectedProduct?.base_qty || 1),
         variantUnitId: Number(primaryVariantGroup?.unit_id || selectedProduct?.base_unit_id || selectedProduct?.unit_id || 0),
         variantGroup: primaryVariantGroup ? {
+          id: Number(primaryVariantGroup?.id || primaryVariantGroup?.variant_group_id || 0),
           unit_id: Number(primaryVariantGroup?.unit_id || 0),
           default_value_index: Number(primaryVariantGroup?.default_value_index || 0),
           values: variantValuesRaw,
@@ -15022,6 +15084,7 @@
           unit_id: Number(one?.variantUnitId || 0),
           base_qty: Number(one?.baseQty || 1),
           variant_group: one?.variantGroup ? {
+            id: Number(one.variantGroup?.id || one.variantGroup?.variant_group_id || 0),
             unit_id: Number(one.variantGroup?.unit_id || 0),
             default_value_index: Number(one.variantGroup?.default_value_index || 0),
             values: Array.isArray(one.variantGroup?.values) ? [...one.variantGroup.values] : [],
@@ -15076,6 +15139,7 @@
           unit_id: Number(item?.variantUnitId || 0),
           base_qty: Number(item?.baseQty || 1),
           variant_group: item?.variantGroup ? {
+            id: Number(item.variantGroup?.id || item.variantGroup?.variant_group_id || 0),
             unit_id: Number(item.variantGroup?.unit_id || 0),
             default_value_index: Number(item.variantGroup?.default_value_index || 0),
             values: Array.isArray(item.variantGroup?.values) ? [...item.variantGroup.values] : [],
@@ -15131,7 +15195,14 @@
           safeIndex,
           Number(section?.pricing?.base_price || 0)
         );
-        const sectionOldPrice = roundPrice(sectionBasePrice + ingredientDiff);
+        const configuredPrice = section.pricing?.use_product_configuration === true
+          ? window.SharedProductDetails.getSelectionPresentation(section.product_id, {
+              ...(section.pricing?.variant_group?.id ? { variant_group_id: section.pricing.variant_group.id } : {}),
+              variant_value_index: safeIndex,
+              ingredients: (section.ingredients || []).map(row => ({ ...row, quantity: row.qty ?? row.quantity })),
+              option_items: section.option_items.map(row => ({ ...row, variant_value_index: row.variantIndex ?? row.variant_value_index })),
+            }).price : null;
+        const sectionOldPrice = roundPrice(configuredPrice ?? sectionBasePrice + ingredientDiff);
         sumOld += sectionOldPrice;
         return { ...section, old_price: sectionOldPrice, price: sectionOldPrice, variant };
       });
@@ -15185,7 +15256,9 @@
     const marginConfig = typeof product?.pricing_config_json === 'string' ? JSON.parse(product.pricing_config_json) : product?.pricing_config_json;
     const marginPrice = marginConfig?.mode === 'auto' && marginConfig.target_margin != null
       ? window.SharedProductDetails.getTargetMarginPrice(item.product_id, {
-          variant_group_id: item.pricing?.variant_group?.id || item.pricing?.variant_group?.variant_group_id,
+          ...((item.pricing?.variant_group?.id || item.pricing?.variant_group?.variant_group_id) ? {
+            variant_group_id: item.pricing.variant_group.id || item.pricing.variant_group.variant_group_id,
+          } : {}),
           variant_value_index: safeIndex,
           option_items: (item.option_items || []).map(row => ({ ...row, variant_value_index: row.variantIndex ?? row.variant_value_index })),
           ingredients: (item.ingredients || []).map(row => ({ ...row, quantity: row.qty ?? row.quantity })),
@@ -15645,6 +15718,7 @@
         unit_id: Number(primaryVariantGroup?.unit_id || product?.base_unit_id || product?.unit_id || 0),
         base_qty: Number(product?.base_qty || 1),
         variant_group: primaryVariantGroup ? {
+          id: Number(primaryVariantGroup?.id || primaryVariantGroup?.variant_group_id || 0),
           unit_id: Number(primaryVariantGroup?.unit_id || 0),
           default_value_index: Number(primaryVariantGroup?.default_value_index || 0),
           values: Array.isArray(primaryVariantGroup?.values) ? [...primaryVariantGroup.values] : [],
@@ -17139,12 +17213,14 @@
           selected_index: safeVariantIndex,
         },
         pricing: {
+          use_product_configuration: isNewOrderEditorSurface() && !isCheckoutScreenActive(),
           base_price: Number(product?.price || sel?.unit_price_before_discount || 0),
           old_price: Number(product?.old_price || 0),
           base_unit_id: Number(product?.base_unit_id || product?.unit_id || 0),
           unit_id: Number(sel?.unit_id || vg?.unit_id || product?.base_unit_id || product?.unit_id || 0),
           base_qty: Number(product?.base_qty || 1),
           variant_group: vg ? {
+            id: Number(vg?.id || vg?.variant_group_id || 0),
             unit_id: Number(vg?.unit_id || 0),
             default_value_index: Number(vg?.default_value_index || 0),
             values: Array.isArray(vg?.values) ? [...vg.values] : [],
@@ -17880,7 +17956,7 @@
           variant_group_id: (state.productVariants.get(pid) || [])[0]?.id,
           ingredients: (sourceCartItem.ingredients || []).map((row) => ({ ...row, quantity: row.qty ?? row.quantity })),
           option_item_ids: (sourceCartItem.option_items || []).map((row) => Number(row.id)),
-          option_items: (sourceCartItem.option_items || []).map((row) => ({ ...row, variant_value_index: row.variantIndex })),
+          option_items: (sourceCartItem.option_items || []).map((row) => ({ ...row, variant_value_index: row.variantIndex ?? row.variant_value_index })),
         } : null;
         await window.SharedProductDetails.mount({
           container: host, productId: pid, product: getProductById(pid), passports,
@@ -24429,6 +24505,7 @@
           unit_price_override: Number(row?.unit_price_override ?? row?.price ?? 0),
           unit_price_before_discount: Number(row?.unit_price_before_discount ?? row?.old_price ?? row?.unit_price_override ?? row?.price ?? 0),
           ingredients_display: normalizeComboSelectionIngredients(row?.ingredients_display),
+          ...(Array.isArray(row.option_items) ? { option_items: cloneComboValue(row.option_items) } : {}),
         }))
       : [];
 
@@ -24502,6 +24579,7 @@
           selected_index: Number.isFinite(Number(variant?.selected_index)) ? Number(variant.selected_index) : 0,
         },
         pricing: {
+          use_product_configuration: comboId > 0 && (Array.isArray(section.option_items) || Array.isArray(fallback?.option_items)),
           base_price: roundPrice(Number(section?.pricing?.base_price || sectionOld || sectionPrice)),
           old_price: roundPrice(Number(section?.pricing?.old_price || sectionOld || sectionPrice)),
           option_total: 0,
@@ -24511,6 +24589,10 @@
           base_qty: Number(section?.pricing?.base_qty || 1),
           variant_group: section?.pricing?.variant_group ? deepCloneJson(section.pricing.variant_group, null) : null,
         },
+        ...((Array.isArray(section.option_items) || Array.isArray(fallback?.option_items)) ? {
+          option_items: cloneComboValue(section.option_items || fallback.option_items),
+          option_item_ids: (section.option_items || fallback.option_items).map(option => Number(option.id)),
+        } : {}),
         ingredients: (Array.isArray(section?.ingredients) ? section.ingredients : []).map((ing) => ({
           ingredient_id: Number(ing?.ingredient_id || 0),
           ingredient_name: String(ing?.ingredient_name || ing?.name || ""),
@@ -24617,6 +24699,7 @@
               selected_index: selectedVariantIndex,
             },
             pricing: {
+              use_product_configuration: comboId > 0 && Array.isArray(seed?.option_items),
               base_price: roundPrice(Number(product?.price || sectionOldPrice || sectionPrice)),
               old_price: roundPrice(Number(product?.old_price || sectionOldPrice || sectionPrice)),
               option_total: 0,
@@ -24636,6 +24719,10 @@
                   : [],
               } : null,
             },
+            ...(Array.isArray(seed?.option_items) ? {
+              option_items: cloneComboValue(seed.option_items),
+              option_item_ids: seed.option_items.map(option => Number(option.id)),
+            } : {}),
             ingredients: Array.isArray(ingredientsSnapshot)
               ? ingredientsSnapshot.map((ing) => ({ ...ing }))
               : [],
@@ -24656,6 +24743,7 @@
             unit_id: unitId,
             unit_price_override: sectionPrice,
             unit_price_before_discount: sectionOldPrice,
+            ...(Array.isArray(seed?.option_items) ? { option_items: cloneComboValue(seed.option_items) } : {}),
             ingredients_display: Array.isArray(ingredientsSnapshot)
               ? ingredientsSnapshot.map((ing) => ({
                 ingredient_id: Number(ing?.ingredient_id || 0),
@@ -24812,6 +24900,12 @@
           comboCartItem.checkout_require_all = Boolean(inferredRequireAll);
         }
       }
+    }
+    const configuredProductIds = [...new Set(sections.filter(section => section.pricing?.use_product_configuration)
+      .map(section => Number(section.product_id)))];
+    if (configuredProductIds.length) {
+      await getNewOrderSharedPassports(configuredProductIds);
+      await window.SharedProductDetails.prepareSelections(configuredProductIds);
     }
     return comboCartItem;
   }
@@ -25151,6 +25245,7 @@
   async function restoreCheckoutSession(session, opts = {}) {
     const isCurrent = typeof opts?.isCurrent === "function" ? opts.isCurrent : null;
     if (isCurrent && !isCurrent()) return false;
+    state.rightCheckoutSubmittingByOrder.clear();
     const src = session && typeof session === "object" ? session : {};
     const activeCategoryRaw = src.activeCategoryId;
     if (String(activeCategoryRaw) === CHECKOUT_SCREEN_ID) state.activeCategoryId = CHECKOUT_SCREEN_ID;

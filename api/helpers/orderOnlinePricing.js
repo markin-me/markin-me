@@ -3,7 +3,9 @@ const { checkStockAvailabilityForOrderItems } = require('./orderStock');
 
 const lockedOptionItemsSql = `
   SELECT g.id AS group_id, oi.id AS option_item_id, g.is_packaging, g.packaging_add_separately,
-         oi.qty_min, oi.default_variant_group_id, oi.default_variant_value_index
+         oi.qty_min,
+         CASE WHEN g.is_packaging=0 AND s.variant_override_enabled=1 THEN s.default_variant_group_id ELSE oi.default_variant_group_id END AS default_variant_group_id,
+         CASE WHEN g.is_packaging=0 AND s.variant_override_enabled=1 THEN s.default_variant_value_index ELSE oi.default_variant_value_index END AS default_variant_value_index
   FROM prod_option_assignments a
   JOIN prod_option_groups g ON g.tenant_id=a.tenant_id AND g.id=a.group_id AND g.is_active=1
   JOIN prod_option_items oi ON oi.tenant_id=g.tenant_id AND oi.group_id=g.id
@@ -48,6 +50,8 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
   }
   async function configuredPrice(id,selection,depth=0,includePackaging=true,allowHidden=false,costing=false,respectSources=false,storedConfiguration=false,marginBaseOnly=false) {
     if(depth>4)fail('CONFIGURATION_DEPTH_LIMIT',{product_id:id,depth});const p=await product(id,allowHidden);
+    if (storedConfiguration) selection = { ...selection, ...await normalizeProductConfiguration(db, tenantId, id,
+      { ...selection, ingredients: selection.ingredients || [] }, depth, true) };
     const config = typeof p.pricing_config_json === 'string' ? JSON.parse(p.pricing_config_json) : p.pricing_config_json;
     if (includePackaging) packagedIds.add(Number(id));
     let price=Number(costing ? (!respectSources || usesProductPriceSource(p, "composition") ? p.cost_price : 0) : p.price || 0);
@@ -502,14 +506,29 @@ async function normalizeProductConfiguration(conn, tenantId, productId, configur
     const price = row.price_override != null ? Number(row.price_override) : Number(row.ingredient_price || 0) / Number(row.ingredient_base_qty || 1);
     result.ingredient_price_diff += price * delta * factor;
   }
-  if (configuration.option_items != null) {
-    if (!Array.isArray(configuration.option_items) || configuration.option_items.length > 100) fail();
+  if (configuration.option_items != null || storedConfiguration) {
+    const configuredOptions = configuration.option_items ?? [];
+    if (!Array.isArray(configuredOptions) || configuredOptions.length > 100) fail();
     result.option_items = [];
     const [lockedRows] = await conn.query(lockedOptionItemsSql, [tenantId,productId]);
     const lockedIds = new Set(lockedRows.map(row => Number(row.option_item_id)));
     const lockedGroupIds = new Set(lockedRows.map(row => Number(row.group_id)));
+    const [groups] = await conn.query(`SELECT g.id,g.is_required,g.is_packaging,COALESCE(a.min_select,g.min_select) AS minimum,
+      COALESCE(a.max_select,g.max_select) AS maximum,g.selection_type
+      FROM prod_option_assignments a JOIN prod_option_groups g ON g.tenant_id=a.tenant_id AND g.id=a.group_id AND g.is_active=1
+      WHERE a.tenant_id=? AND a.assign_type='product' AND a.assign_id=? AND a.is_active=1`, [tenantId, productId]);
+    const assignedGroupIds = new Set(groups.map(group => Number(group.id)));
+    const requestedOptions = configuredOptions.filter(value => !storedConfiguration || value.group_id == null
+      || assignedGroupIds.has(Number(value.group_id)));
+    if (storedConfiguration) {
+      for (const row of lockedRows) {
+        if (requestedOptions.some(value => Number(value.id) === Number(row.option_item_id))) continue;
+        requestedOptions.push({ id: Number(row.option_item_id), qty: Math.max(1, Number(row.qty_min || 1)),
+          variant_group_id: row.default_variant_group_id, variant_value_index: row.default_variant_value_index });
+      }
+    }
     const selectedIds = new Set(), counts = new Map();
-    for (const value of configuration.option_items) {
+    for (const value of requestedOptions) {
       const id = Number(value.id), qty = Number(value.qty ?? value.quantity ?? 1);
       if (!Number.isSafeInteger(id) || selectedIds.has(id) || !Number.isSafeInteger(qty) || qty < 1) fail();
       selectedIds.add(id);
@@ -535,19 +554,17 @@ async function normalizeProductConfiguration(conn, tenantId, productId, configur
         variant_group_id: value.variant_group_id ?? fixed?.variant_group_id ?? option.default_variant_group_id ?? null,
         variant_value_index: value.variant_value_index ?? fixed?.variant_value_index ?? option.default_variant_value_index ?? null,
         ingredients: fixed?.ingredients || value.ingredients || [],
-      }, depth + 1, Boolean(fixed));
+        ...((fixed?.option_items ?? value.option_items) != null
+          ? { option_items: fixed?.option_items ?? value.option_items } : {}),
+      }, depth + 1, storedConfiguration || Boolean(fixed));
       result.option_items.push({ id, group_id: Number(option.group_id), qty, quantity: qty,
         title: option.product_name, name: option.product_name, target_product_id: Number(option.target_product_id),
         product_id: Number(option.target_product_id), ...selected,
         unit_id: selected.variant_group?.unit_id ?? null });
       if (!lockedIds.has(id)) counts.set(Number(option.group_id), (counts.get(Number(option.group_id)) || 0) + 1);
     }
-    const [groups] = await conn.query(`SELECT g.id,g.is_required,COALESCE(a.min_select,g.min_select) AS minimum,
-      COALESCE(a.max_select,g.max_select) AS maximum,g.selection_type
-      FROM prod_option_assignments a JOIN prod_option_groups g ON g.tenant_id=a.tenant_id AND g.id=a.group_id AND g.is_active=1
-      WHERE a.tenant_id=? AND a.assign_type='product' AND a.assign_id=? AND a.is_active=1 AND g.is_packaging=0`, [tenantId, productId]);
     if (lockedRows.some(row => Number(row.is_packaging) !== 1 && !selectedIds.has(Number(row.option_item_id)))) fail();
-    for (const group of groups) {
+    for (const group of groups.filter(group => Number(group.is_packaging) !== 1)) {
       const count = counts.get(Number(group.id)) || 0;
       if (count < Math.max(Number(group.minimum || 0), Number(group.is_required) === 1 && !lockedGroupIds.has(Number(group.id)) ? 1 : 0)
         || (group.selection_type === 'single' && count > 1) || (group.maximum != null && count > Number(group.maximum))) fail();

@@ -1,6 +1,32 @@
 ﻿const express = require("express");
 const { buildOrderRefundState } = require("./helpers/orderRefunds");
-const { annotateOrderPackaging, collectOrderPackagingItems } = require("./helpers/orderStock");
+const { annotateOrderPackaging } = require("./helpers/orderStock");
+
+function renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName) {
+  const rows = [];
+  const visit = (selection) => {
+    const options = Array.isArray(selection?.options) ? selection.options
+      : (Array.isArray(selection?.option_items) ? selection.option_items : []);
+    for (const option of options) {
+      const qty = Number(option?.qty ?? option?.quantity ?? 0);
+      if (!(qty > 0) || Number(option.is_packaging) === 1) continue;
+      const variant = mergeVariantUnit(option.variant_label || option.variantLabel, option.variant_unit || option.variantUnit);
+      const title = String(option.title || option.product_name || option.name || '\u041e\u043f\u0446\u0438\u044f').trim();
+      const text = variant ? `${qty > 1 ? qty + ' x ' : ''}${variant} ${title}` : `${qty} ${title}`;
+      rows.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(text)}</div>`);
+      const ingredients = Array.isArray(option.ingredients_display) ? option.ingredients_display : (option.ingredients || []);
+      for (const ingredient of ingredients) {
+        const quantity = Number(ingredient.qty ?? ingredient.quantity ?? 0);
+        if (!(quantity > 0)) continue;
+        const line = formatQtyUnitName(quantity, ingredient.unit_label || ingredient.unit || '', ingredient.name || '');
+        if (line) rows.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(line)}</div>`);
+      }
+      visit(option);
+    }
+  };
+  visit(item);
+  return rows.join('');
+}
 
 function createOrderPrintTemplateBuilder({ db, helpers }) {
   async function getStoreTimezone(tenantId, storeId) {
@@ -839,6 +865,7 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
           if (!line) return;
           compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(line)}</div>`);
         });
+        compositionLines.push(renderPrintOptionDetails(sel, escapeHtml, mergeVariantUnit, formatQtyUnitName));
       });
 
       const compositionHtml = compositionLines.length
@@ -902,24 +929,8 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
         if (line) compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(line)}</div>`);
       });
 
-      const selectedOptions = (Array.isArray(item?.options) ? item.options : [])
-        .filter((opt) => Number(opt?.qty ?? opt?.quantity ?? 0) > 0 && Number(opt.is_packaging) !== 1);
-      selectedOptions.forEach((opt) => {
-        const variant = mergeVariantUnit(opt?.variant_label || opt?.variantLabel, opt?.variant_unit || opt?.variantUnit);
-        const title = String(opt?.title || "Опция").trim();
-        const line = variant
-          ? `${variant} ${title}`.trim()
-          : `${Math.max(1, Number(opt?.qty || opt?.quantity || 1))} ${title}`.trim();
-        if (line) compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(line)}</div>`);
-      });
+      compositionLines.push(renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName));
 
-      if (assembly && ['assembly', 'assembly_batch'].includes(options.documentType)) {
-        const packaging = collectOrderPackagingItems(item);
-        if (packaging.length) {
-          compositionLines.push('<div class="receipt-composition-item receipt-composition-item--sub"><strong>УПАКОВКА</strong></div>');
-          for (const entry of packaging) compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(entry.qty + ' ' + entry.title)}</div>`);
-        }
-      }
       const compositionHtml = compositionLines.length
         ? `<div class="receipt-composition">${compositionLines.join("")}</div>`
         : "";
@@ -1059,6 +1070,10 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
         const scheduled=String(receiptOrder.scheduled_at || '').match(/^\d{4}-\d{2}-\d{2}[ T](\d{2}:\d{2})/);
         const asap=['asap','urgent'].includes(String(receiptOrder.time_option_code || '').toLowerCase());
         data.order={...data.order,schedule_date:scheduleDate.split('-').reverse().join('.'),schedule_text:scheduled && !asap ? `Ко времени: ${scheduled[1]}` : (asap && ['label','delivery'].includes(options.documentType)?'Быстрее':receiptOrder.time_option_title || (asap?'Как можно быстрее':''))};
+        if(['label','delivery'].includes(options.documentType) && receiptOrder.scheduled_at
+          && scheduleDate!==String(receiptOrder.created_at || '').slice(0,10)){
+          data.order.schedule_text=`${data.order.schedule_date} · ${data.order.schedule_text}`;
+        }
       }
       if(options.documentType==='assembly_batch' && options.assemblyGroups){
         const groups=options.assemblyGroups;
@@ -1092,13 +1107,13 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
         }else{
           const deliveryPaymentMethod=['cash','card'].includes(receiptOrder.payment_code)?receiptOrder.payment_code:payment.method;
           const methodText=({cash:'Наличными',card:'Картой'})[deliveryPaymentMethod] || collectionMethod;
-          const rows=[`<div style="margin-top:12px">${escapeHtml(methodText)}</div>`];
+          const rows=[];
           const tendered=Math.round(changeFrom*100);
           if(deliveryPaymentMethod==='cash' && tendered>0){
             rows.push(`<div class="pay"><span>Сдача с</span><span>${escapeHtml(moneyMinor(tendered))}</span></div>`);
             rows.push(`<div class="pay"><span>Сдача</span><span>${escapeHtml(moneyMinor(Math.max(0,tendered-due)))}</span></div>`);
           }
-          rows.push(`<div style="margin-top:12px;text-align:center;font-size:20px;font-weight:bold;break-inside:avoid">ПРИНЯТЬ: ${escapeHtml(moneyMinor(due))}</div>`);
+          rows.push(`<div style="margin-top:12px;text-align:center;font-size:20px;font-weight:bold;break-inside:avoid">${escapeHtml(String(methodText || '').toLocaleUpperCase('ru-RU'))}: ${escapeHtml(moneyMinor(due))}</div>`);
           data.payment.summary_html=rows.join('');
         }
         data.delivery.tear_line_html=require('./helpers/printTemplateSamples').getDeliveryTearLineHtml();
@@ -1109,17 +1124,45 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
         data.delivery.address = parts.filter(Boolean).join(', ');
       }
       if (options.documentType === 'label') {
-        const labelTemplate=String(templateHtml).replace(/<div class="label-header">\s*<span class="label-order">№\{\{\s*order.id\s*\}\}<\/span>\s*<span class="label-datetime">\{\{\s*order.created_at_short\s*\}\}<\/span>\s*<\/div>\s*<div class="label-schedule">\{\{\s*order.schedule_text\s*\}\}<\/div>/,require('./helpers/printTemplateSamples').getLabelHeaderHtml());
-        return receiptItems.map(item => {
+        const labelTemplate=require('./helpers/printTemplateSamples').normalizeSettingsHtml('label',templateHtml);
+        const pagedTemplate = labelTemplate.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi,
+          (_, open, css, close) => open + css.replace(/(^|[{}])([^{}]*)(?=\{)/g,
+            (_, boundary, selector) => boundary + selector.replace(/(^|[\s,>+~])body(?=[\s,.#[:>+~]|$)/g, '$1.print-label-page')) + close);
+        const pages = [];
+        let documentHtml = null;
+        const labelItems = receiptItems.flatMap(item => {
+          if (item.type !== 'combo') return [item];
+          const comboQty = Math.max(1, Number(item.quantity || item.qty || 1));
+          return (item.selections || []).map(selection => ({
+            ...selection, type: 'product',
+            product_name: selection.product_name || selection.name,
+            quantity: comboQty * Math.max(1, Number(selection.quantity || selection.qty || 1)),
+            variants: selection.variant_label ? [{ label: selection.variant_label, unit: selection.variant_unit }]
+              : (Array.isArray(selection.variants) ? selection.variants : []),
+            ingredients: Array.isArray(selection.ingredients_display) ? selection.ingredients_display : (selection.ingredients || []),
+            options: Array.isArray(selection.options) ? selection.options : (selection.option_items || []),
+          }));
+        });
+        for (const item of labelItems) {
           const quantity = Math.max(1, Number(item.quantity || item.qty || 1));
           const unit = { ...item, quantity: 1, qty: 1 };
           const content = item.type === 'combo' ? renderComboItem(unit, true) : renderProductItem(unit, true);
           const name = (content.match(/<b>([\s\S]*?)<\/b>/) || [,''])[1];
           const composition = (content.match(/<div class="receipt-composition">([\s\S]*)<\/div><\/td>/) || [,''])[1];
           const labelData = {...data, item:{...data.item, name, composition_html:composition.replace(/class="detail(?: sub| group)?"/g,'class="label-composition-item"'), variant_label:'', ingredient_quantity:'', ingredient_unit:'', ingredient_name:'', option_variant:'', option_title:'', client_composition:''}, composition:{html:composition}, gift:{name:'',html:''}};
-          const html = renderPrintTemplate(labelTemplate, labelData, new Set(["item.name"]));
-          return { html, copies: quantity };
-        });
+          const html = renderPrintTemplate(pagedTemplate, labelData, new Set(["item.name"]));
+          const body = html.match(/<body\b[^>]*>([\s\S]*?)<\/body\s*>/i);
+          documentHtml = html;
+          for (let copy = 0; copy < quantity; copy++) {
+            pages.push(`<div class="print-label-page">${body ? body[1] : html}</div>`);
+          }
+        }
+        if (!pages.length) return [];
+        const content = `<style>html,body{height:auto!important;min-height:0!important;max-height:none!important;margin:0!important;padding:0!important;overflow:visible!important;display:block!important}.print-label-page{break-after:page;page-break-after:always}.print-label-page:last-child{break-after:auto;page-break-after:auto}</style>${pages.join('')}`;
+        const html = /<body\b/i.test(documentHtml)
+          ? documentHtml.replace(/<body\b([^>]*)>[\s\S]*?<\/body\s*>/i, (_, attributes) => `<body${attributes}>${content}</body>`)
+          : content;
+        return [{ html, copies: 1 }];
       }
       let documentTemplate = ['assembly','assembly_batch'].includes(options.documentType)
         ? String(templateHtml).replace(/<thead\b[^>]*>[\s\S]*?<\/thead\s*>/gi, '')
@@ -1135,10 +1178,7 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
         documentTemplate=String(documentTemplate).replace('<header>№{{ order.id }} · {{ order.schedule_text }} · {{ delivery.type }}</header>',require('./helpers/printTemplateSamples').getAssemblyHeaderHtml());
       }
       if(options.documentType==='delivery'){
-        documentTemplate=String(documentTemplate).replace('<header>№{{ order.id }} · {{ order.schedule_text }}</header>',require('./helpers/printTemplateSamples').getAssemblyHeaderHtml());
-        if(!/\{\{\s*delivery.tear_line_html\s*\}\}/.test(documentTemplate)){
-          documentTemplate=documentTemplate.replace(/<\/body\s*>/i,'{{ delivery.tear_line_html }}</body>');
-        }
+        documentTemplate=require('./helpers/printTemplateSamples').normalizeSettingsHtml('delivery',documentTemplate);
       }
       const rendered = renderPrintTemplate(documentTemplate, data);
       return rendered + `<script>addEventListener('load',async()=>{await document.fonts.ready;const height=Math.ceil(document.body.scrollHeight*25.4/96+1);const style=document.createElement('style');style.textContent='@page{size:80mm '+height+'mm;margin:0}';document.head.append(style);});</script>`;
@@ -1640,11 +1680,19 @@ function makePrintApiRouter({ db, helpers, ordersEvents }) {
     }catch(error){console.error('Print control failed:',error);return res.status(500).json({ok:false,error:'PRINT_CONTROL_FAILED'});}
   });
 
+  const cleanedCompletedPrintScopes = new Set();
   async function claimNextPrintJob(tokenRow, context = null) {
     const tenantId = Number(tokenRow.tenant_id);
     const storeId = Number(tokenRow.store_id);
     const tokenId = Number(tokenRow.id);
     const agentId = Number(context?.agent?.id || 0);
+    const cleanupScope=`${tenantId}:${storeId}:${tokenId}`;
+    if(!cleanedCompletedPrintScopes.has(cleanupScope)){
+      await db.query(`DELETE r,j FROM print_jobs j
+        LEFT JOIN print_job_retries r ON r.tenant_id=j.tenant_id AND r.job_id=j.id
+        WHERE j.tenant_id=? AND j.store_id=? AND j.token_id=? AND j.status='done'`,[tenantId,storeId,tokenId]);
+      cleanedCompletedPrintScopes.add(cleanupScope);
+    }
     const storeClock = await getStoreClock(tenantId, storeId);
     const staleBeforeSql = storeClock.staleBeforeSql || helpers.formatUtcDateTime(Date.now() - 5 * 60 * 1000);
     const nowSql = storeClock.nowSql || helpers.formatUtcDateTime(Date.now());
@@ -2681,6 +2729,12 @@ function makePrintApiRouter({ db, helpers, ordersEvents }) {
       if(!context)return res.status(409).json({ok:false,error:'PRINT_AGENT_CONNECTION_MISMATCH'});
       const [rows]=await db.query(`SELECT id FROM print_jobs WHERE id=? AND tenant_id=? AND store_id=? AND token_id=?
         AND status='processing' AND deleted_at IS NULL AND claimed_by_agent_id=?`,[Number(req.params.id),tokenRow.tenant_id,tokenRow.store_id,tokenRow.id,context.agent.id]);
+      if(rows.length){
+        const clock=await getStoreClock(Number(tokenRow.tenant_id),Number(tokenRow.store_id));
+        await db.query(`UPDATE print_jobs SET locked_at=? WHERE id=? AND tenant_id=? AND store_id=? AND token_id=?
+          AND status='processing' AND deleted_at IS NULL AND claimed_by_agent_id=?`,
+          [clock.nowSql || helpers.formatUtcDateTime(Date.now()),Number(req.params.id),tokenRow.tenant_id,tokenRow.store_id,tokenRow.id,context.agent.id]);
+      }
       return res.json({ok:true,data:{ready:rows.length>0,print_control:await readPrintControl(tokenRow)}});
     }catch(error){console.error(error);return res.status(500).json({ok:false,error:'PRINT_JOB_VALIDATION_FAILED'});}
   });
@@ -2733,35 +2787,22 @@ function makePrintApiRouter({ db, helpers, ordersEvents }) {
       if (!Number.isFinite(jobId) || jobId <= 0) {
         return res.status(400).json({ ok: false, error: "BAD_JOB_ID" });
       }
-      const storeClock = await getStoreClock(Number(tokenRow.tenant_id), Number(tokenRow.store_id));
-      const nowSql = storeClock.nowSql || helpers.formatUtcDateTime(Date.now());
-
       const [result] = await db.query(
-        `
-        UPDATE print_jobs
-        SET status='done', locked_at=NULL, acked_at=?, claimed_by_agent_id=?, last_error=NULL, updated_at=?
-        WHERE id=? AND tenant_id=? AND store_id=? AND token_id=? AND status='processing'
-          AND ((target_agent_id IS NULL AND (claimed_by_agent_id IS NULL OR claimed_by_agent_id=?)) OR claimed_by_agent_id=?)
-        `,
-        [nowSql, agentId, nowSql, jobId, Number(tokenRow.tenant_id), Number(tokenRow.store_id), Number(tokenRow.id), agentId, agentId]
+        `DELETE r,j FROM print_jobs j
+         LEFT JOIN print_job_retries r ON r.tenant_id=j.tenant_id AND r.job_id=j.id
+         WHERE j.id=? AND j.tenant_id=? AND j.store_id=? AND j.token_id=?
+           AND (j.status='done' OR (j.status='processing'
+             AND ((j.target_agent_id IS NULL AND (j.claimed_by_agent_id IS NULL OR j.claimed_by_agent_id=?)) OR j.claimed_by_agent_id=?)))`,
+        [jobId, Number(tokenRow.tenant_id), Number(tokenRow.store_id), Number(tokenRow.id), agentId, agentId]
       );
-
-      if (!Number(result.affectedRows || 0)) {
+      req.printJobChanged=Number(result.affectedRows || 0)>0;
+      if (!req.printJobChanged) {
         const [rows] = await db.query(
-          `
-          SELECT status
-          FROM print_jobs
-          WHERE id=? AND tenant_id=? AND store_id=? AND token_id=?
-          LIMIT 1
-          `,
+          'SELECT id FROM print_jobs WHERE id=? AND tenant_id=? AND store_id=? AND token_id=? LIMIT 1',
           [jobId, Number(tokenRow.tenant_id), Number(tokenRow.store_id), Number(tokenRow.id)]
         );
-        if (!rows.length) {
-          return res.status(404).json({ ok: false, error: "JOB_NOT_FOUND" });
-        }
-        if (rows[0].status !== "done") {
-          return res.status(409).json({ ok: false, error: "JOB_NOT_IN_PROCESSING" });
-        }
+        // A repeated ACK after deletion succeeds without retaining completed jobs.
+        if (rows.length) return res.status(409).json({ ok: false, error: 'JOB_NOT_IN_PROCESSING' });
       }
 
       await touchTokenUsage(tokenRow.id);
@@ -2993,6 +3034,7 @@ function makePrintApiRouter({ db, helpers, ordersEvents }) {
             if (!line) return;
             compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(line)}</div>`);
           });
+          compositionLines.push(renderPrintOptionDetails(sel, escapeHtml, mergeVariantUnit, formatQtyUnitName));
         });
 
         const compositionHtml = compositionLines.length
@@ -3036,16 +3078,7 @@ function makePrintApiRouter({ db, helpers, ordersEvents }) {
           );
           if (line) compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(line)}</div>`);
         });
-        const options = (Array.isArray(item?.options) ? item.options : [])
-          .filter((opt) => Number(opt?.qty ?? opt?.quantity ?? 0) > 0);
-        options.forEach((opt) => {
-          const variant = mergeVariantUnit(opt?.variant_label || opt?.variantLabel, opt?.variant_unit || opt?.variantUnit);
-          const title = String(opt?.title || "Опция").trim();
-          const line = variant
-            ? `${variant} ${title}`.trim()
-            : `${Math.max(1, Number(opt?.qty || opt?.quantity || 1))} ${title}`.trim();
-          if (line) compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(line)}</div>`);
-        });
+        compositionLines.push(renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName));
         const compositionHtml = compositionLines.length
           ? `<div class="receipt-composition">${compositionLines.join("")}</div>`
           : "";

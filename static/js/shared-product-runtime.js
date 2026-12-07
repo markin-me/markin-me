@@ -1291,6 +1291,7 @@ function buildStockCheckItemsPayloadFromResolved(resolvedItems) {
 function syncProductHeroBadges(mediaEl, product, currentPrice = null, originalPrice = 0) {
     if (!mediaEl || !product) return;
 
+    const badgeHost = mediaEl.querySelector('.shop-product-hero-badges') || mediaEl;
     const currentDiscountBadge = mediaEl.querySelector(".shop-product-hero-discount-badge");
     if (currentDiscountBadge) currentDiscountBadge.remove();
 
@@ -1307,7 +1308,7 @@ function syncProductHeroBadges(mediaEl, product, currentPrice = null, originalPr
       const discountBadge = runtime.createCatalogDiscountBadge(badgeText);
       if (discountBadge) {
         discountBadge.classList.add("shop-product-hero-discount-badge");
-        mediaEl.appendChild(discountBadge);
+        badgeHost.appendChild(discountBadge);
       }
     }
 
@@ -1319,7 +1320,7 @@ function syncProductHeroBadges(mediaEl, product, currentPrice = null, originalPr
           bogoBadge.style.left = "12px";
           bogoBadge.style.right = "auto";
         }
-        mediaEl.appendChild(bogoBadge);
+        badgeHost.appendChild(bogoBadge);
       }
     }
   }
@@ -1332,6 +1333,88 @@ function createCatalogDiscountBadge(badgeText) {
     badge.textContent = text;
     return badge;
   }
+
+function prepareProductCartFlight(sourceImage) {
+  if (Array.isArray(sourceImage)) {
+    const sources = sourceImage.slice(0, 4);
+    if (!sources.length || sources.some(image => !image?.complete || !image.naturalWidth)) return null;
+    const image = document.createElement('div');
+    image.className = 'cart-combo-thumb shop-product-cart-flight';
+    image.setAttribute('aria-hidden', 'true');
+    const ready = [];
+    for (const index of [0, 2, 3, 1]) {
+      const cell = document.createElement('div');
+      cell.className = 'cart-combo-thumb__cell';
+      if (sources[index]) {
+        const prepared = prepareProductCartFlight(sources[index]);
+        prepared.image.className = 'cart-thumb';
+        cell.appendChild(prepared.image);
+        ready.push(prepared.ready);
+      } else cell.classList.add('cart-combo-thumb__cell--empty');
+      image.appendChild(cell);
+    }
+    return { image, ready: Promise.all(ready).then(results => results.every(Boolean)) };
+  }
+  if (!sourceImage?.complete || !sourceImage.naturalWidth) return null;
+  const image = sourceImage.cloneNode(false);
+  image.removeAttribute('id');
+  image.removeAttribute('srcset');
+  image.removeAttribute('sizes');
+  image.removeAttribute('style');
+  image.src = sourceImage.currentSrc || sourceImage.src;
+  image.alt = '';
+  image.loading = 'eager';
+  image.setAttribute('aria-hidden', 'true');
+  image.className = 'shop-product-cart-flight';
+  const ready = image.decode().then(() => true, error => {
+    console.warn('Cart flight image could not be decoded:', error);
+    return false;
+  });
+  return { image, ready };
+}
+
+async function animateProductCartFlight({ productId, comboId, origin, prepared }) {
+  if (!document.body.matches('.page-shop:not(.page-kso)') || window.matchMedia('(prefers-reduced-motion: reduce)').matches || !Element.prototype.animate) return;
+  const visibleRect = element => {
+    if (!element || getComputedStyle(element).visibility === 'hidden') return null;
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight
+      && rect.right > 0 && rect.left < window.innerWidth ? rect : null;
+  };
+  const entity = comboId != null ? `data-combo-id="${Number(comboId)}"` : `data-product-id="${Number(productId)}"`;
+  const catalogMedia = Array.from(document.querySelectorAll(`.sp-card[${entity}] .sp-media`))
+    .find(element => visibleRect(element));
+  const catalogImage = catalogMedia?.querySelector('img.sp-img-full');
+  prepared = prepared || prepareProductCartFlight(catalogImage);
+  if (!prepared || !await prepared.ready || document.hidden) return;
+  const { image } = prepared;
+  const destination = visibleRect(document.getElementById('shopNavCart'))
+    || visibleRect(document.getElementById('shopCartOpenDesktopBtn'))
+    || visibleRect(document.getElementById('shopCartHeaderTitle'));
+  const originVisible = origin?.width > 0 && origin?.height > 0 && origin.bottom > 0
+    && origin.top < window.innerHeight && origin.right > 0 && origin.left < window.innerWidth;
+  const source = originVisible ? origin : visibleRect(catalogMedia);
+  if (!source || !destination) return;
+  const size = Math.min(100, Math.max(48, source.width));
+  const startX = source.left + source.width / 2;
+  const startY = source.top + source.height / 2;
+  const endX = destination.left + destination.width / 2;
+  const endY = destination.top + destination.height / 2;
+  const controlX = startX + (endX - startX) * .35;
+  const controlY = Math.max(12, Math.min(startY, endY) - 90);
+  image.style.width = image.style.height = `${size}px`;
+  const frames = Array.from({ length: 31 }, (_, index) => {
+    const t = index / 30, inverse = 1 - t;
+    const x = inverse * inverse * startX + 2 * inverse * t * controlX + t * t * endX;
+    const y = inverse * inverse * startY + 2 * inverse * t * controlY + t * t * endY;
+    return { offset: t, transform: `translate(${x - size / 2}px,${y - size / 2}px) scale(${1 - .85 * t})`,
+      opacity: t < .8 ? 1 : (1 - t) / .2 };
+  });
+  image.style.transform = frames[0].transform;
+  document.body.appendChild(image);
+  const animation = image.animate(frames, { duration: 720, easing: 'cubic-bezier(.3,0,.65,1)', fill: 'forwards' });
+  animation.finished.then(() => image.remove(), () => image.remove());
+}
 
 function createQtyPill({
     variant = "buy",
@@ -1407,5 +1490,5 @@ function preloadImageOnce(url, opts = {}) {
     }
   }
 
-  return { resolveOptionPackaging, collectPackagingItems, getConfigurableIngredients, createOptimizedImage, setOptimizedImageTemplate, getOptimizedImageTemplate, waitForComboGridImage, preloadComboGridImage, rememberComboGridImageReady, str, preloadComboGridImagesInBackground, normalizeComboGridPhotoUrls, normalizeComboVariantList, buildProductOptionGroupsFromBatch, normalizeOptionItemForDisplay, getOptionItemPhotos, safePhotos, makeCartKey, getAutoAddConfigurationKey, retainPaidAutoAddItem, cloneCartState, buildFavoriteSnapshotFromResolvedItem, extractVariantValueForOrder, normalizeFavoriteIngredientsFromCart, toFiniteNumberOrNull, normalizeFavoriteOptionItemsFromCart, createProductBuyXGetYActionCard, renderOptionItemPrice, escapeHtml, money, moneyNoSign, decorateOptionItemThumb, createCatalogBuyXGetYBadge, getCatalogBuyXGetYBadgeText, getOptionGroupUiType, buildOptionItemVariantState, getStandaloneOptionPackaging, collectSelectedOptionItems, buildStockCheckItemsPayloadFromResolved, syncProductHeroBadges, createCatalogDiscountBadge, createQtyPill, normalizeProductOptionGroups, preloadImageOnce };
+  return { prepareProductCartFlight, animateProductCartFlight, resolveOptionPackaging, collectPackagingItems, getConfigurableIngredients, createOptimizedImage, setOptimizedImageTemplate, getOptimizedImageTemplate, waitForComboGridImage, preloadComboGridImage, rememberComboGridImageReady, str, preloadComboGridImagesInBackground, normalizeComboGridPhotoUrls, normalizeComboVariantList, buildProductOptionGroupsFromBatch, normalizeOptionItemForDisplay, getOptionItemPhotos, safePhotos, makeCartKey, getAutoAddConfigurationKey, retainPaidAutoAddItem, cloneCartState, buildFavoriteSnapshotFromResolvedItem, extractVariantValueForOrder, normalizeFavoriteIngredientsFromCart, toFiniteNumberOrNull, normalizeFavoriteOptionItemsFromCart, createProductBuyXGetYActionCard, renderOptionItemPrice, escapeHtml, money, moneyNoSign, decorateOptionItemThumb, createCatalogBuyXGetYBadge, getCatalogBuyXGetYBadgeText, getOptionGroupUiType, buildOptionItemVariantState, getStandaloneOptionPackaging, collectSelectedOptionItems, buildStockCheckItemsPayloadFromResolved, syncProductHeroBadges, createCatalogDiscountBadge, createQtyPill, normalizeProductOptionGroups, preloadImageOnce };
 });

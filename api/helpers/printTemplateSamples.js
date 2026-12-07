@@ -9,12 +9,15 @@ function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 }
 
-function getAssemblyHeaderHtml() {
-  return '<header style="text-align:center"><div style="font-size:calc(15px + 2pt)">№{{ order.id }}</div><div style="font-size:10px;font-weight:normal;margin-top:4px">{{ order.schedule_date }}</div><div style="font-size:13px;margin-top:7px">{{ delivery.type }} · {{ order.schedule_text }}</div></header>';
+function getAssemblyHeaderHtml({ includeCreatedAt = false } = {}) {
+  const date = includeCreatedAt
+    ? '<div style="font-size:13px;margin-top:4px">{{ order.created_at_short }}</div>'
+    : '<div style="font-size:10px;font-weight:normal;margin-top:4px">{{ order.schedule_date }}</div>';
+  return '<header style="text-align:center"><div style="font-size:calc(15px + 2pt)">№{{ order.id }}</div>' + date + '<div style="font-size:13px;margin-top:7px">{{ delivery.type }} · {{ order.schedule_text }}</div></header>';
 }
 
 function getLabelHeaderHtml() {
-  return '<div class="label-header" style="display:block;text-align:center"><div class="label-order" style="font-size:11pt">№{{ order.id }}</div><div class="label-datetime" style="margin-top:0.5mm;font-size:7pt;font-weight:normal;text-align:center">{{ order.schedule_date }}</div></div><div class="label-schedule" style="text-align:center;padding-bottom:1.2mm;border-bottom:1px solid #111">{{ delivery.type }} · {{ order.schedule_text }}</div>';
+  return '<div class="label-header" style="display:block;text-align:center"><div class="label-order" style="font-size:11pt">№{{ order.id }}</div><div class="label-datetime" style="margin-top:0.5mm;font-size:8pt;font-weight:700;text-align:center">{{ order.created_at_short }}</div></div><div class="label-schedule" style="text-align:center;font-size:8pt;font-weight:700;padding-bottom:1.2mm;border-bottom:1px solid #111">{{ delivery.type }} · {{ order.schedule_text }}</div>';
 }
 
 function getDeliveryTearLineHtml() {
@@ -29,8 +32,15 @@ function normalizeSettingsHtml(type, html) {
   }
   if (type === 'assembly') result = result.replace('<header>?{{ order.id }} ? {{ order.schedule_text }} ? {{ delivery.type }}</header>', getAssemblyHeaderHtml());
   if (type === 'delivery') {
-    result = result.replace('<header>?{{ order.id }} ? {{ order.schedule_text }}</header>', getAssemblyHeaderHtml());
+    const header = getAssemblyHeaderHtml({ includeCreatedAt: true });
+    result = result.replace('<header>?{{ order.id }} ? {{ order.schedule_text }}</header>', header)
+      .replace('<header>№{{ order.id }} · {{ order.schedule_text }}</header>', header)
+      .replace(getAssemblyHeaderHtml(), header);
     if (!/\{\{\s*delivery.tear_line_html\s*\}\}/.test(result)) result = result.replace(/<\/body\s*>/i, '{{ delivery.tear_line_html }}</body>');
+  }
+  if (type === 'label') {
+    result = result.replace(/<div class="label-header">\s*<span class="label-order">№\{\{\s*order.id\s*\}\}<\/span>\s*<span class="label-datetime">\{\{\s*order.created_at_short\s*\}\}<\/span>\s*<\/div>\s*<div class="label-schedule">\{\{\s*order.schedule_text\s*\}\}<\/div>/, getLabelHeaderHtml())
+      .replace('<div class="label-datetime" style="margin-top:0.5mm;font-size:7pt;font-weight:normal;text-align:center">{{ order.schedule_date }}</div>', '<div class="label-datetime" style="margin-top:0.5mm;font-size:8pt;font-weight:700;text-align:center">{{ order.created_at_short }}</div>');
   }
   if (type === 'assembly_batch') {
     result = result.replace(/<table\b([^>]*)>([\s\S]*?\{\{\s*assembly.items_html\s*\}\}[\s\S]*?)<\/table>/i, (match, attributes, body) => `<table${attributes}>${/<colgroup\b/i.test(body) ? '' : '<colgroup><col style="width:22px"><col><col style="width:43px"></colgroup>'}${body}</table>`);
@@ -42,7 +52,7 @@ function getDefaultHtml(type) {
   if (!Object.hasOwn(titles, type)) return "";
   const table = '<table>' + (type==='assembly_batch'?'<colgroup><col style="width:22px"><col><col style="width:43px"></colgroup>':'') + '<tbody>{{ assembly.items_html }}</tbody></table>';
   const body = type === "delivery"
-    ? '<article>' + getAssemblyHeaderHtml() + '<div>{{ customer.name }} · {{ customer.phone }}</div><div class="address">{{ delivery.address }}</div>{{ delivery.comment_html }}{{ payment.summary_html }}</article>{{ delivery.tear_line_html }}'
+    ? '<article>' + getAssemblyHeaderHtml({ includeCreatedAt: true }) + '<div>{{ customer.name }} · {{ customer.phone }}</div><div class="address">{{ delivery.address }}</div>{{ delivery.comment_html }}{{ payment.summary_html }}</article>{{ delivery.tear_line_html }}'
     : (type === "assembly" ? getAssemblyHeaderHtml() + '{{ assembly.comment_html }}' : '<header>Общий лист сборки</header>') + table;
   return `<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><title>${titles[type]}</title>
@@ -92,13 +102,13 @@ function getSamples(type) {
     const date=schedule.match(/\d{2}\.\d{2}\.\d{4}/);
     return {...sample,values:{...sample.values,'order.schedule_date':date ? date[0] : '18.10.2026','order.schedule_text':date ? 'Ко времени: '+schedule.slice(-5) : schedule}};
   });
-  const payment = (label, amount) => `<div style="margin-top:12px">${escapeHtml(label)}</div><div style="margin-top:12px;text-align:center;font-size:20px;font-weight:bold">ПРИНЯТЬ: ${escapeHtml(amount)}</div>`;
+  const payment = (method, amount) => `<div style="margin-top:12px;text-align:center;font-size:20px;font-weight:bold">${escapeHtml(method.toLocaleUpperCase('ru-RU'))}: ${escapeHtml(amount)}</div>`;
   return [
-    ["Наличные", "592", "18.10 · К 13:00", "Анна", "+7 (900) 000-00-01", "ул. Примерная, 12, кв. 45, подъезд 2, этаж 4, домофон 45", "Позвонить за 5 минут.", payment("Наличными к получению", "2 400 ₽")],
+    ["Наличные", "592", "18.10 · К 13:00", "Анна", "+7 (900) 000-00-01", "ул. Примерная, 12, кв. 45, подъезд 2, этаж 4, домофон 45", "Позвонить за 5 минут.", payment("Наличными", "2 400 ₽")],
     ["Оплачено онлайн", "593", "18.10 · Как можно быстрее", "Михаил", "+7 (900) 000-00-02", "ул. Учебная, 8, офис 21, вход со двора, этаж 2", "Передать администратору.", '<div style="margin-top:12px;text-align:center;font-size:18px;font-weight:bold">ОПЛАЧЕНО</div>'],
-    ["Картой при получении", "594", "19.10 · К 14:00", "Ольга", "+7 (900) 000-00-03", "пр-т Тестовый, 30, кв. 7, подъезд 1, этаж 2", "", payment("Картой при получении", "1 850 ₽")],
+    ["Картой при получении", "594", "19.10 · К 14:00", "Ольга", "+7 (900) 000-00-03", "пр-т Тестовый, 30, кв. 7, подъезд 1, этаж 2", "", payment("Картой", "1 850 ₽")],
     // Explicit demo amounts only (2400 = 1000 paid + 1400 due).
     ["Смешанная оплата", "595", "19.10 · К 14:00", "Иван", "+7 (900) 000-00-04", "ул. Примерная, 12, кв. 45, подъезд 2, этаж 4, домофон 45", "", payment("Наличными", "1 400 ₽")],
-  ].map(([title, id, schedule, name, phone, address, comment, summary]) => ({ title, values: { "order.id": id, "order.schedule_date":schedule.slice(0,5)+'.2026', "order.schedule_text":/\d{2}:\d{2}$/.test(schedule)?'Ко времени: '+schedule.slice(-5):'Быстрее', "delivery.type":"Доставка", "delivery.tear_line_html":getDeliveryTearLineHtml(), "customer.name": name, "customer.phone": phone, "delivery.address": address, "delivery.comment_html": note(comment), "payment.summary_html": summary } }));
+  ].map(([title, id, schedule, name, phone, address, comment, summary]) => ({ title, values: { "order.id": id, "order.created_at_short":schedule.slice(0,5)+'.2026, 11:20', "order.schedule_date":schedule.slice(0,5)+'.2026', "order.schedule_text":/\d{2}:\d{2}$/.test(schedule)?'Ко времени: '+schedule.slice(-5):'Быстрее', "delivery.type":"Доставка", "delivery.tear_line_html":getDeliveryTearLineHtml(), "customer.name": name, "customer.phone": phone, "delivery.address": address, "delivery.comment_html": note(comment), "payment.summary_html": summary } }));
 }
 module.exports = { normalizeSettingsHtml, titles, getDefaultHtml, getSamples, getAssemblyHeaderHtml, getLabelHeaderHtml, getDeliveryTearLineHtml };

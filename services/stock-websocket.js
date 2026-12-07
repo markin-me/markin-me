@@ -2,6 +2,7 @@
 
 const { WebSocketServer, WebSocket } = require("ws");
 const catalogSync = require("./catalog-sync");
+const productPassports = require("./product-passport-snapshots");
 
 function positiveId(value) {
   const number = Number(value);
@@ -29,6 +30,15 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
     room.unsubscribe = ordersEvents?.subscribe?.(tenantId, storeId, (event) => {
       if (event?.event === "stock.changed") {
         broadcast(room, { type: "stock.changed", cursor: event.id, ...(event.data || {}) });
+      } else if (['catalog.published', 'catalog.state.changed'].includes(event?.event)) {
+        room.sockets.forEach(client => {
+          if (client.preparedCatalog) send(client, { type: event.event, ...(event.data || {}) });
+          else if (client.catalogSubscribed && event.event === 'catalog.published') send(client, { type: 'product.passports.changed', product_ids: event.data?.product_ids || [] });
+        });
+      } else if (event?.event === 'product.passports.changed') {
+        room.sockets.forEach((client) => {
+          if (client.catalogSubscribed) send(client, { type: 'product.passports.changed', ...(event.data || {}) });
+        });
       } else if (event?.event === "order.updated") {
         room.sockets.forEach((client) => {
           if (Number(client.customerId) === Number(event.data?.customer_id) && client.customerId) {
@@ -43,7 +53,8 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
         broadcast(room, { type: 'checkout.settings.changed', revision: change.revision });
       }
       room.sockets.forEach(client => {
-        if (client.catalogSubscribed) send(client, { type: 'catalog.changed', revision: change.revision });
+        if (client.catalogSubscribed && !client.preparedCatalog) send(client, { type: 'catalog.changed', revision: change.revision,
+          entity_type: change.entity_type, entity_id: change.entity_id, entity_ids: change.entity_ids, operation: change.operation });
       });
     });
     rooms.set(key, room);
@@ -117,6 +128,18 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
       }
       try {
         if (message.type === "ping") send(socket, { type: "pong", ts: Date.now() });
+        if (message.type === "catalog.prepared.subscribe") {
+          socket.catalogSubscribed = true;
+          socket.preparedCatalog = true;
+          const catalog = await productPassports.readPublishedCatalog({ db, tenantId: room.tenantId, storeId: room.storeId, required: false });
+          if (!catalog) {
+            send(socket, { type: 'catalog.unavailable', error: 'CATALOG_NOT_PREPARED' });
+            return;
+          }
+          send(socket, { type: 'catalog.published', catalog_id: catalog.id, revision: catalog.source_revision });
+          send(socket, { type: 'catalog.state.changed', catalog_id: catalog.id, product_ids: Object.keys(catalog.refs.product || {}).map(Number) });
+          return;
+        }
         if (message.type === "catalog.sync") {
           if (catalogLoading) return;
           catalogLoading = true;

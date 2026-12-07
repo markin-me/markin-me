@@ -776,6 +776,7 @@
   const orderStatusSyncStates = new Map();
   let orderStatusScopeRevision=0;
   let orderStageCountersRevision=0;
+  let orderStatusesRequestGeneration=0;
   let orderStageCountersQueryKey=null;
   const orderStatusQueue=sharedOrderPanel.createStatusQueue({
     scope:()=>orderStatusScopeRevision+':'+orderDetailsContext(0).runtimeKey,
@@ -1611,6 +1612,7 @@
     if (!(id > 0) || isCourierWorkspace) return;
     const marker = { mode, label, token: `${Date.now()}:${Math.random()}` };
     orderStatusSyncStates.set(id, marker);
+    if (mode === 'saved' && !orderStatusQueue.hasPendingChanges()) scheduleStageCountersRefresh();
     refreshOrderStatusSyncControl(id);
     if (duration > 0) {
       setTimeout(() => {
@@ -6969,6 +6971,7 @@
   // -----------------------------
   async function loadStatuses({ context = null, force = false } = {}) {
     if (!force && state.statuses.length && orderStageCountersQueryKey === currentOrdersQueryKey()) return true;
+    const requestGeneration=++orderStatusesRequestGeneration;
     const countersRevision=orderStageCountersRevision;
     const scopeRevision=orderStatusScopeRevision;
     const dateKey=currentOrdersQueryKey();
@@ -6980,7 +6983,7 @@
     }
     const json = await apiJson(`/api/admin/orders/statuses?${qs.toString()}`);
     if (context && !isCurrentCourierSyncContext(context)) return false;
-    if(scopeRevision!==orderStatusScopeRevision || dateKey!==currentOrdersQueryKey())return false;
+    if(requestGeneration!==orderStatusesRequestGeneration || scopeRevision!==orderStatusScopeRevision || dateKey!==currentOrdersQueryKey())return false;
     const preserveCounts=!isCourierWorkspace && orderStageCountersQueryKey===dateKey && (hadPendingStatuses || orderStatusQueue.hasPendingChanges() || countersRevision!==orderStageCountersRevision);
     const currentCounts=new Map(state.statuses.map(status=>[Number(status.id),status.count]));
     state.statuses = (Array.isArray(json.data) ? json.data : []).map(status=>preserveCounts && currentCounts.has(Number(status.id)) ? {...status,count:currentCounts.get(Number(status.id))} : status);
@@ -7445,7 +7448,16 @@
     return changed;
   }
 
-  function handleOrderEvent(order, { localOnly = false, skipStageRefresh = false, persistList = true, skipStatusNotification = false } = {}) {
+  let orderStageCountersRefreshTimer = null;
+  function scheduleStageCountersRefresh() {
+    clearTimeout(orderStageCountersRefreshTimer);
+    orderStageCountersRefreshTimer = setTimeout(() => {
+      orderStageCountersRefreshTimer = null;
+      void loadStatuses({ force: true }).then(applied => { if (applied) renderStages(); }).catch(console.error);
+    }, 100);
+  }
+
+  function handleOrderEvent(order, { localOnly = false, skipStageRefresh = false, persistList = true, skipStatusNotification = false, updateStageCounters = true } = {}) {
     if (!order || !order.id) return;
     if(!localOnly && !isCourierWorkspace)order=orderStatusQueue.overlay(order);
     const detailContext = orderDetailsContext(order.id);
@@ -7463,6 +7475,10 @@
     const prevOrder = wasExisting ? state.orders[idx] : null;
     const prevVisible = orderMatchesFilters(prevOrder);
     const shouldKeep = shouldKeepOrderInState(order);
+    if (!localOnly && updateStageCounters && (!prevOrder || !shouldKeep
+        || extractOrderStatusId(prevOrder) !== extractOrderStatusId(order))) {
+      scheduleStageCountersRefresh();
+    }
     let nextOrder = null;
     let nextVisible = false;
 
@@ -7503,7 +7519,7 @@
         state.activeOrderId = null;
         setInfo(null);
       }
-      const countersChanged = applyStageCountersDelta(prevOrder, null);
+      const countersChanged = updateStageCounters && localOnly && applyStageCountersDelta(prevOrder, null);
       if (countersChanged && !skipStageRefresh) {
         renderStages();
       }
@@ -7547,7 +7563,7 @@
       }
     }
 
-    const countersChanged = applyStageCountersDelta(prevOrder, nextOrder);
+    const countersChanged = updateStageCounters && localOnly && !!prevOrder && applyStageCountersDelta(prevOrder, nextOrder);
     if (countersChanged && !skipStageRefresh) {
       renderStages();
     }
@@ -7570,7 +7586,7 @@
 
   // Фоновый опрос списка заказов (резерв, когда SSE обрывается на хостинге)
   // Важно: Chrome троттлит setInterval в фоновых вкладках до 1 раза в минуту и более.
-  function applyOrdersChangesEvents(changes, { notifyCreated = true, advanceCursor = true, persist = true } = {}) {
+  function applyOrdersChangesEvents(changes, { notifyCreated = true, advanceCursor = true, persist = true, updateStageCounters = true } = {}) {
     const rows = Array.isArray(changes) ? changes : [];
     const createdOrders = [];
     rows.forEach((evt) => {
@@ -7584,7 +7600,7 @@
         return;
       }
       const hadOrder = eventOrderId > 0 && state.orders.some((row) => Number(row?.id || 0) === eventOrderId);
-      const nextOrder = handleOrderEvent(evt?.data, { persistList: false });
+      const nextOrder = handleOrderEvent(evt?.data, { persistList: false, updateStageCounters });
       if (!isCourierWorkspace && eventOrderId > 0
         && String(evt?.event || "").toLowerCase() === "order.created") {
         void prewarmCourierOrderDetail(evt.data, { highPriority: true }).catch((err) => {
@@ -7621,7 +7637,7 @@
     };
   }
 
-  async function synchronizeOrdersChanges({ notifyCreated = true, context = null } = {}) {
+  async function synchronizeOrdersChanges({ notifyCreated = true, context = null, updateStageCounters = true } = {}) {
     const since = Number(state.lastEventId || 0);
     const payload = await fetchOrdersChanges(since);
     if (context && !isCurrentCourierSyncContext(context)) return { ...payload, obsolete: true };
@@ -7631,7 +7647,7 @@
     if (payload.resetRequired) return payload;
     state.lastEventEpoch = payload.epoch || state.lastEventEpoch;
     if (payload.changes.length) {
-      applyOrdersChangesEvents(payload.changes, { notifyCreated, advanceCursor: false, persist: false });
+      applyOrdersChangesEvents(payload.changes, { notifyCreated, advanceCursor: false, persist: false, updateStageCounters });
     }
     if (context && !isCurrentCourierSyncContext(context)) return { ...payload, obsolete: true };
     if (payload.cursor > 0) {
@@ -7654,9 +7670,11 @@
       await loadStatuses({ context, force: true });
       if (context && !isCurrentCourierSyncContext(context)) return { obsolete: true };
       ensureActiveStatusSelection();
-      const synced = await synchronizeOrdersChanges({ notifyCreated: false, context });
+      const synced = await synchronizeOrdersChanges({ notifyCreated: false, context, updateStageCounters: false });
       if (synced?.obsolete) return synced;
       if (!synced.resetRequired) {
+        await loadStatuses({ context, force: true });
+        if (context && !isCurrentCourierSyncContext(context)) return { obsolete: true };
         renderStages();
         renderOrders();
         return synced;
@@ -7688,11 +7706,13 @@
       }
 
       if (catchup.changes.length) {
-        applyOrdersChangesEvents(catchup.changes, { notifyCreated: false, advanceCursor: false, persist: false });
+        applyOrdersChangesEvents(catchup.changes, { notifyCreated: false, advanceCursor: false, persist: false, updateStageCounters: false });
       }
       if (catchup.cursor > 0) {
         state.lastEventId = Math.max(Number(state.lastEventId || 0), catchup.cursor);
       }
+      await loadStatuses({ context, force: true });
+      if (context && !isCurrentCourierSyncContext(context)) return { obsolete: true };
       const persisted = await persistOrdersListCache();
       if (!persisted) throw new Error("ORDERS_BOOTSTRAP_PERSIST_FAILED");
       return;
