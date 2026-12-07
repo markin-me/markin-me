@@ -7,7 +7,6 @@
   let bindingsCache = null;
   let bindingsRequest = null;
   const pendingLinks = new Map();
-  let pendingNotificationActivation = null;
   const profileMenu = document.getElementById('userMenuDropdown');
   const desktopProfileMedia = matchMedia('(min-width: 769px)');
   const syncDesktopProfile = () => {
@@ -238,7 +237,6 @@
 
   const mobileProfile = () => profileMenu.classList.contains('admin-profile-page');
   function resetProfile() {
-    pendingNotificationActivation = null;
     profileOpenVersion++;
     resetPhotoEditor();
     profileMenu.dataset.profileView = 'root';
@@ -279,7 +277,6 @@
   }, true);
 
   document.getElementById('shopProfileBtn')?.addEventListener('click', () => {
-    pendingNotificationActivation = null;
     profileOpenVersion++;
     if (desktopProfileMedia.matches) {
       syncDesktopProfile();
@@ -410,17 +407,9 @@
     try {
       const state = await api('/api/auth/me/notifications');
       if (!state.available) throw new Error('FORBIDDEN');
-      let hasLinked = state.linked.tg || state.linked.max;
-      const label = document.createElement('label');
-      label.className = 'switch';
-      const input = document.createElement('input');
-      input.type = 'checkbox'; input.className = 'switch-input'; input.checked = hasLinked && state.enabled;
-      const switchUi = document.createElement('span'); switchUi.className = 'switch-ui';
-      const text = document.createElement('span'); text.className = 'switch-text'; text.textContent = 'Новые заказы';
-      label.append(input, switchUi, text);
-      panel.append(label);
+      if (!state.enabled) state.providers = { tg: false, max: false };
       const channelList = document.createElement('div'); channelList.className = 'messenger-security-list';
-      const controls = [{ input, provider: null }];
+      const controls = [];
       for (const provider of ['tg', 'max']) {
         const row = document.createElement('article'); row.className = 'messenger-security-card';
         const copy = document.createElement('div'); copy.className = 'messenger-security-copy';
@@ -438,50 +427,58 @@
         const channelText = document.createElement('span'); channelText.className = 'switch-text'; channelText.textContent = labels[provider];
         channelLabel.append(channelInput, channelUi, channelText);
         row.append(copy, channelLabel);
-        channelList.append(row);
-        controls.push({ input: channelInput, provider, status });
+        const actions = document.createElement('div'); actions.className = 'messenger-security-actions hidden';
+        channelList.append(row, actions);
+        controls.push({ input: channelInput, provider, status, actions });
       }
       panel.append(channelList);
       notice.textContent = '';
       let saving = false;
       const syncControls = () => {
-        channelList.classList.toggle('hidden', !input.checked);
-        controls.forEach(control => { control.input.disabled = saving || Boolean(control.provider && !input.checked); });
+        controls.forEach(control => { control.input.disabled = saving; });
       };
       syncControls();
       for (const control of controls) control.input.addEventListener('change', async () => {
-          if (control.input.checked && (control.provider ? !state.linked[control.provider] : !hasLinked)) {
+          if (control.input.checked && !state.linked[control.provider]) {
             control.input.checked = false;
             const targetProvider = control.provider;
-            const confirmed = await window.AppModal.confirm({ title: 'Внимание', message: targetProvider ? `Чтобы получать уведомления в ${labels[targetProvider]}, сначала привяжите этот мессенджер.` : 'Чтобы включить уведомления о заказах, сначала привяжите Telegram или MAX.', cancelText: 'Отмена', saveText: 'Привязать' });
+            const confirmed = await window.AppModal.confirm({ title: 'Внимание', message: `Чтобы получать уведомления в ${labels[targetProvider]}, сначала привяжите этот мессенджер.`, cancelText: 'Отмена', saveText: 'Привязать' });
             if (confirmed && content.isConnected) {
               const token = localStorage.getItem('authToken');
-              pendingNotificationActivation = async (channels, linkedProvider) => {
-                const provider = targetProvider || linkedProvider;
+              saving = true;
+              syncControls();
+              await startLink(targetProvider, null, {
+                actions: control.actions,
+                isActive: () => content.isConnected && token === localStorage.getItem('authToken'),
+                setNotice: (text, isError) => { notice.textContent = text; notice.classList.toggle('is-error', Boolean(isError)); },
+                onLinked: async (channels) => {
+                const provider = targetProvider;
                 if (token !== localStorage.getItem('authToken')) return;
                 state.linked = { tg: Boolean(channels.tg), max: Boolean(channels.max) };
-                hasLinked = state.linked.tg || state.linked.max;
                 for (const control of controls.filter(control => control.provider)) {
                   control.status.textContent = state.linked[control.provider] ? 'Привязан' : 'Не привязан';
                   control.input.checked = state.linked[control.provider] && state.providers[control.provider];
                 }
                 if (!state.linked[provider]) { syncControls(); return; }
+                saving = true;
+                syncControls();
                 try {
                   await api('/api/auth/me/notifications', { method: 'PUT', body: JSON.stringify({ enabled: true, provider }) });
                   if (token !== localStorage.getItem('authToken')) return;
-                  await api('/api/auth/me/notifications', { method: 'PUT', body: JSON.stringify({ enabled: true }) });
-                  if (token !== localStorage.getItem('authToken')) return;
                   state.providers[provider] = true;
                   controls.find(control => control.provider === provider).input.checked = true;
-                  input.checked = true;
+                  control.actions.replaceChildren();
+                  control.actions.classList.add('hidden');
                   notice.textContent = '';
                 } catch (error) {
                   notice.classList.add('is-error');
                   notice.textContent = 'Мессенджер привязан, но включить уведомления не удалось.';
                   throw error;
-                } finally { syncControls(); }
-              };
-              trigger.click();
+                } finally { saving = false; syncControls(); }
+                },
+              });
+              saving = false;
+              syncControls();
             }
             return;
           }
@@ -492,6 +489,7 @@
           notice.classList.remove('is-error');
           try {
             await api('/api/auth/me/notifications', { method: 'PUT', body: JSON.stringify({ enabled, ...(control.provider ? { provider: control.provider } : {}) }) });
+            state.providers[control.provider] = enabled;
           } catch (error) {
             control.input.checked = !enabled;
             notice.classList.add('is-error');
@@ -583,34 +581,46 @@
     }
   }
 
-  async function startLink(provider, button) {
+  async function startLink(provider, button, options = {}) {
+    const report = options.setNotice || setNotice;
     const pending = pendingLinks.get(provider);
-    if (pending && pending.expiresAt > Date.now()) {
+    const reusable = pending && pending.expiresAt > Date.now();
+    if (reusable && !options.onLinked) {
       window.AuthCard.openProviderWindow(pending.url);
       return;
     }
-    pendingLinks.delete(provider);
-    button.disabled = true;
-    const originalText = button.textContent;
-    button.textContent = `Открываем ${labels[provider]}…`;
-    button.classList.add('is-opening');
-    button.setAttribute('aria-busy', 'true');
-    setNotice('Создаём безопасную ссылку…', false);
+    if (!reusable) pendingLinks.delete(provider);
+    const originalText = button?.textContent;
+    if (button) {
+      button.disabled = true;
+      button.textContent = `Открываем ${labels[provider]}…`;
+      button.classList.add('is-opening');
+      button.setAttribute('aria-busy', 'true');
+    }
+    report('Создаём безопасную ссылку…', false);
     try {
-      const result = await api(`/api/auth/messenger-links/${provider}`, { method: 'POST', signal: AbortSignal.timeout(15000) });
+      const result = reusable ? { link: pending.url, expires_at: new Date(pending.expiresAt).toISOString() }
+        : await api(`/api/auth/messenger-links/${provider}`, { method: 'POST', signal: AbortSignal.timeout(15000) });
       const url = new URL(result.link);
       if (url.protocol !== 'https:' || !['t.me', 'max.ru'].includes(url.hostname)) throw new Error('BOT_LINK_INVALID');
       pendingLinks.set(provider, { url: url.href, expiresAt: Date.parse(result.expires_at) });
-      button.closest('.messenger-security-card').classList.add('is-link-pending');
+      button?.closest('.messenger-security-card').classList.add('is-link-pending');
       const popup = window.AuthCard.openProviderWindow(url.href);
       const webLink = window.AuthCard.createProviderWebLink(url.href);
-      button.closest('.messenger-security-actions').querySelector('a')?.remove();
-      button.closest('.messenger-security-actions').append(webLink);
-      if (!popup) setNotice(`Разрешите всплывающие окна и снова нажмите «Привязать ${labels[provider]}».`, true);
-      if (popup) setNotice(`Завершите привязку в ${labels[provider]}. Статус обновится автоматически.`, false);
+      if (options.actions) {
+        const launch = document.createElement('a'); launch.className = 'btn btn-sm';
+        launch.href = url.href; launch.target = '_blank'; launch.rel = 'noopener noreferrer'; launch.textContent = `Открыть ${labels[provider]}`;
+        options.actions.replaceChildren(launch, webLink);
+        options.actions.classList.remove('hidden');
+      } else {
+        button.closest('.messenger-security-actions').querySelector('a')?.remove();
+        button.closest('.messenger-security-actions').append(webLink);
+      }
+      if (!popup) report(`Разрешите всплывающие окна и снова нажмите «Привязать ${labels[provider]}».`, true);
+      if (popup) report(`Завершите привязку в ${labels[provider]}. Статус обновится автоматически.`, false);
       clearInterval(pollTimer);
       pollTimer = setInterval(async () => {
-        if (!document.getElementById('messengerSecurityContent')?.getClientRects().length) return clearInterval(pollTimer);
+        if (options.isActive ? !options.isActive() : !document.getElementById('messengerSecurityContent')?.getClientRects().length) return clearInterval(pollTimer);
         try {
           const status = await api('/api/auth/messenger-links');
           bindingsCache = status;
@@ -619,25 +629,25 @@
             await loadProfilePhone(true);
             pendingLinks.delete(provider);
             clearInterval(pollTimer);
-            await render();
-            setNotice(`${labels[provider]} успешно привязан.`, false);
-            if (pendingNotificationActivation) {
-              const activate = pendingNotificationActivation;
-              pendingNotificationActivation = null;
-              try { await activate(status.channels, provider); }
-              catch (error) { setNotice('Мессенджер привязан, но включить уведомления не удалось.', true); }
+            if (!options.onLinked) await render();
+            report(`${labels[provider]} успешно привязан.`, false);
+            if (options.onLinked) {
+              try { await options.onLinked(status.channels); }
+              catch (error) { report('Мессенджер привязан, но включить уведомления не удалось.', true); }
             }
           }
         } catch (_) {}
       }, 2000);
     } catch (error) {
-      setNotice(errorText(error.code), true);
+      report(errorText(error.code), true);
     } finally {
-      button.disabled = false;
-      button.textContent = pendingLinks.has(provider) ? `Открыть ${labels[provider]}` : originalText;
-      button.classList.remove('is-opening');
-      button.removeAttribute('aria-busy');
-      if (pendingLinks.has(provider)) await render();
+      if (button) {
+        button.disabled = false;
+        button.textContent = pendingLinks.has(provider) ? `Открыть ${labels[provider]}` : originalText;
+        button.classList.remove('is-opening');
+        button.removeAttribute('aria-busy');
+      }
+      if (pendingLinks.has(provider) && !options.onLinked) await render();
     }
   }
 
@@ -681,7 +691,6 @@
       else restoreContent();
     });
     const restoreContent = () => {
-      pendingNotificationActivation = null;
       clearInterval(pollTimer);pollTimer = null;
       profile.replaceChildren(...profileNodes);
       profile.classList.toggle('is-messengers-screen', wasSection);

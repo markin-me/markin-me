@@ -662,7 +662,12 @@ module.exports = function makeAuthRouter({ db, helpers }) {
         const channels = await getAccountChannels(db, currentEmployeeScope(req));
         if (provider ? !channels.some(channel => channel.provider === provider) : !channels.length) return res.status(409).json({ ok: false, error: 'MESSENGER_NOT_LINKED' });
       }
-      const [result] = await db.query(`UPDATE app_users SET ${column}=? WHERE tenant_id=? AND id=? AND is_active=1 AND employee_status='active' AND auth_version=?`,
+      const assignments = [`${column}=?`];
+      if (provider && req.body.enabled) {
+        const otherColumn = provider === 'tg' ? 'order_notifications_max_enabled' : 'order_notifications_tg_enabled';
+        assignments.push(`${otherColumn}=IF(order_notifications_enabled=0,0,${otherColumn})`, 'order_notifications_enabled=1');
+      }
+      const [result] = await db.query(`UPDATE app_users SET ${assignments.join(',')} WHERE tenant_id=? AND id=? AND is_active=1 AND employee_status='active' AND auth_version=?`,
         [req.body.enabled ? 1 : 0, req.user.tenantId, userId, req.user.authVersion]);
       if (!result.affectedRows) return res.status(401).json({ ok: false, error: 'SESSION_REVOKED' });
       return res.json({ ok: true, enabled: req.body.enabled });
