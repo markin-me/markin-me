@@ -670,11 +670,14 @@
     '</div>';
   }
 
-  function toggleCashPaymentModalSkin(enabled) {
+  function toggleCashPaymentModalSkin(enabled, deferredAction = false) {
     var appModalEl = document.getElementById('appModal');
     var appModalBodyEl = document.getElementById('appModalBody');
     var appModalBackdropEl = document.getElementById('appModalBackdrop');
-    if (appModalEl) appModalEl.classList.toggle('cash-payment-app-modal', !!enabled);
+    if (appModalEl) {
+      appModalEl.classList.toggle('cash-payment-app-modal', !!enabled);
+      appModalEl.classList.toggle('cash-payment-modal--deferred-action', !!enabled && !!deferredAction);
+    }
     if (appModalBodyEl) appModalBodyEl.classList.toggle('cash-payment-app-modal-body', !!enabled);
     if (appModalBackdropEl) appModalBackdropEl.classList.toggle('cash-payment-modal-backdrop', !!enabled);
   }
@@ -893,6 +896,14 @@
           is_paid: deferredPayment ? 0 : 1,
           payment_code: String(draft.paymentCode || '').trim(),
           change_from: resolveCashPaymentChangeFrom(draft),
+        };
+      },
+      getDeferredPayload: function () {
+        setError('');
+        return {
+          is_paid: 0,
+          payment_code: String(draft.paymentCode || '').trim(),
+          change_from: null,
         };
       },
       setError: setError,
@@ -1261,6 +1272,7 @@
     var order = options.order || null;
     var apiJson = options.apiJson;
     var collectPayloadOnly = !!options.collectPayloadOnly;
+    var allowDeferredAction = collectPayloadOnly && options.allowDeferredAction === true;
     var cacheOnlyPaymentMethods = !!options.cacheOnlyPaymentMethods;
     var money = typeof options.money === 'function' ? options.money : function (value) { return String(value || 0); };
     var formatDateTimeNumeric = typeof options.formatDateTimeNumeric === 'function' ? options.formatDateTimeNumeric : function () { return ''; };
@@ -1332,7 +1344,7 @@
               getOrderNumber: getOrderNumberFn,
             })
           : createCashPaymentModalController({
-              allowDeferredPayment: !submitPayload,
+              allowDeferredPayment: !submitPayload && !allowDeferredAction,
               onDeferredChange: function (deferred) {
                 var saveButton = document.getElementById('appModalSaveBtn');
                 if (saveButton) saveButton.textContent = options.confirmText || (deferred ? 'Сохранить без оплаты' : 'Принять оплату');
@@ -1352,11 +1364,12 @@
             resolve(value == null ? null : value);
           }
 
-          toggleCashPaymentModalSkin(true);
+          toggleCashPaymentModalSkin(true, allowDeferredAction);
           modal.open({
             title: mode === 'refund' ? 'Оформить возврат' : 'Принять оплату',
             saveText: mode === 'refund' ? 'Оформить возврат' : (options.confirmText || (!submitPayload ? 'Сохранить без оплаты' : 'Принять оплату')),
             cancelText: 'Отмена',
+            secondarySaveText: allowDeferredAction ? (options.deferredActionText || 'При получении') : undefined,
             content: controller.host,
             onSave: function () {
               var payload = controller.getPayload();
@@ -1408,6 +1421,12 @@
                 return false;
               }).finally(reportOperationTiming);
             },
+            onSecondarySave: allowDeferredAction ? function () {
+              var payload = controller.getDeferredPayload();
+              if (!payload) return false;
+              finish(payload);
+              return true;
+            } : undefined,
             onClose: function () {
               toggleCashPaymentModalSkin(false);
               onClose();

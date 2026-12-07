@@ -33729,6 +33729,22 @@ body:is(.page-new-order,.new-order-editor-active) .page-col-left > .panel:not(#c
   padding-inline:20px !important;
 }
 
+.app-modal.cash-payment-app-modal.cash-payment-modal--deferred-action #appModalSecondarySaveBtn{
+  grid-column:1 / -1;
+  grid-row:1;
+}
+.app-modal.cash-payment-app-modal.cash-payment-modal--deferred-action #appModalCancelBtn{
+  grid-column:1;
+  grid-row:2;
+}
+.app-modal.cash-payment-app-modal.cash-payment-modal--deferred-action #appModalSaveBtn{
+  grid-column:2;
+  grid-row:2;
+}
+.app-modal.cash-payment-app-modal.cash-payment-modal--deferred-action #appModalFooterNotice{
+  grid-column:1 / -1;
+}
+
 @media (max-width:768px){
   .app-modal.cash-payment-app-modal{
     left:0 !important;

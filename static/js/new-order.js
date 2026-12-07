@@ -1090,16 +1090,45 @@
                   })()
                 : [];
               const compositionRows = type === "combo" && sections.length
-                ? sections.map((s, index) => ({
-                  key: `sec-${index}`,
-                  sectionIndex: index,
-                  productName: String(s?.product_name || "—").trim(),
-                  unitLabel: String(s?.variant?.label || "").trim(),
-                  variantValues: Array.isArray(s?.variant?.values) ? s.variant.values.map((v) => String(v || "").trim()).filter(Boolean) : [],
-                  selectedVariantIndex: Number.isFinite(Number(s?.variant?.selected_index)) ? Number(s.variant.selected_index) : 0,
-                  ingredients: Array.isArray(s?.ingredients) ? s.ingredients : [],
-                  rowKind: "combo",
-                }))
+                ? sections.map((s, index) => {
+                  const productId = Number(s?.product_id || 0);
+                  const comboOptionRows = (Array.isArray(s?.option_items) ? s.option_items : (Array.isArray(s?.options) ? s.options : []))
+                    .map((option, optionIndex) => {
+                      const optionId = Number(option?.id || option?.option_item_id || 0);
+                      const optionQty = Math.max(1, Number(option?.qty ?? option?.quantity ?? 1) || 1);
+                      if (!(productId > 0 && optionId > 0) || isRightCartPackagingOption({ product_id: productId }, option)) return null;
+                      const details = state.optionGroupDetails.get(Number(option?.group_id || 0));
+                      const detailItem = (details?.items || []).find(row => Number(row?.id || 0) === optionId) || null;
+                      const productName = String(option?.title || option?.name || option?.product_name || option?.label
+                        || detailItem?.name || detailItem?.product_name || "Опция").trim();
+                      return {
+                        key: `sec-${index}-opt-${optionIndex}`,
+                        sectionIndex: index,
+                        optionIndex,
+                        productName,
+                        unitLabel: String(option?.variant_label || option?.variantLabel || option?.variant?.label || "").trim(),
+                        variantValues: [],
+                        selectedVariantIndex: 0,
+                        optionQty,
+                        showQtyControls: true,
+                        isLocked: true,
+                        ingredients: [],
+                        rowKind: "option",
+                      };
+                    })
+                    .filter(Boolean);
+                  return {
+                    key: `sec-${index}`,
+                    sectionIndex: index,
+                    productName: String(s?.product_name || "—").trim(),
+                    unitLabel: String(s?.variant?.label || "").trim(),
+                    variantValues: Array.isArray(s?.variant?.values) ? s.variant.values.map((v) => String(v || "").trim()).filter(Boolean) : [],
+                    selectedVariantIndex: Number.isFinite(Number(s?.variant?.selected_index)) ? Number(s.variant.selected_index) : 0,
+                    ingredients: Array.isArray(s?.ingredients) ? s.ingredients : [],
+                    optionRows: comboOptionRows,
+                    rowKind: "combo",
+                  };
+                })
                 : [{
                   key: "product-main",
                   sectionIndex: 0,
@@ -1117,17 +1146,19 @@
                       selectedOptionItems.some(option => !isRightCartPackagingOption(item, option));
                   })(),
                 }];
-              const renderCompositionRowHtml = row => window.SharedProductDetails.renderCompositionRow(row, {
-                item, active, isGiftReward, fixedGiftComposition, getCartItemCheckoutRequireAll, escapeHtml,
+              const renderCompositionRowHtml = (row, options = {}) => window.SharedProductDetails.renderCompositionRow(row, {
+                item, active, isGiftReward,
+                fixedGiftComposition: options.readOnly === true ? true : fixedGiftComposition,
+                getCartItemCheckoutRequireAll, escapeHtml,
               });
               const compositionBodyHtml = type === "combo" && compositionRows.length
                 ? `
                   ${compositionRows.map((row, idx) => `
                     <div class="new-order-right-cart-combo-section${idx > 0 ? " is-separated" : ""}">
                       ${renderCompositionRowHtml(row)}
+                      ${row.optionRows?.length ? `<div class="new-order-right-cart-combo-section is-separated">${row.optionRows.map((optionRow) => renderCompositionRowHtml(optionRow, { readOnly: true })).join("")}</div>` : ""}
                     </div>
                   `).join("")}
-                  ${optionRows.length ? `<div class="new-order-right-cart-combo-section is-separated">${optionRows.map((row) => renderCompositionRowHtml(row)).join("")}</div>` : ""}
                   ${window.SharedProductDetails.renderPackagingDetails(null, [], qty, { selections: getComboSeedSelectionsFromCartItem(item) })}
                 `
                 : [...compositionRows, ...optionRows].map((row) => renderCompositionRowHtml(row)).join("") +
@@ -7480,7 +7511,8 @@
       formatDateTimeNumeric: formatRightPaymentModalDateTime,
       collectPayloadOnly: true,
       paymentMethods: state.rightPaymentTypes,
-      confirmText: String(order?.mode || "") === "edit" ? "Сохранить" : "Оформить",
+      confirmText: String(order?.mode || "") === "edit" ? "Сохранить" : "Принять оплату и оформить",
+      allowDeferredAction: String(order?.mode || "") !== "edit",
       getOrderId: () => 0,
       isPaidOrder: () => false,
       onError: (err) => {
