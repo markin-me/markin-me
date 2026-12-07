@@ -28,21 +28,43 @@
       const previousDisabled = saveButton.disabled;
       const canvas = document.createElement('canvas');
       canvas.className = 'shop-profile-photo-crop';
+      const mobile = window.matchMedia('(max-width: 768px)').matches;
       const scale = Math.min(1, 700 / Math.max(bitmap.width, bitmap.height));
-      canvas.width = Math.round(bitmap.width * scale);
-      canvas.height = Math.round(bitmap.height * scale);
+      canvas.width = mobile ? 700 : Math.round(bitmap.width * scale);
+      canvas.height = mobile ? 700 : Math.round(bitmap.height * scale);
       canvas.style.cssText = 'display:block;width:auto;height:auto;max-width:100%;max-height:58dvh;margin:auto;touch-action:none;cursor:move';
-      canvas.setAttribute('aria-label', 'Переместите рамку или потяните за угол для обрезки фото');
+      canvas.setAttribute('aria-label', mobile ? 'Переместите фото одним или двумя пальцами. Разведите или сведите пальцы для изменения масштаба.' : 'Переместите рамку или потяните за угол для обрезки фото');
       const ctx = canvas.getContext('2d');
       const limit = Math.min(canvas.width, canvas.height);
       let size = limit * 0.75;
       let x = (canvas.width - size) / 2;
       let y = (canvas.height - size) / 2;
       let drag = null;
+      const minImageScale = Math.max(size / bitmap.width, size / bitmap.height);
+      let imageScale = minImageScale;
+      let imageX = (canvas.width - bitmap.width * imageScale) / 2;
+      let imageY = (canvas.height - bitmap.height * imageScale) / 2;
+      const pointers = new Map();
+      let gesture = null;
       const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
       const corners = () => [[x, y], [x + size, y], [x, y + size], [x + size, y + size]];
+      function touchGeometry() {
+        const points = [...pointers.values()];
+        if (!points.length) return null;
+        return points.length === 1 ? { cx: points[0][0], cy: points[0][1], distance: 0 }
+          : { cx: (points[0][0] + points[1][0]) / 2, cy: (points[0][1] + points[1][1]) / 2,
+              distance: Math.hypot(points[1][0] - points[0][0], points[1][1] - points[0][1]) };
+      }
+      function resetGesture() {
+        const geometry = touchGeometry();
+        gesture = geometry ? { ...geometry, imageX, imageY, imageScale } : null;
+      }
       function draw() {
-        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        if (mobile) {
+          ctx.fillStyle = '#000';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(bitmap, imageX, imageY, bitmap.width * imageScale, bitmap.height * imageScale);
+        } else ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
         ctx.fillStyle = 'rgba(0,0,0,0.65)';
         ctx.beginPath();
         ctx.rect(0, 0, canvas.width, canvas.height);
@@ -72,6 +94,13 @@
           (event.clientY - rect.top) * canvas.height / rect.height];
       }
       canvas.addEventListener('pointerdown', (event) => {
+        if (mobile) {
+          if (event.button !== 0 || settled) return;
+          pointers.set(event.pointerId, point(event));
+          canvas.setPointerCapture(event.pointerId);
+          resetGesture();
+          return;
+        }
         if (drag || event.button !== 0) return;
         const [px, py] = point(event);
         const hit = 24 * canvas.width / canvas.getBoundingClientRect().width;
@@ -81,6 +110,19 @@
         canvas.setPointerCapture(event.pointerId);
       });
       canvas.addEventListener('pointermove', (event) => {
+        if (mobile) {
+          if (!pointers.has(event.pointerId) || !gesture || settled) return;
+          pointers.set(event.pointerId, point(event));
+          const current = touchGeometry();
+          imageScale = gesture.distance > 0
+            ? clamp(gesture.imageScale * current.distance / gesture.distance, minImageScale, minImageScale * 8)
+            : gesture.imageScale;
+          const ratio = imageScale / gesture.imageScale;
+          imageX = clamp(current.cx - (gesture.cx - gesture.imageX) * ratio, x + size - bitmap.width * imageScale, x);
+          imageY = clamp(current.cy - (gesture.cy - gesture.imageY) * ratio, y + size - bitmap.height * imageScale, y);
+          draw();
+          return;
+        }
         if (drag?.id !== event.pointerId) return;
         const [px, py] = point(event);
         if (drag.corner < 0) {
@@ -99,7 +141,11 @@
         }
         draw();
       });
-      canvas.addEventListener('lostpointercapture', () => { drag = null; });
+      const endPointer = (event) => {
+        if (mobile) { if (pointers.delete(event.pointerId)) resetGesture(); }
+        else if (drag?.id === event.pointerId) drag = null;
+      };
+      for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(type, endPointer);
       function finish(result, error) {
         if (settled) return;
         settled = true;
@@ -121,9 +167,13 @@
           try {
             const output = document.createElement('canvas');
             output.width = output.height = 512;
-            output.getContext('2d').drawImage(bitmap,
-              x * bitmap.width / canvas.width, y * bitmap.height / canvas.height,
-              size * bitmap.width / canvas.width, size * bitmap.height / canvas.height, 0, 0, 512, 512);
+            if (mobile) {
+              output.getContext('2d').drawImage(bitmap,
+                (x - imageX) / imageScale, (y - imageY) / imageScale,
+                size / imageScale, size / imageScale, 0, 0, 512, 512);
+            } else output.getContext('2d').drawImage(bitmap,
+                x * bitmap.width / canvas.width, y * bitmap.height / canvas.height,
+                size * bitmap.width / canvas.width, size * bitmap.height / canvas.height, 0, 0, 512, 512);
             const blob = await new Promise((done) => output.toBlob(done, 'image/png'));
             if (!blob) throw new Error('PHOTO_CROP_FAILED');
             finish(new File([blob], 'profile-photo.png', { type: 'image/png' }));

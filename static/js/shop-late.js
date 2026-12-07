@@ -30976,7 +30976,7 @@ function renderSheetAddressList() {
         }
       }
       if (!v) {
-        photoImg.src = "";
+        photoImg.removeAttribute("src");
         photoImg.classList.add("hidden");
         photoPlaceholder.classList.remove("hidden");
         photoRemoveBtn.classList.add("hidden");
