@@ -89,13 +89,14 @@
       </div>
       <% } %>
       <% if ((pageClass || "").includes("page-shop") && !(pageClass || "").includes("page-kso")) { %>
-        <div id="shopSplashStatus" role="status" style="width:260px;max-width:80vw;text-align:center;font:14px/1.5 sans-serif;color:#263041;background:rgba(255,255,255,.92);border-radius:16px;padding:10px 14px;">Загружаем каталог…<br>Это может занять немного времени</div>
-        <div style="width:260px;max-width:80vw;padding:12px 14px;border-radius:16px;background:rgba(255,255,255,.92);color:#263041;font:14px/1.5 sans-serif;text-align:center;">
-          <div id="shopSplashProgress" role="progressbar" aria-label="Готовность первой категории" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="height:6px;background:#e5e7eb;border-radius:3px;overflow:hidden;">
-            <div id="shopSplashProgressFill" style="height:100%;background:#f60;transform:scaleX(0);transform-origin:left;transition:transform .3s ease;"></div>
+        <div class="app-modal-confirmation-panel" style="width:280px;max-width:80vw;min-height:0;padding:16px;border-radius:24px;background:var(--color-surface,#fff);color:var(--color-text,#111827);box-shadow:0 8px 28px rgba(0,0,0,.18);box-sizing:border-box;font:14px/1.4 var(--font-family,sans-serif);animation:none;">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <div id="shopSplashPercent" style="flex:0 0 38px;font-variant-numeric:tabular-nums;">0%</div>
+            <div id="shopSplashProgress" role="progressbar" aria-label="Готовность первой категории" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="flex:1;height:6px;background:var(--color-border,#e5e7eb);border-radius:3px;overflow:hidden;">
+              <div id="shopSplashProgressFill" style="height:100%;background:var(--color-primary,#f60);transform:scaleX(0);transform-origin:left;transition:transform .3s ease;"></div>
+            </div>
           </div>
-          <div id="shopSplashPercent" style="margin-top:6px;">0%</div>
-          <div id="shopSplashStage">Загружаем интерфейс…</div>
+          <div id="shopSplashStatus" role="status" style="display:flex;align-items:center;height:3em;margin-top:8px;">Загружаем интерфейс…</div>
         </div>
       <% } %>
     </div>
@@ -114,17 +115,42 @@
   </div>
   <script>
     window.__SHOP_INLINE_SPLASH_STARTED_AT__ = Date.now();
-    window.updateShopSplashProgress = function (percent, stage) {
+    (function () {
       var progress = document.getElementById('shopSplashProgress');
       var splash = document.getElementById('shopSplash');
-      if (!progress || !splash || splash.classList.contains('is-done')) return;
-      var value = Math.max(0, Math.min(100, Math.round(percent)));
-      if (value < Number(progress.getAttribute('aria-valuenow'))) return;
-      progress.setAttribute('aria-valuenow', String(value));
-      document.getElementById('shopSplashProgressFill').style.transform = 'scaleX(' + (value / 100) + ')';
-      document.getElementById('shopSplashPercent').textContent = value + '%';
-      document.getElementById('shopSplashStage').textContent = stage;
-    };
+      var status = document.getElementById('shopSplashStatus');
+      if (!progress || !splash || !status) return;
+      var stage = status.textContent;
+      var tips = ['Первая загрузка может занять несколько минут', 'Следующее открытие обычно значительно быстрее', 'Остальные категории загрузятся в фоне'];
+      var tipIndex = 0;
+      var showingTip = false;
+      var timer;
+      function stop() { clearInterval(timer); }
+      function active() { return splash.isConnected && !splash.classList.contains('is-done'); }
+      window.setShopSplashStatus = function (text, attention) {
+        stop();
+        if (!active()) return;
+        stage = text;
+        showingTip = false;
+        status.textContent = stage;
+        if (attention) return;
+        timer = setInterval(function () {
+          if (!active()) { stop(); return; }
+          showingTip = !showingTip;
+          status.textContent = showingTip ? tips[tipIndex++ % tips.length] : stage;
+        }, 2000);
+      };
+      window.updateShopSplashProgress = function (percent, text) {
+        if (!active()) return;
+        var value = Math.max(Number(progress.getAttribute('aria-valuenow')), Math.min(100, Math.max(0, Math.round(percent))));
+        progress.setAttribute('aria-valuenow', String(value));
+        document.getElementById('shopSplashProgressFill').style.transform = 'scaleX(' + (value / 100) + ')';
+        document.getElementById('shopSplashPercent').textContent = value + '%';
+        window.setShopSplashStatus(text, value === 100);
+      };
+      splash.addEventListener('shop:splash-hidden', stop, { once: true });
+      window.setShopSplashStatus(stage);
+    })();
     (function () {
       var splash = document.getElementById('shopSplash');
       var photo = document.getElementById('shopSplashPhoto');
@@ -483,12 +509,10 @@
       window.updateShopConnection = function (kind, resource) {
         if (kind === 'catalog-update') catalogUpdating = true;
         if (kind === 'startup-ready' || kind === 'request-error' || kind === 'offline') catalogUpdating = false;
-        var splashStatus = document.getElementById('shopSplashStatus');
-        if (splashStatus) {
-          if (kind === 'catalog-update') splashStatus.textContent = 'Есть обновления. Загрузка может занять немного времени';
-          if (kind === 'request-error') splashStatus.textContent = 'Не удалось загрузить каталог. Повторяем подключение…';
-          if (kind === 'offline') splashStatus.textContent = 'Нет соединения. Ожидаем подключения…';
-          if (kind === 'load-pending' && resource === 'startup') splashStatus.textContent = 'Загружаем каталог… Это может занять немного времени';
+        if (window.setShopSplashStatus) {
+          if (kind === 'catalog-update') window.setShopSplashStatus('Есть обновления. Загружаем каталог…');
+          if (kind === 'request-error') window.setShopSplashStatus('Не удалось загрузить каталог. Повторяем подключение…', true);
+          if (kind === 'offline') window.setShopSplashStatus('Нет соединения. Ожидаем подключения…', true);
         }
         if (kind === 'recovery-pending') recoveringLoads.add(resource);
         if (kind === 'recovery-ready') recoveringLoads.delete(resource);
