@@ -745,6 +745,14 @@ body[data-admin-active-page] .shop-header-profile-img{width:24px;height:24px;fle
 .messenger-security-title{margin:0;color:var(--color-text);font-size:15px;font-weight:600;line-height:1.3}
 .messenger-security-state{margin:0;color:var(--color-text-muted);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
 .messenger-security-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+.admin-notification-channel-switch{width:112px;justify-content:flex-start;box-sizing:border-box;flex-shrink:0}
+.messenger-security-card.is-link-pending{grid-template-columns:minmax(0,1fr)}
+.messenger-security-card.is-link-pending .messenger-security-actions{grid-column:1;justify-content:flex-start;min-width:0}
+.messenger-security-card.is-link-pending .messenger-security-actions > a{max-width:100%;overflow-wrap:anywhere;white-space:normal}
+#userMenuDropdown:has(.shop-profile-photo-crop) .user-menu-avatar{display:none!important}
+#userMenuDropdown .shop-profile-photo-crop{flex:0 0 auto;}
+#userMenuDropdown.admin-profile-desktop > .user-menu-header:has(> .shop-profile-photo-crop){padding-top:48px;}
+body:has(#userMenuDropdown.admin-profile-page .shop-profile-photo-crop) .admin-profile-edit-trigger{display:inline-flex;margin-left:auto;color:var(--color-text);background:transparent;border:0;box-shadow:none;font-weight:600}
 .messenger-security-notice{min-height:20px;margin:12px 0 0;color:var(--color-text-muted);font-size:13px;line-height:1.45}
 .messenger-security-notice.is-error{color:var(--color-danger,#dc3545)}
 .messenger-security-confirm{margin-top:14px;padding:14px;border:1px solid var(--color-border);border-radius:var(--radius-md);background:var(--color-surface)}

@@ -9,6 +9,7 @@ const { getTenantBotConfig } = require('./messengerDelivery');
 const { fetchBotIdentity } = require('./messengerBotContacts');
 const { prepareCampaignAction } = require('./campaignActions');
 const { campaignRecipientChannels } = require('./campaignRecipients');
+const { fetchTelegram } = require('./telegramTransport');
 
 function normalizeChannels(value) {
   const values = Array.isArray(value) ? value : String(value || '').split(',');
@@ -349,7 +350,7 @@ function parseMessageIds(job) {
 }
 
 async function deleteTelegramMessages(token, chatId, messageIds) {
-  const response = await fetch(`https://api.telegram.org/bot${token}/deleteMessages`, {
+  const response = await fetchTelegram(`https://api.telegram.org/bot${token}/deleteMessages`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(15000),
     body: JSON.stringify({ chat_id: chatId, message_ids: messageIds.map(Number) }),
   });

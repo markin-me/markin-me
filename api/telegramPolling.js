@@ -73,6 +73,10 @@ async function pollingDemand(db, token = null) {
         AND c.tenant_id=o.tenant_id AND c.provider=o.provider
       WHERE m.provider='tg' AND m.message_type='service' AND m.status IN ('pending','processing')
         AND (r.account_type IN ('customer','employee') OR c.account_type IN ('customer','employee') OR o.source_type='interaction')
+      UNION ALL
+      SELECT tenant_id FROM mkt_campaign_deliveries
+      WHERE provider='tg' AND (deletion_state='processing'
+        OR (deletion_state IN ('pending','retry') AND deletion_available_at<=NOW(6)))
     ) demand ON demand.tenant_id=t.id AND t.is_active=1
     WHERE TRIM(COALESCE(t.telegram_bot_token,''))<>'' ${token ? 'AND TRIM(t.telegram_bot_token)=?' : ''}`,
   token ? [token] : []);
@@ -173,7 +177,11 @@ function createTelegramPolling(db, handleUpdate, options = {}) {
         try {
           if (!worker.ready) {
             const info = await request(base, 'getWebhookInfo', {}, { signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]) });
-            if (info.result.url) throw Object.assign(new Error('TELEGRAM_WEBHOOK_ACTIVE'), { code: 'TELEGRAM_WEBHOOK_ACTIVE' });
+            if (info.result.url) {
+              await request(base, 'deleteWebhook', { drop_pending_updates: false }, {
+                signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+              });
+            }
             worker.ready = true;
           }
           const [renewed] = await conn.query(`UPDATE auth_telegram_polling SET lease_until=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL ? SECOND)

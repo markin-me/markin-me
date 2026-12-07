@@ -641,7 +641,7 @@ module.exports = function makeAuthRouter({ db, helpers }) {
       if (!state) return res.status(403).json({ ok: false, error: 'EMPLOYEE_ACCOUNT_REQUIRED' });
       const channels = await getAccountChannels(db, currentEmployeeScope(req));
       res.set('Cache-Control', 'no-store');
-      return res.json({ ok: true, ...state, linked: { tg: channels.some(channel => channel.provider === 'tg'), max: channels.some(channel => channel.provider === 'max') } });
+      return res.json({ ok: true, ...state, enabled: state.enabled && channels.length > 0, linked: { tg: channels.some(channel => channel.provider === 'tg'), max: channels.some(channel => channel.provider === 'max') } });
     } catch (error) {
       console.error('EMPLOYEE_NOTIFICATIONS_READ_FAILED:', error.code || error.name);
       return res.status(500).json({ ok: false, error: 'DB_ERROR' });
@@ -658,9 +658,9 @@ module.exports = function makeAuthRouter({ db, helpers }) {
       const userId = req.user.userId || req.user.sessionUserId;
       const state = await require('./helpers/employeeOrderNotifications').available(db, req.user.tenantId, userId);
       if (!state?.available) return res.status(403).json({ ok: false, error: 'FORBIDDEN' });
-      if (provider && req.body.enabled) {
+      if (req.body.enabled) {
         const channels = await getAccountChannels(db, currentEmployeeScope(req));
-        if (!channels.some(channel => channel.provider === provider)) return res.status(409).json({ ok: false, error: 'MESSENGER_NOT_LINKED' });
+        if (provider ? !channels.some(channel => channel.provider === provider) : !channels.length) return res.status(409).json({ ok: false, error: 'MESSENGER_NOT_LINKED' });
       }
       const [result] = await db.query(`UPDATE app_users SET ${column}=? WHERE tenant_id=? AND id=? AND is_active=1 AND employee_status='active' AND auth_version=?`,
         [req.body.enabled ? 1 : 0, req.user.tenantId, userId, req.user.authVersion]);
