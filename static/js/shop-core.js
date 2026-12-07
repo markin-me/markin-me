@@ -22142,8 +22142,11 @@ async function initCore() {
         if (!isKsoCatalogCache && !await productsLoadPromise) throw new Error('STOREFRONT_STARTUP_PRODUCTS_INCOMPLETE');
         if (!isKsoCatalogCache && scope !== checkoutSettingsScope()) throw new Error('STOREFRONT_SCOPE_CHANGED');
         if (!isKsoCatalogCache) {
+          await loadProductsByCategory({ background: true });
+          if (scope !== checkoutSettingsScope()) throw new Error('STOREFRONT_SCOPE_CHANGED');
           await saveCatalogSnapshotFromState({ required: true });
           await persistPreparedCatalogCheckpoint();
+          if (scope !== checkoutSettingsScope()) throw new Error('STOREFRONT_SCOPE_CHANGED');
           preparedCatalogAppliedId = preparedCatalogId;
           storefrontValidatedScope = storefrontCatalogScope();
           storefrontValidatedAt = Date.now();
@@ -22164,7 +22167,6 @@ async function initCore() {
               }, 15000);
             });
           }
-          void loadProductsByCategory({ background: true }).catch(error => console.error('Background prepared catalog load failed:', error));
           reportShopConnection('startup-ready');
           if (state.cart.length) saveCart();
           renderCart(true);
