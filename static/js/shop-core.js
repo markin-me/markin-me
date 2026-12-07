@@ -5535,6 +5535,7 @@
     if (!head.catalog_id || !head.snapshot_versions) throw new Error('PREPARED_CATALOG_HEAD_INCOMPLETE');
     const next = String(head.catalog_id);
     if (preparedCatalogId !== next) {
+      if (preparedCatalogId && !storefrontStartupComplete) reportShopConnection('catalog-update');
       storefrontCatalogGeneration++;
       catalogCompleteCategories.clear();
       if (typeof comboDetailsCache !== 'undefined') {
@@ -21477,8 +21478,10 @@ function updateCartBadge() {
           }
           remaining.forEach(id => remainingPassportIds.add(Number(id)));
           Object.assign(preparedPassports, json.passports);
+          if (!opts.background && !storefrontStartupComplete) reportShopSplashProgress(60, 'Загружаем интерфейс карточек…');
           await ensureShopLateLoaded();
           if (generation !== storefrontCatalogGeneration) throw new Error('STOREFRONT_CATALOG_CHANGED');
+          if (!opts.background && !storefrontStartupComplete) reportShopSplashProgress(75, 'Подготавливаем данные товаров…');
           seedPreparedEffectiveConfigs(json.default_configs, stockGenerations);
           cachePreparedComboBundle(json);
           for (const [id, config] of Object.entries(json.default_configs || {})) {
@@ -21515,6 +21518,7 @@ function updateCartBadge() {
     if (!isKsoCatalogCache && Object.keys(preparedPassports).length) {
       await ensureShopLateLoaded();
       if (requestScope !== checkoutSettingsScope() || generation !== storefrontCatalogGeneration) throw new Error('STOREFRONT_CATALOG_CHANGED');
+      if (!opts.background && !storefrontStartupComplete) reportShopSplashProgress(85, 'Подготавливаем карточки…');
       for (const [id, passport] of Object.entries(preparedPassports)) {
         applyProductPassportPayload(Number(id), passport, { effectiveGeneration: stockGenerations.get(Number(id)) || 0 });
         if (!productPassportHasDetails(Number(id))) throw new Error(`PRODUCT_PASSPORT_INCOMPLETE:${id}`);
@@ -21848,9 +21852,11 @@ function updateCartBadge() {
 // -----------------------------
 // Init (core)
 // -----------------------------
-const SHOP_SPLASH_MIN_VISIBLE_MS = document.body.classList.contains('page-shop') && !document.body.classList.contains('page-kso') ? 1500 : 0;
+const SHOP_SPLASH_MIN_VISIBLE_MS = 0;
+function reportShopSplashProgress(percent, stage) {
+  if (!isKsoCatalogCache && typeof window.updateShopSplashProgress === 'function') window.updateShopSplashProgress(percent, stage);
+}
 const SHOP_SPLASH_INTERACTION_READY_MIN_MS = SHOP_SPLASH_MIN_VISIBLE_MS;
-const SHOP_SPLASH_PRODUCTS_READY_MAX_MS = 4500;
 const SHOP_SPLASH_FADE_OUT_MS = 350;
 const __shopSplashStartedAt = Number(window.__SHOP_INLINE_SPLASH_STARTED_AT__) || Date.now();
 let __shopSplashHideScheduled = false;
@@ -21903,8 +21909,9 @@ function scheduleHideShopSplash(minVisibleMs = SHOP_SPLASH_MIN_VISIBLE_MS) {
   const elapsedMs = Date.now() - __shopSplashStartedAt;
   const waitMs = Math.max(0, Number(minVisibleMs || 0) - elapsedMs);
 
-  const availabilityReady = isKsoCatalogCache || !document.body.classList.contains('page-shop')
-    ? Promise.resolve() : withShopSplashTimeout(prepareShopFirstScreenAvailability(), 4500);
+  // Availability continues in the background; the first category already has prepared configs.
+  if (!isKsoCatalogCache && document.body.classList.contains('page-shop')) void prepareShopFirstScreenAvailability();
+  const availabilityReady = Promise.resolve();
   Promise.all([new Promise(resolve => setTimeout(resolve, waitMs)), availabilityReady]).then(() => {
     const el = document.getElementById("shopSplash");
     if (!el) {
@@ -21918,14 +21925,6 @@ function scheduleHideShopSplash(minVisibleMs = SHOP_SPLASH_MIN_VISIBLE_MS) {
       __shopSplashHidden = true;
     }, SHOP_SPLASH_FADE_OUT_MS);
   });
-}
-
-function withShopSplashTimeout(promise, timeoutMs) {
-  const waitMs = Math.max(0, Number(timeoutMs || 0));
-  return Promise.race([
-    Promise.resolve(promise),
-    new Promise((resolve) => setTimeout(() => resolve(false), waitMs)),
-  ]);
 }
 
 function scheduleAllProductIngredientBatch() {
@@ -21947,6 +21946,7 @@ function scheduleAllProductIngredientBatch() {
 
 async function initCore() {
   try {
+    reportShopSplashProgress(10, 'Проверяем сохранённый каталог…');
     if ("scrollRestoration" in history) {
       history.scrollRestoration = "manual";
     }
@@ -21991,6 +21991,7 @@ async function initCore() {
       } catch {}
       try { prioritizeAboveFoldCardImages(); } catch {}
       reportShopConnection('saved');
+      reportShopSplashProgress(100, 'Каталог готов');
       if (isKsoCatalogCache) {
         void ensureShopLateLoaded().then(() => window.SharedProductDetails.ensureDetails())
           .catch(error => console.error('KSO product interface preload failed:', error));
@@ -22018,7 +22019,9 @@ async function initCore() {
       try {
         const bootstrapTask = isKsoCatalogCache ? loadShopBootstrap().catch(error => { console.error('Shop bootstrap load failed:', error); return null; }) : Promise.resolve(null);
         const shopBootstrapData = isKsoCatalogCache ? await bootstrapTask : null;
+        reportShopSplashProgress(15, 'Проверяем обновления…');
         if (!shopBootstrapData) await loadCategories();
+        reportShopSplashProgress(25, 'Подготавливаем категории…');
         const orderConfigBootstrapPromise = shopBootstrapData?.orderConfig
           ? Promise.resolve(shopBootstrapData.orderConfig)
           : ensureOrderConfigForHeader().catch(() => null);
@@ -22049,6 +22052,7 @@ async function initCore() {
         productsLoadPromise = Promise.resolve(true);
         if (visibleCategories.length) {
           const initialCategoryIds = collectCatalogCategoryIds(first ? [first] : []);
+          reportShopSplashProgress(35, 'Загружаем первую категорию…');
           productsLoadPromise = loadProductsByCategory(isKsoCatalogCache ? {} : { categoryIds: initialCategoryIds })
             .then(async () => {
               if (isKsoCatalogCache && !hasSnapshotPaint && !await warmMissingKsoCatalogData()) throw new Error('KSO_CATALOG_PREPARATION_FAILED');
@@ -22058,10 +22062,7 @@ async function initCore() {
               console.warn("loadProductsByCategory: initial load failed", err);
               return false;
             });
-          productsReadyForFirstPaint = isKsoCatalogCache ? await productsLoadPromise : await withShopSplashTimeout(
-            productsLoadPromise,
-            SHOP_SPLASH_PRODUCTS_READY_MAX_MS
-          );
+          productsReadyForFirstPaint = await productsLoadPromise;
         } else {
           state.productsByCategory = new Map();
           state.combosByCategory = new Map();
@@ -22072,6 +22073,7 @@ async function initCore() {
         if (!ksoMethodGateInitialized && typeof initKsoMethodGate === "function") initKsoMethodGate();
 
         if (productsReadyForFirstPaint) {
+          reportShopSplashProgress(95, 'Показываем первую категорию…');
           if (hasSnapshotPaint && elProductsGrid?.querySelector(".sp-card[data-product-id]")
               && (isKsoCatalogCache || previousStructure === catalogStructureSignature())) {
             if (isKsoCatalogCache) {
@@ -22084,6 +22086,7 @@ async function initCore() {
           if (!isKsoCatalogCache) queueVisibleProductStockRefresh("first_paint", 0);
           prioritizeAboveFoldCardImages();
           scheduleAllProductIngredientBatch();
+          reportShopSplashProgress(100, 'Каталог готов');
         } else {
           productsLoadPromise.then((ok) => {
             if (!ok) return;
@@ -22153,7 +22156,7 @@ async function initCore() {
       };
       void storefrontStartupSync();
       if (hasSnapshotPaint) scheduleHideShopSplash();
-      else setTimeout(() => scheduleHideShopSplash(), SHOP_SPLASH_PRODUCTS_READY_MAX_MS);
+      // Without a saved catalog, keep the splash until the first category is ready.
       reportShopConnection('connecting');
     }
 

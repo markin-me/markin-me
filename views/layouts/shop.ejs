@@ -83,9 +83,22 @@
       <% if (splashLogo) { %>
         <img src="<%= splashLogo %>" alt="" style="width:clamp(112px,12vw,144px);height:clamp(112px,12vw,144px);border-radius:20px;object-fit:cover;" />
       <% } %>
+      <% if (!((pageClass || "").includes("page-shop") && !(pageClass || "").includes("page-kso"))) { %>
       <div style="width:48px;height:3px;background:#eee;border-radius:2px;overflow:hidden;">
         <div style="width:40%;height:100%;background:#f60;border-radius:2px;animation:splashBar 1.2s ease-in-out infinite;"></div>
       </div>
+      <% } %>
+      <% if ((pageClass || "").includes("page-shop") && !(pageClass || "").includes("page-kso")) { %>
+        <div class="app-modal-confirmation-panel" style="width:280px;max-width:80vw;min-height:0;padding:16px;border-radius:24px;background:var(--color-surface,#fff);color:var(--color-text,#111827);box-shadow:0 8px 28px rgba(0,0,0,.18);box-sizing:border-box;font:14px/1.4 var(--font-family,sans-serif);animation:none;">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <div id="shopSplashPercent" style="flex:0 0 38px;font-variant-numeric:tabular-nums;">0%</div>
+            <div id="shopSplashProgress" role="progressbar" aria-label="Готовность первой категории" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="flex:1;height:6px;background:var(--color-border,#e5e7eb);border-radius:3px;overflow:hidden;">
+              <div id="shopSplashProgressFill" style="height:100%;background:var(--color-primary,#f60);transform:scaleX(0);transform-origin:left;transition:transform .3s ease;"></div>
+            </div>
+          </div>
+          <div id="shopSplashStatus" role="status" style="display:flex;align-items:center;justify-content:center;text-align:center;height:3em;margin-top:8px;">Загружаем интерфейс…</div>
+        </div>
+      <% } %>
     </div>
     <style>
       @keyframes splashBar{0%{transform:translateX(-100%)}50%{transform:translateX(150%)}100%{transform:translateX(-100%)}}
@@ -102,6 +115,42 @@
   </div>
   <script>
     window.__SHOP_INLINE_SPLASH_STARTED_AT__ = Date.now();
+    (function () {
+      var progress = document.getElementById('shopSplashProgress');
+      var splash = document.getElementById('shopSplash');
+      var status = document.getElementById('shopSplashStatus');
+      if (!progress || !splash || !status) return;
+      var stage = status.textContent;
+      var tips = ['Первая загрузка может занять несколько минут', 'Следующее открытие обычно значительно быстрее', 'Остальные категории загрузятся в фоне'];
+      var tipIndex = 0;
+      var showingTip = false;
+      var timer;
+      function stop() { clearInterval(timer); }
+      function active() { return splash.isConnected && !splash.classList.contains('is-done'); }
+      window.setShopSplashStatus = function (text, attention) {
+        stop();
+        if (!active()) return;
+        stage = text;
+        showingTip = false;
+        status.textContent = stage;
+        if (attention) return;
+        timer = setInterval(function () {
+          if (!active()) { stop(); return; }
+          showingTip = !showingTip;
+          status.textContent = showingTip ? tips[tipIndex++ % tips.length] : stage;
+        }, 3000);
+      };
+      window.updateShopSplashProgress = function (percent, text) {
+        if (!active()) return;
+        var value = Math.max(Number(progress.getAttribute('aria-valuenow')), Math.min(100, Math.max(0, Math.round(percent))));
+        progress.setAttribute('aria-valuenow', String(value));
+        document.getElementById('shopSplashProgressFill').style.transform = 'scaleX(' + (value / 100) + ')';
+        document.getElementById('shopSplashPercent').textContent = value + '%';
+        window.setShopSplashStatus(text, value === 100);
+      };
+      splash.addEventListener('shop:splash-hidden', stop, { once: true });
+      window.setShopSplashStatus(stage);
+    })();
     (function () {
       var splash = document.getElementById('shopSplash');
       var photo = document.getElementById('shopSplashPhoto');
@@ -428,6 +477,7 @@
       var hadInterruption = navigator.onLine === false;
       var connectionRecovered = false;
       var renderedState = '';
+      var catalogUpdating = false;
       function render() {
         failedImages.forEach(function (node, key) {
           if (![...node].some(function (img) { return img.isConnected && !(img.complete && img.naturalWidth > 0) && 'asset:' + (img.currentSrc || img.src) === key; })) {
@@ -437,7 +487,7 @@
         });
         var incomplete = !!retryButton && !connectionLost && navigator.onLine !== false
           && connectionRecovered && (recoveringLoads.size > 0 || failedImages.size > 0);
-        var state = connectionLost ? 'offline' : incomplete ? 'incomplete' : 'hidden';
+        var state = connectionLost ? 'offline' : incomplete ? 'incomplete' : catalogUpdating ? 'updating' : 'hidden';
         if (state === renderedState) return;
         renderedState = state;
         var show = state !== 'hidden';
@@ -445,6 +495,7 @@
         banner.classList.remove('shop-connection-banner--online');
         banner.classList.toggle('shop-connection-banner--offline', show);
         textEl.textContent = state === 'incomplete' ? '\u041e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0435' : '\u0421\u043e\u0435\u0434\u0438\u043d\u0435\u043d\u0438\u0435';
+        if (state === 'updating') textEl.textContent = 'Есть обновления. Загрузка может занять немного времени';
         if (!show) setExpanded(false);
       }
       textEl.textContent = '\u041d\u0435\u0442 \u0441\u043e\u0435\u0434\u0438\u043d\u0435\u043d\u0438\u044f';
@@ -456,6 +507,13 @@
         }, { once: true });
       }
       window.updateShopConnection = function (kind, resource) {
+        if (kind === 'catalog-update') catalogUpdating = true;
+        if (kind === 'startup-ready' || kind === 'request-error' || kind === 'offline') catalogUpdating = false;
+        if (window.setShopSplashStatus) {
+          if (kind === 'catalog-update') window.setShopSplashStatus('Есть обновления. Загружаем каталог…');
+          if (kind === 'request-error') window.setShopSplashStatus('Не удалось загрузить каталог. Повторяем подключение…', true);
+          if (kind === 'offline') window.setShopSplashStatus('Нет соединения. Ожидаем подключения…', true);
+        }
         if (kind === 'recovery-pending') recoveringLoads.add(resource);
         if (kind === 'recovery-ready') recoveringLoads.delete(resource);
         if (resource && (kind === 'load-failed' || kind === 'load-pending')) failedLoads.add(resource);
