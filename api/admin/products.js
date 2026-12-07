@@ -461,7 +461,24 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
         req.__createdProductId = Number(payload.id);
       }
       if (Number(payload?.data?.id || 0) > 0) req.__catalogResponseId = Number(payload.data.id);
-      if (catalogFinalizing || res.statusCode < 200 || res.statusCode >= 300) return originalJson(payload);
+      if (catalogFinalizing) return originalJson(payload);
+      if (res.statusCode < 200 || res.statusCode >= 300 || payload?.ok === false) {
+        const savingProductId = Number(req.headers['x-product-passport-save'] || 0);
+        if (savingProductId > 0) {
+          try {
+            const tenantId = helpers.getTenantId(req);
+            const [stores] = await db.query('SELECT id FROM ten_stores WHERE tenant_id=?', [tenantId]);
+            for (const store of stores) {
+              await productPassportSnapshots.releaseCatalogSave({
+                tenantId, storeId: store.id, productIds: [savingProductId],
+              });
+            }
+          } catch (error) {
+            console.error('Failed to release product catalog save after request error:', error);
+          }
+        }
+        return originalJson(payload);
+      }
       catalogFinalizing = true;
       try {
         const affectedIds = await invalidateProductPassportsForMutation(req) || [];

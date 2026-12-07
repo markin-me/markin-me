@@ -513,9 +513,11 @@ async function holdCatalogSave({ tenantId, storeId, productId }) {
   const revision = await getCatalogSourceRevision(configuredDb, tenantId, storeId);
   await configuredDb.query(
     `INSERT INTO storefront_catalog_snapshots
-     (tenant_id,store_id,entity_type,entity_id,schema_version,source_revision,status,dependency_refs_json)
-     VALUES (?,?,'product',?,?,?,'building',JSON_OBJECT('save_pending',true))
-     ON DUPLICATE KEY UPDATE dependency_refs_json=IF(status='ready',dependency_refs_json,VALUES(dependency_refs_json))`,
+     (tenant_id,store_id,entity_type,entity_id,schema_version,source_revision,status,dependency_refs_json,build_started_at)
+     VALUES (?,?,'product',?,?,?,'building',JSON_OBJECT('save_pending',true),CURRENT_TIMESTAMP)
+     ON DUPLICATE KEY UPDATE
+       dependency_refs_json=IF(status='ready',dependency_refs_json,VALUES(dependency_refs_json)),
+       build_started_at=IF(status='ready',build_started_at,CURRENT_TIMESTAMP)`,
     [tenantId, storeId, productId, CATALOG_SCHEMA_VERSION, revision]
   );
 }
@@ -528,6 +530,17 @@ async function releaseCatalogSave({ tenantId, storeId, productIds }) {
      WHERE tenant_id=? AND store_id=? AND entity_type='product' AND entity_id IN (?)
        AND status='building' AND JSON_EXTRACT(dependency_refs_json,'$.save_pending')=true`,
     [tenantId, storeId, ids]
+  );
+}
+
+async function releaseExpiredCatalogSaves({ tenantId, storeId }) {
+  await configuredDb.query(
+    `UPDATE storefront_catalog_snapshots
+     SET status='superseded',last_error='SAVE_INTERRUPTED'
+     WHERE tenant_id=? AND store_id=? AND entity_type='product' AND status='building'
+       AND JSON_EXTRACT(dependency_refs_json,'$.save_pending')=true
+       AND (build_started_at IS NULL OR build_started_at < CURRENT_TIMESTAMP - INTERVAL 5 MINUTE)`,
+    [tenantId, storeId]
   );
 }
 
@@ -612,6 +625,7 @@ async function processCatalogBuild([key, entry]) {
     for (;;) {
       const sourceRevision = entry.targetRevision;
       buildRevision = sourceRevision;
+      await releaseExpiredCatalogSaves({ tenantId, storeId });
       const [holds] = await configuredDb.query(
         `SELECT entity_id FROM storefront_catalog_snapshots WHERE tenant_id=? AND store_id=?
          AND entity_type='product' AND status='building' AND JSON_EXTRACT(dependency_refs_json,'$.save_pending')=true LIMIT 1`,
@@ -859,6 +873,7 @@ async function recoverCatalogPreparation() {
           .catch(error => console.error('Catalog publication scheduling failed:', error));
       }
     }));
+    await releaseExpiredCatalogSaves({ tenantId: store.tenant_id, storeId: store.id });
     const [holds] = await configuredDb.query(
       `SELECT id FROM storefront_catalog_snapshots WHERE tenant_id=? AND store_id=? AND entity_type='product'
        AND status='building' AND JSON_EXTRACT(dependency_refs_json,'$.save_pending')=true LIMIT 1`, [store.tenant_id, store.id]

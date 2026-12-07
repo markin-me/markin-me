@@ -17100,6 +17100,20 @@ const isViewMode = state.comboPanel.mode === "view";
       tabKey: tabKey,
       onSave: isEditable ? async () => {
         const selectedAssignmentsForSave = state.selectedProductOptionAssignments;
+        let productId = product?.id || draft.createdProductId || null;
+        let saveResult = null;
+        let productPassportSaveFinalized = false;
+        const finalizeDeferredProductPassportSave = async () => {
+          if (productPassportSaveFinalized || !(Number(productId) > 0) || !saveResult) return null;
+          try {
+            const result = await loadProductsCatalogPassports([Number(productId)], { prepareStorefront: true });
+            productPassportSaveFinalized = true;
+            return result;
+          } catch (error) {
+            console.error('Deferred product passport save finalization failed:', error);
+            return null;
+          }
+        };
         try {
           if (isEdit && product?.id && !editorUserChanged && !editorUserInteracted
             && draft.photos.length === initialPhotos.length
@@ -17300,8 +17314,7 @@ const isViewMode = state.comboPanel.mode === "view";
               itemSettings: deepClone([...getOptionSettingDraft(groupId, details).values()]),
             });
           }
-          let productId = product?.id || draft.createdProductId || null;
-          let saveResult = null;
+          productId = product?.id || draft.createdProductId || null;
           const selectedGroups = [...draft.optionGroups].map(Number);
           const sameGroups = selectedGroups.length === draft.initialOptionGroups.size
             && selectedGroups.every(id => draft.initialOptionGroups.has(id));
@@ -17315,6 +17328,7 @@ const isViewMode = state.comboPanel.mode === "view";
           const finishInProductRequest = isEdit && Number(productId) > 0 && sameGroups && sameComponents && sameVariant
             && !draft.optionOrderDirty && !dirtyOptionSettingGroups.size && !draftVariantExclusions.size
             && !draftVariantDefaultChanges.size && (!pcsUnitId || productUnitLinkMatches(pcsUnitId, linkBase, linkFactor));
+          productPassportSaveFinalized = finishInProductRequest;
           const previousPublishedRevision = productPassportRevisions.get(Number(productId));
           if (Number(productId) > 0) patchProductPassportReady([Number(productId)], []);
           const ingredientsToSave = new Map(Array.from(draftIngredients, ([id, ingredient]) => [id, deepClone(ingredient)]));
@@ -17384,6 +17398,7 @@ const isViewMode = state.comboPanel.mode === "view";
             }
           } catch (e) {
             console.error("Failed to save pcs link", e);
+            await finalizeDeferredProductPassportSave();
             showToast('Товар сохранён, но не удалось сохранить пересчёт единиц. Повторите сохранение.');
             return false;
           }
@@ -17393,7 +17408,7 @@ const isViewMode = state.comboPanel.mode === "view";
           // Сохранение опций
           try {
             const selected = new Set(Array.from(draft.optionGroups).filter((x) => Number.isFinite(x)));
-            const assignmentsResponse = { data: [...draft.initialOptionGroups].map(group_id => ({ group_id, is_active: 1 })) };
+            const assignmentsResponse = await apiGetProductOptionAssignments(productId);
             const assigned = new Set((assignmentsResponse.data || [])
               .filter(row => Number(row.is_active) === 1).map(row => Number(row.group_id)));
             const toAdd = Array.from(selected).filter(id => !assigned.has(id));
@@ -17422,6 +17437,7 @@ const isViewMode = state.comboPanel.mode === "view";
             }
           } catch (e) {
             console.error('Failed to save options', e);
+            await finalizeDeferredProductPassportSave();
             alert('Не удалось сохранить опции товара: ' + (e.message || 'Неизвестная ошибка'));
             return false;
           }
@@ -17463,6 +17479,7 @@ const isViewMode = state.comboPanel.mode === "view";
             dirtyOptionSettingGroups.clear();
           } catch (e) {
             console.error('Failed to save product option settings', e);
+            await finalizeDeferredProductPassportSave();
             alert('Не удалось сохранить индивидуальные настройки опции: ' + (e.message || 'Неизвестная ошибка'));
             return false;
           }
@@ -17471,7 +17488,10 @@ const isViewMode = state.comboPanel.mode === "view";
           try {
             const selectedVariantId = Number(draft.variantGroupId);
             const hasSelectedVariant = Number.isFinite(selectedVariantId) && selectedVariantId > 0;
-            const assignments = draft.initialVariantAssignments.map(row => ({ id: row.group_id, assignment_id: row.assignment_id }));
+            const assignmentsResponse = await apiGetProductVariants(productId);
+            const assignments = (Array.isArray(assignmentsResponse.data) ? assignmentsResponse.data : [])
+              .map(row => ({ id: Number(row.id || row.variant_group_id), assignment_id: Number(row.assignment_id) }))
+              .filter(row => row.id > 0 && row.assignment_id > 0);
             for (const assignment of assignments) {
               if (!hasSelectedVariant || Number(assignment.id) !== selectedVariantId) {
                 await apiDeleteVariantAssignment(Number(assignment.assignment_id), saveRequest);
@@ -17492,6 +17512,7 @@ const isViewMode = state.comboPanel.mode === "view";
             }
           } catch (e) {
             console.error('Failed to save variants', e);
+            await finalizeDeferredProductPassportSave();
             alert('Не удалось сохранить варианты товара: ' + e.message);
             return false;
           }
@@ -17552,6 +17573,7 @@ const isViewMode = state.comboPanel.mode === "view";
                   ? { ok: true, data: { [productId]: saveResult.editor_passport }, storefront_passports: saveResult.storefront_passports }
                   : await loadProductsCatalogPassports(ids, { prepareStorefront: true });
                 savedStorefrontConfirmation = result.storefront_passports;
+                if (result.storefront_passports?.schema_version === 4) productPassportSaveFinalized = true;
                 return result;
               },
               force: true, priority: true, awaitPersistence: true,
@@ -17593,7 +17615,8 @@ const isViewMode = state.comboPanel.mode === "view";
               const savedGroupIds = new Set(savedOptionAssignments
                 .filter((assignment) => Number(assignment.is_active) === 1)
                 .map((assignment) => Number(assignment.group_id)));
-              if ([...draft.optionGroups].some((groupId) => !savedGroupIds.has(Number(groupId)))) {
+              if (savedGroupIds.size !== draft.optionGroups.size
+                  || [...draft.optionGroups].some((groupId) => !savedGroupIds.has(Number(groupId)))) {
                 throw new Error('Назначенные опции не подтвердились после сохранения');
               }
               if (draft.optionOrderDirty) {
@@ -17619,6 +17642,7 @@ const isViewMode = state.comboPanel.mode === "view";
               if (isCurrentEditor()) state.selectedProductOptionAssignments = savedOptionAssignments;
             } catch (error) {
               console.error('Failed to read saved product options', error);
+              await finalizeDeferredProductPassportSave();
               alert('Не удалось подтвердить сохранение опций товара: ' + (error.message || 'Неизвестная ошибка'));
               return false;
             }
@@ -17663,6 +17687,11 @@ const isViewMode = state.comboPanel.mode === "view";
                 : getEditorPassportProduct(refreshedPassport)) || savedProductForView;
             }
           }
+          if (!productPassportSaveFinalized && Number(productId) > 0) {
+            const finalized = await finalizeDeferredProductPassportSave();
+            if (finalized?.storefront_passports) savedStorefrontConfirmation = finalized.storefront_passports;
+            if (finalized?.data?.[productId] && !savedEditorPassport) savedEditorPassport = finalized.data[productId];
+          }
           try {
             const confirmed = savedStorefrontConfirmation;
             const pendingIds = new Set(Array.isArray(confirmed?.pending_ids) ? confirmed.pending_ids.map(Number) : []);
@@ -17685,8 +17714,10 @@ const isViewMode = state.comboPanel.mode === "view";
             if (pendingIds.size) scheduleProductPassportStatusRefresh();
           } catch (error) {
             patchProductPassportReady([Number(productId)], []);
+            await finalizeDeferredProductPassportSave();
             console.error('Saved product passport confirmation failed:', error);
             alert('Товар сохранён, но паспорт витрины не подтверждён: ' + error.message);
+            return false;
           }
           applyCompositionPriceValues({ refreshNutrition: false });
           if (savedEditorPassport && optionPricingReady && optionCompositionReady && window.CatalogRepository?.writeEditorPriceSnapshot) {
@@ -17799,6 +17830,7 @@ const isViewMode = state.comboPanel.mode === "view";
 
           return true;
         } catch (e) {
+          await finalizeDeferredProductPassportSave();
           console.error('Unexpected error in onSave', e);
           scheduleProductPassportStatusRefresh();
           alert('Неожиданная ошибка при сохранении: ' + (e.message || 'Неизвестная ошибка'));
