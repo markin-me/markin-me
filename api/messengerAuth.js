@@ -949,7 +949,9 @@ async function issueCodeChallengeLocked(db, options) {
       reason: channel.provider === 'tg' ? telegramErrorReason(error)
         : (/^[A-Z0-9_]+$/.test(String(error.code || error.cause?.code || ''))
           ? (error.code || error.cause.code) : 'DELIVERY_ERROR'),
-      httpStatus: Number(error.httpStatus) || undefined
+      httpStatus: Number(error.httpStatus) || undefined,
+      phase: /^[a-z_]+$/.test(error.phase || '') ? error.phase : undefined,
+      causeCode: /^[A-Z0-9_]+$/.test(error.causeCode || '') ? error.causeCode : undefined
     });
     await db.query(
       `UPDATE auth_verification_challenges SET delivery_status='failed', consumed_at=NOW() WHERE id=?`,

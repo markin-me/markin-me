@@ -7,6 +7,7 @@
   let bindingsCache = null;
   let bindingsRequest = null;
   const pendingLinks = new Map();
+  let pendingNotificationActivation = null;
   const profileMenu = document.getElementById('userMenuDropdown');
   const desktopProfileMedia = matchMedia('(min-width: 769px)');
   const syncDesktopProfile = () => {
@@ -55,6 +56,7 @@
   syncProfileEditPlacement();
   desktopProfileMedia.addEventListener('change', syncProfileEditPlacement);
   let photoBusy = false;
+  let activePhotoCrop = null;
   document.querySelector('#userMenuLogout > span').textContent = '\u0412\u044b\u0439\u0442\u0438';
   const phoneLabel = profileMenu.querySelector('#userMenuPhone');
   const phoneStatus = document.createElement('div');
@@ -68,7 +70,7 @@
   const phoneHint = document.createElement('span');
   phoneStatus.append(phoneMark, phoneHint);
   phoneLabel.after(phoneStatus);
-  for (const id of ['userMenuChangePassword', 'userMenuMessengerSecurity']) {
+  for (const id of ['userMenuChangePassword', 'userMenuMessengerSecurity', 'userMenuNotifications']) {
     const button = document.getElementById(id);
     const arrow = document.createElement('i');
     arrow.className = 'fas fa-chevron-right admin-profile-nav-arrow';
@@ -98,6 +100,7 @@
         result = await phoneStatusRequest.promise;
       }
       if (token !== localStorage.getItem('authToken')) return;
+      syncNotificationsButton(result);
       if (typeof result?.user?.phone_verified !== 'boolean') throw new Error('INVALID_PHONE_VERIFICATION_STATUS');
       phoneStatusCache = { token, result };
       if (force && window.AdminAccessContext?.user) {
@@ -118,6 +121,7 @@
   }
 
   function resetPhotoEditor() {
+    activePhotoCrop?.abort();
     editProfile.textContent = 'Изм.';
     profileMenu.classList.remove('is-profile-editing');
     photo.closest('.user-menu-header').classList.remove('is-photo-expanded');
@@ -128,6 +132,7 @@
   }
   editProfile.addEventListener('click', event => {
     event.stopPropagation();
+    if (activePhotoCrop || photoBusy) return;
     if (!mobileProfile() && profileMenu.classList.contains('is-profile-editing')) {
       resetPhotoEditor();
       return;
@@ -141,7 +146,7 @@
     photo.focus();
   });
   function activatePhoto() {
-    if ((!mobileProfile() && !desktopProfileMedia.matches) || photoBusy) return;
+    if ((!mobileProfile() && !desktopProfileMedia.matches) || photoBusy || activePhotoCrop) return;
     if (profileMenu.classList.contains('is-profile-editing')) { photoInput.click(); return; }
     if (photo.querySelector('img').classList.contains('hidden')) { editProfile.click(); return; }
     const header = photo.closest('.user-menu-header');
@@ -198,26 +203,33 @@
   photoInput.addEventListener('change', async () => {
     const file = photoInput.files[0];
     photoInput.value = '';
-    if (!file || photoBusy) return;
+    if (!file || photoBusy || activePhotoCrop) return;
     if (file.size > 5 * 1024 * 1024 || !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
       await window.AppModal.alert('Выберите JPEG, PNG или WebP размером до 5 МБ.');
       return;
     }
     const version = profileOpenVersion;
+    const cropController = new AbortController();
+    activePhotoCrop = cropController;
     try {
+      const croppedFile = await window.cropProfilePhoto(file, {
+        container: photo.closest('.user-menu-header'), saveButton: editProfile, signal: cropController.signal,
+      });
+      if (!croppedFile || cropController.signal.aborted || version !== profileOpenVersion) return;
       const data = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result).split(',')[1]);
         reader.onerror = reject;
-        reader.readAsDataURL(file);
+        reader.readAsDataURL(croppedFile);
       });
       if (version !== profileOpenVersion || !profileMenu.classList.contains('is-profile-editing')) return;
       await savePhoto({ method: 'PUT', body: JSON.stringify({ photo_base64: data }) });
-    } catch (error) { await window.AppModal.alert('Не удалось прочитать фотографию.'); }
+    } catch (error) { await window.AppModal.alert('Не удалось обработать фотографию.'); }
+    finally { if (activePhotoCrop === cropController) activePhotoCrop = null; }
   });
   removePhoto.addEventListener('click', async event => {
     event.stopPropagation();
-    if (photoBusy) return;
+    if (photoBusy || activePhotoCrop) return;
     const version = profileOpenVersion;
     if (!await window.AppModal.confirm({ title: 'Удалить фото профиля?', message: 'Фотографию можно будет загрузить снова.', saveText: 'Удалить' })) return;
     if (version !== profileOpenVersion || !profileMenu.classList.contains('is-profile-editing')) return;
@@ -226,6 +238,7 @@
 
   const mobileProfile = () => profileMenu.classList.contains('admin-profile-page');
   function resetProfile() {
+    pendingNotificationActivation = null;
     profileOpenVersion++;
     resetPhotoEditor();
     profileMenu.dataset.profileView = 'root';
@@ -266,6 +279,7 @@
   }, true);
 
   document.getElementById('shopProfileBtn')?.addEventListener('click', () => {
+    pendingNotificationActivation = null;
     profileOpenVersion++;
     if (desktopProfileMedia.matches) {
       syncDesktopProfile();
@@ -357,6 +371,142 @@
     });
   }
 
+  const notificationsButton = document.getElementById('userMenuNotifications');
+  function syncNotificationsButton(context) {
+    if (typeof context?.notifications_available === 'boolean') {
+      notificationsButton.classList.toggle('hidden', !context.notifications_available);
+    }
+  }
+  syncNotificationsButton(window.AdminAccessContext);
+  window.addEventListener('admin:access-context', event => syncNotificationsButton(event.detail));
+  notificationsButton.addEventListener('click', async (event) => {
+    event.stopPropagation();
+    profileOpenVersion++;
+    const profileNodes = Array.from(profileMenu.childNodes);
+    const restoreContent = () => {
+      profileMenu.replaceChildren(...profileNodes);
+      profileMenu.classList.remove('is-messengers-screen');
+      notificationsButton.focus();
+    };
+    const content = document.createElement('div'); content.className = 'messenger-security-content';
+    const toolbar = document.createElement('div'); toolbar.className = 'messenger-security-toolbar';
+    const back = document.createElement('button'); back.type = 'button'; back.className = 'messenger-security-back';
+    back.setAttribute('aria-label', 'Назад');
+    back.innerHTML = '<i class="fas fa-arrow-left" aria-hidden="true"></i>';
+    back.addEventListener('click', event => {
+      event.stopPropagation();
+      if (mobileProfile()) window.__adminMobilePages.back();
+      else restoreContent();
+    });
+    const heading = document.createElement('h2'); heading.textContent = 'Уведомления';
+    toolbar.append(back, heading);
+    const panel = document.createElement('div'); panel.className = 'messenger-security-panel';
+    const notice = document.createElement('p'); notice.className = 'messenger-security-notice'; notice.setAttribute('role', 'status');
+    notice.textContent = 'Загрузка…';
+    content.append(toolbar, panel, notice);
+    profileMenu.classList.add('is-messengers-screen');
+    profileMenu.replaceChildren(content);
+    openProfileSection(heading.textContent, restoreContent);
+    try {
+      const state = await api('/api/auth/me/notifications');
+      if (!state.available) throw new Error('FORBIDDEN');
+      let hasLinked = state.linked.tg || state.linked.max;
+      const label = document.createElement('label');
+      label.className = 'switch';
+      const input = document.createElement('input');
+      input.type = 'checkbox'; input.className = 'switch-input'; input.checked = hasLinked && state.enabled;
+      const switchUi = document.createElement('span'); switchUi.className = 'switch-ui';
+      const text = document.createElement('span'); text.className = 'switch-text'; text.textContent = 'Новые заказы';
+      label.append(input, switchUi, text);
+      panel.append(label);
+      const channelList = document.createElement('div'); channelList.className = 'messenger-security-list';
+      const controls = [{ input, provider: null }];
+      for (const provider of ['tg', 'max']) {
+        const row = document.createElement('article'); row.className = 'messenger-security-card';
+        const copy = document.createElement('div'); copy.className = 'messenger-security-copy';
+        const icon = document.createElement('img'); icon.className = 'messenger-security-icon'; icon.alt = '';
+        icon.src = `/static/uploads/auth/${provider === 'tg' ? 'telegram' : 'max'}-auth.png`;
+        const title = document.createElement('h3'); title.className = 'messenger-security-title'; title.textContent = labels[provider];
+        const status = document.createElement('p'); status.className = 'messenger-security-state';
+        status.textContent = state.linked[provider] ? 'Привязан' : 'Не привязан';
+        copy.append(icon, title, status);
+        const channelLabel = document.createElement('label'); channelLabel.className = 'switch admin-notification-channel-switch';
+        channelLabel.setAttribute('aria-label', `Уведомления в ${labels[provider]}`);
+        const channelInput = document.createElement('input'); channelInput.type = 'checkbox'; channelInput.className = 'switch-input';
+        channelInput.checked = state.linked[provider] && state.providers[provider];
+        const channelUi = document.createElement('span'); channelUi.className = 'switch-ui';
+        const channelText = document.createElement('span'); channelText.className = 'switch-text'; channelText.textContent = labels[provider];
+        channelLabel.append(channelInput, channelUi, channelText);
+        row.append(copy, channelLabel);
+        channelList.append(row);
+        controls.push({ input: channelInput, provider, status });
+      }
+      panel.append(channelList);
+      notice.textContent = '';
+      let saving = false;
+      const syncControls = () => {
+        channelList.classList.toggle('hidden', !input.checked);
+        controls.forEach(control => { control.input.disabled = saving || Boolean(control.provider && !input.checked); });
+      };
+      syncControls();
+      for (const control of controls) control.input.addEventListener('change', async () => {
+          if (control.input.checked && (control.provider ? !state.linked[control.provider] : !hasLinked)) {
+            control.input.checked = false;
+            const targetProvider = control.provider;
+            const confirmed = await window.AppModal.confirm({ title: 'Внимание', message: targetProvider ? `Чтобы получать уведомления в ${labels[targetProvider]}, сначала привяжите этот мессенджер.` : 'Чтобы включить уведомления о заказах, сначала привяжите Telegram или MAX.', cancelText: 'Отмена', saveText: 'Привязать' });
+            if (confirmed && content.isConnected) {
+              const token = localStorage.getItem('authToken');
+              pendingNotificationActivation = async (channels, linkedProvider) => {
+                const provider = targetProvider || linkedProvider;
+                if (token !== localStorage.getItem('authToken')) return;
+                state.linked = { tg: Boolean(channels.tg), max: Boolean(channels.max) };
+                hasLinked = state.linked.tg || state.linked.max;
+                for (const control of controls.filter(control => control.provider)) {
+                  control.status.textContent = state.linked[control.provider] ? 'Привязан' : 'Не привязан';
+                  control.input.checked = state.linked[control.provider] && state.providers[control.provider];
+                }
+                if (!state.linked[provider]) { syncControls(); return; }
+                try {
+                  await api('/api/auth/me/notifications', { method: 'PUT', body: JSON.stringify({ enabled: true, provider }) });
+                  if (token !== localStorage.getItem('authToken')) return;
+                  await api('/api/auth/me/notifications', { method: 'PUT', body: JSON.stringify({ enabled: true }) });
+                  if (token !== localStorage.getItem('authToken')) return;
+                  state.providers[provider] = true;
+                  controls.find(control => control.provider === provider).input.checked = true;
+                  input.checked = true;
+                  notice.textContent = '';
+                } catch (error) {
+                  notice.classList.add('is-error');
+                  notice.textContent = 'Мессенджер привязан, но включить уведомления не удалось.';
+                  throw error;
+                } finally { syncControls(); }
+              };
+              trigger.click();
+            }
+            return;
+          }
+          const enabled = control.input.checked;
+          saving = true;
+          syncControls();
+          notice.textContent = '';
+          notice.classList.remove('is-error');
+          try {
+            await api('/api/auth/me/notifications', { method: 'PUT', body: JSON.stringify({ enabled, ...(control.provider ? { provider: control.provider } : {}) }) });
+          } catch (error) {
+            control.input.checked = !enabled;
+            notice.classList.add('is-error');
+            notice.textContent = 'Не удалось сохранить настройки уведомлений.';
+          } finally {
+            saving = false;
+            syncControls();
+          }
+      });
+    } catch (error) {
+      notice.classList.add('is-error');
+      notice.textContent = 'Не удалось загрузить настройки уведомлений.';
+    }
+  });
+
   function errorText(code) {
     return ({
       CURRENT_PASSWORD_REQUIRED: 'Введите текущий пароль.',
@@ -398,6 +548,7 @@
     const actions = document.createElement('div');
     actions.className = 'messenger-security-actions';
     const pending = pendingLinks.get(provider);
+    wrapper.classList.toggle('is-link-pending', !channel && pendingLinks.has(provider));
     const ready = !channel && pending && pending.expiresAt > Date.now();
     const button = document.createElement(ready ? 'a' : 'button');
     if (ready) { button.href = pending.url; button.target = '_blank'; button.rel = 'noopener'; }
@@ -450,6 +601,7 @@
       const url = new URL(result.link);
       if (url.protocol !== 'https:' || !['t.me', 'max.ru'].includes(url.hostname)) throw new Error('BOT_LINK_INVALID');
       pendingLinks.set(provider, { url: url.href, expiresAt: Date.parse(result.expires_at) });
+      button.closest('.messenger-security-card').classList.add('is-link-pending');
       const popup = window.AuthCard.openProviderWindow(url.href);
       const webLink = window.AuthCard.createProviderWebLink(url.href);
       button.closest('.messenger-security-actions').querySelector('a')?.remove();
@@ -469,6 +621,12 @@
             clearInterval(pollTimer);
             await render();
             setNotice(`${labels[provider]} успешно привязан.`, false);
+            if (pendingNotificationActivation) {
+              const activate = pendingNotificationActivation;
+              pendingNotificationActivation = null;
+              try { await activate(status.channels, provider); }
+              catch (error) { setNotice('Мессенджер привязан, но включить уведомления не удалось.', true); }
+            }
           }
         } catch (_) {}
       }, 2000);
@@ -506,6 +664,7 @@
     profileOpenVersion++;
     const profile = document.getElementById('userMenuDropdown');
     const profileNodes = Array.from(profile.childNodes);
+    const wasSection = profile.classList.contains('is-messengers-screen');
     const content = document.createElement('div');
     content.id = 'messengerSecurityContent';
     content.className = 'messenger-security-content';
@@ -522,9 +681,10 @@
       else restoreContent();
     });
     const restoreContent = () => {
+      pendingNotificationActivation = null;
       clearInterval(pollTimer);pollTimer = null;
       profile.replaceChildren(...profileNodes);
-      profile.classList.remove('is-messengers-screen');
+      profile.classList.toggle('is-messengers-screen', wasSection);
       trigger.focus();
     };
     const heading = document.createElement('h2');

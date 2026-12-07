@@ -45,7 +45,7 @@
     <% if (activePage === 'orders') { %>
     <div class="orders-print-menu">
       <button type="button" class="btn btn-ghost" id="ordersPrintQueueBtn" title="Очередь печати" aria-label="Очередь печати" aria-haspopup="menu" aria-expanded="false"><i class="fas fa-print" aria-hidden="true"></i><span id="ordersPrintQueueCount">—</span><span id="ordersPrintErrorCount" class="orders-print-errors">—</span></button>
-      <div id="ordersPrintConnections" class="order-row-popover" popover="manual" role="menu"></div>
+      <div id="ordersPrintConnections" class="order-row-popover" aria-hidden="true" role="menu"></div>
     </div>
     <% } %>
     <div class="date-filter" id="ordersDateFilter">

@@ -7263,7 +7263,7 @@
       promo_code_mode: 'none',
       promo_discount_id: null,
       promo_code_id: null,
-      publication_channels: ['storefront'],
+      publication_channels: ['storefront', 'telegram', 'max'],
       web_push_enabled: true,
       recipient_mode: 'all',
       recipient_ids: [],
@@ -7513,6 +7513,9 @@
     state.importantMessagesEditingId = numericId;
     state.importantPromoSourcePickerOpen = false;
     renderImportantMessages();
+    if (document.body.classList.contains('admin-mobile-pages')) {
+      if (numericId > 0) window.__adminMobilePages?.openRight('Promo');
+    }
     loadImportantMessagesAudienceCount().then(() => {
       if (state.currentView === 'important-messages' && state.importantMessagesEditingId === numericId) {
         renderImportantMessages();
@@ -8527,7 +8530,28 @@
     renderImportantMessages();
   }
 
+  let importantTypeLabelObserver;
+
+  function fitImportantTypeLabels(row) {
+    if (!row?.isConnected || !row.clientWidth) return;
+    let size = parseFloat(getComputedStyle(row).getPropertyValue('--important-type-font-max')) || 10;
+    for (const label of row.querySelectorAll('.important-action-type-btn > span')) {
+      const width = Math.max(label.scrollWidth, label.getBoundingClientRect().width);
+      const button = label.parentElement;
+      const style = getComputedStyle(button);
+      const available = button.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 1;
+      if (width > 0 && available > 0) {
+        size = Math.min(size, parseFloat(getComputedStyle(label).fontSize) * available / width);
+      }
+    }
+    const fontSize = `${Math.floor(size * 10) / 10}px`;
+    if (row.style.getPropertyValue('--important-type-font-size') !== fontSize) {
+      row.style.setProperty('--important-type-font-size', fontSize);
+    }
+  }
+
   function renderImportantMessageEditor() {
+    importantTypeLabelObserver?.disconnect();
     if (!elImportantMessagesEditor) return;
     const isImportantMessagesView = state.currentView === 'important-messages' && state.importantMessagesTab !== 'deleted';
     const selectedId = Number(state.importantMessagesSelectedId || 0);
@@ -8596,9 +8620,6 @@
       ? draft.publication_channels
       : ['storefront'];
     const channelAvailability = state.importantMessagesAudience || {};
-    const channelAudience = getImportantChannelAudience(draft, state.importantRecipientChannel);
-    const recipientMode = channelAudience.recipient_mode === 'selected' ? 'selected' : 'all';
-    const selectedRecipientCount = Array.isArray(channelAudience.recipient_ids) ? channelAudience.recipient_ids.length : 0;
     const siteAudience = getImportantChannelAudience(draft, 'storefront');
     const siteAudienceCount = siteAudience.recipient_mode === 'selected'
       ? siteAudience.recipient_ids.length
@@ -8631,7 +8652,7 @@
         </div>
         <div class="settings-site-field important-editor-channels">
           <label class="field-label">КАНАЛЫ ПУБЛИКАЦИИ</label>
-          <div class="important-action-type-row">
+          <div class="important-channel-recipient-list">
             ${[
               ['storefront', 'Сайт'],
               ['telegram', 'Telegram'],
@@ -8639,11 +8660,12 @@
             ].map(([channel, label]) => {
               const status = channel === 'storefront' ? { connected: true } : channelAvailability[channel];
               const connected = status?.connected === true;
+              const pickerButton = `<button type="button" class="shop-chip-btn" data-important-action="recipient-picker" data-recipient-channel="${channel}"${connected ? '' : ' disabled'}>Выбрать получателей</button>`;
               const hint = channel === 'storefront' ? '' : (status ? (connected ? '' : `${label}: бот не подключён`) : `${label}: проверка подключения…`);
               if (channel === 'storefront') {
                 const selected = draftChannels.includes(channel);
                 return `
-                  <div class="shop-chip-btn important-channel-choice important-channel-choice-storefront${selected ? ' is-active' : ''}">
+                  <div class="important-channel-recipient-group"><div class="shop-chip-btn important-channel-choice important-channel-choice-storefront${selected ? ' is-active' : ''}">
                     <label class="important-channel-choice-main">
                       <input type="checkbox" data-important-channel="${channel}"${selected ? ' checked' : ''} />
                       ${label}
@@ -8653,14 +8675,14 @@
                       <span class="switch-ui"></span>
                       <span class="switch-text">push</span>
                     </label>
-                  </div>
+                  </div>${pickerButton}</div>
                 `;
               }
               return `
-              <label class="shop-chip-btn important-channel-choice${draftChannels.includes(channel) && connected ? ' is-active' : ''}${connected ? '' : ' is-disabled'}"${hint ? ` title="${escapeHtml(hint)}"` : ''}>
+              <div class="important-channel-recipient-group"><label class="shop-chip-btn important-channel-choice${draftChannels.includes(channel) && connected ? ' is-active' : ''}${connected ? '' : ' is-disabled'}"${hint ? ` title="${escapeHtml(hint)}"` : ''}>
                 <input type="checkbox" data-important-channel="${channel}"${draftChannels.includes(channel) && connected ? ' checked' : ''}${connected ? '' : ' disabled'} />
                 ${label}
-              </label>
+              </label>${pickerButton}</div>
             `;
             }).join('')}
           </div>
@@ -8669,16 +8691,6 @@
           <label class="field-label">РАСПИСАНИЕ ПУБЛИКАЦИИ</label>
           <div class="field-hint">Время магазина: ${escapeHtml(state.importantMessagesTimezone)}</div>
           <div class="important-schedule-list">${scheduleRowsHtml}</div>
-        </div>
-        <div class="settings-site-field important-editor-audience">
-          <label class="field-label">ПОЛУЧАТЕЛИ</label>
-          <div class="important-action-type-row">
-            ${['storefront', 'telegram', 'max'].map((channel) => `<button type="button" class="shop-chip-btn important-recipient-mode-btn${state.importantRecipientChannel === channel ? ' is-active' : ''}" data-important-recipient-channel="${channel}" aria-pressed="${state.importantRecipientChannel === channel}">${channel === 'storefront' ? 'Сайт' : channel === 'telegram' ? 'Telegram' : 'MAX'}</button>`).join('')}
-          </div>
-          <div class="important-action-type-row">
-            <button type="button" class="shop-chip-btn important-recipient-mode-btn${recipientMode === 'all' ? ' is-active' : ''}" data-important-recipient-mode="all">Все подходящие</button>
-            <button type="button" class="shop-chip-btn important-recipient-mode-btn${recipientMode === 'selected' ? ' is-active' : ''}" data-important-action="recipient-picker">Выбрать клиентов${selectedRecipientCount ? ` (${selectedRecipientCount})` : ''}</button>
-          </div>
         </div>
         <div class="settings-site-field important-editor-types">
           <label class="field-label">ТИП ПУБЛИКАЦИИ</label>
@@ -8764,6 +8776,13 @@
         <input type="hidden" data-important-field="is_pinned" value="${draftPinned ? '1' : '0'}" />
       </div>
     `;
+    const typeRow = elImportantMessagesEditor.querySelector('.important-editor-types .important-action-type-row');
+    if (typeRow) {
+      importantTypeLabelObserver ??= new ResizeObserver(([{ target }]) => fitImportantTypeLabels(target));
+      importantTypeLabelObserver.observe(typeRow);
+      fitImportantTypeLabels(typeRow);
+      document.fonts?.ready.then(() => fitImportantTypeLabels(typeRow));
+    }
   }
 
   function renderImportantMessages() {
@@ -22609,7 +22628,9 @@
 
     state.discountPickerLevel = 'customers';
     state.discountPickerTarget = target;
-    state.discountCustomerPickerMode = isImportantMessageCustomerPicker ? (channelAudience.recipient_segment_key ? 'category' : 'specific') : audienceMode === 'category' ? 'category' : 'specific';
+    state.discountCustomerPickerMode = isImportantMessageCustomerPicker
+      ? (channelAudience.recipient_segment_key || channelAudience.recipient_mode === 'all' ? 'category' : 'specific')
+      : audienceMode === 'category' ? 'category' : 'specific';
     state.discountPickerQuery = '';
     state.discountPickerCategoryId = state.discountCustomerPickerMode === 'category' ? 'categories' : null;
     if (elDiscountCustomerPickerSearch) {
@@ -22623,7 +22644,7 @@
       : state.discountSelectedCustomers;
     state.discountPickerSelection = isImportantMessageCustomerPicker
       ? state.discountCustomerPickerMode === 'category'
-        ? new Set([channelAudience.recipient_segment_key].filter(Boolean))
+        ? new Set([channelAudience.recipient_segment_key || 'segment:all'])
         : new Set(channelAudience.recipient_ids.map((id) => `customer:${id}`))
       : new Set(
       selectedCustomers
@@ -22797,7 +22818,21 @@
           alert('Выберите аудиторию');
           return;
         }
-        const recipients = await loadImportantSegmentRecipients(segmentKey);
+        const channel = state.importantRecipientChannel;
+        const selection = state.discountPickerSelection;
+        let recipients = await loadImportantSegmentRecipients(segmentKey);
+        if (recipients?.length && channel !== 'storefront') {
+          const eligible = new Set();
+          for (let offset = 0; offset < recipients.length; offset += 200) {
+            const ids = recipients.slice(offset, offset + 200).map((item) => item.id);
+            const params = new URLSearchParams({ channel, ids: ids.join(',') });
+            const result = await apiJson('/api/admin/important-messages/recipient-options?' + params);
+            for (const item of result.data) eligible.add(Number(item.id));
+          }
+          recipients = recipients.filter((item) => eligible.has(Number(item.id)));
+        }
+        if (state.discountPickerLevel !== 'customers' || state.discountPickerSelection !== selection
+          || state.importantRecipientChannel !== channel || !selection.has(segmentKey)) return;
         if (Array.isArray(recipients) && !recipients.length) {
           alert('В выбранной аудитории нет клиентов');
           return;
@@ -22861,7 +22896,8 @@
   function renderDiscountCustomerPickerTabs() {
     if (!elDiscountCustomerPickerTabs) return;
     if (state.discountPickerTarget === 'important_message_customers') {
-      elDiscountCustomerPickerTabs.innerHTML = ['specific', 'category'].map((mode) => `<button type="button" class="option-picker-tab${state.discountCustomerPickerMode === mode ? ' is-active' : ''}" data-important-customer-mode="${mode}">${mode === 'specific' ? 'Клиенты по телефону' : 'Выборки'}</button>`).join('');
+      const title = { storefront: 'Получатели на сайте', telegram: 'Получатели в Telegram', max: 'Получатели в MAX' }[state.importantRecipientChannel];
+      elDiscountCustomerPickerTabs.innerHTML = `<strong class="important-recipient-picker-title">${title}</strong>` + ['specific', 'category'].map((mode) => `<button type="button" class="option-picker-tab${state.discountCustomerPickerMode === mode ? ' is-active' : ''}" data-important-customer-mode="${mode}">${mode === 'specific' ? 'Клиенты' : 'Выборки'}</button>`).join('');
       return;
     }
     if (state.discountCustomerPickerMode === 'category') {
@@ -22895,6 +22931,18 @@
       // Показываем клиентов (поиск по всей базе, не по локальному кэшу)
       if (elDiscountCustomerPickerList) {
         elDiscountCustomerPickerList.innerHTML = '<div class="option-picker-empty">Загрузка клиентов...</div>';
+      }
+      const channel = state.importantRecipientChannel;
+      if (state.discountPickerTarget === 'important_message_customers' && ['telegram', 'max'].includes(channel)) {
+        const selection = state.discountPickerSelection;
+        const search = state.discountPickerQuery;
+        const params = new URLSearchParams({ channel, q: search });
+        const result = await apiJson(`/api/admin/important-messages/recipient-options?${params}`);
+        if (state.discountPickerLevel !== 'customers' || state.discountPickerTarget !== 'important_message_customers'
+          || state.discountPickerCategoryId === 'categories' || state.importantRecipientChannel !== channel
+          || state.discountPickerSelection !== selection || state.discountPickerQuery !== search) return;
+        renderDiscountCustomerList(result.data);
+        return;
       }
       await loadCustomersList(state.discountPickerQuery);
       renderDiscountCustomerList();
@@ -23155,10 +23203,11 @@
       ? state.customerCategories.filter((cat) => String(cat?.title || '').toLowerCase().includes(query))
       : state.customerCategories;
     const isImportantMessageCustomerPicker = state.discountPickerTarget === 'important_message_customers';
+    const showSegmentCounts = !isImportantMessageCustomerPicker || state.importantRecipientChannel === 'storefront';
     const baseSegments = isImportantMessageCustomerPicker
       ? [
-        { id: 'all', title: 'Все клиенты', count: state.totals.all },
-        { id: 'online', title: 'На сайте', count: state.onlineCount },
+        { id: 'all', title: 'Все подходящие', count: state.importantMessagesAudience?.[state.importantRecipientChannel === 'storefront' ? 'site' : state.importantRecipientChannel]?.recipients },
+        { id: 'online', title: 'На сайте', count: showSegmentCounts ? state.onlineCount : null },
       ].filter((item) => !query || item.title.toLowerCase().includes(query))
       : [];
     if (categories.length === 0 && baseSegments.length === 0) {
@@ -23181,7 +23230,7 @@
         <label class="option-picker-row${isChecked ? ' is-selected' : ''}">
           <input type="checkbox" data-key="${key}" ${isChecked ? 'checked' : ''} />
           <span class="option-picker-title">${escapeHtml(cat.title)}</span>
-          <span class="option-picker-price">${escapeHtml(cat.count || 0)}</span>
+          <span class="option-picker-price">${showSegmentCounts ? escapeHtml(cat.count || 0) : '—'}</span>
         </label>
       `;
     }).join('');
@@ -23192,10 +23241,8 @@
 
 
   // Рендеринг списка клиентов
-  function renderDiscountCustomerList() {
+  function renderDiscountCustomerList(items = state.customersList) {
     if (!elDiscountCustomerPickerList) return;
-
-    const items = state.customersList;
 
     if (items.length === 0) {
       elDiscountCustomerPickerList.innerHTML = '<div class="option-picker-empty">Клиенты не найдены</div>';
@@ -25573,7 +25620,7 @@
     }
 
     if (viewName === 'important-messages' && elToolbarText) {
-      elToolbarText.textContent = 'Promo рассылки';
+      elToolbarText.textContent = document.body.classList.contains('admin-mobile-pages') ? 'Promo' : 'Promo рассылки';
     }
 
     if (elToolbarTitle) {
@@ -25704,7 +25751,7 @@
   function openMarketingCenter(viewName, title) {
     switchView(viewName);
     if (document.body.classList.contains('admin-mobile-pages') && window.__adminMobilePages) {
-      window.__adminMobilePages.openCenter(title || 'Маркетинг');
+      window.__adminMobilePages.openCenter(viewName === 'important-messages' ? 'Promo' : (title || 'Маркетинг'));
     }
   }
 
@@ -29377,6 +29424,7 @@
         return;
       }
       if (action === 'recipient-picker') {
+        state.importantRecipientChannel = actionTarget.dataset.recipientChannel;
         openImportantRecipientPicker().catch(console.error);
         return;
       }
@@ -29446,32 +29494,6 @@
       const modeBtn = event.target.closest?.('[data-important-promo-mode]');
       if (modeBtn) {
         applyImportantPromoMode(modeBtn.getAttribute('data-important-promo-mode'));
-        return;
-      }
-      const recipientChannelBtn = event.target.closest?.('[data-important-recipient-channel]');
-      if (recipientChannelBtn) {
-        syncImportantMessageDraftFromForm();
-        state.importantRecipientChannel = recipientChannelBtn.dataset.importantRecipientChannel;
-        const field = recipientChannelBtn.closest('.settings-site-field');
-        const audience = getImportantChannelAudience(ensureImportantMessageDraft(), state.importantRecipientChannel);
-        field.querySelectorAll('[data-important-recipient-channel]').forEach((button) => {
-          const selected = button.dataset.importantRecipientChannel === state.importantRecipientChannel;
-          button.classList.toggle('is-active', selected);
-          button.setAttribute('aria-pressed', String(selected));
-        });
-        field.querySelector('[data-important-recipient-mode="all"]')?.classList.toggle('is-active', audience.recipient_mode !== 'selected');
-        const picker = field.querySelector('[data-important-action="recipient-picker"]');
-        if (picker) {
-          picker.classList.toggle('is-active', audience.recipient_mode === 'selected');
-          picker.textContent = `Выбрать клиентов${audience.recipient_ids.length ? ` (${audience.recipient_ids.length})` : ''}`;
-        }
-        return;
-      }
-      const recipientModeBtn = event.target.closest?.('[data-important-recipient-mode]');
-      if (recipientModeBtn) {
-        syncImportantMessageDraftFromForm();
-        setImportantChannelAudience({ recipient_mode: 'all', recipient_ids: [], recipients: [] });
-        renderImportantMessages();
         return;
       }
       const sourceBtn = event.target.closest?.('[data-important-promo-source-key]');
@@ -29659,6 +29681,9 @@
           return;
         }
         openImportantMessageEditor(id);
+      } else if (row && state.importantMessagesEditingId === 0 && state.importantMessageDraft
+        && document.body.classList.contains('admin-mobile-pages')) {
+        window.__adminMobilePages?.openRight('Promo');
       }
     });
     elImportantMessagesList.addEventListener('keydown', (event) => {

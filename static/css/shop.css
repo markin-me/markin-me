@@ -22097,6 +22097,8 @@ body.page-shop:not(.page-kso) .shop-checkout-bonus-accrual{
   align-items: start;
   overflow: visible;
 }
+.shop-profile-photo-crop{grid-column:1/-1;flex:0 0 auto;}
+.shop-profile-settings-redesign .shop-profile-top:has(> .shop-profile-photo-crop) > .shop-profile-photo-wrap{display:none;}
 
 .shop-profile-bonus-progress{
   min-width: 0;

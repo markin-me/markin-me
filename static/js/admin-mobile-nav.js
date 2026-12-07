@@ -177,6 +177,8 @@
   }, true);
   let actionOrigin = null;
   let movedActions = null;
+  let promoSwitchOrigin = null;
+  const promoSwitch = document.getElementById('clientsImportantMessagesSwitchWrap');
 
   const themeButton = document.getElementById("theme-toggle");
   const brand = document.querySelector("#adminHeaderActions")
@@ -217,6 +219,10 @@
   }
 
   function restoreContextActions() {
+    if (promoSwitchOrigin?.parentNode) {
+      promoSwitchOrigin.parentNode.replaceChild(promoSwitch, promoSwitchOrigin);
+      promoSwitchOrigin = null;
+    }
     if (!movedActions || !actionOrigin || !actionOrigin.parentNode) return;
     actionOrigin.parentNode.insertBefore(movedActions, actionOrigin);
     actionOrigin.remove();
@@ -242,6 +248,12 @@
     actions.parentNode.insertBefore(actionOrigin, actions);
     mobileActions.appendChild(actions);
     movedActions = actions;
+    if (promoSwitch && !promoSwitch.classList.contains('hidden')
+      && actions.querySelector('#importantMessagesSearchWrap:not(.hidden)')) {
+      promoSwitchOrigin = document.createComment('mobile-promo-switch-origin');
+      promoSwitch.parentNode.insertBefore(promoSwitchOrigin, promoSwitch);
+      titleNode.after(promoSwitch);
+    }
   }
 
   function moveAccountControls() {

@@ -27955,6 +27955,8 @@ function renderSheetAddressList() {
     ensureShopOrdersCacheScope();
     host.innerHTML = "";
     let backSettingsScreen = () => false;
+    let activePhotoCrop = null;
+    let photoCropSaveButton = null;
     let settingsSaved = () => {};
     let syncSettingsSummary = () => {};
     let guestProfileUpdated = () => {};
@@ -29590,6 +29592,7 @@ function renderSheetAddressList() {
       close.addEventListener("click",()=>{if(backSettingsScreen())return;if(window.AppModal?.body?.contains(wrap))document.getElementById("shopProfileModalBackBtn")?.click();else if(host.classList.contains("shop-profile-chat-modal-content"))openDesktopChatProfileModal(getCustomerCache()||me);else elProfileSettingsBackBtn?.click();});
       const toolbarTitle=document.createElement("h2");toolbarTitle.textContent="Настройки";
       const editButton=document.createElement("button");editButton.type="button";editButton.className="btn btn-icon shop-profile-settings-edit";editButton.textContent="Изм.";
+      photoCropSaveButton = editButton;
       toolbar.append(close,toolbarTitle,editButton);wrap.prepend(toolbar);
       const heroName=document.createElement("div");heroName.className="shop-profile-settings-hero-name";heroName.textContent=me?.name||"Покупатель";
       const heroPhone=document.createElement("div");heroPhone.className="shop-profile-settings-hero-phone";heroPhone.textContent=me?.phone?formatPhonePlus7(me.phone):"";
@@ -29664,13 +29667,14 @@ function renderSheetAddressList() {
       };
       guestProfileUpdated=()=>{heroPhone.textContent=me?.phone?formatPhonePlus7(me.phone):'';};
       backSettingsScreen = () => {
+        if (activePhotoCrop) { activePhotoCrop.abort(); return true; }
         if (currentSettingsScreen === "main") return false;
         const previous = currentSettingsScreen;
         showSettingsScreen("main", previous);
         return true;
       };
       screenBack.addEventListener("click", backSettingsScreen);
-      editButton.addEventListener("click",()=>showSettingsScreen("edit"));
+      editButton.addEventListener("click",()=>{if(!activePhotoCrop)showSettingsScreen("edit");});
       photo.tabIndex=0;photo.setAttribute("role","button");photo.setAttribute("aria-label","Развернуть фотографию профиля");photo.setAttribute("aria-expanded","false");
       const photoCamera=document.createElement("span");photoCamera.className="shop-profile-photo-camera";photoCamera.setAttribute("aria-hidden","true");
       photoCamera.innerHTML='<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 16h6l3-5h10l3 5h6a5 5 0 0 1 5 5v15a5 5 0 0 1-5 5H19M5 29v-8a5 5 0 0 1 5-5"/><circle cx="25" cy="27" r="8"/><path d="M8 34v12M2 40h12"/></svg>';photo.append(photoCamera);
@@ -31077,11 +31081,13 @@ function renderSheetAddressList() {
     });
 
     function startPhotoUpload() {
+      if (activePhotoCrop) return;
       if (me?.is_guest) { void requestGuestProfileAuthorization(); return; }
       photoInput.click();
     }
 
     async function removePhoto() {
+      if (activePhotoCrop) return;
       if (me?.is_guest) { void requestGuestProfileAuthorization(); return; }
       if(photoRemoveBtn.disabled)return;
       photoRemoveBtn.disabled = true;
@@ -31123,7 +31129,26 @@ function renderSheetAddressList() {
         return;
       }
 
-      const tempUrl = URL.createObjectURL(file);
+      let croppedFile;
+      if (activePhotoCrop) return;
+      const cropController = new AbortController();
+      activePhotoCrop = cropController;
+      const photoActionsWereHidden = photoActions.classList.contains('hidden');
+      if (!settingsPage) photoActions.classList.remove('hidden');
+      photoBtn.disabled = true;
+      try {
+        croppedFile = await window.cropProfilePhoto(file, { container: top, saveButton: photoCropSaveButton || photoBtn, signal: cropController.signal });
+      } catch (error) {
+        showProfileWarning("Не удалось открыть фото для обрезки");
+        return;
+      } finally {
+        activePhotoCrop = null;
+        if (!settingsPage) photoActions.classList.toggle('hidden', photoActionsWereHidden);
+        photoBtn.disabled = false;
+      }
+      if (!croppedFile) return;
+
+      const tempUrl = URL.createObjectURL(croppedFile);
       setProfilePhoto(tempUrl);
 
       photoBtn.disabled = true;
@@ -31132,7 +31157,7 @@ function renderSheetAddressList() {
         const token = getCustomerToken();
         if (!token) throw new Error("UNAUTHORIZED");
         const fd = new FormData();
-        fd.append("photo", file);
+        fd.append("photo", croppedFile);
         const res = await fetch("/api/public/me/photo", {
           method: "POST",
           headers: { "x-customer-token": token, "x-tenant-id": String(tenantId) },
@@ -31335,6 +31360,7 @@ function renderSheetAddressList() {
         returnFromExternalOrderDetails,
       setActiveTab: (tab) => setActiveTab(tab),
       backSettingsScreen: () => backSettingsScreen(),
+      cancelPhotoCrop: () => activePhotoCrop?.abort(),
       confirmPhone: openPhoneConfirmation,
       customerToken: getCustomerToken(),
       refreshAuth: async () => {
@@ -31521,6 +31547,7 @@ function renderSheetAddressList() {
       const settingsPageParent = settingsPage.parentElement;
       const settingsPageNextSibling = settingsPage.nextSibling;
       restoreProfileSettingsPage = () => {
+        settingsUi.cancelPhotoCrop();
         settingsPage.classList.add("hidden");
         settingsPage.classList.remove("shop-profile-content", "shop-profile-settings-page-in-modal");
         settingsPage.querySelector(".shop-profile-settings-page-header")?.classList.remove("hidden");

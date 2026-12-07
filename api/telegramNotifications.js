@@ -50,28 +50,8 @@ async function sendCustomerOrderStatus(tenantId,storeId,order,{db}) {
 }
 
 async function sendNewOrderNotification(tenantId, storeId, orderPayload, { db, strictErrors=false }) {
-  // 1. Получаем chat_id из привязок на уровне филиала (ten_store_telegram)
-  const [storeRows] = await db.query(
-    `SELECT telegram_chat_id FROM ten_store_telegram
-     WHERE tenant_id = ? AND store_id = ? AND telegram_chat_id IS NOT NULL`,
-    [tenantId, storeId]
-  );
-
-  // 2. Получаем chat_id из глобальных привязок (ten_tenant_telegram + ten_tenant_telegram_stores)
-  const [globalRows] = await db.query(
-    `SELECT DISTINCT t.telegram_chat_id
-     FROM ten_tenant_telegram t
-     INNER JOIN ten_tenant_telegram_stores ts ON ts.tenant_telegram_id = t.id AND ts.is_enabled = 1
-     WHERE t.tenant_id = ? AND ts.store_id = ? AND t.telegram_chat_id IS NOT NULL`,
-    [tenantId, storeId]
-  );
-
-  // Объединяем chat_id, убираем дубликаты
-  const chatIds = new Set();
-  storeRows.forEach(r => chatIds.add(String(r.telegram_chat_id)));
-  globalRows.forEach(r => chatIds.add(String(r.telegram_chat_id)));
-
-  if (chatIds.size === 0) return;
+  const chatIds = await require('./helpers/employeeOrderNotifications').recipients(db, tenantId, storeId, orderPayload.id, 'tg');
+  if (!chatIds.length) return;
   const { token: botToken } = await getTenantBotConfig(db, tenantId, 'tg', { allowDisabled: true });
 
   const opts = {};

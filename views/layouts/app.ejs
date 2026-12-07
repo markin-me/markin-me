@@ -279,6 +279,7 @@
   <!-- ✅ Модалка -->
   <script src="<%= assetUrl('/static/js/appModal.js') %>"></script>
   <script src="<%= assetUrl('/static/js/auth-card.js') %>"></script>
+  <script src="<%= assetUrl('/static/js/profile-photo-crop.js') %>"></script>
   <script src="<%= assetUrl('/static/js/admin-messenger-auth.js') %>"></script>
   <script src="<%= assetUrl('/static/js/admin-benefits-modal.js') %>"></script>
   <script>
@@ -695,8 +696,6 @@
             if (allowedStoreIds instanceof Set) {
               stores = stores.filter(function (store) { return allowedStoreIds.has(String(store.id)); });
             }
-            if (storeSection) storeSection.style.display = '';
-
             // Если точек нет, скрыть секцию
             if (stores.length === 0) {
               if (storeSection) storeSection.style.display = 'none';
@@ -721,6 +720,7 @@
 
             updateStoreName(currentStore);
             renderStoreOptions();
+            if (storeSection) storeSection.style.display = '';
         }
 
         function updateStoreName(store) {

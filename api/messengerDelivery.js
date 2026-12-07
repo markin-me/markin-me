@@ -1,5 +1,4 @@
 const crypto = require('crypto');
-const { getEffectiveTelegramBotConfig, getEffectiveMaxBotConfig } = require('../data/system-settings');
 const { buildMaxDeepLink, sendMaxMessage } = require('./maxIntegration');
 const { MessengerAuthError } = require('./messengerAuth');
 const { recordServiceMessage } = require('./messengerCleanup');
@@ -136,33 +135,10 @@ function verifyTenantWebhookSecret(config, received) {
   return timingSafeTextEqual(getTenantWebhookSecret(config), received);
 }
 
-function getConfig(provider) {
-  return provider === 'max' ? getEffectiveMaxBotConfig() : getEffectiveTelegramBotConfig();
-}
-
-function getBotToken(provider) {
-  const config = getConfig(provider);
-  return String((provider === 'max' ? config.max_bot_token : config.telegram_bot_token) || '').trim();
-}
-
-function getWebhookSecret(provider, botToken = getBotToken(provider)) {
-  const envName = provider === 'max' ? 'MAX_WEBHOOK_SECRET' : 'TELEGRAM_WEBHOOK_SECRET';
-  const configured = String(process.env[envName] || '').trim();
-  if (configured) return configured;
-  const token = String(botToken || '').trim();
-  if (!token) return '';
-  return crypto.createHash('sha256').update(`markin-me:${provider}:${token}`, 'utf8').digest('base64url');
-}
-
 function timingSafeTextEqual(left, right) {
   const a = Buffer.from(String(left || ''), 'utf8');
   const b = Buffer.from(String(right || ''), 'utf8');
   return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
-
-function verifyWebhookSecret(provider, receivedValue) {
-  const expected = getWebhookSecret(provider);
-  return Boolean(expected) && timingSafeTextEqual(expected, receivedValue);
 }
 
 async function buildProviderLink(db, tenantId, provider, token, options={}) {
@@ -269,11 +245,8 @@ module.exports = {
   recordTenantTelegramContact,
   buildProviderLink,
   deliverCode,
-  getBotToken,
   getTenantBotConfig,
   getTenantChannelAvailability,
   getTenantWebhookSecret,
   verifyTenantWebhookSecret,
-  getWebhookSecret,
-  verifyWebhookSecret,
 };

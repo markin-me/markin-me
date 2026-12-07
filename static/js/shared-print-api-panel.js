@@ -197,10 +197,13 @@ function enhanceProductionZoneSelect(select){
       const trigger=document.createElement('button');trigger.type='button';trigger.className='new-order-right-select-trigger';trigger.setAttribute('aria-haspopup','listbox');trigger.setAttribute('aria-expanded','false');
       trigger.setAttribute('aria-label',select.getAttribute('aria-label') || ({settingsProductionZoneStore:'Филиал',settingsProductionZonePrinter:'Принтер',settingsProductionZoneDateScope:'Какие заказы печатать автоматически'})[select.id] || 'Выбрать значение');
       const value=document.createElement('span');const arrow=document.createElement('i');arrow.className='fas fa-chevron-down';trigger.append(value,arrow);
-      const menu=document.createElement('div');menu.className='new-order-right-select-menu production-zone-system-menu';menu.setAttribute('role','listbox');menu.setAttribute('popover','manual');selector.append(trigger,menu);
+      const menu=document.createElement('div');menu.className='new-order-right-select-menu production-zone-system-menu';menu.setAttribute('role','listbox');
+      const topLayer=typeof menu.showPopover==='function';
+      if(topLayer)menu.setAttribute('popover','manual');
+      selector.append(trigger,menu);
       if(select.hasAttribute('data-time-part'))menu.classList.add('production-zone-time-menu');
       if(select.id==='settingsProductionZonePrinter')menu.classList.add('production-printer-menu');
-      const context={select,selector,trigger,menu,value,respectDisabled:true,topLayer:true,minMenuWidth:select.hasAttribute('data-time-part')?64:0};productionZoneSelectContexts.set(select,context);
+      const context={select,selector,trigger,menu,value,respectDisabled:true,topLayer,minMenuWidth:select.hasAttribute('data-time-part')?64:0};productionZoneSelectContexts.set(select,context);
       trigger.addEventListener('click',event=>{
         event.preventDefault();event.stopPropagation();
         const open=!selector.classList.contains('is-open');

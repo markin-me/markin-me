@@ -431,6 +431,7 @@ async function ensureWebpVariant(originalPath, opts = {}) {
     if (ext === '.webp') {
       if (opts.recompress) {
         const pipeline = sharp(originalPath);
+        if (opts.autoRotate === true) pipeline.rotate();
         if (width && width > 0) {
           pipeline.resize({ width, withoutEnlargement: true });
         }
@@ -463,6 +464,7 @@ async function ensureWebpVariant(originalPath, opts = {}) {
     }
 
     const pipeline = sharp(originalPath);
+    if (opts.autoRotate === true) pipeline.rotate();
     if (width && width > 0) {
       pipeline.resize({ width, withoutEnlargement: true });
     }
