@@ -96,7 +96,7 @@
               <div id="shopSplashProgressFill" style="height:100%;background:var(--color-primary,#f60);transform:scaleX(0);transform-origin:left;transition:transform .3s ease;"></div>
             </div>
           </div>
-          <div id="shopSplashStatus" role="status" style="display:flex;align-items:center;height:3em;margin-top:8px;">Загружаем интерфейс…</div>
+          <div id="shopSplashStatus" role="status" style="display:flex;align-items:center;justify-content:center;text-align:center;height:3em;margin-top:8px;">Загружаем интерфейс…</div>
         </div>
       <% } %>
     </div>
@@ -138,7 +138,7 @@
           if (!active()) { stop(); return; }
           showingTip = !showingTip;
           status.textContent = showingTip ? tips[tipIndex++ % tips.length] : stage;
-        }, 2000);
+        }, 3000);
       };
       window.updateShopSplashProgress = function (percent, text) {
         if (!active()) return;
