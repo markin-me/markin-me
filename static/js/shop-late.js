@@ -274,7 +274,6 @@ let relatedProductScope = "";
 let storefrontPassportWarmTask = null;
 const storefrontPassportWarmIds = new Set();
 let storefrontPassportWarmScope = "";
-let storefrontPassportWarmRevision = null;
 let productDetailsPrefetchTimer = null;
 let comboDetailsPrefetchTimer = null;
 const COMBO_DETAILS_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -308,8 +307,9 @@ window.addEventListener("shop:storefront-catalog-changed", event => {
   const relevant = new Set([...(collectVisibleProductIdsForStock() || []), ...state.productPassports.keys()]);
   if (openProductCtx?.productId) relevant.add(Number(openProductCtx.productId));
   const refresh = [...new Set([...relevant, ...ids])].filter(id => {
-    if (reset || changed.has(id)) return true;
     const passport = getProductPassport(id);
+    if (BigInt(passport?.catalog_revision || '0') >= BigInt(revision || '0')) return false;
+    if (reset || changed.has(id)) return true;
     return Object.keys(passport?.nestedIngredients || {}).some(key => changed.has(Number(key)))
       || passport?.ingredients?.some(item => changed.has(Number(item.ingredient_id)))
       || passport?.optionGroups?.some(group => group.items?.some(item => changed.has(Number(item.target_product_id || item.product_id))));
@@ -326,7 +326,7 @@ window.addEventListener("shop:storefront-catalog-changed", event => {
     defaultPriceCache.delete(id);
   }
   void (async () => {
-    await preloadProductPassportsBatch(refresh, { details: true, force: true });
+    await preloadProductPassportsBatch(refresh, { details: true, force: true, background: reset && !isKsoCatalogCache });
     if (scope !== storefrontCatalogScope()) return;
     const stockIds = refresh.filter(id => state.productCache.has(id));
     const stockConfigs = await requestEffectiveConfigs(stockIds);
@@ -367,7 +367,7 @@ window.addEventListener("shop:storefront-catalog-changed", event => {
       if (scope !== storefrontCatalogScope()) return;
       renderCategories();
       renderCategoryChips();
-      await loadProductsByCategory({ force: true, persist: false });
+      await loadProductsByCategory({ force: true, persist: false, background: !isKsoCatalogCache });
     }
     else if (reloadCategories.size) await loadProductsByCategory({ categoryIds: [...reloadCategories], persist: false });
     if (scope !== storefrontCatalogScope()) return;
@@ -473,7 +473,8 @@ function applyProductPassportPayload(productId, payload, { effectiveGeneration =
   const patch = { product, packaging_assignments_included: payload.packaging_assignments_included,
     component_assignments_included: payload.component_assignments_included,
     preorder_options_included: payload.preorder_options_included,
-    dependencies_included: payload.dependencies_included, dependency_ids: payload.dependency_ids };
+    dependencies_included: payload.dependencies_included, dependency_ids: payload.dependency_ids,
+    catalog_snapshot_id: payload.catalog_snapshot_id, catalog_id: payload.catalog_id };
   if (isKsoCatalogCache && payload.relatedProducts) patch.relatedProducts = payload.relatedProducts;
   if (!isKsoCatalogCache) patch.relatedProducts = Object.fromEntries((payload.dependency_ids || [])
     .filter(id => relatedProductData.has(Number(id))).map(id => [id, relatedProductData.get(Number(id))]));
@@ -499,12 +500,16 @@ function applyProductPassportPayload(productId, payload, { effectiveGeneration =
     if (payload.default_config && typeof payload.default_config === "object") patch.defaultConfig = payload.default_config;
   }
   if (payload.updated_at != null) patch.updated_at = payload.updated_at;
+  if (payload.catalog_revision != null || payload.revision?.catalog_revision != null) {
+    patch.catalog_revision = String(payload.catalog_revision ?? payload.revision.catalog_revision);
+  }
 
   if (typeof mergeProductPassport === "function") {
     mergeProductPassport(pid, patch);
   }
 
   const passport = typeof getProductPassport === "function" ? getProductPassport(pid) : null;
+  if (!isKsoCatalogCache && passport?.defaultConfig?.prepared_catalog) seedPreparedEffectiveConfigs({ [pid]: passport.defaultConfig }, new Map([[pid, effectiveGeneration ?? getStockConfigGeneration(pid)]]));
   if (Array.isArray(passport?.optionAssignments)) state.productOptionsCache.set(pid, passport.optionAssignments);
   if (Array.isArray(passport?.ingredients)) comboProductIngredientsCache.set(pid, Promise.resolve(passport.ingredients));
   if (Array.isArray(passport?.variants)) comboProductVariantsCache.set(pid, Promise.resolve(normalizeComboVariantList(passport.variants)));
@@ -545,6 +550,8 @@ function applyProductPassportPayload(productId, payload, { effectiveGeneration =
   ) {
     productDetailsConfigCache.set(pid, {
       promise: Promise.resolve({
+        product: passport.product,
+        defaultConfig: passport.defaultConfig,
         optionGroups: normalizeProductOptionGroups(passport.optionGroups),
         ingredients: passport.ingredients,
         variants: normalizeComboVariantList(passport.variants),
@@ -629,8 +636,6 @@ async function preloadProductPassportsBatch(productIds, opts = {}) {
   const waitingIds = new Set(ids.filter(id => {
     const existing = productPassportInflightById.get(id);
     if (isKsoCatalogCache && opts.force && !(opts.background && existing?.fresh && !existing.background)) return false;
-    if (!isKsoCatalogCache && !opts.background && existing
-        && (existing.background || existing.productCount > ids.length)) return false;
     return existing && (isKsoCatalogCache
       ? (existing.catalogGeneration === catalogGeneration &&
         (opts.background || (!existing.background && (ids.length !== 1 || existing.productCount === 1))))
@@ -642,7 +647,8 @@ async function preloadProductPassportsBatch(productIds, opts = {}) {
     if (remainingIds.length) waitingTasks.push(preloadProductPassportsBatch(remainingIds, opts));
     return awaitProductPassportTask(Promise.all(waitingTasks), ids, opts);
   }
-  const batchKey = (isKsoCatalogCache ? `${catalogGeneration}:${fresh ? 'fresh:' : ''}` : '')
+  const batchKey = (isKsoCatalogCache ? `${catalogGeneration}:${fresh ? 'fresh:' : ''}`
+    : `${storefrontCatalogScope()}:${storefrontCatalogGeneration}:${fresh ? 'fresh:' : ''}`)
     + (opts.background ? "background:" : "foreground:") + productDetailsBatchKey(ids);
   if (batchKey && productPassportBatchInflight.has(batchKey)) {
     return awaitProductPassportTask(productPassportBatchInflight.get(batchKey), ids, opts);
@@ -681,14 +687,53 @@ async function preloadProductPassportsBatch(productIds, opts = {}) {
       }
       const missing = ids.filter(id => productPassportRequestVersions.get(id) === requestVersions.get(id)
         && (opts.force || !productPassportHasDetails(id)));
-      const chunks = Array.from({ length: Math.ceil(missing.length / 100) }, (_, index) => missing.slice(index * 100, (index + 1) * 100));
+      const chunkSize = !isKsoCatalogCache && opts.background ? CATALOG_PASSPORT_WARM_BATCH_SIZE : 100;
+      const chunks = Array.from({ length: Math.ceil(missing.length / chunkSize) }, (_, index) => missing.slice(index * chunkSize, (index + 1) * chunkSize));
       const stockGenerations = new Map(missing.map(id => [id, getStockConfigGeneration(id)]));
       const endpoint = '/api/public/products/batch/full-passports';
-      const responses = await Promise.all(chunks.map(chunk => apiJson(endpoint, {
+      const readChunk = chunk => apiJson(endpoint, {
         method: 'POST', background: Boolean(opts.background), body: { ids: chunk, fresh,
+          ...(!isKsoCatalogCache ? { prepared_catalog: true, catalog_id: preparedCatalogId || undefined } : {}),
           ...(!opts.background && (!isKsoCatalogCache || ids.length === 1) ? { priority: true } : {}),
           known_related_ids: isKsoCatalogCache ? [] : [...relatedProductData.keys()] },
-      })));
+      });
+      const responses = [];
+      const appliedWarmIds = new Set();
+      const persistedWarmIds = new Set();
+      if (!isKsoCatalogCache && opts.background) {
+        for (const chunk of chunks) {
+          if (scope !== storefrontCatalogScope()) return;
+          if (generation !== storefrontCatalogGeneration) break;
+          const foregroundCategories = [...new Set([...storefrontCategoryRequests.values()].filter(request => !request.background))];
+          if (foregroundCategories.length) await Promise.allSettled(foregroundCategories);
+          if (scope !== storefrontCatalogScope()) return;
+          if (generation !== storefrontCatalogGeneration) break;
+          const response = await readChunk(chunk);
+          responses.push(response);
+          if (scope !== storefrontCatalogScope()) return;
+          if (generation !== storefrontCatalogGeneration) break;
+          for (const id of chunk) {
+            if (productPassportRequestVersions.get(id) !== requestVersions.get(id)) continue;
+            const payload = response.data?.[id];
+            if (!payload) continue;
+            applyProductPassportPayload(id, payload, { effectiveGeneration: stockGenerations.get(id) ?? null });
+            appliedWarmIds.add(id);
+          }
+          const readyIds = chunk.filter(id => appliedWarmIds.has(id)
+            && productPassportRequestVersions.get(id) === requestVersions.get(id));
+          const readyData = Object.fromEntries(readyIds.map(id => [id, {
+            ...response.data[id], relatedProducts: Object.fromEntries((response.data[id].dependency_ids || [])
+              .filter(relatedId => relatedProductData.has(Number(relatedId)))
+              .map(relatedId => [relatedId, relatedProductData.get(Number(relatedId))])),
+          }]));
+          if (readyIds.length) {
+            try {
+              await storefrontPassportStorage(readyIds, readyData, scope, revision);
+              readyIds.forEach(id => persistedWarmIds.add(id));
+            } catch (error) { console.warn('Could not persist storefront passport batch', error); }
+          }
+        }
+      } else responses.push(...await Promise.all(chunks.map(readChunk)));
       if (!isKsoCatalogCache && scope !== storefrontCatalogScope()) return;
       if (generation !== storefrontCatalogGeneration) continue;
       const data = Object.assign({}, ...responses.map(response => response.data || {}));
@@ -697,6 +742,7 @@ async function preloadProductPassportsBatch(productIds, opts = {}) {
           delete data[id];
           return;
         }
+        if (appliedWarmIds.has(id)) return;
         const payload = data[id];
         if (payload) applyProductPassportPayload(id, payload, { effectiveGeneration: stockGenerations.get(id) ?? null });
         else if (opts.force) {
@@ -713,7 +759,8 @@ async function preloadProductPassportsBatch(productIds, opts = {}) {
             .filter(id => relatedProductData.has(Number(id)))
             .map(id => [id, relatedProductData.get(Number(id))]));
         }
-        const persistIds = missing.filter(id => productPassportRequestVersions.get(id) === requestVersions.get(id));
+        const persistIds = missing.filter(id => !persistedWarmIds.has(id)
+          && productPassportRequestVersions.get(id) === requestVersions.get(id));
         if (persistIds.length) void storefrontPassportStorage(persistIds, data, scope, revision)
           .catch(error => console.warn("Could not persist storefront passports", error));
       }
@@ -775,7 +822,6 @@ function warmStorefrontCatalogPassports(priorityIds = []) {
   const scope = storefrontCatalogScope();
   if (storefrontPassportWarmScope !== scope) {
     storefrontPassportWarmIds.clear();
-    storefrontPassportWarmRevision = null;
     storefrontPassportWarmScope = scope;
   }
   // Put the current category ahead of the remaining catalog without another queue.
@@ -786,18 +832,23 @@ function warmStorefrontCatalogPassports(priorityIds = []) {
   });
   if (storefrontPassportWarmTask) return storefrontPassportWarmTask;
   const task = (async () => {
-    if (!isKsoCatalogCache && storefrontPassportWarmRevision !== storefrontCatalogRevision) {
-      const manifest = await apiJson('/api/public/products/passports-manifest');
-      if (scope !== storefrontCatalogScope()) return;
-      storefrontPassportWarmRevision = storefrontCatalogRevision;
-      for (const product of manifest.products || []) {
-        if (!productPassportHasDetails(product.id)) storefrontPassportWarmIds.add(Number(product.id));
-      }
-    }
     while (storefrontPassportWarmIds.size && scope === storefrontCatalogScope()) {
       if (isKsoCatalogCache) {
         await waitForKsoCatalogIdle();
         if (catalogSyncApplying) break;
+      }
+      if (!isKsoCatalogCache) {
+        await new Promise(resolve => runWhenIdle(resolve, 300));
+        if (scope !== storefrontCatalogScope()) break;
+        if (navigator.onLine === false) {
+          await new Promise(resolve => window.addEventListener('online', resolve, { once: true }));
+          continue;
+        }
+        const foreground = [...new Set([
+          ...[...storefrontCategoryRequests.values()].filter(request => !request.background),
+          ...[...productPassportInflightById.values()].filter(request => !request.background),
+        ])];
+        if (foreground.length) { await Promise.allSettled(foreground); continue; }
       }
       const batch = [...storefrontPassportWarmIds].slice(0, CATALOG_PASSPORT_WARM_BATCH_SIZE);
       batch.forEach(id => storefrontPassportWarmIds.delete(id));
@@ -1053,6 +1104,32 @@ function clonePlainComboPreviewValue(value) {
   return value;
 }
 
+function cachePreparedComboBundle(bundle) {
+  const scope = storefrontCatalogScope();
+  const saved = {};
+  for (const [rawId, detail] of Object.entries(bundle.combo_details || {})) {
+    const id = Number(rawId);
+    const data = { ...detail, blocks: detail.block_refs.map(link => {
+      const block = bundle.combo_blocks?.[link.block_id];
+      if (!block) throw new Error(`COMBO_BLOCK_NOT_PREPARED:${link.block_id}`);
+      const ids = new Set(link.product_ids.map(Number));
+      let hasDefault = false;
+      const products = block.products.filter(product => ids.has(Number(product.product_id))).map(product => {
+        const isDefault = Boolean(product.is_default) && !hasDefault;
+        if (isDefault) hasDefault = true;
+        return { ...product, is_default: isDefault };
+      });
+      return { ...block, ...link, products };
+    }) };
+    seedComboPreviewCachesFromComboData(data);
+    comboDetailsCache.set(id, { scope, data, promise: Promise.resolve(data), ts: Date.now(),
+      expiresAt: Date.now() + COMBO_DETAILS_CACHE_TTL_MS });
+    saved[id] = data;
+  }
+  if (Object.keys(saved).length) void storefrontPassportStorage(Object.keys(saved).map(Number), saved,
+    scope, storefrontCatalogRevision, { resource: 'combo' }).catch(error => console.error('Prepared combo cache write failed:', error));
+}
+
 async function resolveComboDetails(comboId, { force = false } = {}) {
   const safeComboId = Number(comboId || 0);
   if (!Number.isFinite(safeComboId) || safeComboId <= 0) return null;
@@ -1079,7 +1156,7 @@ async function resolveComboDetails(comboId, { force = false } = {}) {
       }
       const json = await apiJson("/api/public/combos/" + encodeURIComponent(safeComboId)
         + (document.body.matches(".page-shop") ? "?product_options=1" : "")
-        + (storefront ? "&structure_only=1" : ""));
+        + (storefront ? "&prepared_catalog=1&catalog_id=" + encodeURIComponent(preparedCatalogId) : ""));
       if (storefront && scope !== storefrontCatalogScope()) throw new Error("STOREFRONT_SCOPE_CHANGED");
       if (storefront && comboDetailsCache.get(safeComboId)?.promise !== promise) return resolveComboDetails(safeComboId);
       if (storefront && generation !== storefrontCatalogGeneration) continue;

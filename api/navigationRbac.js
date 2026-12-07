@@ -228,6 +228,7 @@ function resolveAdminPermission({ path, method, headers = {}, query = {}, body =
   if (route.startsWith('/sort/prod_products')) return 'products.catalog.update';
   if (route.startsWith('/upload/category')) return 'products.categories.create';
   if (route.startsWith('/upload/product')) return 'products.catalog.create';
+  if (route === '/catalog/storefront/prepare') return 'products.catalog.update';
   if (/^\/catalog\/(product-targets|product-summaries|product-passports)/.test(route)) return 'products.catalog.read';
   if (route.startsWith('/catalog/combos')) return 'products.combo_blocks.read';
   if (route.startsWith('/catalog/categories') || route.startsWith('/prod_categories')) return byAction('products.categories');

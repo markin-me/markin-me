@@ -90,9 +90,18 @@
       if (productsStockSocket !== socket) return;
       try {
         const payload = JSON.parse(String(event.data || ""));
-        if (payload.type === "ready") socket.send(JSON.stringify({ type: "catalog.sync", since: payload.revision || "0" }));
+        if (payload.type === "ready") {
+          socket.send(JSON.stringify({ type: "catalog.sync", since: payload.revision || "0" }));
+          scheduleProductPassportStatusRefresh({ force: storefrontPassportStatusVerified });
+        }
+        if (payload.type === "product.passports.changed") scheduleProductPassportStatusRefresh();
         if (payload.type === "catalog.changed") {
+          if (payload.entity_type === 'product' && payload.operation !== 'stock') {
+            const ids = payload.entity_ids || (payload.entity_id ? [payload.entity_id] : []);
+            patchProductPassportReady(ids, []);
+          }
           void window.CatalogRepository?.reconcile({ targetRevision: payload.revision })
+            .then(() => { if (payload.operation !== 'stock') scheduleProductPassportStatusRefresh(); })
             .catch(error => console.error("Catalog WebSocket reconciliation failed:", error));
         }
         if (payload.type === "stock.resync") queueRemoteStockChanges(state.products.map((product) => product?.id));
@@ -276,6 +285,7 @@
   const productsCatalogMenuButton = $("#productsCatalogMenuButton");
   const productsCatalogMenu = $("#productsCatalogMenu");
   const productsCatalogSyncBtn = $("#productsCatalogSyncBtn");
+  const productsCatalogPrepareBtn = $("#productsCatalogPrepareBtn");
   const productsCatalogClearBtn = $("#productsCatalogClearBtn");
   const productsToolbarControls = $("#productsToolbarControls");
   const productsSearchWrap = $("#productsSearchWrap");
@@ -296,6 +306,141 @@
   const productsBulkActions = $("#productsBulkActions");
   const productsBulkCancelBtn = $("#productsBulkCancelBtn");
   const productsBulkApplyBtn = $("#productsBulkApplyBtn");
+  const productsPreparePassportsBtn = $("#productsPreparePassportsBtn");
+  const productPassportReady = new Map();
+  const productPassportRevisions = new Map();
+  const productPassportIndicatorVersions = new Map();
+  const savedProductPublicationPending = new Map();
+  let passportStatusRefreshTimer = null;
+  let passportStatusRefreshForced = false;
+  let storefrontPassportStatusVerified = false;
+  let serverPassportStatusRequest = null;
+  let passportStatusError = false;
+  let storefrontPassportProductIds = null;
+  let storefrontPassportStatusScope = '';
+  let productsCatalogMembership = null;
+
+  function getProductsPassportScope() {
+    return `${TENANT_ID}:${Number(localStorage.getItem('activeStoreId') || localStorage.getItem('store_id') || PRODUCT_CACHE_SCOPE.storeId || 1)}`;
+  }
+
+  function restoreProductPassportStatus() {
+    const currentScope = getProductsPassportScope();
+    if (storefrontPassportStatusScope === currentScope && storefrontPassportProductIds !== null) return;
+    storefrontPassportStatusVerified = false;
+    const saved = window.CatalogRepository?.getStorefrontPassportStatus();
+    if (!saved || `${Number(saved.tenant_id)}:${Number(saved.store_id)}` !== currentScope) return;
+    productPassportReady.clear();
+    productPassportRevisions.clear();
+    productPassportIndicatorVersions.clear();
+    storefrontPassportProductIds = saved.product_ids.map(Number);
+    storefrontPassportStatusScope = currentScope;
+    storefrontPassportProductIds.forEach(id => {
+      const revision = saved.ready_revisions[id];
+      productPassportReady.set(id, typeof revision === 'string');
+      if (typeof revision === 'string') productPassportRevisions.set(id, revision);
+    });
+  }
+
+  function scheduleProductPassportStatusRefresh({ force = true } = {}) {
+    if (!navigator.onLine) return;
+    passportStatusRefreshForced ||= force;
+    if (passportStatusRefreshTimer) return;
+    passportStatusRefreshTimer = setTimeout(() => {
+      passportStatusRefreshTimer = null;
+      const refreshForced = passportStatusRefreshForced;
+      passportStatusRefreshForced = false;
+      void refreshProductPassportReady([], { force: refreshForced })
+        .catch(error => console.error('Product passport indicators failed:', error));
+    }, 180);
+  }
+
+  function isProductReadyForStorefront(id) {
+    return storefrontPassportStatusScope === getProductsPassportScope()
+      && productPassportReady.get(Number(id)) === true
+      && typeof productPassportRevisions.get(Number(id)) === 'string'
+      && productPassportRevisions.get(Number(id))
+        === window.CatalogRepository?.getProductPersistedStorefrontRevision(Number(id));
+  }
+
+
+  function patchProductPassportReady(ids, readyIds, readyRevisions = {}) {
+    const ready = new Set(readyIds.map(Number));
+    ids.forEach(id => {
+      productPassportIndicatorVersions.set(Number(id), (productPassportIndicatorVersions.get(Number(id)) || 0) + 1);
+      productPassportReady.set(Number(id), ready.has(Number(id)));
+      if (ready.has(Number(id)) && typeof readyRevisions[id] === 'string') {
+        productPassportRevisions.set(Number(id), readyRevisions[id]);
+      } else productPassportRevisions.delete(Number(id));
+    });
+    if (storefrontPassportStatusScope === getProductsPassportScope() && storefrontPassportProductIds !== null) {
+      const [tenantId, storeId] = storefrontPassportStatusScope.split(':').map(Number);
+      window.CatalogRepository?.setStorefrontPassportStatus({
+        schema_version: 4, tenant_id: tenantId, store_id: storeId,
+        product_ids: storefrontPassportProductIds,
+        ready_revisions: Object.fromEntries([...productPassportRevisions]
+          .filter(([id]) => productPassportReady.get(id) === true)),
+      });
+    }
+    renderProductsCatalogStatus();
+  }
+
+  async function refreshProductPassportReady(ids, { force = false } = {}) {
+    const scope = getProductsPassportScope();
+    if (serverPassportStatusRequest?.scope === scope) {
+      if (force) serverPassportStatusRequest.refreshAgain = true;
+      return serverPassportStatusRequest;
+    }
+    if (!force && storefrontPassportStatusVerified
+      && storefrontPassportStatusScope === scope && storefrontPassportProductIds !== null) return;
+    const request = (async () => {
+      await window.CatalogRepository?.init(getProductsCatalogRepositoryOptions());
+      restoreProductPassportStatus();
+      do {
+        request.refreshAgain = false;
+        const versions = new Map(productPassportIndicatorVersions);
+        const result = await api('/api/admin/catalog/product-passports/status', {
+          method: 'POST', body: JSON.stringify({ catalog: true }),
+        });
+        if (scope !== getProductsPassportScope()) return;
+        if (result.schema_version !== 4 || !Array.isArray(result.product_ids) || !Array.isArray(result.ready_ids) || !result.ready_revisions
+            || `${Number(result.tenant_id)}:${Number(result.store_id)}` !== scope) throw new Error('PASSPORT_STATUS_NOT_CONFIRMED');
+        passportStatusError = false;
+        storefrontPassportStatusVerified = true;
+        storefrontPassportStatusScope = scope;
+        storefrontPassportProductIds = result.product_ids.map(Number);
+        const checkedIds = [...new Set([...productPassportReady.keys(), ...state.products.map(product => Number(product.id)), ...storefrontPassportProductIds])];
+        const publishedEditorIds = [...savedProductPublicationPending].filter(([id, pending]) => pending.scope === scope
+          && typeof result.ready_revisions[id] === 'string' && result.ready_revisions[id] !== pending.previousRevision
+          && window.CatalogRepository.getProductPersistedStorefrontRevision(id) !== result.ready_revisions[id])
+          .map(([id]) => id);
+        for (let offset = 0; offset < publishedEditorIds.length; offset += 4) {
+          if (scope !== getProductsPassportScope()) return;
+          await window.CatalogRepository.ensureProducts(publishedEditorIds.slice(offset, offset + 4), {
+            requiredCompleteness: 'editor-ready', loader: loadProductsCatalogPassports,
+            force: true, background: true, priority: false, awaitPersistence: true,
+          });
+        }
+        if (scope !== getProductsPassportScope()) return;
+        patchProductPassportReady(checkedIds.filter(id => (versions.get(id) || 0)
+          === (productPassportIndicatorVersions.get(id) || 0)), result.ready_ids, result.ready_revisions);
+        savedProductPublicationPending.forEach((pending, id) => {
+          if (pending.scope === scope && isProductReadyForStorefront(id)) savedProductPublicationPending.delete(id);
+        });
+        if (await window.CatalogRepository?.flushPersistence() === false) throw new Error('CATALOG_PERSIST_INCOMPLETE');
+      } while (request.refreshAgain);
+    })().catch(error => {
+      if (scope === getProductsPassportScope()) {
+        passportStatusError = true;
+        renderProductsCatalogStatus();
+      }
+      throw error;
+    }).finally(() => { if (serverPassportStatusRequest === request) serverPassportStatusRequest = null; });
+    request.scope = scope;
+    serverPassportStatusRequest = request;
+    return request;
+  }
+
   const productsBulkActionsSelectedCount = $("#productsBulkActionsSelectedCount");
   const productsBulkMenuWrap = $("#productsBulkMenuWrap");
   const productsBulkMenuToggleBtn = $("#productsBulkMenuToggleBtn");
@@ -461,7 +606,6 @@
   const optionPickerTabs = $("#optionPickerTabs");
   const optionPickerParents = $("#optionPickerParents");
   const optionPickerSearch = $("#optionPickerSearch");
-  const optionPickerSearchToggle = $("#optionPickerSearchToggle");
   const optionPickerSelectAll = $("#optionPickerSelectAll");
   const optionPickerSelectAllLabel = $("#optionPickerSelectAllLabel");
   const optionPickerList = $("#optionPickerList");
@@ -969,6 +1113,7 @@
   async function hydrateProductsPersistentCache() {
     if (!window.AdminPersistentCache) return;
     if (window.CatalogRepository) await window.CatalogRepository.init(getProductsCatalogRepositoryOptions());
+    restoreProductPassportStatus();
     const cached = await window.AdminPersistentCache.readProductCatalog(PRODUCT_CACHE_SCOPE).catch(() => null);
     if (!cached || typeof cached !== "object") return;
     if (Array.isArray(cached.categories) && !state.categories.length) state.categories = cached.categories;
@@ -996,19 +1141,23 @@
     const coverageCategoryId = getProductsCatalogCoverageCategoryId();
     const total = Number(coverage.total);
     const hasTotal = coverage.total != null && Number.isFinite(total) && total >= 0;
-    const activeJob = state.catalogBulkOperation?.state !== "complete" ? state.catalogBulkOperation : null;
-    const displayCompleted = activeJob ? Number(activeJob.completed || 0) : coverage.editorReadyProducts;
-    const displayTotal = activeJob ? Number(activeJob.total || 0) : total;
-    const hasDisplayTotal = activeJob ? Number.isFinite(displayTotal) : hasTotal;
+    const serverScopeMatches = storefrontPassportStatusScope === getProductsPassportScope();
+    const passportIds = serverScopeMatches ? storefrontPassportProductIds : null;
+    const displayCompleted = passportIds ? passportIds.filter(isProductReadyForStorefront).length : 0;
+    const displayTotal = passportIds?.length || 0;
+    const hasDisplayTotal = passportIds !== null;
     if (productsCatalogCoverage) {
-      productsCatalogCoverage.textContent = `${displayCompleted}/${hasDisplayTotal ? displayTotal : "—"}`;
+      productsCatalogCoverage.title = 'Готово в IndexedDB и для витрины / Активные товары витрины';
+      const label = hasDisplayTotal ? `${displayCompleted}/${displayTotal}` : "—/—";
+      if (productsCatalogCoverage.textContent !== label) productsCatalogCoverage.textContent = label;
     }
     if (productsCatalogCoverageTrack && productsCatalogCoverageBar) {
       productsCatalogCoverageTrack.classList.toggle("hidden", !hasDisplayTotal);
       const percent = hasDisplayTotal && displayTotal > 0
         ? Math.max(0, Math.min(100, (displayCompleted / displayTotal) * 100))
         : 0;
-      productsCatalogCoverageBar.style.width = `${percent}%`;
+      const width = `${percent}%`;
+      if (productsCatalogCoverageBar.style.width !== width) productsCatalogCoverageBar.style.width = width;
       if (hasDisplayTotal && displayTotal > 0) {
         productsCatalogCoverageTrack.removeAttribute("aria-hidden");
         productsCatalogCoverageTrack.setAttribute("role", "progressbar");
@@ -1025,7 +1174,11 @@
     }
     if (productsCatalogDownloadBtn) {
       const operation = state.catalogBulkOperation;
-      const complete = hasTotal && coverage.editorReadyProducts >= total;
+      const targetIds = coverageCategoryId
+        ? new Set(window.CatalogRepository.getCoverageTargetIds({ categoryId: coverageCategoryId })) : null;
+      const operationPassportIds = passportIds?.filter(id => !targetIds || targetIds.has(id));
+      const complete = hasTotal && coverage.editorReadyProducts >= total
+        && operationPassportIds != null && operationPassportIds.every(isProductReadyForStorefront);
       const isCategory = Boolean(coverageCategoryId);
       productsCatalogDownloadBtn.disabled = Boolean(operation?.running || state.catalogControlBusy || complete || !navigator.onLine);
       productsCatalogDownloadBtn.setAttribute("aria-busy", operation?.running ? "true" : "false");
@@ -1041,14 +1194,20 @@
     }
     const controlsDisabled = Boolean(state.catalogBulkOperation?.running || state.catalogControlBusy);
     if (productsCatalogSyncBtn) productsCatalogSyncBtn.disabled = controlsDisabled || !navigator.onLine;
+    if (productsCatalogPrepareBtn) {
+      productsCatalogPrepareBtn.disabled = controlsDisabled || !navigator.onLine;
+      productsCatalogPrepareBtn.setAttribute('aria-busy', state.catalogControlBusy === 'prepare' ? 'true' : 'false');
+      productsCatalogPrepareBtn.querySelector('span').textContent = state.catalogControlBusy === 'prepare'
+        ? 'Подготавливаем каталог…' : 'Подготовить каталог витрины';
+    }
     if (productsCatalogClearBtn) productsCatalogClearBtn.disabled = Boolean(state.catalogControlBusy)
       || (coverage.editorReadyProducts === 0 && !state.catalogBulkOperation);
+    productsList?.querySelectorAll('.product-row[data-id] .product-passport-ready').forEach(badge => {
+      badge.classList.toggle('hidden', !isProductReadyForStorefront(Number(badge.closest('.product-row').dataset.id)));
+    });
     if (!productsCatalogConnection) return;
-    const repositoryState = window.CatalogRepository?.getSyncState()?.state;
-    const canonicalState = ["syncing", "online", "offline", "stale"].includes(repositoryState)
-      ? repositoryState
-      : state.catalogConnectionState;
-    const stateName = state.catalogBulkOperation?.running || state.catalogControlBusy === "sync" ? "syncing" : canonicalState;
+    const stateName = navigator.onLine === false ? 'offline' : (passportStatusError ? 'stale'
+      : (serverScopeMatches && storefrontPassportProductIds ? 'online' : 'syncing'));
     productsCatalogConnection.classList.toggle("is-syncing", stateName === "syncing");
     productsCatalogConnection.classList.toggle("is-online", stateName === "online");
     productsCatalogConnection.classList.toggle("is-offline", stateName === "offline");
@@ -1147,7 +1306,8 @@
   async function discoverProductsCatalogTarget(context) {
     const response = await api("/api/admin/catalog/product-targets", {
       method: "POST",
-      body: JSON.stringify({ category_ids: context.categoryIds }),
+      body: JSON.stringify({ category_ids: context.categoryIds,
+        ...(context.includeMembership ? { include_category_membership: true } : {}) }),
     });
     const data = response?.data && typeof response.data === "object" ? response.data : null;
     const productIds = [...new Set((Array.isArray(data?.product_ids) ? data.product_ids : [])
@@ -1159,13 +1319,17 @@
       || Number(data.store_id) !== Number(repositoryScope?.storeId)) {
       throw new Error("CATALOG_TARGET_SCOPE_MISMATCH");
     }
+    if (context.includeMembership) {
+      if (!data.category_product_ids || typeof data.category_product_ids !== 'object') throw new Error('CATALOG_MEMBERSHIP_UNAVAILABLE');
+      productsCatalogMembership = data.category_product_ids;
+    }
     window.CatalogRepository.setCoverageTarget(productIds, { categoryId: context.categoryId });
     return productIds;
   }
 
   async function refreshProductsCatalogSyncMetadata(options = {}) {
     if (options.categories) await loadCategories();
-    const globalTarget = await discoverProductsCatalogTarget({ categoryId: null, categoryIds: [], label: "Все товары" });
+    const globalTarget = await discoverProductsCatalogTarget({ categoryId: null, categoryIds: [], includeMembership: true, label: "Все товары" });
     const globalSet = new Set(globalTarget);
     const removed = window.CatalogRepository.getAllProducts()
       .map((product) => Number(product?.id || 0))
@@ -1175,13 +1339,12 @@
     const categoryIds = new Set(window.CatalogRepository.getTrackedCoverageCategoryIds());
     if (context.categoryId) categoryIds.add(context.categoryId);
     for (const categoryId of categoryIds) {
-      await discoverProductsCatalogTarget({
-        categoryId,
-        categoryIds: window.CatalogRepository.getDescendantCategoryIds(categoryId),
-        label: "Категория",
-      });
+      const members = new Set(window.CatalogRepository.getDescendantCategoryIds(categoryId)
+        .flatMap(id => productsCatalogMembership[id] || []).map(Number));
+      window.CatalogRepository.setCoverageTarget(globalTarget.filter(id => members.has(id)), { categoryId });
     }
     if (options.categories) renderCategoriesNav();
+    scheduleProductPassportStatusRefresh();
     renderProductsCatalogStatus();
   }
 
@@ -1193,10 +1356,10 @@
     };
   }
 
-  function loadProductsCatalogPassports(ids) {
+  function loadProductsCatalogPassports(ids, { prepareStorefront = false } = {}) {
     return api("/api/admin/catalog/product-passports", {
       method: "POST",
-      body: JSON.stringify({ ids }),
+      body: JSON.stringify({ ids, ...(prepareStorefront ? { prepare_storefront: true } : {}) }),
     });
   }
 
@@ -1318,6 +1481,25 @@
     const willOpen = productsCatalogMenu.classList.contains("hidden");
     productsCatalogMenu.classList.toggle("hidden", !willOpen);
     productsCatalogMenuButton.setAttribute("aria-expanded", willOpen ? "true" : "false");
+  }
+
+  async function prepareStorefrontCatalog() {
+    if (state.catalogControlBusy || state.catalogBulkOperation?.running || !navigator.onLine) return;
+    state.catalogControlBusy = 'prepare';
+    renderProductsCatalogStatus();
+    try {
+      const result = await api('/api/admin/catalog/storefront/prepare', { method: 'POST', body: '{}' });
+      const counts = result.counts;
+      if (!counts || !result.catalog_id) throw new Error('CATALOG_PUBLICATION_NOT_CONFIRMED');
+      showToast(`Каталог витрины готов: товаров ${counts.products}, категорий ${counts.categories}, комбо ${counts.combos}, блоков ${counts.blocks}`, "success");
+      await refreshProductsCatalogSyncMetadata({ force: true });
+    } catch (error) {
+      console.error('Storefront catalog preparation failed:', error);
+      showToast(`Не удалось подготовить каталог: ${error.message || error}`);
+    } finally {
+      state.catalogControlBusy = null;
+      renderProductsCatalogStatus();
+    }
   }
 
   async function reconcileProductsCatalog() {
@@ -1905,22 +2087,22 @@
     });
   }
 
-  async function apiAddVariantGroupAssignments(groupId, assignIds) {
-    return api(`/api/admin/variants/groups/${groupId}/assignments`, {
+  async function apiAddVariantGroupAssignments(groupId, assignIds, request = api) {
+    return request(`/api/admin/variants/groups/${groupId}/assignments`, {
       method: "POST",
       body: JSON.stringify({ assign_ids: assignIds }),
     });
   }
 
-  async function apiPatchVariantAssignment(id, payload) {
-    return api(`/api/admin/variants/assignments/${id}`, {
+  async function apiPatchVariantAssignment(id, payload, request = api) {
+    return request(`/api/admin/variants/assignments/${id}`, {
       method: "PATCH",
       body: JSON.stringify(payload),
     });
   }
 
-  async function apiDeleteVariantAssignment(id) {
-    return api(`/api/admin/variants/assignments/${id}`, { method: "DELETE" });
+  async function apiDeleteVariantAssignment(id, request = api) {
+    return request(`/api/admin/variants/assignments/${id}`, { method: "DELETE" });
   }
 
   // Auto-add API functions
@@ -2093,26 +2275,26 @@
     return api(`/api/admin/products/${productId}/variants`);
   }
 
-  async function apiAddProductOptionAssignments(productId, groupIds) {
-    return api(`/api/admin/products/${productId}/option-assignments`, {
+  async function apiAddProductOptionAssignments(productId, groupIds, request = api) {
+    return request(`/api/admin/products/${productId}/option-assignments`, {
       method: "POST",
       body: JSON.stringify({ group_ids: groupIds }),
     });
   }
 
-  async function apiSetProductOptionOrder(productId, groupIds, reset = false) {
-    return api(`/api/admin/products/${productId}/option-assignments/order`, {
+  async function apiSetProductOptionOrder(productId, groupIds, reset = false, request = api) {
+    return request(`/api/admin/products/${productId}/option-assignments/order`, {
       method: "PUT",
       body: JSON.stringify(reset ? { reset: true } : { group_ids: groupIds }),
     });
   }
 
-  async function apiDisableProductOptionAssignment(productId, groupId) {
-    return api(`/api/admin/products/${productId}/option-assignments/${groupId}`, { method: "PATCH" });
+  async function apiDisableProductOptionAssignment(productId, groupId, request = api) {
+    return request(`/api/admin/products/${productId}/option-assignments/${groupId}`, { method: "PATCH" });
   }
 
-  async function apiSetProductOptionItemExclusions(productId, groupId, excludedItemIds, itemSettings = null) {
-    return api(`/api/admin/products/${productId}/option-assignments/${groupId}/item-exclusions`, {
+  async function apiSetProductOptionItemExclusions(productId, groupId, excludedItemIds, itemSettings = null, request = api) {
+    return request(`/api/admin/products/${productId}/option-assignments/${groupId}/item-exclusions`, {
       method: "PUT",
       body: JSON.stringify({
         excluded_item_ids: excludedItemIds,
@@ -2121,8 +2303,8 @@
     });
   }
 
-  async function apiSetProductVariantValueExclusions(productId, groupId, excludedValueIndexes) {
-    return api(`/api/admin/products/${productId}/variant-assignments/${groupId}/value-exclusions`, {
+  async function apiSetProductVariantValueExclusions(productId, groupId, excludedValueIndexes, request = api) {
+    return request(`/api/admin/products/${productId}/variant-assignments/${groupId}/value-exclusions`, {
       method: "PUT",
       body: JSON.stringify({ excluded_value_indexes: excludedValueIndexes }),
     });
@@ -2157,15 +2339,15 @@
     return api(`/api/admin/products/${productId}/unit-links`);
   }
 
-  async function apiUpsertProductUnitLink(productId, payload) {
-    return api(`/api/admin/products/${productId}/unit-links`, {
+  async function apiUpsertProductUnitLink(productId, payload, request = api) {
+    return request(`/api/admin/products/${productId}/unit-links`, {
       method: "POST",
       body: JSON.stringify(payload),
     });
   }
 
-  async function apiDeleteProductUnitLink(productId, unitId) {
-    return api(`/api/admin/products/${productId}/unit-links/${unitId}`, { method: "DELETE" });
+  async function apiDeleteProductUnitLink(productId, unitId, request = api) {
+    return request(`/api/admin/products/${productId}/unit-links/${unitId}`, { method: "DELETE" });
   }
 
   async function apiGetProductIngredients(productId) {
@@ -2261,20 +2443,26 @@
   }
 
   function refreshOpenAccordions() {
+    const heights = [];
     accordionContainers.forEach((container) => {
+      if (!container.isConnected) return;
       $$(".acc-panel.is-open", container).forEach((panel) => {
-        panel.style.maxHeight = panel.scrollHeight + "px";
+        if (panel.getClientRects().length) heights.push([panel, panel.scrollHeight + "px"]);
       });
+    });
+    heights.forEach(([panel, height]) => {
+      if (panel.style.maxHeight !== height) panel.style.maxHeight = height;
     });
   }
 
   // ---------------- Horizontal scroll helpers ----------------
 
-  function bindHorizontalScroll(container) {
+  function bindHorizontalScroll(container, { rememberPickerTabs = true } = {}) {
     if (!container || container.__horizontalScrollBound) return;
     container.__horizontalScrollBound = true;
 
     container.addEventListener("wheel", (e) => {
+      if (container.scrollWidth <= container.clientWidth) return;
       if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
       container.scrollLeft += e.deltaY;
       e.preventDefault();
@@ -2283,13 +2471,14 @@
     let isDown = false;
     let startX = 0;
     let scrollLeft = 0;
+    let dragged = false;
 
     container.addEventListener("mousedown", (e) => {
       if (e.button !== 0) return;
       isDown = true;
-      startX = e.pageX - container.offsetLeft;
+      startX = e.clientX;
       scrollLeft = container.scrollLeft;
-      container.classList.add("is-dragging");
+      dragged = false;
     });
 
     container.addEventListener("mouseleave", () => {
@@ -2303,15 +2492,29 @@
     });
 
     container.addEventListener("mousemove", (e) => {
-      if (!isDown) return;
+      if (!isDown || !(e.buttons & 1)) return;
+      const walk = e.clientX - startX;
+      if (!dragged && Math.abs(walk) < 5) return;
+      dragged = true;
+      container.classList.add("is-dragging");
       e.preventDefault();
-      const x = e.pageX - container.offsetLeft;
-      const walk = x - startX;
       container.scrollLeft = scrollLeft - walk;
     });
 
+    container.addEventListener("click", (event) => {
+      if (!dragged || event.detail === 0) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      dragged = false;
+    }, true);
+    container.addEventListener("dragstart", event => event.preventDefault());
+
     container.addEventListener("scroll", () => {
-      state.optionPanel.pickerTabsScrollLeft = container.scrollLeft;
+      if (rememberPickerTabs) {
+        const panel = container === optionPickerTabs && state.variantPanel.level === 'picker'
+          && !variantGroupInfo?.classList.contains('hidden') ? state.variantPanel : state.optionPanel;
+        panel.pickerTabsScrollLeft = container.scrollLeft;
+      }
     });
   }
 
@@ -4405,6 +4608,7 @@
   }
 
   function getSelectionLabel(type) {
+    if (type === "composition") return "Состав товара";
     if (type === "packaging") return "Упаковка";
     if (type === "multiple_group") return "Несколько (лимит группы)";
     if (type === "multiple_item") return "Несколько (лимит на товар)";
@@ -4430,6 +4634,7 @@
   }
 
   function getSelectionUiTypeFromGroup(group, items = []) {
+    if (group?.selection_type === "composition" || Number(group?.is_composition) === 1) return "composition";
     if (group?.selection_type === "packaging" || Number(group?.is_packaging) === 1) return "packaging";
     if (!group || group.selection_type !== "multiple") return "single";
     return getSelectionUiTypeFromItems(items);
@@ -4465,6 +4670,7 @@ function buildOptionGroupPayload(formValues) {
   return {
     ...formValues,
     is_packaging: selectionUi === "packaging" ? 1 : 0,
+    is_composition: selectionUi === "composition" ? 1 : 0,
     selection_type: payloadType,
     min_select: selectionUi === "multiple_group" ? formValues.min_select : 0,
     max_select: selectionUi === "multiple_group" ? formValues.max_select : null,
@@ -4531,7 +4737,7 @@ function buildOptionGroupPayload(formValues) {
           <div>
             <div class="options-row-title">${escapeHtml(group.title || "")}</div>
           </div>
-          <div class="options-row-meta">${escapeHtml(getSelectionLabel(packaging ? "packaging" : group.selection_type))}</div>
+          <div class="options-row-meta">${escapeHtml(getSelectionLabel(getSelectionUiTypeFromGroup(group)))}</div>
           <div class="options-row-meta">${escapeHtml(maxLabel)}</div>
           <div class="options-row-meta">${group.items_count ?? 0}</div>
           <div class="options-row-meta">${group.assignments_count ?? 0}</div>
@@ -6173,7 +6379,13 @@ function openAutoAddGroupModal({ mode, group } = {}) {
 
   function readSelectedProductConfiguration(item) {
     const value = item?.configuration_json;
-    return typeof value === 'string' ? JSON.parse(value) : value || null;
+    const configuration = typeof value === 'string' ? JSON.parse(value) : value || null;
+    const productId = Number(item?.target_product_id || item?.product_id || item?.id);
+    if (configuration && selectionRounding) {
+      const selection = window.SharedProductDetails.getSelection(productId, configuration);
+      if (selection) return selection.configuration;
+    }
+    return configuration;
   }
 
   const selectionProductRequests = new Map();
@@ -7092,6 +7304,10 @@ function openAutoAddGroupModal({ mode, group } = {}) {
     if (productsBulkProductionZoneId) {
       productsBulkProductionZoneId.disabled = state.productsBulkApplying || onlyCombos;
     }
+    if (productsPreparePassportsBtn) {
+      productsPreparePassportsBtn.disabled = state.productsBulkApplying
+        || !Array.from(state.selectedProductIds).some(id => typeof id === 'number' && id > 0);
+    }
     if (productsBulkApplyBtn) {
       const hasAnyAction = (onlyCombos
         ? state.productsBulkActions?.activate || state.productsBulkActions?.deactivate || Boolean(state.productsBulkSaleMode.mode)
@@ -7660,6 +7876,7 @@ function openAutoAddGroupModal({ mode, group } = {}) {
         </label>
         <div class="product-row-photo-select" title="${escapeHtml([Number(product.site_visibility) === 0 ? "Скрыт с витрины" : "", Number(product.is_active) === 0 ? "Неактивен" : ""].filter(Boolean).join(" · "))}" aria-hidden="true">
           ${avatar}
+          <span class="product-passport-ready ${isProductReadyForStorefront(product.id) ? '' : 'hidden'}" title="Паспорт готов" role="img" aria-label="Паспорт готов">✓</span>
         </div>
         <div class="product-main-head">
           <div class="product-title">
@@ -9453,6 +9670,8 @@ function fillOptionGroupForm(group, items = []) {
     // Поддерживаем как БД-типы (single/multiple), так и UI-типы (single/multiple_group/multiple_item)
     if (selType === "packaging" || Number(group.is_packaging) === 1) {
       optionGroupSelectionInput.value = "packaging";
+    } else if (selType === "composition" || Number(group.is_composition) === 1) {
+      optionGroupSelectionInput.value = "composition";
     } else if (selType === "multiple") {
       // БД-тип "multiple" — определяем UI-тип по items
       optionGroupSelectionInput.value = getSelectionUiTypeFromGroup(group, items);
@@ -10527,38 +10746,43 @@ function updateOptionGroupSelectionUi() {
     }
   }
 
-  function renderOptionPickerTabs() {
+  function renderOptionPickerTabs({ variant = false } = {}) {
+    const panel = variant ? state.variantPanel : state.optionPanel;
+    const refreshProducts = variant ? refreshVariantPickerProducts : refreshOptionPickerProducts;
     if (!optionPickerTabs) return;
     const categories = state.catalogCategories || [];
     const knownIds = new Set(categories.map((category) => Number(category.id)));
     const parents = categories.filter((category) =>
       !Number(category.parent_id) || !knownIds.has(Number(category.parent_id))
     );
-    const parentId = Number(state.optionPanel.pickerParentId || parents[0]?.id || 0);
+    const selectedCategory = categories.find(category => Number(category.id) === Number(panel.pickerCategoryId));
+    const parentId = Number(panel.pickerParentId || (variant && (selectedCategory?.parent_id || selectedCategory?.id)) || parents[0]?.id || 0);
+    panel.pickerParentId = parentId;
     if (optionPickerParents) {
       optionPickerParents.innerHTML = parents.map((category) => {
         const active = Number(category.id) === parentId;
         return `<button class="option-picker-parent ${active ? "is-active" : ""}" type="button"
           data-option-parent="${category.id}" title="${escapeHtml(category.title || "")}"
-          aria-label="${escapeHtml(category.title || "")}">${renderCategoryIcon(category.icon)}</button>`;
+          aria-label="${escapeHtml(category.title || "")}">${renderCategoryIcon(category.icon)}<span>${escapeHtml(category.title || "")}</span></button>`;
       }).join("");
+      bindHorizontalScroll(optionPickerParents, { rememberPickerTabs: false });
       optionPickerParents.querySelectorAll("[data-option-parent]").forEach((button) => {
         button.addEventListener("click", async () => {
           const nextId = Number(button.dataset.optionParent);
-          state.optionPanel.pickerParentId = nextId;
-          state.optionPanel.pickerCategoryId = nextId;
-          renderOptionPickerTabs();
-          await refreshOptionPickerProducts();
+          panel.pickerParentId = nextId;
+          panel.pickerCategoryId = nextId;
+          renderOptionPickerTabs({ variant });
+          await refreshProducts();
         });
       });
     }
-    const lastScroll = Number.isFinite(state.optionPanel.pickerTabsScrollLeft)
-      ? state.optionPanel.pickerTabsScrollLeft
+    const lastScroll = Number.isFinite(panel.pickerTabsScrollLeft)
+      ? panel.pickerTabsScrollLeft
       : optionPickerTabs.scrollLeft;
     const children = categories.filter((category) => Number(category.parent_id) === parentId);
-    const tabs = [{ id: parentId, title: "Все товары" }, ...children];
+    const tabs = [{ id: parentId, title: "Все" }, ...children];
     optionPickerTabs.innerHTML = tabs.map((cat) => {
-      const active = Number(cat.id) === Number(state.optionPanel.pickerCategoryId);
+      const active = Number(cat.id) === Number(panel.pickerCategoryId);
       return `
         <button class="option-picker-tab chip ${active ? "is-active" : ""}" type="button" data-cat-id="${cat.id}">
           ${escapeHtml(cat.title || "")}
@@ -10573,9 +10797,9 @@ function updateOptionGroupSelectionUi() {
 
     optionPickerTabs.querySelectorAll("[data-cat-id]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        state.optionPanel.pickerCategoryId = Number(btn.dataset.catId);
-        renderOptionPickerTabs();
-        await refreshOptionPickerProducts();
+        panel.pickerCategoryId = Number(btn.dataset.catId);
+        renderOptionPickerTabs({ variant });
+        await refreshProducts();
       });
     });
   }
@@ -11880,6 +12104,7 @@ const isViewMode = state.comboPanel.mode === "view";
     state.variantPanel.pickerSelection = existingSelection;
     state.variantPanel.pickerInitialSelection = new Set(existingSelection);
     state.variantPanel.pickerCategoryId = state.catalogCategories[0] ? Number(state.catalogCategories[0].id) : null;
+    state.variantPanel.pickerParentId = state.variantPanel.pickerCategoryId;
     state.variantPanel.pickerQuery = "";
     if (optionPickerSearch) optionPickerSearch.value = "";
     await refreshVariantPickerProducts();
@@ -11887,8 +12112,10 @@ const isViewMode = state.comboPanel.mode === "view";
   }
 
   async function refreshVariantPickerProducts() {
+    const isParent = Number(state.variantPanel.pickerCategoryId) === Number(state.variantPanel.pickerParentId);
     const res = await apiGetCatalogProducts({
-      categoryId: state.variantPanel.pickerCategoryId,
+      categoryId: isParent ? null : state.variantPanel.pickerCategoryId,
+      categoryTreeId: isParent ? state.variantPanel.pickerParentId : null,
       query: state.variantPanel.pickerQuery,
     });
     state.variantPanel.pickerProducts = Array.isArray(res.data) ? res.data : [];
@@ -11942,7 +12169,7 @@ const isViewMode = state.comboPanel.mode === "view";
 
   function renderVariantPickerLevel() {
     if (!optionLevelPicker) return;
-    optionLevelPicker.classList.remove("is-option-picker");
+    optionLevelPicker.classList.add("is-option-picker");
     // Hide variant group form, show picker
     if (variantLevelGroup) variantLevelGroup.classList.add("hidden");
     // Ensure variantGroupInfo is visible (it should contain picker now)
@@ -12018,31 +12245,7 @@ const isViewMode = state.comboPanel.mode === "view";
   }
 
   function renderVariantPickerTabs() {
-    if (!optionPickerTabs) return;
-    const lastScroll = Number.isFinite(state.variantPanel.pickerTabsScrollLeft)
-      ? state.variantPanel.pickerTabsScrollLeft
-      : optionPickerTabs.scrollLeft;
-    optionPickerTabs.innerHTML = state.catalogCategories.map((cat) => {
-      const active = Number(cat.id) === Number(state.variantPanel.pickerCategoryId);
-      return `
-        <button class="option-picker-tab chip ${active ? "is-active" : ""}" type="button" data-cat-id="${cat.id}">
-          ${escapeHtml(cat.title || "")}
-        </button>
-      `;
-    }).join("");
-
-    bindHorizontalScroll(optionPickerTabs);
-    requestAnimationFrame(() => {
-      optionPickerTabs.scrollLeft = lastScroll;
-    });
-
-    optionPickerTabs.querySelectorAll("[data-cat-id]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        state.variantPanel.pickerCategoryId = Number(btn.dataset.catId);
-        renderVariantPickerTabs();
-        await refreshVariantPickerProducts();
-      });
-    });
+    renderOptionPickerTabs({ variant: true });
   }
 
   async function applyVariantPickerSelection() {
@@ -12557,7 +12760,57 @@ const isViewMode = state.comboPanel.mode === "view";
     }
   }
 
-  async function withProductFooterSaving(save) {
+  function syncProductTabSaving() {
+    const savingEditor = tabsState.tabs.find(tab => tab.key === tabsState.activeKey)?.savingEditor;
+    const saving = savingEditor?.isSaving === true;
+    productTabs?.querySelectorAll("[data-tab-close]").forEach(button => {
+      button.disabled = tabsState.tabs.some(tab => tab.key === button.dataset.tabClose && tab.savingEditor?.isSaving);
+    });
+    const overlay = $("#productTabSavingOverlay");
+    const footer = $("#productInfoFooter");
+    if (overlay) {
+      overlay.classList.toggle("hidden", !saving);
+      if (saving) {
+        overlay.style.setProperty("--product-tab-saving-top", `${productTabsHeader?.offsetHeight || 0}px`);
+        overlay.querySelector('.shop-checkout-sending-text').textContent = savingEditor.savingLabel || "Сохраняем товар…";
+      }
+    }
+    if (productInfoBody) {
+      productInfoBody.inert = saving;
+      if (saving) productInfoBody.setAttribute("aria-busy", "true");
+      else productInfoBody.removeAttribute("aria-busy");
+    }
+    if (footer) footer.inert = saving;
+    const button = $("#productFooterSaveBtn");
+    if (button && (saving || button.dataset.productSaving === "1")) {
+      button.disabled = saving;
+      if (saving) {
+        button.dataset.productSaving = "1";
+        button.setAttribute("aria-busy", "true");
+        button.textContent = "Сохранение…";
+      } else {
+        delete button.dataset.productSaving;
+        button.removeAttribute("aria-busy");
+        button.textContent = "Сохранить";
+      }
+    }
+  }
+
+  async function withProductFooterSaving(save, editor = null) {
+    if (editor) {
+      const tab = tabsState.tabs.find(item => item.key === tabsState.activeKey);
+      if (!tab || editor.isSaving) return;
+      editor.isSaving = true;
+      tab.savingEditor = editor;
+      syncProductTabSaving();
+      try {
+        return await save();
+      } finally {
+        editor.isSaving = false;
+        delete tab.savingEditor;
+        syncProductTabSaving();
+      }
+    }
     const button = $("#productFooterSaveBtn");
     if (!button) return save();
     if (button.dataset.saving === "1") return;
@@ -12578,7 +12831,7 @@ const isViewMode = state.comboPanel.mode === "view";
 
   async function submitOptionGroup() {
     try {
-      await withProductFooterSaving(saveOptionGroup);
+      await withProductFooterSaving(saveOptionGroup, { isSaving: false, savingLabel: "Сохраняем опцию…" });
     } catch (error) {
       console.error("Error saving option", error);
       showToast("Ошибка при сохранении опции: " + (error.message || "Неизвестная ошибка"));
@@ -14839,6 +15092,7 @@ const isViewMode = state.comboPanel.mode === "view";
     const productEditorVisible = currentNavigationState?.type === 'product-edit';
     if (moreBtn) moreBtn.classList.toggle("hidden", !!autoAddVisible || productEditorVisible);
     if (moreEditBtn) moreEditBtn.classList.toggle("hidden", !!autoAddVisible || productEditorVisible);
+    syncProductTabSaving();
   }
 
   // ---------------- Tabs ----------------
@@ -14858,6 +15112,7 @@ const isViewMode = state.comboPanel.mode === "view";
     productTabsHeader.classList.toggle("hidden", !hasTabs);
     if (!hasTabs) {
       productTabs.innerHTML = "";
+      syncProductTabSaving();
       return;
     }
 
@@ -14866,10 +15121,11 @@ const isViewMode = state.comboPanel.mode === "view";
       return `
         <div class="product-tab ${isActive ? "is-active" : ""}" data-tab-key="${tab.key}">
           <span class="product-tab-title">${escapeHtml(tab.title || "Без названия")}</span>
-          <button class="product-tab-close" type="button" data-tab-close="${tab.key}" aria-label="Закрыть">×</button>
+          <button class="product-tab-close" type="button" data-tab-close="${tab.key}" aria-label="Закрыть" ${tab.savingEditor?.isSaving ? "disabled" : ""}>×</button>
         </div>
       `;
     }).join("");
+    syncProductTabSaving();
   }
 
   async function setActiveTabKey(key, { activate = true } = {}) {
@@ -14942,6 +15198,7 @@ const isViewMode = state.comboPanel.mode === "view";
     const idx = tabsState.tabs.findIndex((t) => t.key === key);
     if (idx === -1) return;
     const tab = tabsState.tabs[idx];
+    if (tab.savingEditor?.isSaving) return;
     const wasActive = tabsState.activeKey === key;
     if (tab.type === "product") {
       state.productOpenInflight?.delete(`${Number(tab.id)}:0`);
@@ -15172,7 +15429,20 @@ const isViewMode = state.comboPanel.mode === "view";
     }
     const cachedDetails = !forceReload ? getCachedProductDetails(id) : null;
     const repository = window.CatalogRepository || null;
-    const runtimePassport = !forceReload && repository ? getEditorReadyProductPassport(id) : null;
+    let runtimePassport = !forceReload && repository ? getEditorReadyProductPassport(id) : null;
+    const openingScope = getProductsPassportScope();
+    state.selectedProductId = id;
+    if (!runtimePassport && !forceReload && !editingProducts.has(id) && repository?.isProductPersistedEditorReady(id)) {
+      try {
+        await repository.loadPassports([id]);
+        runtimePassport = getEditorReadyProductPassport(id);
+      } catch (error) {
+        console.error('Saved product editor passport read failed', id, error);
+        showToast(error.message);
+        throw error;
+      }
+      if (openingScope !== getProductsPassportScope() || Number(state.selectedProductId) !== id) return;
+    }
     let p = (runtimePassport ? getEditorPassportProduct(runtimePassport) : null)
       || repository?.getProduct(id)
       || state.products.find((x) => Number(x.id) === id)
@@ -15185,29 +15455,40 @@ const isViewMode = state.comboPanel.mode === "view";
       );
     }
 
+    const existingEditor = editingProducts.get(id)?.navigationState;
+    if (existingEditor?.hydrationFailed && !existingEditor.isSaving) {
+      existingEditor.onClose?.();
+      existingEditor.content?.remove();
+    }
     if (editingProducts.has(id)) {
       showProductDetails(p);
       return;
     }
     let releaseAdvancedHydration;
     const advancedReadyPromise = new Promise(resolve => { releaseAdvancedHydration = resolve; });
-    showProductDetails(p, { advancedLoading: true, advancedReadyPromise });
+    showProductDetails(p, { editorPassport: runtimePassport, advancedLoading: !runtimePassport, advancedReadyPromise });
+    const openingEditor = editingProducts.get(id)?.navigationState;
     try {
       let passport = runtimePassport;
       if (!passport && repository) {
-        if (!forceReload || navigator.onLine === false) {
+        if (navigator.onLine === false || (!forceReload && repository.isProductPersistedEditorReady(id))) {
           await repository.loadPassports([id]);
           passport = getEditorReadyProductPassport(id);
         }
         if ((forceReload || !passport) && navigator.onLine) {
-          await repository.ensureProducts([id], { requiredCompleteness: 'editor-ready', loader: loadProductsCatalogPassports, force: forceReload });
-          passport = getEditorReadyProductPassport(id);
+          const requestScope = getProductsPassportScope();
+          const response = await loadProductsCatalogPassports([id]);
+          if (requestScope !== getProductsPassportScope()) throw new Error('CATALOG_SCOPE_CHANGED');
+          passport = response.data?.[id] || null;
+          if (!repository.isEditorReadyPassport(passport)) throw new Error('PRODUCT_EDITOR_PASSPORT_INCOMPLETE');
+          repository.upsertPassports({ [id]: passport });
         }
       }
       if (!passport) throw new Error('PRODUCT_EDITOR_DATA_UNAVAILABLE');
       if (Number(state.selectedProductId) === id) applyEditorPassportToProductsState(id, passport);
       releaseAdvancedHydration(passport);
     } catch (error) {
+      if (openingEditor) openingEditor.hydrationFailed = true;
       releaseAdvancedHydration(error);
       console.error('Product editor loading failed', id, error);
       showToast(error.message);
@@ -16551,6 +16832,17 @@ const isViewMode = state.comboPanel.mode === "view";
     let advancedHydrationPromise = null;
     let advancedHydrationFailed = false;
     let editorDataReady = Promise.resolve();
+    let editorInitialSaveSignature = null;
+    let editorUserChanged = false;
+    let editorUserInteracted = false;
+    const getEditorSaveSignature = () => JSON.stringify({
+      controls: Array.from(wrapper.querySelectorAll('input,select,textarea')).map(control =>
+        [control.id, control.name, control.type, control.type === 'checkbox' || control.type === 'radio' ? control.checked : control.value]),
+      draft: Object.fromEntries(Object.entries(draft).filter(([key]) => key !== 'activePhotoIdx' && !key.startsWith('initial'))),
+      ingredients: [...draftIngredients], variants: [...draftVariantDefaultChanges],
+      optionSettings: [...dirtyOptionSettingGroups], saleMode, preorder: preorderEditor.getSettings(),
+    }, (key, value) => value instanceof Map ? [...value] : value instanceof Set ? [...value] : value);
+
     let pendingIngredientAdd;
     let pendingOptionPickerApply;
     let normEditPending = false;
@@ -16731,6 +17023,11 @@ const isViewMode = state.comboPanel.mode === "view";
     
     // Create wrapper for right panel
     const wrapper = document.createElement("div");
+    wrapper.addEventListener('input', event => { if (event.isTrusted) editorUserChanged = true; }, true);
+    wrapper.addEventListener('change', event => { if (event.isTrusted) editorUserChanged = true; }, true);
+    ['click', 'drop', 'paste'].forEach(type => wrapper.addEventListener(type, event => {
+      if (event.isTrusted) editorUserInteracted = true;
+    }, true));
     wrapper.className = "product-editor-wrapper";
     if (product?.id) wrapper.dataset.productId = String(product.id);
     if (isView) wrapper.classList.add("product-editor-view");
@@ -16770,6 +17067,28 @@ const isViewMode = state.comboPanel.mode === "view";
       }
     }
 
+    const isCurrentEditor = () => tabsState.activeKey === tabKey && currentNavigationState === navigationState;
+    const finishBackgroundSave = (savedProduct, afterSave = null) => {
+      if (isCurrentEditor()) return false;
+      navigationState.onClose();
+      wrapper.remove();
+      if (tabsState.tabs.some(tab => tab.key === tabKey)) {
+        const savedKey = buildTabKey("product", savedProduct.id);
+        replaceTabKey(tabKey, {
+          type: "product", id: savedProduct.id, title: savedProduct.name || "Товар",
+          onActivate: async () => {
+            await openProductById(savedProduct.id);
+            if (tabsState.activeKey === savedKey && afterSave) {
+              const showAfterSave = afterSave;
+              afterSave = null;
+              showAfterSave();
+            }
+          },
+        });
+      }
+      return true;
+    };
+
     // Create navigation state
     const navigationState = useHost ? null : {
       type: isEditable ? "product-edit" : "product-view",
@@ -16780,18 +17099,30 @@ const isViewMode = state.comboPanel.mode === "view";
       savedSku: savedSku,
       tabKey: tabKey,
       onSave: isEditable ? async () => {
+        const selectedAssignmentsForSave = state.selectedProductOptionAssignments;
         try {
+          if (isEdit && product?.id && !editorUserChanged && !editorUserInteracted
+            && draft.photos.length === initialPhotos.length
+            && draft.photos.every((photo, index) => photo.kind === 'url' && photo.url === initialPhotos[index] && !photo.__uploading)
+            && isProductReadyForStorefront(product.id)) return true;
           await editorDataReady;
           await pendingIngredientAdd;
           if (await pendingOptionPickerApply === false) {
             showToast("Повторно примените выбранные опции перед сохранением");
             return false;
           }
-          if (await navigationState?.refreshRelatedOptions?.() === false) return false;
           if (advancedHydrationFailed) {
             showToast('Не удалось загрузить полные данные товара. Повторно откройте карточку перед сохранением.');
             return false;
           }
+          if (isEdit && product?.id
+              && editorInitialSaveSignature !== null && getEditorSaveSignature() === editorInitialSaveSignature) {
+            if (!isProductReadyForStorefront(product.id)) {
+              await window.CatalogRepository.prepareProductsForStorefront([Number(product.id)]);
+            }
+            return true;
+          }
+          if (await navigationState?.refreshRelatedOptions?.() === false) return false;
           const variantConflict = getProductVariantUnitConflict();
           if (variantConflict) {
             revealProductVariantUnitConflict(variantConflict);
@@ -16971,6 +17302,21 @@ const isViewMode = state.comboPanel.mode === "view";
           }
           let productId = product?.id || draft.createdProductId || null;
           let saveResult = null;
+          const selectedGroups = [...draft.optionGroups].map(Number);
+          const sameGroups = selectedGroups.length === draft.initialOptionGroups.size
+            && selectedGroups.every(id => draft.initialOptionGroups.has(id));
+          const sameComponents = [...draft.optionComponentOverrides].every(([id, value]) =>
+            draft.initialOptionComponentOverrides.has(id) && draft.initialOptionComponentOverrides.get(id) === value);
+          const sameVariant = Number(draft.variantGroupId || 0) === Number(draft.initialVariantGroupId || 0);
+          const linkBase = Number(baseUnitId) === Number(pcsUnitId)
+            ? Number(ui.pcsToUnitSelect?.value || 0) : Number(baseUnitId);
+          const linkFactor = Number(baseUnitId) === Number(pcsUnitId)
+            ? getDraftPcsWeightFactor() : (ui.pcsFactorInput?.value === '' ? null : Number(ui.pcsFactorInput?.value));
+          const finishInProductRequest = isEdit && Number(productId) > 0 && sameGroups && sameComponents && sameVariant
+            && !draft.optionOrderDirty && !dirtyOptionSettingGroups.size && !draftVariantExclusions.size
+            && !draftVariantDefaultChanges.size && (!pcsUnitId || productUnitLinkMatches(pcsUnitId, linkBase, linkFactor));
+          const previousPublishedRevision = productPassportRevisions.get(Number(productId));
+          if (Number(productId) > 0) patchProductPassportReady([Number(productId)], []);
           const ingredientsToSave = new Map(Array.from(draftIngredients, ([id, ingredient]) => [id, deepClone(ingredient)]));
           payload.ingredients = Array.from(ingredientsToSave.values()).map(ing => ({
             ingredient_id: Number(ing.ingredient_id), quantity: Number(ing.quantity),
@@ -17002,11 +17348,15 @@ const isViewMode = state.comboPanel.mode === "view";
                 stock_qty: payload.stock,
               }) || null;
               saveResult = await api(`/api/prod_products/${productId}`, { method: "PUT", body: JSON.stringify({
-                ...payload, defer_dependent_recalc: true, check_dependent_recalc: Boolean(dependentRecalcChanges?.hasChanges),
+                ...payload, defer_passport_preparation: !finishInProductRequest,
+                return_editor_passport: finishInProductRequest,
+                defer_dependent_recalc: true, check_dependent_recalc: Boolean(dependentRecalcChanges?.hasChanges),
               }) });
               if (catalogSavePatch) window.CatalogRepository.commitProductPatch(catalogSavePatch);
             } else {
-              const created = await api("/api/prod_products", { method: "POST", body: JSON.stringify(payload) });
+              const created = await api("/api/prod_products", {
+                method: "POST", body: JSON.stringify({ ...payload, defer_passport_preparation: true }),
+              });
               saveResult = created;
               productId = created && created.id;
               draft.createdProductId = productId;
@@ -17023,11 +17373,14 @@ const isViewMode = state.comboPanel.mode === "view";
             return false;
           }
 
+          const saveRequest = (url, options = {}) => api(url, {
+            ...options, headers: { ...(options.headers || {}), 'x-product-passport-save': String(productId) },
+          });
           try {
             if (pcsUnitId && baseUnitId === pcsUnitId) {
-              await savePcsToUnitLink(productId);
+              await savePcsToUnitLink(productId, saveRequest);
             } else {
-              await savePcsLink(productId, baseUnitId);
+              await savePcsLink(productId, baseUnitId, saveRequest);
             }
           } catch (e) {
             console.error("Failed to save pcs link", e);
@@ -17040,17 +17393,19 @@ const isViewMode = state.comboPanel.mode === "view";
           // Сохранение опций
           try {
             const selected = new Set(Array.from(draft.optionGroups).filter((x) => Number.isFinite(x)));
-            const assignmentsResponse = await apiGetProductOptionAssignments(productId);
+            const assignmentsResponse = { data: [...draft.initialOptionGroups].map(group_id => ({ group_id, is_active: 1 })) };
             const assigned = new Set((assignmentsResponse.data || [])
               .filter(row => Number(row.is_active) === 1).map(row => Number(row.group_id)));
             const toAdd = Array.from(selected).filter(id => !assigned.has(id));
             const toRemove = Array.from(assigned).filter(id => !selected.has(id));
-            if (toAdd.length) await apiAddProductOptionAssignments(productId, toAdd);
-            for (const gid of toRemove) await apiDisableProductOptionAssignment(productId, gid);
+            if (toAdd.length) await apiAddProductOptionAssignments(productId, toAdd, saveRequest);
+            for (const gid of toRemove) await apiDisableProductOptionAssignment(productId, gid, saveRequest);
             optionAssignmentsChanged = toAdd.length > 0 || toRemove.length > 0;
             for (const [groupId, isComponent] of draft.optionComponentOverrides) {
               if (!selected.has(groupId)) continue;
-              await api(`/api/admin/products/${productId}/option-assignments/${groupId}`, {
+              if (draft.initialOptionComponentOverrides.has(groupId)
+                  && draft.initialOptionComponentOverrides.get(groupId) === isComponent) continue;
+              await saveRequest(`/api/admin/products/${productId}/option-assignments/${groupId}`, {
                 method: "PATCH",
                 body: JSON.stringify({ is_component: isComponent }),
               });
@@ -17060,7 +17415,8 @@ const isViewMode = state.comboPanel.mode === "view";
               await apiSetProductOptionOrder(
                 productId,
                 draft.optionGroupOrder.filter((id) => selected.has(id)),
-                draft.optionOrderReset
+                draft.optionOrderReset,
+                saveRequest
               );
               optionAssignmentsChanged = true;
             }
@@ -17072,7 +17428,7 @@ const isViewMode = state.comboPanel.mode === "view";
 
           try {
             for (const { groupId, excludedItemIds, itemSettings } of optionSettingsToSave) {
-              await apiSetProductOptionItemExclusions(productId, groupId, excludedItemIds, itemSettings);
+              await apiSetProductOptionItemExclusions(productId, groupId, excludedItemIds, itemSettings, saveRequest);
               const savedDetails = (await apiGetOptionGroup(groupId, { productId })).data;
               if (!savedDetails?.group || !Array.isArray(savedDetails.items)) {
                 throw new Error('Не удалось прочитать сохранённые настройки опции');
@@ -17115,24 +17471,24 @@ const isViewMode = state.comboPanel.mode === "view";
           try {
             const selectedVariantId = Number(draft.variantGroupId);
             const hasSelectedVariant = Number.isFinite(selectedVariantId) && selectedVariantId > 0;
-            const assignmentsResponse = await apiGetProductVariants(productId);
-            const assignments = Array.isArray(assignmentsResponse.data) ? assignmentsResponse.data : [];
+            const assignments = draft.initialVariantAssignments.map(row => ({ id: row.group_id, assignment_id: row.assignment_id }));
             for (const assignment of assignments) {
               if (!hasSelectedVariant || Number(assignment.id) !== selectedVariantId) {
-                await apiDeleteVariantAssignment(Number(assignment.assignment_id));
+                await apiDeleteVariantAssignment(Number(assignment.assignment_id), saveRequest);
               }
             }
             if (hasSelectedVariant && !assignments.some(row => Number(row.id) === selectedVariantId)) {
-              await apiAddVariantGroupAssignments(selectedVariantId, [productId]);
+              await apiAddVariantGroupAssignments(selectedVariantId, [productId], saveRequest);
             }
             for (const [groupId, indexes] of draftVariantExclusions) {
-              if (Number(draft.variantGroupId) === groupId) await apiSetProductVariantValueExclusions(productId, groupId, indexes);
+              if (Number(draft.variantGroupId) === groupId) await apiSetProductVariantValueExclusions(productId, groupId, indexes, saveRequest);
             }
             if (hasSelectedVariant && draftVariantDefaultChanges.has(selectedVariantId)) {
-              const assignments = (await apiGetProductVariants(productId)).data || [];
-              const assignment = assignments.find(row => Number(row.id) === selectedVariantId);
+              const currentAssignments = assignments.some(row => Number(row.id) === selectedVariantId)
+                ? assignments : (await apiGetProductVariants(productId)).data || [];
+              const assignment = currentAssignments.find(row => Number(row.id) === selectedVariantId);
               if (!assignment?.assignment_id) throw new Error('Не удалось найти назначенный вариант товара');
-              await apiPatchVariantAssignment(assignment.assignment_id, { default_value_index: draftVariantDefaultChanges.get(selectedVariantId) });
+              await apiPatchVariantAssignment(assignment.assignment_id, { default_value_index: draftVariantDefaultChanges.get(selectedVariantId) }, saveRequest);
             }
           } catch (e) {
             console.error('Failed to save variants', e);
@@ -17186,18 +17542,21 @@ const isViewMode = state.comboPanel.mode === "view";
             });
           }
           let savedEditorPassport = null;
+          let savedStorefrontConfirmation = null;
           const loadSavedEditorPassport = async () => {
             if (savedEditorPassport) return savedEditorPassport;
             if (!window.CatalogRepository) return null;
-            let confirmedPassport = null;
             await window.CatalogRepository.ensureProducts([productId], {
               requiredCompleteness: "editor-ready", loader: async ids => {
-                const response = await loadProductsCatalogPassports(ids);
-                confirmedPassport = response.data?.[productId] || null;
-                return response;
+                const result = saveResult?.editor_passport
+                  ? { ok: true, data: { [productId]: saveResult.editor_passport }, storefront_passports: saveResult.storefront_passports }
+                  : await loadProductsCatalogPassports(ids, { prepareStorefront: true });
+                savedStorefrontConfirmation = result.storefront_passports;
+                return result;
               },
-              force: true, priority: true,
+              force: true, priority: true, awaitPersistence: true,
             });
+            const confirmedPassport = window.CatalogRepository.getProductPassport(productId);
             if (!window.CatalogRepository.isEditorReadyPassport(confirmedPassport)) throw new Error('PRODUCT_EDITOR_DATA_UNAVAILABLE');
             savedEditorPassport = confirmedPassport;
             const savedVariantIds = (confirmedPassport.variants || []).map(row => Number(row.id || row.variant_group_id));
@@ -17224,7 +17583,7 @@ const isViewMode = state.comboPanel.mode === "view";
             return savedEditorPassport;
           };
           const existingCachedDetails = getCachedProductDetails(productId);
-          let savedOptionAssignments = state.selectedProductOptionAssignments;
+          let savedOptionAssignments = selectedAssignmentsForSave;
           if (optionAssignmentsChanged || optionSettingsChanged) {
             try {
               const confirmedPassport = await loadSavedEditorPassport();
@@ -17257,7 +17616,7 @@ const isViewMode = state.comboPanel.mode === "view";
                   throw new Error('Не подтвердилось сохранение is_component');
                 }
               }
-              state.selectedProductOptionAssignments = savedOptionAssignments;
+              if (isCurrentEditor()) state.selectedProductOptionAssignments = savedOptionAssignments;
             } catch (error) {
               console.error('Failed to read saved product options', error);
               alert('Не удалось подтвердить сохранение опций товара: ' + (error.message || 'Неизвестная ошибка'));
@@ -17272,17 +17631,20 @@ const isViewMode = state.comboPanel.mode === "view";
               ? savedOptionAssignments
               : Array.isArray(existingCachedDetails?.optionAssignments) && existingCachedDetails.optionAssignments.length
               ? existingCachedDetails.optionAssignments
-              : state.selectedProductOptionAssignments,
+              : selectedAssignmentsForSave,
             ingredients: savedIngredientsForCache,
           });
+          let showDependentRecalc = null;
           if (dependentRecalcChanges?.hasChanges && saveResult?.dependent_recalc?.has_items !== false) {
-            const decorate = items => items.map(item => ({
-              ...item, changed_fields: dependentRecalcChanges.fields, change_labels: dependentRecalcChanges.labels,
-            }));
-            const ready = saveResult?.dependent_recalc?.items;
-            if (Array.isArray(ready)) openProductDependentRecalcModal(decorate(ready));
-            else openProductDependentRecalcModal(apiGetProductDependentRecalcPreview(productId)
-              .then(result => decorate(Array.isArray(result?.items) ? result.items : [])));
+            showDependentRecalc = () => {
+              const decorate = items => items.map(item => ({
+                ...item, changed_fields: dependentRecalcChanges.fields, change_labels: dependentRecalcChanges.labels,
+              }));
+              const ready = saveResult?.dependent_recalc?.items;
+              if (Array.isArray(ready)) openProductDependentRecalcModal(decorate(ready));
+              else openProductDependentRecalcModal(apiGetProductDependentRecalcPreview(productId)
+                .then(result => decorate(Array.isArray(result?.items) ? result.items : [])));
+            };
           }
           if (window.CatalogRepository) {
             const confirmedProduct = savedEditorPassport?.product || { ...payload, id: productId, stock_qty: payload.stock };
@@ -17296,8 +17658,35 @@ const isViewMode = state.comboPanel.mode === "view";
               if ([...draft.optionGroups].some(groupId => !refreshedGroupIds.has(Number(groupId)))) {
                 throw new Error('Паспорт товара не содержит сохранённые опции');
               }
-              savedProductForView = applyEditorPassportToProductsState(productId, refreshedPassport) || savedProductForView;
+              savedProductForView = (isCurrentEditor()
+                ? applyEditorPassportToProductsState(productId, refreshedPassport)
+                : getEditorPassportProduct(refreshedPassport)) || savedProductForView;
             }
+          }
+          try {
+            const confirmed = savedStorefrontConfirmation;
+            const pendingIds = new Set(Array.isArray(confirmed?.pending_ids) ? confirmed.pending_ids.map(Number) : []);
+            if (confirmed?.schema_version !== 4 || !Array.isArray(confirmed.product_ids)
+              || !Array.isArray(confirmed.affected_product_ids) || !Array.isArray(confirmed.ready_ids) || !confirmed.ready_revisions
+              || `${Number(confirmed.tenant_id)}:${Number(confirmed.store_id)}` !== getProductsPassportScope()
+              || confirmed.product_ids.some(id => !confirmed.ready_ids.includes(id) && !pendingIds.has(Number(id)))
+              || (Number(payload.is_active) === 1 && Number(payload.site_visibility) === 1
+                && !pendingIds.has(Number(productId)) && (!confirmed.ready_ids.includes(Number(productId))
+                  || typeof confirmed.ready_revisions[productId] !== 'string'
+                  || window.CatalogRepository?.getProductPersistedStorefrontRevision(productId)
+                    !== confirmed.ready_revisions[productId]))) {
+              throw new Error('PASSPORT_PREPARATION_NOT_CONFIRMED');
+            }
+            patchProductPassportReady(confirmed.affected_product_ids, confirmed.ready_ids, confirmed.ready_revisions);
+            if (await window.CatalogRepository?.flushPersistence() === false) throw new Error('CATALOG_PERSIST_INCOMPLETE');
+            if (pendingIds.has(Number(productId))) savedProductPublicationPending.set(Number(productId), {
+              scope: getProductsPassportScope(), previousRevision: previousPublishedRevision,
+            });
+            if (pendingIds.size) scheduleProductPassportStatusRefresh();
+          } catch (error) {
+            patchProductPassportReady([Number(productId)], []);
+            console.error('Saved product passport confirmation failed:', error);
+            alert('Товар сохранён, но паспорт витрины не подтверждён: ' + error.message);
           }
           applyCompositionPriceValues({ refreshNutrition: false });
           if (savedEditorPassport && optionPricingReady && optionCompositionReady && window.CatalogRepository?.writeEditorPriceSnapshot) {
@@ -17309,6 +17698,8 @@ const isViewMode = state.comboPanel.mode === "view";
             }
           }
           clearCachedProductView(productId);
+          if (finishBackgroundSave(savedProductForView, showDependentRecalc)) return true;
+          showDependentRecalc?.();
 
           // Return to product details if editing
           if (isEdit && product) {
@@ -17409,11 +17800,13 @@ const isViewMode = state.comboPanel.mode === "view";
           return true;
         } catch (e) {
           console.error('Unexpected error in onSave', e);
+          scheduleProductPassportStatusRefresh();
           alert('Неожиданная ошибка при сохранении: ' + (e.message || 'Неизвестная ошибка'));
           return false;
         }
       } : null,
       onClose: () => {
+        const ownsPanel = currentNavigationState === navigationState || !currentNavigationState;
         categoryLinksObserver?.disconnect();
         if (product?.id) optionDetailsCache.forEach((details, key) => {
           if (state.optionGroupCache.get(key) === details) state.optionGroupCache.delete(key);
@@ -17429,10 +17822,10 @@ const isViewMode = state.comboPanel.mode === "view";
           editingProducts.delete(product.id);
         }
         // Сбрасываем пересчёт из меню «три точки»
-        if (window.__productEditorRecalc) {
+        if (ownsPanel && window.__productEditorRecalc) {
           window.__productEditorRecalc = null;
         }
-        if (window.__productEditorBlocks) {
+        if (ownsPanel && window.__productEditorBlocks) {
           window.__productEditorBlocks = null;
         }
         // Удаляем обработчик клавиатуры при закрытии
@@ -17449,7 +17842,7 @@ const isViewMode = state.comboPanel.mode === "view";
           document.removeEventListener("paste", globalPhotoPasteHandler);
           globalPhotoPasteHandler = null;
         }
-        closeProductPhotoModal();
+        if (ownsPanel) closeProductPhotoModal();
       }
     };
     
@@ -17917,7 +18310,7 @@ const isViewMode = state.comboPanel.mode === "view";
     wrapper.addEventListener("change", markEditorCalculationDirty, true);
     wrapper.addEventListener("click", markEditorCalculationDirty, true);
     if (!isCreate) {
-      const pendingCalculation = isCompositionPriceMode();
+      const pendingCalculation = isCompositionPriceMode() && !editorPassport;
       wrapper.classList.toggle("product-editor-pricing-pending", pendingCalculation);
       ui.priceBlock?.setAttribute("aria-busy", String(pendingCalculation));
       if (window.CatalogRepository?.readEditorPriceSnapshot) {
@@ -19211,7 +19604,7 @@ const isViewMode = state.comboPanel.mode === "view";
             <div class="option-picker-row ${checked ? "is-selected" : ""}" data-option-id="${g.id}">
               <div class="option-picker-meta">
                 <div class="options-row-title">${escapeHtml(g.title || "")}</div>
-                <div class="options-row-meta">${escapeHtml(getSelectionLabel(g.selection_type))}</div>
+                <div class="options-row-meta">${escapeHtml(getSelectionLabel(getSelectionUiTypeFromGroup(g)))}</div>
               </div>
               <input class="option-picker-checkbox" type="checkbox" data-option-id="${g.id}" ${checked ? "checked" : ""} />
             </div>
@@ -19440,12 +19833,20 @@ const isViewMode = state.comboPanel.mode === "view";
       const shared = state.optionGroupCache.get(cacheKey);
       if (!shared) return null;
       const local = deepClone(shared);
-      optionDetailsCache.set(cacheKey, local);
-      return local;
+      setCachedProductScopedOptionDetails(groupId, local);
+      return optionDetailsCache.get(cacheKey);
     }
 
     function setCachedProductScopedOptionDetails(groupId, details) {
       const cacheKey = getProductScopedOptionDetailsCacheKey(groupId);
+      if (!product?.id && Number(details.group?.is_composition) === 1 && !details.product_scope) {
+        const ids = (details.items || []).map(item => Number(item.id));
+        details = {
+          ...details,
+          items: (details.items || []).map(item => ({ ...item, is_excluded_for_product: true, effective_default_selected: false })),
+          product_scope: { product_id: null, excluded_item_ids: ids, visible_item_ids: [] },
+        };
+      }
       optionDetailsCache.set(cacheKey, details);
       if (product?.id) state.optionGroupCache.set(cacheKey, details);
     }
@@ -19476,9 +19877,31 @@ const isViewMode = state.comboPanel.mode === "view";
       if (product?.id) state.optionGroupCache.delete(cacheKey);
     }
 
+    function setProductOptionPickerMember(itemId, included) {
+      const picker = productOptionItemsPickerState;
+      const setting = picker.settings.get(itemId);
+      if (included) {
+        picker.selection.add(itemId);
+        if (picker.isComposition) {
+          setting.default_selected = 1;
+          setting.is_locked = true;
+        }
+      } else if (picker.isComposition || !setting?.is_locked) {
+        picker.selection.delete(itemId);
+        if (picker.isComposition) {
+          setting.default_selected = 0;
+          setting.is_locked = false;
+        }
+      }
+    }
+
     function getProductOptionPickerVisibleItems() {
-      if (!productOptionItemsPickerState) return [];
-      return productOptionItemsPickerState.items || [];
+      const picker = productOptionItemsPickerState;
+      if (!picker) return [];
+      const ids = picker.categoryItemIds?.get(picker.categoryId);
+      const query = (picker.search || '').trim().toLocaleLowerCase();
+      return picker.items.filter(item => (!picker.categoryId || ids?.has(Number(item.id)))
+        && (!query || String(item.product_name || item.name || item.title || '').toLocaleLowerCase().includes(query)));
     }
 
     function updateProductOptionPickerSelectAllState(overlay) {
@@ -19501,24 +19924,26 @@ const isViewMode = state.comboPanel.mode === "view";
       input.setAttribute("aria-label", text);
     }
 
-    function renderProductOptionPickerList(overlay) {
+    function renderProductOptionPickerList(overlay, changedItemId = null) {
       if (!overlay || !productOptionItemsPickerState) return;
       const listEl = overlay.querySelector("[data-product-option-picker-list]");
       if (!listEl) return;
-      const items = getProductOptionPickerVisibleItems();
+      const items = changedItemId == null ? getProductOptionPickerVisibleItems()
+        : productOptionItemsPickerState.items.filter(item => Number(item.id) === changedItemId);
       if (!items.length) {
         listEl.innerHTML = '<div class="empty-hint">\u041d\u0435\u0442 \u043f\u0443\u043d\u043a\u0442\u043e\u0432 \u0434\u043b\u044f \u043e\u0442\u043e\u0431\u0440\u0430\u0436\u0435\u043d\u0438\u044f</div>';
         updateProductOptionPickerSelectAllState(overlay);
         return;
       }
-      listEl.innerHTML = items.map((item) => {
+      const scrollTop = listEl.scrollTop;
+      const renderItem = (item) => {
         const itemId = Number(item.id);
         const checked = productOptionItemsPickerState.selection.has(itemId);
         const setting = productOptionItemsPickerState.settings.get(itemId);
         const defaultSelected = setting?.default_selected == null
           ? Boolean(item.default_selected) : Boolean(setting.default_selected);
         return `
-          <div class="option-picker-product">
+          <div class="option-picker-product" data-product-option-item="${itemId}">
             ${renderOptionProductCard({
               ...item,
               default_variant_group_id: setting?.variant_override_enabled
@@ -19535,37 +19960,43 @@ const isViewMode = state.comboPanel.mode === "view";
             })}
           </div>
         `;
-      }).join("");
-      listEl.querySelectorAll("[data-option-member]").forEach((input) => {
+      };
+      const existingRow = changedItemId == null ? null : listEl.querySelector(`[data-product-option-item="${changedItemId}"]`);
+      if (changedItemId != null) existingRow.outerHTML = renderItem(items[0]);
+      else listEl.innerHTML = renderOptionCatalogRows(items, item => item.target_product_id, renderItem);
+      listEl.scrollTop = scrollTop;
+      const eventRoot = changedItemId == null ? listEl : listEl.querySelector(`[data-product-option-item="${changedItemId}"]`);
+      eventRoot.querySelectorAll("[data-option-member]").forEach((input) => {
         input.addEventListener("change", () => {
           const itemId = Number(input.dataset.optionMember);
           if (!Number.isFinite(itemId) || itemId <= 0) return;
-          if (input.checked) productOptionItemsPickerState.selection.add(itemId);
-          else if (!productOptionItemsPickerState.settings.get(itemId)?.is_locked) productOptionItemsPickerState.selection.delete(itemId);
-          renderProductOptionPickerList(overlay);
+          setProductOptionPickerMember(itemId, input.checked);
+          renderProductOptionPickerList(overlay, itemId);
         });
       });
-      listEl.querySelectorAll("[data-product-option-default]").forEach((input) => {
+      eventRoot.querySelectorAll("[data-product-option-default]").forEach((input) => {
         input.addEventListener("change", () => {
           const itemId = Number(input.dataset.productOptionDefault);
           const picker = productOptionItemsPickerState;
           if (!picker.selection.has(itemId)) return;
           if (picker.settings.get(itemId)?.is_locked) {
-            renderProductOptionPickerList(overlay);
+            renderProductOptionPickerList(overlay, itemId);
             return;
           }
           picker.settings.get(itemId).default_selected = input.checked ? 1 : 0;
-          renderProductOptionPickerList(overlay);
+          renderProductOptionPickerList(overlay, itemId);
         });
       });
-      listEl.querySelectorAll("[data-product-option-locked]").forEach(input => {
+      eventRoot.querySelectorAll("[data-product-option-locked]").forEach(input => {
         input.addEventListener("change", () => {
           const itemId = Number(input.dataset.productOptionLocked);
-          productOptionItemsPickerState.settings.get(itemId).is_locked = input.checked;
-          renderProductOptionPickerList(overlay);
+          const setting = productOptionItemsPickerState.settings.get(itemId);
+          setting.is_locked = input.checked;
+          setting.default_selected = 1;
+          renderProductOptionPickerList(overlay, itemId);
         });
       });
-      listEl.querySelectorAll("[data-option-variant-key]").forEach((chip) => {
+      eventRoot.querySelectorAll("[data-option-variant-key]").forEach((chip) => {
         chip.addEventListener("click", () => {
           const itemId = Number(chip.dataset.optionVariantKey);
           if (!Number.isInteger(itemId) || itemId <= 0) return;
@@ -19573,12 +20004,12 @@ const isViewMode = state.comboPanel.mode === "view";
           setting.variant_override_enabled = true;
           setting.default_variant_group_id = Number(chip.dataset.optionVariantGroup);
           setting.default_variant_value_index = Number(chip.dataset.optionVariantIndex);
-          productOptionItemsPickerState.selection.add(itemId);
+          if (!productOptionItemsPickerState.selection.has(itemId)) setProductOptionPickerMember(itemId, true);
           if (setting.configuration) {
             setting.configuration.variant_group_id = setting.default_variant_group_id;
             setting.configuration.variant_value_index = setting.default_variant_value_index;
           }
-          renderProductOptionPickerList(overlay);
+          renderProductOptionPickerList(overlay, itemId);
         });
       });
       updateProductOptionPickerSelectAllState(overlay);
@@ -19683,6 +20114,7 @@ const isViewMode = state.comboPanel.mode === "view";
         details = res.data;
       }
       setCachedProductScopedOptionDetails(numericGroupId, details);
+      details = getCachedProductScopedOptionDetails(numericGroupId);
       const items = Array.isArray(details.items) ? details.items : [];
       await ensureSelectionProducts(items.map(item => Number(item.target_product_id)).filter(id => id > 0));
       const selection = new Set(
@@ -19696,6 +20128,10 @@ const isViewMode = state.comboPanel.mode === "view";
         items,
         selection,
         settings: new Map([...getOptionSettingDraft(numericGroupId, details)].map(([id, setting]) => [id, { ...setting }])),
+        isComposition: Number(details.group?.is_composition) === 1,
+        parentId: 0,
+        categoryId: 0,
+        search: '',
         selectionType: details.group?.selection_type,
         maxSelect: details.group?.max_select == null ? null : Number(details.group.max_select),
         allowVariants: Boolean(details.group?.allow_variants ?? state.optionGroups.find((group) => Number(group.id) === numericGroupId)?.allow_variants),
@@ -19712,22 +20148,100 @@ const isViewMode = state.comboPanel.mode === "view";
           <button class="btn btn-sm" type="button" data-product-option-reset>Сброс</button>
         </div>
         <div class="picker-overlay-body">
+          <div class="option-picker-controls">
           <label class="option-picker-select-all">
             <input class="product-row-select-input" type="checkbox" data-product-option-picker-select-all />
             <span class="product-row-select-box" aria-hidden="true"></span>
-            <span data-product-option-picker-select-all-label>\u0412\u044b\u0434\u0435\u043b\u0438\u0442\u044c \u0432\u0441\u0435</span>
+            <span class="hidden" data-product-option-picker-select-all-label>\u0412\u044b\u0434\u0435\u043b\u0438\u0442\u044c \u0432\u0441\u0435</span>
           </label>
+          <label class="option-picker-search">
+            <i class="fas fa-search" aria-hidden="true"></i>
+            <input class="control" type="search" data-product-option-search placeholder="Поиск по названию" aria-label="Поиск по названию" />
+          </label>
+          </div>
           <div class="option-picker-list" data-product-option-picker-list></div>
         </div>
       `;
       pickerOverlay.appendChild(pickerContent);
 
+      const categoryIds = new Set(items.flatMap(item => item.category_ids || []).map(Number));
+      const categories = window.CatalogRepository?.getAllCategories() || [];
+      const categoryMap = new Map(categories.map(category => [Number(category.id), category]));
+      [...categoryIds].forEach(id => {
+        const visited = new Set();
+        let parent = categoryMap.get(id)?.parentId;
+        while (parent && !visited.has(Number(parent))) {
+          visited.add(Number(parent));
+          categoryIds.add(Number(parent));
+          parent = categoryMap.get(Number(parent))?.parentId;
+        }
+      });
+      const body = pickerOverlay.querySelector('.picker-overlay-body');
+      const main = document.createElement('div');
+      main.className = 'option-picker-main';
+      main.append(...body.childNodes);
+      const navigation = document.createElement('div');
+      navigation.className = 'option-picker-parents';
+      const subcategories = document.createElement('div');
+      subcategories.className = 'option-picker-tabs';
+      const availableCategories = categories.filter(category => category.code !== 'all' && categoryIds.has(Number(category.id)))
+        .sort((a, b) => Number(a.sortOrder || 0) - Number(b.sortOrder || 0) || a.id - b.id);
+      const availableIds = new Set(availableCategories.map(category => Number(category.id)));
+      const parents = availableCategories.filter(category => !availableIds.has(Number(category.parentId)));
+      const categoryItemIds = new Map();
+      items.forEach(item => (item.category_ids || []).forEach(id => {
+        const visited = new Set();
+        let categoryId = Number(id);
+        while (categoryId && !visited.has(categoryId)) {
+          visited.add(categoryId);
+          if (!categoryItemIds.has(categoryId)) categoryItemIds.set(categoryId, new Set());
+          categoryItemIds.get(categoryId).add(Number(item.id));
+          categoryId = Number(categoryMap.get(categoryId)?.parentId || 0);
+        }
+      }));
+      productOptionItemsPickerState.categoryItemIds = categoryItemIds;
+      const renderNavigation = () => {
+        const picker = productOptionItemsPickerState;
+        navigation.innerHTML = [{ id: 0, name: 'Все товары', icon: 'fas fa-folder' }, ...parents].map(category =>
+          `<button type="button" class="option-picker-parent ${Number(category.id) === picker.parentId ? 'is-active' : ''}" data-product-option-category="${Number(category.id)}" title="${escapeHtml(category.name || '')}" aria-label="${escapeHtml(category.name || '')}">${renderCategoryIcon(category.icon)}<span>${escapeHtml(category.name || '')}</span></button>`).join('');
+        const children = picker.parentId ? availableCategories.filter(category => Number(category.parentId) === picker.parentId) : [];
+        subcategories.classList.toggle('hidden', !children.length);
+        subcategories.innerHTML = [{ id: picker.parentId, name: 'Все' }, ...children].map(category =>
+          `<button type="button" class="option-picker-tab chip ${Number(category.id) === picker.categoryId ? 'is-active' : ''}" data-product-option-subcategory="${Number(category.id)}">${escapeHtml(category.name || '')}</button>`).join('');
+      };
+      renderNavigation();
+      bindHorizontalScroll(navigation, { rememberPickerTabs: false });
+      bindHorizontalScroll(subcategories, { rememberPickerTabs: false });
+      navigation.addEventListener('click', event => {
+        const button = event.target.closest('[data-product-option-category]');
+        if (!button) return;
+        productOptionItemsPickerState.parentId = Number(button.dataset.productOptionCategory);
+        productOptionItemsPickerState.categoryId = productOptionItemsPickerState.parentId;
+        renderNavigation();
+        renderProductOptionPickerList(pickerOverlay);
+        main.querySelector('[data-product-option-picker-list]').scrollTop = 0;
+      });
+      subcategories.addEventListener('click', event => {
+        const button = event.target.closest('[data-product-option-subcategory]');
+        if (!button) return;
+        productOptionItemsPickerState.categoryId = Number(button.dataset.productOptionSubcategory);
+        renderNavigation();
+        renderProductOptionPickerList(pickerOverlay);
+        main.querySelector('[data-product-option-picker-list]').scrollTop = 0;
+      });
+      main.prepend(subcategories);
+      body.append(navigation, main);
+      pickerOverlay.querySelector('[data-product-option-search]').addEventListener('input', event => {
+        productOptionItemsPickerState.search = event.target.value;
+        renderProductOptionPickerList(pickerOverlay);
+        main.querySelector('[data-product-option-picker-list]').scrollTop = 0;
+      });
       const selectAllInput = pickerOverlay.querySelector("[data-product-option-picker-select-all]");
       pickerOverlay.querySelector("[data-product-option-reset]")?.addEventListener("click", () => {
         const picker = productOptionItemsPickerState;
-        picker.selection = new Set(picker.items.map((item) => Number(item.id)));
+        picker.selection = new Set(picker.isComposition ? [] : picker.items.map((item) => Number(item.id)));
         picker.settings.forEach((setting) => {
-          setting.default_selected = null;
+          setting.default_selected = picker.isComposition ? 0 : null;
           setting.is_locked = false;
           setting.variant_override_enabled = false;
           setting.default_variant_group_id = null;
@@ -19743,9 +20257,7 @@ const isViewMode = state.comboPanel.mode === "view";
             .filter((itemId) => Number.isFinite(itemId) && itemId > 0);
           const selectedCount = ids.filter((itemId) => productOptionItemsPickerState.selection.has(itemId)).length;
           const allSelected = ids.length > 0 && selectedCount === ids.length;
-          if (allSelected) ids.filter(itemId => !productOptionItemsPickerState.settings.get(itemId)?.is_locked)
-            .forEach(itemId => productOptionItemsPickerState.selection.delete(itemId));
-          else ids.forEach((itemId) => productOptionItemsPickerState.selection.add(itemId));
+          ids.forEach(itemId => setProductOptionPickerMember(itemId, !allSelected));
           renderProductOptionPickerList(pickerOverlay);
         });
       }
@@ -20893,7 +21405,7 @@ const isViewMode = state.comboPanel.mode === "view";
           <div class="option-picker-row ${checked ? "is-selected" : ""}" data-option-id="${g.id}">
             <div class="option-picker-meta">
               <div class="options-row-title">${escapeHtml(g.title || "")}</div>
-              <div class="options-row-meta">${escapeHtml(getSelectionLabel(g.selection_type))}</div>
+              <div class="options-row-meta">${escapeHtml(getSelectionLabel(getSelectionUiTypeFromGroup(g)))}</div>
             </div>
             <input class="option-picker-checkbox" type="checkbox" data-option-id="${g.id}" ${checked ? "checked" : ""} />
           </div>
@@ -21153,7 +21665,7 @@ const isViewMode = state.comboPanel.mode === "view";
                 </label>`}
                 <span>
                   <b>${escapeHtml(g.title || "")}</b>
-                  <small>${packaging ? "Упаковка · Обязательная" : `${escapeHtml(getSelectionLabel(g.selection_type))} · ${escapeHtml(limitsLabel)}`}</small>
+                  <small>${packaging ? "Упаковка · Обязательная" : `${escapeHtml(getSelectionLabel(getSelectionUiTypeFromGroup(g)))} · ${escapeHtml(limitsLabel)}`}</small>
                 </span>
               </span>
               <div class="option-actions-inline">
@@ -21858,6 +22370,7 @@ const isViewMode = state.comboPanel.mode === "view";
     // Загрузка фото через кнопку
     if (!isView) {
       const isEditorActive = () => {
+        if (navigationState?.isSaving) return false;
         if (!document.body.contains(wrapper)) return false;
         if (wrapper.getClientRects().length === 0) return false;
         return true;
@@ -22246,38 +22759,47 @@ const isViewMode = state.comboPanel.mode === "view";
       }
     }
 
-    async function savePcsToUnitLink(productId) {
+    function productUnitLinkMatches(unitId, baseUnitId, factor) {
+      const existing = productUnitLinks.find(link => Number(link.unit_id) === Number(unitId));
+      if (!(factor > 0) || !baseUnitId || Number(baseUnitId) === Number(unitId)) return !existing;
+      return Boolean(existing && Number(existing.base_unit_id) === Number(baseUnitId)
+        && Number(existing.factor) === Number(factor));
+    }
+
+    async function savePcsToUnitLink(productId, request = api) {
       if (!productId || !pcsUnitId) return;
       const factor = getDraftPcsWeightFactor();
       const baseUnitId = Number(ui.pcsToUnitSelect?.value || 0);
+      if (productUnitLinkMatches(pcsUnitId, baseUnitId, factor)) return;
       if (!baseUnitId || baseUnitId === pcsUnitId || !factor || !Number.isFinite(factor)) {
-        await apiDeleteProductUnitLink(productId, pcsUnitId);
+        await apiDeleteProductUnitLink(productId, pcsUnitId, request);
         return;
       }
       await apiUpsertProductUnitLink(productId, {
         unit_id: pcsUnitId,
         base_unit_id: baseUnitId,
         factor,
-      });
+      }, request);
     }
 
-    async function savePcsLink(productId, baseUnitId) {
+    async function savePcsLink(productId, baseUnitId, request = api) {
       if (!productId || !pcsUnitId) return;
       const factorValue = ui.pcsFactorInput?.value;
       const factor = factorValue === "" || factorValue == null ? null : Number(factorValue);
+      if (productUnitLinkMatches(pcsUnitId, baseUnitId, factor)) return;
       if (!baseUnitId || baseUnitId === pcsUnitId) {
-        await apiDeleteProductUnitLink(productId, pcsUnitId);
+        await apiDeleteProductUnitLink(productId, pcsUnitId, request);
         return;
       }
       if (!factor || !Number.isFinite(factor)) {
-        await apiDeleteProductUnitLink(productId, pcsUnitId);
+        await apiDeleteProductUnitLink(productId, pcsUnitId, request);
         return;
       }
       await apiUpsertProductUnitLink(productId, {
         unit_id: pcsUnitId,
         base_unit_id: baseUnitId,
         factor,
-      });
+      }, request);
     }
 
     function getIngredientUnitLinkFactor(ing, fromUnitId, toUnitId) {
@@ -24282,6 +24804,10 @@ const isViewMode = state.comboPanel.mode === "view";
         syncEffectiveProductDiscount();
         syncActivityVisibility();
         Object.assign(product, detail);
+        if (editorPassport) {
+          wrapper.classList.remove("product-editor-pricing-pending");
+          ui.priceBlock?.setAttribute("aria-busy", "false");
+        }
         if (productTitle) productTitle.textContent = detail.name || product.name || "—";
         if (productSku) productSku.textContent = `Артикул: ${detail.sku || "—"}`;
       })().catch((error) => {
@@ -24322,6 +24848,7 @@ const isViewMode = state.comboPanel.mode === "view";
       editorNutritionReady = true;
       applyCompositionPriceValues();
       editorInitialCalculationComplete = true;
+      if (!advancedHydrationFailed && !editorUserChanged) editorInitialSaveSignature = getEditorSaveSignature();
       if (optionPricingReady) {
         wrapper.classList.remove("product-editor-pricing-pending");
         ui.priceBlock?.setAttribute("aria-busy", "false");
@@ -25479,6 +26006,7 @@ const isViewMode = state.comboPanel.mode === "view";
         closeProductsCatalogMenu();
         if (action === "download") void startProductsCatalogBulk();
         if (action === "sync") void reconcileProductsCatalog();
+        if (action === "prepare") void prepareStorefrontCatalog();
         if (action === "clear") void clearProductsCatalogSavedData();
       });
       document.addEventListener("click", (event) => {
@@ -25729,6 +26257,47 @@ const isViewMode = state.comboPanel.mode === "view";
         syncProductsBulkActionsUi();
       }
     });
+    productsPreparePassportsBtn?.addEventListener('click', async () => {
+      if (state.productsBulkApplying) return;
+      const ids = Array.from(state.selectedProductIds).filter(id => typeof id === 'number' && id > 0);
+      if (!ids.length) return;
+      const preparationScope = getProductsPassportScope();
+      state.productsBulkApplying = true;
+      const label = productsPreparePassportsBtn.textContent;
+      syncProductsBulkActionsUi();
+      try {
+        let prepared = 0;
+        let skipped = 0;
+        let failed = 0;
+        productsPreparePassportsBtn.textContent = `Обработано 0/${ids.length}`;
+        for (let offset = 0; offset < ids.length; offset += 8) {
+          if (preparationScope !== getProductsPassportScope()) throw new Error('CATALOG_SCOPE_CHANGED');
+          const selectedBatch = ids.slice(offset, offset + 8);
+          try {
+            const result = await window.CatalogRepository.prepareProductsForStorefront(selectedBatch, { allowPartial: true });
+            if (preparationScope !== getProductsPassportScope()) throw new Error('CATALOG_SCOPE_CHANGED');
+            prepared += result.completed_ids.length;
+            skipped += result.skipped_ids.length;
+            failed += result.failed_ids.length;
+            if (result.failed_ids.length) console.error('Selected product passports failed:', result.errors);
+          } catch (error) {
+            if (preparationScope !== getProductsPassportScope() || error.message === 'CATALOG_SCOPE_CHANGED') throw error;
+            failed += selectedBatch.length;
+            console.error('Selected product passport batch failed:', selectedBatch, error);
+          }
+          productsPreparePassportsBtn.textContent = `Обработано ${prepared + skipped + failed}/${ids.length}`;
+        }
+        showToast(`Готово для витрины: ${prepared}. Пропущено скрытых/неактивных: ${skipped}. Ошибок: ${failed}.`);
+      } catch (error) {
+        console.error('Selected product passport preparation failed:', error);
+        alert('Подготовка паспортов остановлена: ' + error.message);
+      } finally {
+        state.productsBulkApplying = false;
+        productsPreparePassportsBtn.textContent = label;
+        syncProductsBulkActionsUi();
+      }
+    });
+
     if (productsBulkApplyBtn) {
       productsBulkApplyBtn.addEventListener("click", async () => {
         if (state.productsBulkApplying) return;
@@ -26630,24 +27199,21 @@ const isViewMode = state.comboPanel.mode === "view";
         if (currentNavigationState?.type === "product-edit" && currentNavigationState?.onSave) {
           if (footerSaveBtn.disabled) return;
           const editor = currentNavigationState;
-          footerSaveBtn.disabled = true;
-          footerSaveBtn.setAttribute('aria-busy', 'true');
-          footerSaveBtn.textContent = 'Сохранение…';
+          const savingTabKey = tabsState.activeKey;
           try {
-            const result = await editor.onSave();
+            const result = await withProductFooterSaving(() => editor.onSave(), editor);
+            if (tabsState.activeKey !== savingTabKey) return;
             if (result === true) {
               footerSaveBtn.textContent = 'Сохранено';
               setTimeout(() => {
-                if (footerSaveBtn.textContent === 'Сохранено') footerSaveBtn.textContent = 'Сохранить';
+                if (tabsState.activeKey === savingTabKey && !currentNavigationState?.isSaving
+                  && footerSaveBtn.textContent === 'Сохранено') footerSaveBtn.textContent = 'Сохранить';
               }, 1800);
             } else footerSaveBtn.textContent = 'Сохранить';
           } catch (e) {
             console.error('Error saving product', e);
             alert('Ошибка при сохранении товара: ' + (e.message || 'Неизвестная ошибка'));
-            footerSaveBtn.textContent = 'Сохранить';
-          } finally {
-            footerSaveBtn.disabled = false;
-            footerSaveBtn.removeAttribute('aria-busy');
+            if (tabsState.activeKey === savingTabKey) footerSaveBtn.textContent = 'Сохранить';
           }
         }
       });
@@ -28548,23 +29114,14 @@ const isViewMode = state.comboPanel.mode === "view";
       bindAccordionContainer(comboInfo);
     }
 
-    if (optionPickerSearchToggle && optionPickerSearch) {
-      optionPickerSearchToggle.addEventListener("click", () => {
-        const isOpen = optionLevelPicker?.classList.toggle("is-search-open");
-        if (isOpen) optionPickerSearch.focus();
-        else if (optionPickerSearch.value) {
-          optionPickerSearch.value = "";
-          optionPickerSearch.dispatchEvent(new Event("input", { bubbles: true }));
-        }
-      });
-    }
     bindEvents();
 
+    if (window.CatalogRepository) await window.CatalogRepository.init(getProductsCatalogRepositoryOptions());
+    restoreProductPassportStatus();
     const onlineProductsStartupPromise = navigator.onLine
       ? refreshAll({ forceReload: false }).then(() => true).catch(() => false)
       : Promise.resolve(false);
     if (window.CatalogRepository) {
-      await window.CatalogRepository.init(getProductsCatalogRepositoryOptions());
       await Promise.all([
         window.CatalogRepository.loadCategories(),
         window.CatalogRepository.loadProducts(),
@@ -28576,6 +29133,12 @@ const isViewMode = state.comboPanel.mode === "view";
         enterProductsMode(state.currentCategoryId);
       }
       unsubscribeProductsCatalog = window.CatalogRepository.subscribe((event) => {
+        if (event?.type === "storefront-passports") {
+          if (`${Number(event.tenantId)}:${Number(event.storeId)}` === getProductsPassportScope()) {
+            patchProductPassportReady(event.ids, event.readyIds, event.readyRevisions);
+          }
+          return;
+        }
         if (event?.type === "option-groups") {
           void refreshRemoteOptionGroups(event.ids || []).catch(error => console.error("Option groups refresh failed:", error));
         }
@@ -28640,6 +29203,7 @@ const isViewMode = state.comboPanel.mode === "view";
       });
     }
     setProductsCatalogConnectionState(navigator.onLine ? "syncing" : "offline");
+    scheduleProductPassportStatusRefresh({ force: false });
     const localEditorReferences = window.CatalogRepository?.getEditorReferences?.() || null;
     const localUnits = Object.values(localEditorReferences?.units || {});
     const localConversions = Array.isArray(localEditorReferences?.unitConversions) ? localEditorReferences.unitConversions : [];
@@ -28667,6 +29231,7 @@ const isViewMode = state.comboPanel.mode === "view";
   window.addEventListener("online", () => {
     setProductsCatalogConnectionState("syncing");
     if (window.CatalogRepository) void window.CatalogRepository.startSync();
+    scheduleProductPassportStatusRefresh();
   });
 
   // Слушать изменение Филиалы
@@ -28676,6 +29241,7 @@ const isViewMode = state.comboPanel.mode === "view";
     productsRequestToken += 1;
     state.productsByCategoryCache.clear();
     PRODUCT_CACHE_SCOPE.storeId = Number(localStorage.getItem("activeStoreId") || localStorage.getItem("store_id") || 0);
+    passportStatusError = false;
     state.products = [];
     state.categories = [];
     state.currentCategoryId = null;
@@ -28684,6 +29250,7 @@ const isViewMode = state.comboPanel.mode === "view";
     setProductsCatalogConnectionState(navigator.onLine ? "syncing" : "offline");
     if (window.CatalogRepository) {
       await window.CatalogRepository.init(getProductsCatalogRepositoryOptions());
+      restoreProductPassportStatus();
       await Promise.all([
         window.CatalogRepository.loadCategories(),
         window.CatalogRepository.loadProducts(),
@@ -28693,6 +29260,7 @@ const isViewMode = state.comboPanel.mode === "view";
       renderCategoriesNav();
     }
     if (navigator.onLine) {
+      scheduleProductPassportStatusRefresh();
       try { await refreshAll(); }
       catch (_) { setProductsCatalogConnectionState("offline"); }
     }
@@ -28702,6 +29270,7 @@ const isViewMode = state.comboPanel.mode === "view";
     try { productsStockSocket?.close(); } catch {}
     productsStockSocket = null;
     if (productsStockReconnectTimer) clearTimeout(productsStockReconnectTimer);
+    if (passportStatusRefreshTimer) clearTimeout(passportStatusRefreshTimer);
     closeProductsCatalogMenu();
     unsubscribeProductsCatalog?.();
     unsubscribeProductsCatalog = null;

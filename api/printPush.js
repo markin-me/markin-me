@@ -4,6 +4,7 @@ function setPrintEventsHub(hub){printEventsHub=hub;}
 function notifyPrintChanged(tenantId,storeId){printEventsHub?.publish(tenantId,0,'print.changed',{kind:'queue',store_id:storeId});}
 ﻿const http = require("http");
 const https = require("https");
+const crypto = require("crypto");
 const { URL } = require("url");
 const {isOrderEligibleForFulfillment} = require("./helpers/orderFulfillment");
 
@@ -188,7 +189,7 @@ function formatLabelDateTime(value) {
   if (!raw) return "";
   const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
   if (!match) return raw;
-  return `${match[4]}:${match[5]} ${match[3]}.${match[2]}`;
+  return `${match[3]}.${match[2]}.${match[1]}, ${match[4]}:${match[5]}`;
 }
 
 function escapeHtml(value) {
@@ -370,6 +371,7 @@ async function buildProductionLabelJobs(db, { tenantId, storeId, order }) {
         created_at_short: formatLabelDateTime(order?.created_at || ""),
         schedule_text: formatLabelScheduleText(order),
       },
+      delivery: { type: order?.method_title || order?.methodTitle || ({delivery:'Доставка',pickup:'Самовывоз',dine_in:'В зале'})[order?.method_code || order?.methodCode] || '' },
       item: itemData,
       gift: giftData,
       zone: {
@@ -377,7 +379,7 @@ async function buildProductionLabelJobs(db, { tenantId, storeId, order }) {
         name: zone?.name || "",
       }
     };
-    const html = renderPrintTemplate(templateHtml, templateData, new Set());
+    const html = renderPrintTemplate(require('./helpers/printTemplateSamples').normalizeSettingsHtml('label',templateHtml), templateData, new Set());
     if (!html || !String(html).trim()) continue;
     labelJobs.push({
       job_name: zone?.name ? `CRM Label ${zone.name}` : "CRM Label",
@@ -495,7 +497,7 @@ async function enqueuePrintJob(db, { tenantId, storeId, tokenId, targetPrinterId
 
 async function getDefaultPrintRoute(db, tenantId, storeId) {
   const [rows] = await db.query(
-    `SELECT p.id, p.agent_id, p.token_id FROM print_printers p
+    `SELECT p.id, p.agent_id, p.token_id, p.system_name FROM print_printers p
      INNER JOIN ten_stores s ON s.tenant_id=p.tenant_id AND s.id=p.store_id
       AND s.default_receipt_printer_id=p.id
      WHERE p.tenant_id=? AND p.store_id=? AND p.removed_at IS NULL
@@ -504,7 +506,7 @@ async function getDefaultPrintRoute(db, tenantId, storeId) {
   );
   const row = rows[0] || null;
   return row && Number(row.agent_id) > 0 && Number(row.token_id) > 0
-    ? { printerId: Number(row.id), agentId: Number(row.agent_id), tokenId: Number(row.token_id) }
+    ? { printerId: Number(row.id), agentId: Number(row.agent_id), tokenId: Number(row.token_id), printerName: row.system_name }
     : null;
 }
 
@@ -512,56 +514,13 @@ async function enqueueLabelPrintJobs(db, { tenantId, storeId, tokenId, order, re
   const jobs = await buildProductionLabelJobs(db, { tenantId, storeId, order });
   if (!jobs.length) return 0;
   const orderId = Number(order?.id || order?.order_id || order?.orderId || 0);
-  const publicId = order?.public_id || order?.publicId || null;
-  const createdAtValue = String(order?.created_at || "").trim() || null;
-  const nonceValue = Number(reprintNonce || 0) > 0 ? Number(reprintNonce || 0) : 0;
-  for (let index = 0; index < jobs.length; index += 1) {
-    const job = jobs[index];
-    const syntheticOrderId = nonceValue > 0
-      ? -(orderId * 1000 + nonceValue + (index + 1))
-      : -(orderId * 1000 + (index + 1));
-    const payload = encodeMetaJobPayload({
-      kind: job.kind || "label",
-      printer_name: job.printer_name || "",
-      copies: Number(job.copies || 1) || 1,
-      html: job.html || "",
-      job_name: job.job_name || "CRM Label",
-    });
-    if (!payload) continue;
-    await db.query(
-      `
-      INSERT INTO print_jobs
-        (tenant_id, store_id, token_id, target_printer_id, target_agent_id, order_id, public_id, job_name, pdf_base64, status, attempts, last_error, locked_at, acked_at, created_at, updated_at)
-      VALUES
-        (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, NULL, NULL, NULL, COALESCE(?, NOW()), COALESCE(?, NOW()))
-      ON DUPLICATE KEY UPDATE
-        token_id=VALUES(token_id), target_printer_id=VALUES(target_printer_id), target_agent_id=VALUES(target_agent_id),
-        public_id=VALUES(public_id),
-        job_name=VALUES(job_name),
-        pdf_base64=VALUES(pdf_base64),
-        status='pending',
-        last_error=NULL,
-        locked_at=NULL,
-        acked_at=NULL,
-        updated_at=COALESCE(VALUES(updated_at), NOW())
-      `,
-      [
-        tenantId,
-        storeId,
-        Number(job.token_id || tokenId),
-        job.printer_id,
-        job.agent_id,
-        syntheticOrderId,
-        publicId,
-        job.job_name || "CRM Label",
-        payload,
-        createdAtValue,
-        createdAtValue,
-      ]
-    );
-  }
-  if(jobs.length)notifyPrintChanged(tenantId,storeId);
-  return jobs.length;
+  const nonce = Number(reprintNonce || 0) > 0 ? Number(reprintNonce) : orderId;
+  const documents = jobs.map((job, index) => ({
+    html: job.html, copies: Number(job.copies || 1), orderId, templateId: 'label', part: index,
+    type: 'label', title: job.job_name || 'CRM Label', route: { id: 'label', printer_id: job.printer_id,
+      agent_id: job.agent_id, token_id: job.token_id || tokenId, printer_name: job.printer_name, connection_active: 1 },
+  }));
+  return enqueueDocuments(db, { tenantId, storeId, documents, requestId: `label-reprint-${orderId}-${nonce}` });
 }
 
 async function enqueueSingleLabelPrintJob(db, { tenantId, storeId, tokenId, order, itemIndex, productId, reprintNonce }) {
@@ -699,35 +658,19 @@ async function sendOrderToPrintBot({ db, order, tenantId, storeId, silentSkipRea
   const receiptRoute = await getDefaultPrintRoute(db, resolvedTenantId, resolvedStoreId);
   if (!receiptRoute) return fail("PRINT_RECEIPT_ROUTE_NOT_FOUND");
   const storeTimezone = await getStoreTimezone(db, resolvedTenantId, resolvedStoreId);
-  const createdAt = getStoreNowDateTime(storeTimezone);
 
-  const enqueued = await enqueuePrintJob(db, {
-    tenantId: resolvedTenantId,
-    storeId: resolvedStoreId,
-    tokenId: receiptRoute.tokenId,
-    targetPrinterId: receiptRoute.printerId,
-    targetAgentId: receiptRoute.agentId,
-    order: {
-      ...order,
-      receipt_copies: receiptCopies,
-    },
-    html,
-    createdAt,
-  });
-  if (!enqueued) return fail("ENQUEUE_RETURNED_FALSE");
-
+  const documents=[{html,copies:receiptCopies,orderId:Number(orderId),templateId:'receipt',part:0,
+    type:'receipt',title:'CRM Receipt',route:{id:'receipt',printer_id:receiptRoute.printerId,
+      agent_id:receiptRoute.agentId,token_id:receiptRoute.tokenId,printer_name:receiptRoute.printerName,connection_active:1}}];
+  let labelsFailed=false;
   try {
-    await enqueueLabelPrintJobs(db, {
-      tenantId: resolvedTenantId,
-      storeId: resolvedStoreId,
-      tokenId: Number(tokenRow.id),
-      order: {
-        ...order,
-        created_at: createdAt,
-      },
-    });
+    const labels=await buildProductionLabelJobs(db,{tenantId:resolvedTenantId,storeId:resolvedStoreId,
+      order:{...order,created_at:require('./helpers').utcToStoreDateTime(order.created_at,storeTimezone) || order.created_at}});
+    labels.forEach((job,index)=>documents.push({html:job.html,copies:Number(job.copies),orderId:Number(orderId),
+      templateId:'label',part:index,type:'label',title:job.job_name,route:{id:'label',printer_id:job.printer_id,
+        agent_id:job.agent_id,token_id:job.token_id,printer_name:job.printer_name,connection_active:1}}));
   } catch (labelErr) {
-    if(strictErrors)throw Object.assign(new Error(),{code:'ORDER_PAYMENT_LABELS_UNCERTAIN'});
+    labelsFailed=true;
     console.error("Label enqueue failed:", {
       orderId: orderIdDebug || null,
       tenantId: resolvedTenantId,
@@ -735,6 +678,8 @@ async function sendOrderToPrintBot({ db, order, tenantId, storeId, silentSkipRea
       error: String(labelErr?.message || labelErr || "unknown_error"),
     });
   }
+  await enqueueDocuments(db,{tenantId:resolvedTenantId,storeId:resolvedStoreId,documents,automatic:true,requestId:'legacy-new-order'});
+  if(labelsFailed && strictErrors)throw Object.assign(new Error(),{code:'ORDER_PAYMENT_LABELS_UNCERTAIN'});
   return true;
 }
 
@@ -833,6 +778,14 @@ async function preparePrintDocuments(db, {tenantId,storeId,orderIds,selections,a
 async function enqueueDocuments(db, {tenantId,storeId,documents,requestId,automatic=false,deferredIds=[]}) {
   if (!/^[a-zA-Z0-9_-]{8,80}$/.test(String(requestId || ''))) throw new Error('BAD_PRINT_REQUEST');
   if (documents.some(doc=>!doc.route?.printer_name || !Number(doc.route?.agent_id) || !Number(doc.route?.token_id) || Number(doc.route?.connection_active)!==1)) throw new Error('PRINT_ROUTE_NOT_CONFIGURED');
+  const batches=new Map();
+  for(const doc of documents){
+    if(!String(doc.html || '').trim() || !Number.isSafeInteger(doc.copies) || doc.copies<1)throw new Error('BAD_PRINT_DOCUMENT');
+    const key=`${doc.route.token_id}:${doc.route.agent_id}:${doc.route.printer_id}`;
+    if(!Number(doc.route.printer_id))throw new Error('PRINT_ROUTE_NOT_CONFIGURED');
+    if(!batches.has(key))batches.set(key,{route:doc.route,documents:[]});
+    batches.get(key).documents.push(doc);
+  }
   const connection=await db.getConnection();
   try {
     await connection.beginTransaction();
@@ -843,19 +796,26 @@ async function enqueueDocuments(db, {tenantId,storeId,documents,requestId,automa
         VALUES ${pending.map(()=>"(?,?,?,?,?,?,?,?,?,'pending')").join(',')} ON DUPLICATE KEY UPDATE id=id`,pending.flat());
       pending=[];pendingBytes=0;
     };
-    for (let index=0;index<documents.length;index++) {
-      const doc=documents[index];
-      const jobKey=`${automatic?'auto':'manual'}:${requestId}:${doc.orderId}:${doc.route.id}:${doc.templateId}:${doc.part}`;
-      const payload=encodeMetaJobPayload({kind:doc.type,html:doc.html,copies:doc.copies,printer_name:doc.route.printer_name,job_key:jobKey,notify_order:automatic && index===0,job_name:doc.title});
+    let batchIndex=0;
+    for (const batch of batches.values()) {
+      const {route}=batch;
+      const orderIds=[...new Set(batch.documents.map(doc=>Number(doc.orderId)))];
+      const signature=crypto.createHash('sha256').update(JSON.stringify(batch.documents.map(doc=>[doc.orderId,doc.route.id,doc.templateId,doc.part]))).digest('hex').slice(0,24);
+      const jobKey=`${automatic?'auto':'manual'}:${requestId}:printer:${route.printer_id}:${signature}`;
+      const jobName=`${orderIds.length===1?'Заказ':'Заказы'} ${orderIds.join(', ')} · ${[...new Set(batch.documents.map(doc=>doc.title))].join(', ')}`.slice(0,180);
+      const payload=encodeMetaJobPayload({kind:'bundle',copies:1,printer_name:route.printer_name,job_key:jobKey,
+        notify_order:automatic && batchIndex===0,job_name:jobName,order_ids:orderIds,
+        documents:batch.documents.map(doc=>({kind:doc.type,html:doc.html,copies:doc.copies,job_name:doc.title,order_id:doc.orderId}))});
       const bytes=Buffer.byteLength(payload,'utf8');
       if(pending.length && (pending.length>=50 || pendingBytes+bytes>512*1024))await writePending();
-      pending.push([tenantId,storeId,doc.route.token_id,doc.route.printer_id,doc.route.agent_id,doc.orderId,jobKey,doc.title,payload]);pendingBytes+=bytes;
+      pending.push([tenantId,storeId,route.token_id,route.printer_id,route.agent_id,orderIds[0],jobKey,jobName,payload]);pendingBytes+=bytes;
+      batchIndex++;
     }
     await writePending();
     if(deferredIds.length)await connection.query(`UPDATE print_auto_deferred SET state='completed' WHERE tenant_id=? AND store_id=? AND state='pending' AND id IN (${deferredIds.map(()=>'?').join(',')})`,[tenantId,storeId,...deferredIds]);
     await connection.commit();
     if(documents.length)notifyPrintChanged(tenantId,storeId);
-    return documents.length;
+    return batches.size;
   } catch(error) {await connection.rollback();throw error;} finally {connection.release();}
 }
 let scheduledAutoPrintTimer=null,scheduledAutoPrintRunning=false;

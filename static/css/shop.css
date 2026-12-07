@@ -29920,6 +29920,10 @@ body.page-shop:not(.page-kso) #appModal.shop-product-immersive > .app-modal-foot
   padding: 0 16px;
   overscroll-behavior: contain;
 }
+.shop-product-immersive .shop-pd--immersive > .shop-pd-scroll{
+  grid-template-rows: max-content minmax(min-content,1fr);
+  align-content: stretch;
+}
 .shop-product-immersive .shop-product-hero{
   position: sticky;
   top: 0;
@@ -29968,7 +29972,14 @@ body.page-shop:not(.page-kso) #appModal.shop-product-immersive > .app-modal-foot
   height: 100%;
 }
 .shop-product-immersive .shop-pd-meta{text-align:center}
-.shop-product-immersive .shop-pd-title{font-size:28px;line-height:1.15}
+.shop-product-immersive .shop-pd-title{
+  font-size:28px;
+  line-height:1.15;
+  margin-inline:-14px;
+  min-height:3.45em;
+  -webkit-line-clamp:3;
+  line-clamp:3;
+}
 .shop-product-immersive .shop-pd-short{color:rgba(255,255,255,.88)}
 .shop-product-immersive .shop-pd-variant-segments{background:rgba(48,39,28,.34)}
 .shop-product-immersive .shop-pd-variant-segments .is-selected{color:#1f2937}

@@ -4492,6 +4492,11 @@ async function fetchStoreWithHours(tenantId, storeId) {
         return res.status(409).json({ ok: false, error: 'TENANT_CREDENTIAL_CHANGED' });
       }
       if (!tenantUpdate.affectedRows) return res.status(409).json({ok:false,error:'TENANT_SETTINGS_CHANGED'});
+      if (String(nextRoundingMode) !== String(current.price_rounding_mode)
+          || Number(nextRoundingPrecision) !== Number(current.price_rounding_precision)
+          || String(nextTimezone) !== String(current.timezone)) {
+        await require('../../services/catalog-sync').recordTenantChange({ db, tenantId, entityType: 'reference', operation: 'upsert' });
+      }
 
       if (req.body.max_bot_token !== undefined) {
         await req.app.get('maxWebhookWorker').queueTenant(tenantId);

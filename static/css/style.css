@@ -17853,20 +17853,24 @@ input[type=number]{ -moz-appearance:textfield; appearance:textfield; }
 #productInfoBody:has(#optionLevelPicker.is-option-picker:not(.hidden)){overflow-y:hidden !important;display:flex;flex-direction:column;}
 #productInfoBody:has(#optionLevelPicker.is-option-picker:not(.hidden))::after{display:none;}
 #optionGroupInfo:has(#optionLevelPicker.is-option-picker:not(.hidden)),
+#variantGroupInfo:has(#optionLevelPicker.is-option-picker:not(.hidden)),
 #comboInfo:has(#optionLevelPicker.is-option-picker:not(.hidden)),
 #autoAddGroupInfo:has(#optionLevelPicker.is-option-picker:not(.hidden)){display:flex;flex-direction:column;flex:1;min-height:0;}
 #optionLevelPicker.is-option-picker{display:flex;flex-direction:column;flex:1;min-height:0;}
 #optionLevelPicker.is-option-picker .option-picker-panel,
-#optionLevelPicker.is-option-picker .option-picker-layout{display:flex;flex:1;min-height:0;}
+#optionLevelPicker.is-option-picker .option-picker-layout{display:flex;flex-direction:column;flex:1;min-height:0;}
 #optionLevelPicker.is-option-picker .option-picker-main{overflow:hidden;}
-#optionLevelPicker.is-option-picker #optionPickerList{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;}
-#optionLevelPicker.is-option-picker #optionPickerTabs{flex:1;min-width:0;overflow-x:auto;}
+#optionLevelPicker.is-option-picker #optionPickerList{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;}
+#optionLevelPicker.is-option-picker :is(#optionPickerList,.option-picker-parents)::-webkit-scrollbar{display:none;width:0;height:0}
+#optionLevelPicker.is-option-picker #optionPickerTabs{flex:0 0 auto;min-width:0;overflow-x:auto;}
 #optionLevelPicker.is-option-picker .option-picker-parents{
   display:flex;
-  flex-direction:column;
-  flex:0 0 42px;
+  flex-direction:row;
+  flex:0 0 auto;
   gap:6px;
-  overflow-y:auto;
+  overflow-x:auto;
+  overflow-y:hidden;
+  scrollbar-width:none;
 }
 .option-picker-parent{
   display:flex;
@@ -17883,23 +17887,60 @@ input[type=number]{ -moz-appearance:textfield; appearance:textfield; }
 .option-picker-parent.is-active{background:var(--primary-12);border-color:var(--primary-25);color:var(--color-primary);}
 .option-picker-top{display:flex;align-items:center;gap:7px;min-width:0;}
 .option-picker-top .option-picker-tabs{flex:1;min-width:0;}
-#optionPickerSearchToggle{display:none;flex:0 0 34px;width:34px;height:34px;}
-#optionLevelPicker.is-option-picker #optionPickerSearchToggle{display:inline-flex;}
-#optionLevelPicker.is-option-picker #optionPickerSearch{
-  width:0;
-  flex:0 0 0;
+:is(#optionLevelPicker.is-option-picker,[data-product-option-items-picker]) .option-picker-parent{
+  width:auto;
+  height:32px;
+  flex:0 0 auto;
+  gap:6px;
+  padding:4px 10px;
+  border-radius:999px;
+  white-space:nowrap;
+  font-size:12px;
+}
+:is(#optionLevelPicker.is-option-picker,[data-product-option-items-picker]) .option-picker-parent .stage-icon{flex:0 0 auto;width:20px;height:20px;}
+:is(#optionLevelPicker.is-option-picker,[data-product-option-items-picker]) .option-picker-controls{display:flex;align-items:center;gap:10px;flex:0 0 auto;margin:6px 0;}
+:is(#optionLevelPicker.is-option-picker,[data-product-option-items-picker]) .option-picker-controls .option-picker-select-all{display:flex;align-items:center;justify-content:center;flex:0 0 18px;width:18px;height:18px;min-height:0;margin:0;padding:0;}
+:is(#optionLevelPicker.is-option-picker,[data-product-option-items-picker]) .option-picker-controls input[type="checkbox"]{width:18px;height:18px;margin:0;}
+:is(#optionLevelPicker.is-option-picker,[data-product-option-items-picker]) .option-picker-search{
+  box-sizing:border-box;
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex:1;
   min-width:0;
+  height:18px;
+  min-height:0;
+  padding:0 8px;
+  border:1px solid var(--color-border);
+  border-radius:999px;
+  background:#fff;
+  color:#6b7280;
+  font-size:11px;
+}
+:is(#optionLevelPicker.is-option-picker,[data-product-option-items-picker]) .option-picker-search > input.control,
+#optionLevelPicker.is-option-picker #optionPickerSearch{
+  display:block;
+  flex:1;
+  width:100%;
+  min-width:0;
+  height:16px;
+  min-height:0;
+  margin:0;
   padding:0;
   border:0;
-  opacity:0;
-  transition:flex-basis .18s ease,opacity .18s ease;
-}
-#optionLevelPicker.is-option-picker.is-search-open #optionPickerSearch{
-  flex:0 1 145px;
-  padding:7px;
-  border:1px solid var(--color-border);
+  border-radius:999px;
+  background:transparent;
+  color:#1f2937;
+  font-size:11px;
+  line-height:16px;
+  box-shadow:none;
   opacity:1;
+  transition:none;
 }
+:is(#optionLevelPicker.is-option-picker,[data-product-option-items-picker]) .option-picker-search:focus-within{border-color:var(--color-primary);}
+:is(#optionLevelPicker.is-option-picker,[data-product-option-items-picker]) :is(.option-picker-parent,.option-picker-tab){flex-shrink:0;user-select:none;}
+:is(#optionLevelPicker.is-option-picker,[data-product-option-items-picker]) .is-dragging{cursor:grabbing;}
+:is(#optionLevelPicker.is-option-picker,[data-product-option-items-picker]) .is-dragging img{pointer-events:none;}
 #optionLevelPicker.is-option-picker{padding:0;}
 #optionLevelPicker.is-option-picker .option-picker-panel{padding:0;border:0;background:transparent;}
 .option-points-section,
@@ -19666,8 +19707,12 @@ body.page-chat #chatRightTabsHeader .chat-mobile-right-back{
   color: var(--color-text);
 }
 #productInfoPanel [data-product-option-items-picker] .picker-overlay-header{display:flex;align-items:center;justify-content:space-between;gap:12px;}
-#productInfoPanel [data-product-option-items-picker] .picker-overlay-body{padding:12px 16px 150px;}
-#productInfoPanel [data-product-option-items-picker] .option-picker-list{margin-top:12px;}
+#productInfoPanel [data-product-option-items-picker] .picker-overlay-body{display:flex;flex-direction:column;gap:10px;min-height:0;overflow:hidden;padding:12px 16px 0;}
+#productInfoPanel [data-product-option-items-picker] .option-picker-parents{display:flex;flex-direction:row;flex:0 0 auto;gap:6px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;}
+#productInfoPanel [data-product-option-items-picker] .option-picker-tabs{flex:0 0 auto;padding-bottom:6px;}
+#productInfoPanel [data-product-option-items-picker] .option-picker-main{overflow:hidden;}
+#productInfoPanel [data-product-option-items-picker] .option-picker-list{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;margin-top:12px;padding-bottom:150px;}
+#productInfoPanel [data-product-option-items-picker] :is(.option-picker-list,.option-picker-parents)::-webkit-scrollbar{display:none;width:0;height:0}
 #productInfoPanel [data-product-option-items-picker] .option-picker-default{display:flex;align-items:center;gap:6px;margin:4px 0 0;font-size:12px;}
 #productInfoPanel .option-item-flags{display:flex;align-items:center;gap:12px;flex-wrap:nowrap;margin-top:4px;}
 #productInfoPanel .option-item-flags .option-picker-default{display:inline-flex;align-items:center;gap:6px;margin:0;white-space:nowrap;cursor:pointer;font-size:12px;}
@@ -34219,6 +34264,18 @@ body:is(.page-new-order,.new-order-editor-active) .page-col-left > .panel:not(#c
   display:none !important;
 }
 
+body.page-products #productInfoPanel > .product-tab-saving-overlay{
+  position:absolute;
+  inset:var(--product-tab-saving-top,0px) 0 0;
+  z-index:90;
+}
+
+@media (max-width:768px){
+  body.page-products.admin-mobile-pages #productInfoPanel > .product-tab-saving-overlay{
+    top:0;
+  }
+}
+
 .shop-checkout-sending-card{
   min-width:260px;
   max-width:min(92vw,360px);
@@ -36999,3 +37056,10 @@ body.page-products [data-view-content="products"] .product-row-stock-unit-hint{p
 body.page-products [data-view-content="products"] .product-row-stock-input-wrap:focus-within>.product-row-stock-unit-hint:not(:empty){display:block}
 body.page-products [data-view-content="products"] .product-row-stock-input-wrap.is-saving>.product-row-stock-unit-hint{display:none}
 body.page-products [data-view-content="products"] .product-row-stock-input-wrap.is-saving>.product-row-input{padding-right:24px}
+
+body.page-products .product-row-photo-select .product-passport-ready{
+  position:absolute;top:1px;left:1px;width:13px;height:13px;
+  display:grid;place-items:center;border-radius:50%;background:#16a34a;
+  color:#fff;font-size:10px;line-height:1;font-weight:800;pointer-events:none;
+}
+body.page-products .product-row-photo-select .product-passport-ready.hidden{display:none}

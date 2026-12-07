@@ -668,6 +668,11 @@
   function checkoutSettingsScope() { return `${tenantId}:${getActiveStoreId()}:site:v1`; }
   const storefrontCatalogScope = () => `web:v2:${checkoutSettingsScope()}:`;
   let storefrontCatalogRevision = "0";
+  let preparedCatalogId = "";
+  let preparedCatalogUnavailable = false;
+  let preparedCatalogVersions = {};
+  let preparedPublicationTask = null;
+  let preparedPublicationWanted = "";
   let storefrontCatalogSocketScope = "";
   let storefrontCatalogPending = false;
   let storefrontCatalogReplyTimer = null;
@@ -676,6 +681,7 @@
   let storefrontCatalogGeneration = 0;
   const storefrontChangedProducts = new Set();
   let storefrontStorageFromRevision = null;
+  let storefrontDeferredCatalogChanges = null;
   let storefrontStorageUpdate = Promise.resolve();
   let storefrontCheckpointReady = Promise.resolve();
   let storefrontValidationTask = null;
@@ -765,6 +771,9 @@
     if (storefrontCatalogSocketScope === scope) return;
     storefrontCatalogSocketScope = scope;
     storefrontCatalogRevision = "0";
+    preparedCatalogId = "";
+    preparedCatalogUnavailable = false;
+    preparedCatalogVersions = {};
     storefrontCatalogGeneration++;
     storefrontStockRevisions.clear();
     storefrontProductRefreshVersions.clear();
@@ -773,6 +782,7 @@
     stockAvailabilityRetryDelay = 0;
     storefrontChangedProducts.clear();
     storefrontStorageFromRevision = null;
+    storefrontDeferredCatalogChanges = null;
     storefrontCatalogReset = storefrontCatalogRevision === "0";
     storefrontValidatedScope = '';
     storefrontValidationTask = null;
@@ -780,7 +790,11 @@
       const tx = db.transaction('catalog', 'readonly');
       const request = tx.objectStore('catalog').get(scope + 'checkpoint');
       tx.oncomplete = () => {
-        if (scope === storefrontCatalogScope()) storefrontCatalogRevision = String(request.result?.revision || '0');
+        if (scope === storefrontCatalogScope()) {
+          storefrontCatalogRevision = String(request.result?.revision || '0');
+          preparedCatalogId = String(request.result?.catalog_id || '');
+          preparedCatalogVersions = request.result?.snapshot_versions || {};
+        }
         resolve();
       };
       tx.onabort = tx.onerror = () => reject(tx.error || new Error('CATALOG_CHECKPOINT_READ_FAILED'));
@@ -798,12 +812,9 @@
     if (storefrontValidationTask) return storefrontValidationTask;
     const task = (async () => {
       await storefrontCheckpointReady;
-      let data;
-      do {
-        data = await apiJson('/api/public/products/passports-manifest?since=' + encodeURIComponent(storefrontCatalogRevision));
-        if (scope !== storefrontCatalogScope()) throw new Error('STOREFRONT_SCOPE_CHANGED');
-        await applyStorefrontCatalogChanges(data, null);
-      } while (data.has_more);
+      const head = await apiJson('/api/public/categories?prepared_catalog=1');
+      if (scope !== storefrontCatalogScope()) throw new Error('STOREFRONT_SCOPE_CHANGED');
+      if (String(head.catalog_id) !== preparedCatalogId && storefrontStartupComplete) await refreshPreparedPublication(head.catalog_id);
       if (scope === storefrontCatalogScope()) {
         storefrontValidatedScope = scope;
         storefrontValidatedAt = Date.now();
@@ -861,14 +872,16 @@
           const request = store.get(key);
           request.onsuccess = () => {
             const row = request.result;
-            if (row?.revision === revision) {
+            if (row && (preparedCatalogId
+                ? String(row.value?.catalog_snapshot_id || '') === String(preparedCatalogVersions[id] || 'missing')
+                : row.revision === revision)) {
               const passport = { ...row.value, relatedProducts: { ...row.value.relatedProducts } };
               rows[id] = passport;
               for (const relatedId of passport.dependency_ids || []) {
                 const relatedRequest = store.get(scope + "product:" + relatedId);
                 relatedRequest.onsuccess = () => {
                   const related = relatedRequest.result;
-                  if (related?.revision === revision) {
+                  if (related && (preparedCatalogId || related.revision === revision)) {
                     passport.relatedProducts[relatedId] = related.value.product;
                   }
                 };
@@ -891,7 +904,7 @@
     storefrontCatalogPending = true;
     void storefrontCheckpointReady.then(() => {
       if (socket === stockEventsSource && socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({ type: "catalog.sync", since: storefrontCatalogRevision }));
+        socket.send(JSON.stringify({ type: "catalog.prepared.subscribe", catalog_id: preparedCatalogId }));
         clearTimeout(storefrontCatalogReplyTimer);
         storefrontCatalogReplyTimer = setTimeout(() => {
           if (socket !== stockEventsSource) return;
@@ -910,7 +923,11 @@
     const fromRevision = storefrontCatalogRevision;
     const next = String(payload.next_revision ?? fromRevision);
     if (BigInt(next) <= BigInt(fromRevision) && !payload.reset_required) {
-      await resumeStorefrontPendingChanges();
+      if (payload.has_more !== true) {
+        const deferred = storefrontDeferredCatalogChanges;
+        await resumeStorefrontPendingChanges(deferred);
+        if (storefrontDeferredCatalogChanges === deferred) storefrontDeferredCatalogChanges = null;
+      }
       if (socket) {
         storefrontCatalogPending = false;
         if (storefrontCatalogSyncAgain) { storefrontCatalogSyncAgain = false; requestStorefrontCatalogSync(socket); }
@@ -1010,11 +1027,23 @@
     storefrontStorageUpdate = commit.catch(error => console.error('Storefront cache synchronization failed:', error));
     await commit;
     if (scope !== storefrontCatalogScope()) return;
-    await resumeStorefrontPendingChanges({
+    const pageChanges = {
       pendingProducts: Object.fromEntries(ids.map(id => [id, next])),
       pendingStock: Object.fromEntries([...stockIds].map(id => [id, next])),
-      pendingReset: structuralReset ? { all: next } : null,
-    });
+      pendingReset: structuralReset ? { all: next } : {},
+    };
+    storefrontDeferredCatalogChanges ||= { pendingProducts: {}, pendingStock: {}, pendingReset: {} };
+    for (const kind of ['pendingProducts', 'pendingStock', 'pendingReset']) {
+      for (const [id, revision] of Object.entries(pageChanges[kind])) {
+        const previous = storefrontDeferredCatalogChanges[kind][id];
+        if (previous == null || BigInt(revision) > BigInt(previous)) storefrontDeferredCatalogChanges[kind][id] = revision;
+      }
+    }
+    if (payload.has_more !== true) {
+      const deferred = storefrontDeferredCatalogChanges;
+      await resumeStorefrontPendingChanges(deferred);
+      if (storefrontDeferredCatalogChanges === deferred) storefrontDeferredCatalogChanges = null;
+    }
     if (socket) storefrontCatalogPending = false;
     if (socket && (payload.has_more || storefrontCatalogSyncAgain)) {
       storefrontCatalogSyncAgain = false;
@@ -5166,6 +5195,9 @@
   window.submitShopOrder = submitShopOrder;
 
   async function apiJson(url, opts = {}) {
+    if (!isKsoCatalogCache && ['/api/public/products/batch/by-ids', '/api/public/products/batch/passports'].includes(url)) {
+      opts = { ...opts, body: { ...opts.body, prepared_catalog: true, catalog_id: preparedCatalogId || undefined } };
+    }
     if (url === '/api/public/products/batch/default-cart-config' && opts.method === 'POST') {
       return requestEffectiveConfigs(opts.body?.ids || []);
     }
@@ -5479,6 +5511,93 @@
       && Object.prototype.hasOwnProperty.call(config, "stock_qty");
   }
 
+  function seedPreparedEffectiveConfigs(configs, generations = null) {
+    const scope = storefrontCatalogScope();
+    if (effectiveConfigScope !== scope) { effectiveConfigRequests.clear(); effectiveConfigScope = scope; }
+    for (const [rawId, config] of Object.entries(configs || {})) {
+      const id = Number(rawId), generation = generations?.get(id) ?? getStockConfigGeneration(id);
+      if (generation !== getStockConfigGeneration(id) || !isEffectiveStockConfig(config)) continue;
+      effectiveConfigRequests.set(id, { generation, settled: true, data: config, ts: Date.now(), promise: Promise.resolve(config) });
+      upsellDefaultConfigCache.set(id, { scope, generation, data: config, ts: Date.now(), promise: Promise.resolve(config) });
+    }
+  }
+
+  function preparedKnownSnapshots() {
+    return Object.fromEntries([...state.productPassports].filter(([id, passport]) =>
+      passport.catalog_snapshot_id && typeof productPassportHasDetails === 'function' && productPassportHasDetails(id))
+      .map(([id, passport]) => [id, passport.catalog_snapshot_id]));
+  }
+
+  async function acceptPreparedCatalogHead(head) {
+    const scope = storefrontCatalogScope();
+    await storefrontCheckpointReady;
+    if (scope !== storefrontCatalogScope()) throw new Error('STOREFRONT_SCOPE_CHANGED');
+    if (!head.catalog_id || !head.snapshot_versions) throw new Error('PREPARED_CATALOG_HEAD_INCOMPLETE');
+    const next = String(head.catalog_id);
+    if (preparedCatalogId !== next) {
+      storefrontCatalogGeneration++;
+      catalogCompleteCategories.clear();
+      if (typeof comboDetailsCache !== 'undefined') {
+        comboDetailsCache.clear();
+        comboProductPreviewSharedCache.clear();
+        comboBlockPreviewWarmCache.clear();
+        comboBlockPreviewResolvedCache.clear();
+      }
+      for (const [id, passport] of state.productPassports) {
+        if (String(passport.catalog_snapshot_id || '') === String(head.snapshot_versions[id] || 'missing')) continue;
+        state.productPassports.delete(id);
+        state.productOptionsCache.delete(id);
+        advanceStockConfigGeneration(id);
+        upsellDefaultConfigCache.delete(id);
+      }
+    }
+    preparedCatalogId = next;
+    preparedCatalogUnavailable = false;
+    preparedCatalogVersions = head.snapshot_versions;
+    storefrontCatalogRevision = String(head.checkpoint_revision || head.catalog_revision || '0');
+    storefrontValidatedScope = scope;
+    storefrontValidatedAt = Date.now();
+    const db = await checkoutSettingsDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('catalog', 'readwrite');
+      tx.objectStore('catalog').put({ revision: storefrontCatalogRevision, catalog_id: next,
+        snapshot_versions: preparedCatalogVersions }, scope + 'checkpoint');
+      tx.oncomplete = resolve;
+      tx.onabort = tx.onerror = () => reject(tx.error || new Error('CATALOG_CHECKPOINT_WRITE_FAILED'));
+    });
+  }
+
+  async function refreshPreparedPublication(catalogId) {
+    preparedPublicationWanted = String(catalogId);
+    if (preparedPublicationTask) return preparedPublicationTask;
+    const scope = storefrontCatalogScope();
+    const task = (async () => {
+      do {
+        const wanted = preparedPublicationWanted;
+        if (preparedCatalogId === wanted) return;
+        await loadCategories();
+        if (scope !== storefrontCatalogScope()) return;
+        const visible = getVisibleCategories();
+        const first = visible.find(category => Number(category.id) === Number(state.activeCategoryId)) || visible[0];
+        if (first) {
+          await loadProductsByCategory({ categoryIds: collectCatalogCategoryIds([first]), force: true });
+          if (scope !== storefrontCatalogScope()) return;
+          setActiveCategory(first.id, first.title, { scroll: false });
+        }
+        const valid = new Set(collectCatalogCategoryIds());
+        for (const id of state.productsByCategory.keys()) if (!valid.has(id)) {
+          state.productsByCategory.delete(id); state.combosByCategory.delete(id);
+        }
+        renderCategories(); renderCategoryChips(); renderProducts();
+        await loadProductsByCategory({ background: true });
+        await saveCatalogSnapshotFromState({ required: true });
+        if (wanted === preparedPublicationWanted) return;
+      } while (scope === storefrontCatalogScope());
+    })().finally(() => { if (preparedPublicationTask === task) preparedPublicationTask = null; });
+    preparedPublicationTask = task;
+    return task;
+  }
+
   async function requestEffectiveConfigs(productIds, { force = false } = {}) {
     const scope = storefrontCatalogScope();
     if (effectiveConfigScope !== scope) {
@@ -5496,10 +5615,27 @@
       const generations = new Map(missing.map(id => [id, getStockConfigGeneration(id)]));
       const chunks = Array.from({ length: Math.ceil(missing.length / 100) }, (_, index) => missing.slice(index * 100, (index + 1) * 100));
       const request = Promise.all(chunks.map(ids => fetchShopJson('/api/public/products/batch/default-cart-config', {
-        method: 'POST', body: { ids },
-      }))).then(responses => ({ ok: true, data: Object.assign({}, ...responses.map(json => json.data || {})) }))
+        method: 'POST', body: { ids, ...(!isKsoCatalogCache ? { prepared_catalog: true, catalog_id: preparedCatalogId || undefined } : {}) },
+      }))).then(responses => ({ ok: true, data: Object.assign({}, ...responses.map(json => json.data || {})),
+          combo_states: Object.assign({}, ...responses.map(json => json.combo_states || {})) }))
         .then(json => {
           if (scope !== storefrontCatalogScope()) throw new Error('EFFECTIVE_CONFIG_SCOPE_CHANGED');
+          if (!isKsoCatalogCache && Object.keys(json.combo_states).length) {
+            const changedCategories = [];
+            for (const [categoryId, combos] of state.combosByCategory) {
+              let changed = false;
+              for (const combo of combos) {
+                const next = json.combo_states[combo.id];
+                if (!next || BigInt(combo.prepared_state_revision || '0') >= BigInt(next.prepared_state_revision || '0')) continue;
+                Object.assign(combo, next); changed = true;
+              }
+              if (changed) changedCategories.push(categoryId);
+            }
+            if (changedCategories.length) {
+              renderProducts({ appendOnly: true, reconcile: true, categoryIds: changedCategories });
+              scheduleCatalogSnapshotSave();
+            }
+          }
           return json;
         });
       for (const id of missing) {
@@ -5753,6 +5889,13 @@
     const product = state.productCache.get(pid) || getProductPassport(pid)?.product || null;
     if (!product) return;
     product.stock_qty = config.stock_qty;
+    if (config.prepared_catalog === true) {
+      product.discount = config.discount || null;
+      product.discounted_price = config.discounted_price ?? null;
+      product.buy_x_get_y_badge = config.buy_x_get_y_badge || null;
+      const original = Number(config.original_price), price = Number(config.display_price);
+      product.original_price = config.discount ? price : (original > price ? original : null);
+    }
     product.is_available = config.is_fulfillable === true || config.is_available === true;
     product.default_variant = config.default_variant || null;
     product.catalog_default_lines = Array.isArray(config.catalog_default_lines) ? config.catalog_default_lines : [];
@@ -5844,6 +5987,7 @@
     const ids = Array.isArray(productIds) ? productIds : [];
     ids.forEach((rawId) => {
       const pid = Number(rawId || 0);
+      if (!isKsoCatalogCache && preparedCatalogId && !preparedCatalogVersions[pid]) return;
       if (isKsoCatalogCache && getProductPassport(pid)?.defaultConfig?.is_fulfillable != null) return;
       const cached = effectiveConfigRequests.get(pid);
       if (!isKsoCatalogCache && effectiveConfigScope === storefrontCatalogScope()
@@ -5851,7 +5995,7 @@
           && isEffectiveStockConfig(cached.data) && !storefrontStockRevisions.has(pid)) return;
       if (Number.isFinite(pid) && pid > 0) stockAvailabilityBatchPendingIds.add(pid);
     });
-    if (!stockAvailabilityBatchPendingIds.size) return;
+    if (!stockAvailabilityBatchPendingIds.size || (!isKsoCatalogCache && preparedCatalogUnavailable)) return;
     const delayMs = Math.max(0, Number(opts.delayMs ?? 60));
     if (stockAvailabilityBatchTimer) clearTimeout(stockAvailabilityBatchTimer);
     stockAvailabilityBatchTimer = setTimeout(() => {
@@ -5870,11 +6014,11 @@
   }
 
   async function flushProductStockAvailabilityRefresh(reason = "priority_stock") {
-    if (stockAvailabilityBatchInFlight) return;
+    if (stockAvailabilityBatchInFlight || (!isKsoCatalogCache && preparedCatalogUnavailable)) return;
     const ids = Array.from(stockAvailabilityBatchPendingIds)
       .map((id) => Number(id))
       .filter((id) => Number.isFinite(id) && id > 0)
-      .slice(0, 20);
+      .slice(0, isKsoCatalogCache ? 20 : 100);
     if (!ids.length) return;
     ids.forEach((id) => stockAvailabilityBatchPendingIds.delete(id));
     ids.forEach((id) => stockAvailabilityBatchActiveIds.add(id));
@@ -6212,12 +6356,37 @@
           catch (error) { console.error("Shop realtime subscriber failed:", error); }
         });
         if (isKsoCatalogCache && payload.type === 'catalog.changed') requestKsoCatalogSync();
-        if (!isKsoCatalogCache && payload.type === 'catalog.changed') {
-          requestStorefrontCatalogSync(socket);
-          void loadAutoAdd({ force: true }).then(() => {
-            if (applyAutoAddRules()) saveCart();
-            renderCart();
-          }).catch(error => console.error('Auto-add catalog refresh failed', error));
+        if (!isKsoCatalogCache && payload.type === 'catalog.unavailable') {
+          clearTimeout(storefrontCatalogReplyTimer);
+          storefrontCatalogReplyTimer = null;
+          storefrontCatalogPending = false;
+          storefrontCatalogSyncAgain = false;
+          preparedCatalogUnavailable = true;
+          clearTimeout(stockAvailabilityBatchTimer);
+          stockAvailabilityBatchTimer = null;
+          reportShopConnection('load-failed', '/api/public/categories?prepared_catalog=1');
+          console.error('Prepared storefront catalog unavailable:', payload.error);
+        }
+        if (!isKsoCatalogCache && payload.type === 'catalog.published') {
+          preparedCatalogUnavailable = false;
+          clearTimeout(storefrontCatalogReplyTimer);
+          storefrontCatalogPending = false;
+          storefrontCatalogSyncAgain = false;
+          storefrontValidatedScope = storefrontCatalogScope(); storefrontValidatedAt = Date.now();
+          if (!storefrontStartupComplete) {
+            void storefrontStartupSync?.();
+          } else if (String(payload.catalog_id) !== preparedCatalogId) {
+            void refreshPreparedPublication(payload.catalog_id).catch(error => {
+              console.error('Published storefront catalog refresh failed:', error);
+              reportShopConnection('request-error');
+            });
+          }
+        }
+        if (!isKsoCatalogCache && payload.type === 'catalog.state.changed'
+            && String(payload.catalog_id) === preparedCatalogId && storefrontStartupComplete) {
+          const ids = (payload.product_ids || []).map(Number).filter(id => state.productCache.has(id));
+          ids.forEach(id => { advanceStockConfigGeneration(id); upsellDefaultConfigCache.delete(id); });
+          queueProductStockAvailabilityRefresh(ids, { reason: 'prepared_state_published', delayMs: 0 });
         }
         if (isKsoCatalogCache && payload.type === 'catalog.changes') {
           void applyKsoCatalogChanges(payload, socket);
@@ -6234,7 +6403,7 @@
             }, 15000);
           });
         }
-        if (payload.type === "stock.changed") {
+        if (payload.type === "stock.changed" && isKsoCatalogCache) {
           if (isKsoCatalogCache) requestKsoCatalogSync();
           void applyStockChangedEvent(payload)
             .catch(error => console.error('Shop stock event application failed:', error));
@@ -9684,7 +9853,7 @@
       entry.product = mergedProduct;
       entry.updated_at = mergedProduct.updated_at || mergedProduct.updatedAt || entry.updated_at || null;
     }
-    ["ingredients", "nestedIngredients", "variants", "optionAssignments", "optionGroups", "defaultConfig", "preorder_options_included", "packaging_assignments_included", "component_assignments_included", "dependencies_included", "dependency_ids", "relatedProducts"].forEach((key) => {
+    ["ingredients", "nestedIngredients", "variants", "optionAssignments", "optionGroups", "defaultConfig", "preorder_options_included", "packaging_assignments_included", "component_assignments_included", "dependencies_included", "dependency_ids", "relatedProducts", "catalog_revision", "catalog_snapshot_id", "catalog_id"].forEach((key) => {
       if (Object.prototype.hasOwnProperty.call(patch, key)) {
         entry[key] = clonePassportValue(patch[key]);
       }
@@ -14803,7 +14972,7 @@ async function initAddresses() {
   const INITIAL_CATALOG_SKELETON_CATEGORIES = 10;
   const INITIAL_CATALOG_PREFETCH_PRODUCTS = 14;
   const INITIAL_CATALOG_PREFETCH_COMBOS = 6;
-  const CATALOG_PASSPORT_WARM_BATCH_SIZE = 6;
+  const CATALOG_PASSPORT_WARM_BATCH_SIZE = isKsoCatalogCache ? 6 : 100;
   const INITIAL_CATALOG_WARM_TIMEOUT_MS = 1400;
 
   function renderCategoriesSkeleton(count = INITIAL_CATALOG_SKELETON_CATEGORIES) {
@@ -15307,7 +15476,8 @@ async function initAddresses() {
     });
 
     if (elProductsEmpty && (!appendOnly || !isKsoCatalogCache)) {
-      elProductsEmpty.classList.toggle("hidden", appendOnly ? !!elProductsGrid.querySelector(".sp-card") : totalProducts > 0);
+      const awaitingCategories = !isKsoCatalogCache && collectCatalogCategoryIds().some(id => !catalogCompleteCategories.has(id));
+      elProductsEmpty.classList.toggle("hidden", awaitingCategories || (appendOnly ? !!elProductsGrid.querySelector(".sp-card") : totalProducts > 0));
     }
 
     updateCartBadge();
@@ -18468,6 +18638,7 @@ function updateCartBadge() {
   const __loadingCategoryIds = new Set();
   const __categoryLoadLimit = new Map();
   const storefrontCategoryRequests = new Map();
+  let storefrontCategoryWarmTask = null;
 
   async function ensureCategoryLoaded(categoryId, opts = {}) {
     const cid = Number(categoryId);
@@ -18551,6 +18722,7 @@ function updateCartBadge() {
         activeCategoryId: Number(state.activeCategoryId || 0) || null,
         categories: Array.isArray(state.categories) ? state.categories : [],
         scope: storefrontCatalogScope(),
+        preparedCatalogId, preparedCatalogVersions,
         categoryLimits: Object.fromEntries(__categoryLoadLimit),
         categoryComplete: Object.fromEntries([...catalogCompleteCategories].map(id => [id, true])),
         effectiveConfigs: Object.fromEntries([...effectiveConfigRequests].filter(([id, entry]) =>
@@ -18909,6 +19081,9 @@ function updateCartBadge() {
     if (!categories.length && (!isKsoCatalogCache || snapshot?.revision == null)) return false;
 
     state.categories = categories;
+    if (!isKsoCatalogCache && snapshot.preparedCatalogId) {
+      preparedCatalogId = String(snapshot.preparedCatalogId); preparedCatalogVersions = snapshot.preparedCatalogVersions || {};
+    }
     if (!isKsoCatalogCache) { catalogCompleteCategories.clear(); __categoryLoadLimit.clear(); }
     state.productsByCategory = new Map();
     state.combosByCategory = new Map();
@@ -18966,6 +19141,7 @@ function updateCartBadge() {
         product,
         nestedIngredients: entry.nestedIngredients || null,
         dependencies_included: entry.dependencies_included,
+        catalog_revision: entry.catalog_revision, catalog_snapshot_id: entry.catalog_snapshot_id, catalog_id: entry.catalog_id,
         dependency_ids: entry.dependency_ids,
         relatedProducts: entry.relatedProducts,
         component_assignments_included: entry.component_assignments_included,
@@ -19152,8 +19328,9 @@ function updateCartBadge() {
 
   async function loadCategories() {
     const generation = storefrontCatalogGeneration;
-    const json = await apiJson("/api/public/categories");
+    const json = await apiJson(isKsoCatalogCache ? "/api/public/categories" : "/api/public/categories?prepared_catalog=1");
     if (!isKsoCatalogCache && generation !== storefrontCatalogGeneration) throw new Error('STOREFRONT_CATALOG_CHANGED');
+    if (!isKsoCatalogCache) await acceptPreparedCatalogHead(json);
     state.categories = Array.isArray(json.data) ? json.data : [];
   }
 
@@ -19163,7 +19340,7 @@ function updateCartBadge() {
 
   function applyShopBootstrapData(data) {
     if (!data || typeof data !== "object") return null;
-    if (Array.isArray(data.categories)) {
+    if (Array.isArray(data.categories) && (isKsoCatalogCache || !preparedCatalogId)) {
       state.categories = data.categories;
       if (isKsoCatalogCache) {
         const validIds = new Set(collectCatalogCategoryIds());
@@ -21206,8 +21383,53 @@ function updateCartBadge() {
   }
 
   async function loadProductsByCategory(opts = {}, ownedIds = null) {
-    if (!isKsoCatalogCache && !ownedIds) {
+    if (!isKsoCatalogCache && opts.background && !opts.categoryIds && !ownedIds) {
       const scope = storefrontCatalogScope();
+      if (storefrontCategoryWarmTask?.scope === scope) {
+        if (!opts.force || storefrontCategoryWarmTask.fresh) return storefrontCategoryWarmTask;
+        await storefrontCategoryWarmTask;
+        if (scope !== storefrontCatalogScope()) return;
+        return loadProductsByCategory(opts);
+      }
+      const excluded = new Set(opts.excludeCategoryIds || []);
+      const remaining = getVisibleCategories().filter(category =>
+        collectCatalogCategoryIds([category]).some(id => !excluded.has(id)));
+      const task = (async () => {
+        while (remaining.length && scope === storefrontCatalogScope()) {
+          await new Promise(resolve => runWhenIdle(resolve, 300));
+          if (scope !== storefrontCatalogScope()) return;
+          if (navigator.onLine === false) {
+            await new Promise(resolve => window.addEventListener('online', resolve, { once: true }));
+            continue;
+          }
+          const foreground = [...new Set([...storefrontCategoryRequests.values()].filter(request => !request.background))];
+          if (foreground.length) { await Promise.allSettled(foreground); continue; }
+          const priority = remaining.findIndex(category => Number(category.id) === Number(state.activeCategoryId));
+          const category = remaining.splice(priority >= 0 ? priority : 0, 1)[0];
+          const ids = collectCatalogCategoryIds([category]).filter(id => !excluded.has(id)
+            && (opts.force || !catalogCompleteCategories.has(id)));
+          if (!ids.length) continue;
+          try {
+            await loadProductsByCategory({ categoryIds: ids, background: true, force: Boolean(opts.force), persist: false });
+          } catch (error) {
+            if (scope !== storefrontCatalogScope()) return;
+            if (error.message === 'STOREFRONT_CATALOG_CHANGED') { remaining.unshift(category); continue; }
+            throw error;
+          }
+          if (scope !== storefrontCatalogScope()) return;
+          renderProducts({ appendOnly: true, reconcile: true, categoryIds: [Number(category.id)] });
+          scheduleCatalogSnapshotSave();
+        }
+      })().finally(() => {
+        if (storefrontCategoryWarmTask === task) storefrontCategoryWarmTask = null;
+      });
+      task.scope = scope;
+      task.fresh = Boolean(opts.force);
+      storefrontCategoryWarmTask = task;
+      return task;
+    }
+    if (!isKsoCatalogCache && !ownedIds) {
+      const scope = `${storefrontCatalogScope()}${storefrontCatalogGeneration}:`;
       const ids = collectCatalogCategoryIds().filter(id => (!opts.categoryIds || opts.categoryIds.includes(id))
         && (opts.force || opts.categoryIds || !state.productsByCategory.has(id) || !catalogCompleteCategories.has(id)));
       const pending = new Set(ids.map(id => storefrontCategoryRequests.get(scope + id)).filter(Boolean));
@@ -21216,6 +21438,7 @@ function updateCartBadge() {
         const task = loadProductsByCategory({ ...opts, categoryIds: missing }, missing).finally(() => {
           missing.forEach(id => { if (storefrontCategoryRequests.get(scope + id) === task) storefrontCategoryRequests.delete(scope + id); });
         });
+        task.background = Boolean(opts.background);
         missing.forEach(id => storefrontCategoryRequests.set(scope + id, task));
         pending.add(task);
       }
@@ -21232,17 +21455,36 @@ function updateCartBadge() {
 
     let productsByCategory = {};
     let combosByCategory = {};
+    const preparedPassports = {};
+    const remainingPassportIds = new Set();
     const refreshedCategoryIds=new Set();
 
     try {
       for (let index = 0; index < categoryIds.length; index += 50) {
         const chunk = categoryIds.slice(index, index + 50);
         const json = await apiJson('/api/public/products/batch/categories', {
-          method: 'POST',
-          body: { category_ids: chunk },
+          method: 'POST', background: Boolean(opts.background),
+          body: { category_ids: chunk, ...(!isKsoCatalogCache ? { prepared_catalog: true, catalog_id: preparedCatalogId || undefined, known_snapshots: preparedKnownSnapshots() } : {}) },
         });
         if (!isKsoCatalogCache && chunk.some(id => !Array.isArray(json.data?.[id]) || !Array.isArray(json.combos?.[id]))) {
           throw new Error('STOREFRONT_CATALOG_CATEGORIES_INCOMPLETE');
+        }
+        if (!isKsoCatalogCache) {
+          const productIds = [...new Set(chunk.flatMap(id => json.data[id].map(product => Number(product.id))))];
+          const remaining = new Set(json.remaining_passport_ids || []);
+          if (!json.passports || productIds.some(id => !json.passports[id]?.product && !remaining.has(id) && String(getProductPassport(id)?.catalog_snapshot_id || '') !== String(json.snapshot_versions?.[id] || 'missing'))) {
+            throw new Error('STOREFRONT_CATEGORY_PASSPORTS_INCOMPLETE');
+          }
+          remaining.forEach(id => remainingPassportIds.add(Number(id)));
+          Object.assign(preparedPassports, json.passports);
+          await ensureShopLateLoaded();
+          if (generation !== storefrontCatalogGeneration) throw new Error('STOREFRONT_CATALOG_CHANGED');
+          seedPreparedEffectiveConfigs(json.default_configs, stockGenerations);
+          cachePreparedComboBundle(json);
+          for (const [id, config] of Object.entries(json.default_configs || {})) {
+            if (getProductPassport(Number(id)) && (stockGenerations.get(Number(id)) || 0) === getStockConfigGeneration(Number(id)))
+              mergeProductPassport(Number(id), { defaultConfig: config });
+          }
         }
         productsByCategory = { ...productsByCategory, ...(json.data || {}) };
         combosByCategory = { ...combosByCategory, ...(json.combos || {}) };
@@ -21270,6 +21512,16 @@ function updateCartBadge() {
       for (const [id, list] of entries) productsByCategory[id] = list;
     }
 
+    if (!isKsoCatalogCache && Object.keys(preparedPassports).length) {
+      await ensureShopLateLoaded();
+      if (requestScope !== checkoutSettingsScope() || generation !== storefrontCatalogGeneration) throw new Error('STOREFRONT_CATALOG_CHANGED');
+      for (const [id, passport] of Object.entries(preparedPassports)) {
+        applyProductPassportPayload(Number(id), passport, { effectiveGeneration: stockGenerations.get(Number(id)) || 0 });
+        if (!productPassportHasDetails(Number(id))) throw new Error(`PRODUCT_PASSPORT_INCOMPLETE:${id}`);
+      }
+      void storefrontPassportStorage(Object.keys(preparedPassports).map(Number), preparedPassports)
+        .catch(error => console.error('Storefront category passport persistence failed:', error));
+    }
     if (!isKsoCatalogCache && (requestScope !== checkoutSettingsScope() || generation !== storefrontCatalogGeneration)) throw new Error('STOREFRONT_CATALOG_CHANGED');
     const entries = categoryIds.map(id => {
       const list = Array.isArray(productsByCategory[id]) ? productsByCategory[id] : [];
@@ -21286,7 +21538,13 @@ function updateCartBadge() {
           if (merged) Object.assign(p, merged);
         }
       }
-      state.combosByCategory.set(id, Array.isArray(combosByCategory[id]) ? combosByCategory[id] : []);
+      const previousCombos = state.combosByCategory.get(id) || [];
+      const nextCombos = Array.isArray(combosByCategory[id]) ? combosByCategory[id] : [];
+      state.combosByCategory.set(id, !isKsoCatalogCache ? nextCombos.map(combo => {
+        const previous = previousCombos.find(row => Number(row.id) === Number(combo.id));
+        return previous?.catalog_snapshot_id === combo.catalog_snapshot_id
+          && BigInt(previous.prepared_state_revision || '0') > BigInt(combo.prepared_state_revision || '0') ? previous : combo;
+      }) : nextCombos);
       catalogCompleteCategories.add(id);
       __categoryLoadLimit.set(id, 200);
       if(isKsoCatalogCache) catalogDirtyCategories.add(id);
@@ -21294,6 +21552,10 @@ function updateCartBadge() {
     });
 
     state.productsByCategory = new Map([...state.productsByCategory, ...entries]);
+    if (!isKsoCatalogCache && remainingPassportIds.size) {
+      void preloadProductPassportsBatch([...remainingPassportIds], { details: true, background: true })
+        .catch(error => console.error('Remaining catalog passport load failed:', error));
+    }
     if (isKsoCatalogCache && refreshedCategoryIds.size) catalogWarmupCompleteGeneration = -1;
     if (refreshedCategoryIds.size && opts.persist !== false) saveCatalogSnapshotFromState();
     if (!isKsoCatalogCache && categoryIds.some(id => !refreshedCategoryIds.has(Number(id)))) {
@@ -21322,6 +21584,10 @@ function updateCartBadge() {
   async function loadProductsForCategory(categoryId, opts = {}) {
     const cid = Number(categoryId);
     if (!Number.isFinite(cid)) return [];
+    if (!isKsoCatalogCache) {
+      await loadProductsByCategory({ categoryIds: [cid], force: Boolean(opts.force) });
+      return state.productsByCategory.get(cid) || [];
+    }
     const generation = storefrontCatalogGeneration;
     const stockGenerations = new Map(stockConfigGenerationByProductId);
     try {
@@ -21386,9 +21652,7 @@ function updateCartBadge() {
     };
     showStatus("Загружаем...");
     try {
-      if (!await loadShopBootstrap().catch(() => null)) {
-        await loadCategories();
-      }
+      if (!isKsoCatalogCache || !await loadShopBootstrap().catch(() => null)) await loadCategories();
       renderCategories();
       renderCategoryChips();
       if (typeof updateStoreStatus === "function") if (typeof updateStoreStatus === "function") updateStoreStatus();
@@ -21405,7 +21669,10 @@ function updateCartBadge() {
 
       // ?????? ??В корзине пусто???? ?????, ????? ?????? ? ????? ???? ???????? ??? ?????????.
       if (visible.length) {
-        await loadProductsByCategory({ force: true });
+        const first = visible.find(category => Number(category.id) === Number(state.activeCategoryId)) || visible[0];
+        await loadProductsByCategory(isKsoCatalogCache ? { force: true } : { categoryIds: collectCatalogCategoryIds([first]), force: true });
+        if (!isKsoCatalogCache) void loadProductsByCategory({ background: true, force: true, excludeCategoryIds: collectCatalogCategoryIds([first]) })
+          .catch(error => console.error('Prepared catalog refresh failed:', error));
       } else {
         state.productsByCategory = new Map();
         state.combosByCategory = new Map();
@@ -21749,10 +22016,9 @@ async function initCore() {
       const scope = checkoutSettingsScope();
       const previousStructure = isKsoCatalogCache ? null : catalogStructureSignature();
       try {
-        const shopBootstrapData = await loadShopBootstrap().catch(() => null);
-        if (!shopBootstrapData) {
-          await loadCategories();
-        }
+        const bootstrapTask = isKsoCatalogCache ? loadShopBootstrap().catch(error => { console.error('Shop bootstrap load failed:', error); return null; }) : Promise.resolve(null);
+        const shopBootstrapData = isKsoCatalogCache ? await bootstrapTask : null;
+        if (!shopBootstrapData) await loadCategories();
         const orderConfigBootstrapPromise = shopBootstrapData?.orderConfig
           ? Promise.resolve(shopBootstrapData.orderConfig)
           : ensureOrderConfigForHeader().catch(() => null);
@@ -21782,7 +22048,8 @@ async function initCore() {
         let productsReadyForFirstPaint = true;
         productsLoadPromise = Promise.resolve(true);
         if (visibleCategories.length) {
-          productsLoadPromise = loadProductsByCategory()
+          const initialCategoryIds = collectCatalogCategoryIds(first ? [first] : []);
+          productsLoadPromise = loadProductsByCategory(isKsoCatalogCache ? {} : { categoryIds: initialCategoryIds })
             .then(async () => {
               if (isKsoCatalogCache && !hasSnapshotPaint && !await warmMissingKsoCatalogData()) throw new Error('KSO_CATALOG_PREPARATION_FAILED');
               return true;
@@ -21800,7 +22067,8 @@ async function initCore() {
           state.combosByCategory = new Map();
         }
 
-        await orderConfigBootstrapPromise;
+        if (isKsoCatalogCache) await orderConfigBootstrapPromise;
+        else void orderConfigBootstrapPromise;
         if (!ksoMethodGateInitialized && typeof initKsoMethodGate === "function") initKsoMethodGate();
 
         if (productsReadyForFirstPaint) {
@@ -21847,11 +22115,13 @@ async function initCore() {
         if (!isKsoCatalogCache) {
           scheduleHideShopSplash();
           storefrontStartupComplete = true;
+          void loadProductsByCategory({ background: true }).catch(error => console.error('Background prepared catalog load failed:', error));
           reportShopConnection('startup-ready');
           if (state.cart.length) saveCart();
           renderCart(true);
           updateCartBadge();
           if (stockEventsSource?.readyState === WebSocket.OPEN) requestStorefrontCatalogSync(stockEventsSource);
+
         }
       } catch (error) {
         if (isKsoCatalogCache) throw error;

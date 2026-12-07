@@ -250,7 +250,7 @@ UI_COLORS = {
 
 SERVER_HOST = "127.0.0.1"
 SERVER_PORT = 7788
-AGENT_VERSION = "1.0.0"
+AGENT_VERSION = "1.1.0"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -753,11 +753,17 @@ class Printer:
         for page_index in range(len(pdf)):
             page = pdf[page_index]
             # scale controls DPI; 6 improves sharpness on small text
-            bitmap = page.render(scale=6)
-            image = bitmap.to_pil()
-            image = image.convert("RGB")
-            image = self._trim_whitespace(image)
-            images.append(image)
+            try:
+                bitmap = page.render(scale=6)
+                try:
+                    image = bitmap.to_pil().convert("RGB")
+                finally:
+                    bitmap.close()
+                image = self._trim_whitespace(image)
+                images.append(image)
+            finally:
+                page.close()
+        pdf.close()
         return images
 
     def _trim_whitespace(self, image):
@@ -821,6 +827,8 @@ class Printer:
                     if not segments:
                         continue
                     for segment in segments:
+                        if should_continue and not should_continue():
+                            raise RuntimeError("PRINT_CONNECTION_CHANGED")
                         hdc.StartPage()
                         try:
                             self._draw_image(hdc, segment, printer_w)
@@ -1893,9 +1901,13 @@ class PrintServer:
         job_payload = job.get("pdf_base64") or job.get("pdfBase64")
         meta_payload = _decode_meta_job(job_payload) if _is_meta_job(job_payload) else {}
         is_label_job = isinstance(meta_payload, dict) and str(meta_payload.get("kind") or "").strip().lower() == "label"
+        is_bundle_job = isinstance(meta_payload, dict) and meta_payload.get("kind") == "bundle"
         cache_key = None
         if job.get("retry_of_job_id"):
             cache_key = f"repeat_job:{job_id}"
+        elif is_bundle_job and meta_payload.get("job_key"):
+            scope = hashlib.sha256(f"{context[1]}:{token}".encode("utf-8")).hexdigest()[:24]
+            cache_key = f"bundle:{scope}:{meta_payload['job_key']}"
         elif meta_payload.get("job_key"):
             cache_key = f"document_job:{job_id}"
         elif is_label_job:
@@ -1918,8 +1930,11 @@ class PrintServer:
         job_name = job.get("job_name") or (f"CRM Receipt #{order_id}" if order_id else "CRM Receipt")
 
         try:
-            pdf_bytes = self._prepare_job_pdf(job_payload, job_name, job_id)
+            pdf_bytes = self._prepare_job_pdf(job_payload, job_name, job_id, context=context)
         except Exception as exc:
+            if str(exc) == "PRINT_PAUSED" or self._is_print_paused(context) or not self._is_print_context_current(context):
+                self._post_job_result(token, job_id, "release", base_url=context[1])
+                return
             logging.exception("Ошибка подготовки PDF задания %s", job_id)
             self._post_job_result(token, job_id, "fail", {"error": str(exc)}, base_url=context[1])
             return
@@ -1980,7 +1995,7 @@ class PrintServer:
                     before_print=lambda: self._validate_print_claim(context, job_id),
                     should_continue=lambda: self._is_print_context_current(context) and not self._is_print_paused(context),
                     on_copy_printed=lambda count: self._report_print_copy(context, job_id, printed_copies + count),
-                    stop_on_uncertain_progress=is_label_job,
+                    stop_on_uncertain_progress=is_label_job or is_bundle_job,
                 )
         except Exception as e:
             if not str(e).startswith("PRINT_PROGRESS_UNCERTAIN") and (str(e) == "PRINT_PAUSED" or self._is_print_paused(context) or not self._is_print_context_current(context)):
@@ -1997,9 +2012,38 @@ class PrintServer:
         else:
             logging.warning("Не удалось отправить ack для задания %s", job_id)
 
-    def _prepare_job_pdf(self, payload, job_name, job_id):
+    def _prepare_job_pdf(self, payload, job_name, job_id, context=None):
         if _is_meta_job(payload):
             meta = _decode_meta_job(payload)
+            if meta.get("kind") == "bundle":
+                documents = meta.get("documents")
+                if not isinstance(documents, list) or not documents:
+                    raise RuntimeError("PRINT_BUNDLE_EMPTY")
+                if not PDFIUM_AVAILABLE or not self._renderer.is_available():
+                    raise RuntimeError("PRINT_BUNDLE_RENDERER_UNAVAILABLE")
+                merged = pdfium.PdfDocument.new()
+                try:
+                    for document in documents:
+                        if context:
+                            self._validate_print_claim(context, job_id)
+                        html = str(document.get("html") or "").strip()
+                        copies = document.get("copies")
+                        if not html or type(copies) is not int or copies < 1:
+                            raise RuntimeError("BAD_PRINT_BUNDLE_DOCUMENT")
+                        data = self._renderer.render(html, job_name=document.get("job_name") or job_name)
+                        source = pdfium.PdfDocument(data)
+                        try:
+                            if not len(source):
+                                raise RuntimeError("PRINT_BUNDLE_DOCUMENT_EMPTY")
+                            for _ in range(copies):
+                                merged.import_pages(source)
+                        finally:
+                            source.close()
+                    output = io.BytesIO()
+                    merged.save(output)
+                    return output.getvalue()
+                finally:
+                    merged.close()
             html = str(meta.get("html") or "").strip()
             if not html:
                 raise RuntimeError("HTML-паттерн пустой")

@@ -16,7 +16,7 @@
             <span class="products-catalog-status-icon is-syncing" id="productsCatalogConnection" role="img" title="Синхронизация" aria-label="Синхронизация">
               <i class="fas fa-circle-notch" aria-hidden="true"></i>
             </span>
-            <span class="products-catalog-count" id="productsCatalogCoverage">0/—</span>
+            <span class="products-catalog-count" id="productsCatalogCoverage">—/—</span>
             <div class="products-catalog-menu-wrap">
               <button class="products-catalog-menu-button" id="productsCatalogMenuButton" type="button" aria-label="Действия с локальным каталогом" title="Действия с локальным каталогом" aria-haspopup="menu" aria-expanded="false">
                 <i class="fas fa-ellipsis-h" aria-hidden="true"></i>
@@ -27,6 +27,9 @@
                 </button>
                 <button type="button" class="products-catalog-menu-item" id="productsCatalogSyncBtn" data-catalog-action="sync" role="menuitem">
                   <i class="fas fa-sync-alt" aria-hidden="true"></i><span>Синхронизировать</span>
+                </button>
+                <button type="button" class="products-catalog-menu-item" id="productsCatalogPrepareBtn" data-catalog-action="prepare" role="menuitem">
+                  <i class="fas fa-layer-group" aria-hidden="true"></i><span>Подготовить каталог витрины</span>
                 </button>
                 <button type="button" class="products-catalog-menu-item is-danger" id="productsCatalogClearBtn" data-catalog-action="clear" role="menuitem">
                   <i class="fas fa-times" aria-hidden="true"></i><span>Очистить сохранённое</span>
@@ -160,6 +163,7 @@
               </div>
             </div>
           </div>
+          <button class="btn btn-ghost" type="button" id="productsPreparePassportsBtn">Подготовить паспорта</button>
           <button class="btn btn-ghost icon-btn" type="button" id="productsBulkCancelBtn" title="Отменить изменения и снять выбор" aria-label="Отменить изменения и снять выбор">✕</button>
           <button class="btn icon-btn" type="button" id="productsBulkApplyBtn" title="Применить действия" aria-label="Применить действия">✓</button>
         </div>

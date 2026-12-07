@@ -36,7 +36,6 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
   }
 
   container.__shopProductPresentationCleanup?.();
-  container.innerHTML = "";
 
   if (!['order', 'preorder'].includes(product.sale_mode)) product = await runtime.ensureProduct(product.id);
   if (!product || !['order', 'preorder'].includes(product.sale_mode)) throw new Error('PREORDER_SETTINGS_INVALID');
@@ -1488,7 +1487,7 @@ optionGroups.forEach((group) => {
   }
 
   if (!isRenderCurrent()) return;
-  container.appendChild(wrap);
+  container.replaceChildren(wrap);
 
   const immersiveShell = container.closest('.shop-product-immersive');
   if (immersiveShell && document.body.matches('.page-shop:not(.page-kso)')) {

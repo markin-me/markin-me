@@ -910,12 +910,14 @@ async function buildStockAvailabilityForOrderItems({
   tenantId,
   storeId,
   items,
+  context = null,
 }) {
   const check = await checkStockAvailabilityForOrderItems({
     db,
     tenantId,
     storeId,
     items,
+    context,
   });
   const firstItem = Array.isArray(items) ? items[0] : null;
   return {

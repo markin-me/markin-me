@@ -1,6 +1,6 @@
 ﻿const express = require("express");
 const { buildOrderRefundState } = require("./helpers/orderRefunds");
-const { annotateOrderPackaging, collectOrderPackagingItems } = require("./helpers/orderStock");
+const { annotateOrderPackaging } = require("./helpers/orderStock");
 
 function renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName) {
   const rows = [];
@@ -931,13 +931,6 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
 
       compositionLines.push(renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName));
 
-      if (assembly && ['assembly', 'assembly_batch'].includes(options.documentType)) {
-        const packaging = collectOrderPackagingItems(item);
-        if (packaging.length) {
-          compositionLines.push('<div class="receipt-composition-item receipt-composition-item--sub"><strong>УПАКОВКА</strong></div>');
-          for (const entry of packaging) compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(entry.qty + ' ' + entry.title)}</div>`);
-        }
-      }
       const compositionHtml = compositionLines.length
         ? `<div class="receipt-composition">${compositionLines.join("")}</div>`
         : "";
@@ -1077,6 +1070,10 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
         const scheduled=String(receiptOrder.scheduled_at || '').match(/^\d{4}-\d{2}-\d{2}[ T](\d{2}:\d{2})/);
         const asap=['asap','urgent'].includes(String(receiptOrder.time_option_code || '').toLowerCase());
         data.order={...data.order,schedule_date:scheduleDate.split('-').reverse().join('.'),schedule_text:scheduled && !asap ? `Ко времени: ${scheduled[1]}` : (asap && ['label','delivery'].includes(options.documentType)?'Быстрее':receiptOrder.time_option_title || (asap?'Как можно быстрее':''))};
+        if(['label','delivery'].includes(options.documentType) && receiptOrder.scheduled_at
+          && scheduleDate!==String(receiptOrder.created_at || '').slice(0,10)){
+          data.order.schedule_text=`${data.order.schedule_date} · ${data.order.schedule_text}`;
+        }
       }
       if(options.documentType==='assembly_batch' && options.assemblyGroups){
         const groups=options.assemblyGroups;
@@ -1110,13 +1107,13 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
         }else{
           const deliveryPaymentMethod=['cash','card'].includes(receiptOrder.payment_code)?receiptOrder.payment_code:payment.method;
           const methodText=({cash:'Наличными',card:'Картой'})[deliveryPaymentMethod] || collectionMethod;
-          const rows=[`<div style="margin-top:12px">${escapeHtml(methodText)}</div>`];
+          const rows=[];
           const tendered=Math.round(changeFrom*100);
           if(deliveryPaymentMethod==='cash' && tendered>0){
             rows.push(`<div class="pay"><span>Сдача с</span><span>${escapeHtml(moneyMinor(tendered))}</span></div>`);
             rows.push(`<div class="pay"><span>Сдача</span><span>${escapeHtml(moneyMinor(Math.max(0,tendered-due)))}</span></div>`);
           }
-          rows.push(`<div style="margin-top:12px;text-align:center;font-size:20px;font-weight:bold;break-inside:avoid">ПРИНЯТЬ: ${escapeHtml(moneyMinor(due))}</div>`);
+          rows.push(`<div style="margin-top:12px;text-align:center;font-size:20px;font-weight:bold;break-inside:avoid">${escapeHtml(String(methodText || '').toLocaleUpperCase('ru-RU'))}: ${escapeHtml(moneyMinor(due))}</div>`);
           data.payment.summary_html=rows.join('');
         }
         data.delivery.tear_line_html=require('./helpers/printTemplateSamples').getDeliveryTearLineHtml();
@@ -1127,7 +1124,7 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
         data.delivery.address = parts.filter(Boolean).join(', ');
       }
       if (options.documentType === 'label') {
-        const labelTemplate=String(templateHtml).replace(/<div class="label-header">\s*<span class="label-order">№\{\{\s*order.id\s*\}\}<\/span>\s*<span class="label-datetime">\{\{\s*order.created_at_short\s*\}\}<\/span>\s*<\/div>\s*<div class="label-schedule">\{\{\s*order.schedule_text\s*\}\}<\/div>/,require('./helpers/printTemplateSamples').getLabelHeaderHtml());
+        const labelTemplate=require('./helpers/printTemplateSamples').normalizeSettingsHtml('label',templateHtml);
         const pagedTemplate = labelTemplate.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi,
           (_, open, css, close) => open + css.replace(/(^|[{}])([^{}]*)(?=\{)/g,
             (_, boundary, selector) => boundary + selector.replace(/(^|[\s,>+~])body(?=[\s,.#[:>+~]|$)/g, '$1.print-label-page')) + close);
@@ -1181,10 +1178,7 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
         documentTemplate=String(documentTemplate).replace('<header>№{{ order.id }} · {{ order.schedule_text }} · {{ delivery.type }}</header>',require('./helpers/printTemplateSamples').getAssemblyHeaderHtml());
       }
       if(options.documentType==='delivery'){
-        documentTemplate=String(documentTemplate).replace('<header>№{{ order.id }} · {{ order.schedule_text }}</header>',require('./helpers/printTemplateSamples').getAssemblyHeaderHtml());
-        if(!/\{\{\s*delivery.tear_line_html\s*\}\}/.test(documentTemplate)){
-          documentTemplate=documentTemplate.replace(/<\/body\s*>/i,'{{ delivery.tear_line_html }}</body>');
-        }
+        documentTemplate=require('./helpers/printTemplateSamples').normalizeSettingsHtml('delivery',documentTemplate);
       }
       const rendered = renderPrintTemplate(documentTemplate, data);
       return rendered + `<script>addEventListener('load',async()=>{await document.fonts.ready;const height=Math.ceil(document.body.scrollHeight*25.4/96+1);const style=document.createElement('style');style.textContent='@page{size:80mm '+height+'mm;margin:0}';document.head.append(style);});</script>`;
@@ -1686,11 +1680,19 @@ function makePrintApiRouter({ db, helpers, ordersEvents }) {
     }catch(error){console.error('Print control failed:',error);return res.status(500).json({ok:false,error:'PRINT_CONTROL_FAILED'});}
   });
 
+  const cleanedCompletedPrintScopes = new Set();
   async function claimNextPrintJob(tokenRow, context = null) {
     const tenantId = Number(tokenRow.tenant_id);
     const storeId = Number(tokenRow.store_id);
     const tokenId = Number(tokenRow.id);
     const agentId = Number(context?.agent?.id || 0);
+    const cleanupScope=`${tenantId}:${storeId}:${tokenId}`;
+    if(!cleanedCompletedPrintScopes.has(cleanupScope)){
+      await db.query(`DELETE r,j FROM print_jobs j
+        LEFT JOIN print_job_retries r ON r.tenant_id=j.tenant_id AND r.job_id=j.id
+        WHERE j.tenant_id=? AND j.store_id=? AND j.token_id=? AND j.status='done'`,[tenantId,storeId,tokenId]);
+      cleanedCompletedPrintScopes.add(cleanupScope);
+    }
     const storeClock = await getStoreClock(tenantId, storeId);
     const staleBeforeSql = storeClock.staleBeforeSql || helpers.formatUtcDateTime(Date.now() - 5 * 60 * 1000);
     const nowSql = storeClock.nowSql || helpers.formatUtcDateTime(Date.now());
@@ -2727,6 +2729,12 @@ function makePrintApiRouter({ db, helpers, ordersEvents }) {
       if(!context)return res.status(409).json({ok:false,error:'PRINT_AGENT_CONNECTION_MISMATCH'});
       const [rows]=await db.query(`SELECT id FROM print_jobs WHERE id=? AND tenant_id=? AND store_id=? AND token_id=?
         AND status='processing' AND deleted_at IS NULL AND claimed_by_agent_id=?`,[Number(req.params.id),tokenRow.tenant_id,tokenRow.store_id,tokenRow.id,context.agent.id]);
+      if(rows.length){
+        const clock=await getStoreClock(Number(tokenRow.tenant_id),Number(tokenRow.store_id));
+        await db.query(`UPDATE print_jobs SET locked_at=? WHERE id=? AND tenant_id=? AND store_id=? AND token_id=?
+          AND status='processing' AND deleted_at IS NULL AND claimed_by_agent_id=?`,
+          [clock.nowSql || helpers.formatUtcDateTime(Date.now()),Number(req.params.id),tokenRow.tenant_id,tokenRow.store_id,tokenRow.id,context.agent.id]);
+      }
       return res.json({ok:true,data:{ready:rows.length>0,print_control:await readPrintControl(tokenRow)}});
     }catch(error){console.error(error);return res.status(500).json({ok:false,error:'PRINT_JOB_VALIDATION_FAILED'});}
   });
@@ -2779,35 +2787,22 @@ function makePrintApiRouter({ db, helpers, ordersEvents }) {
       if (!Number.isFinite(jobId) || jobId <= 0) {
         return res.status(400).json({ ok: false, error: "BAD_JOB_ID" });
       }
-      const storeClock = await getStoreClock(Number(tokenRow.tenant_id), Number(tokenRow.store_id));
-      const nowSql = storeClock.nowSql || helpers.formatUtcDateTime(Date.now());
-
       const [result] = await db.query(
-        `
-        UPDATE print_jobs
-        SET status='done', locked_at=NULL, acked_at=?, claimed_by_agent_id=?, last_error=NULL, updated_at=?
-        WHERE id=? AND tenant_id=? AND store_id=? AND token_id=? AND status='processing'
-          AND ((target_agent_id IS NULL AND (claimed_by_agent_id IS NULL OR claimed_by_agent_id=?)) OR claimed_by_agent_id=?)
-        `,
-        [nowSql, agentId, nowSql, jobId, Number(tokenRow.tenant_id), Number(tokenRow.store_id), Number(tokenRow.id), agentId, agentId]
+        `DELETE r,j FROM print_jobs j
+         LEFT JOIN print_job_retries r ON r.tenant_id=j.tenant_id AND r.job_id=j.id
+         WHERE j.id=? AND j.tenant_id=? AND j.store_id=? AND j.token_id=?
+           AND (j.status='done' OR (j.status='processing'
+             AND ((j.target_agent_id IS NULL AND (j.claimed_by_agent_id IS NULL OR j.claimed_by_agent_id=?)) OR j.claimed_by_agent_id=?)))`,
+        [jobId, Number(tokenRow.tenant_id), Number(tokenRow.store_id), Number(tokenRow.id), agentId, agentId]
       );
-
-      if (!Number(result.affectedRows || 0)) {
+      req.printJobChanged=Number(result.affectedRows || 0)>0;
+      if (!req.printJobChanged) {
         const [rows] = await db.query(
-          `
-          SELECT status
-          FROM print_jobs
-          WHERE id=? AND tenant_id=? AND store_id=? AND token_id=?
-          LIMIT 1
-          `,
+          'SELECT id FROM print_jobs WHERE id=? AND tenant_id=? AND store_id=? AND token_id=? LIMIT 1',
           [jobId, Number(tokenRow.tenant_id), Number(tokenRow.store_id), Number(tokenRow.id)]
         );
-        if (!rows.length) {
-          return res.status(404).json({ ok: false, error: "JOB_NOT_FOUND" });
-        }
-        if (rows[0].status !== "done") {
-          return res.status(409).json({ ok: false, error: "JOB_NOT_IN_PROCESSING" });
-        }
+        // A repeated ACK after deletion succeeds without retaining completed jobs.
+        if (rows.length) return res.status(409).json({ ok: false, error: 'JOB_NOT_IN_PROCESSING' });
       }
 
       await touchTokenUsage(tokenRow.id);

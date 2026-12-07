@@ -2241,6 +2241,7 @@ module.exports = function makeAdminDiscountsRouter({ db, helpers, ordersEvents }
         await productPassportSnapshots.markProductsDirty({
           db, tenantId, storeId, productIds, catalogChangeScope: 'store',
         });
+        await productPassportSnapshots.queueCatalogBuild({ tenantId, storeId });
         ordersEvents?.publish(tenantId, 0, 'reference.changed', { names: ['client-benefits'], store_id: storeId });
         return originalJson(payload);
       } catch (error) {
