@@ -517,7 +517,8 @@ async function holdCatalogSave({ tenantId, storeId, productId }) {
      VALUES (?,?,'product',?,?,?,'building',JSON_OBJECT('save_pending',true),CURRENT_TIMESTAMP)
      ON DUPLICATE KEY UPDATE
        dependency_refs_json=IF(status='ready',dependency_refs_json,VALUES(dependency_refs_json)),
-       build_started_at=IF(status='ready',build_started_at,CURRENT_TIMESTAMP)`,
+       build_started_at=IF(status='ready',build_started_at,CURRENT_TIMESTAMP),
+       last_error=IF(status='ready',last_error,NULL)`,
     [tenantId, storeId, productId, CATALOG_SCHEMA_VERSION, revision]
   );
 }
@@ -533,15 +534,29 @@ async function releaseCatalogSave({ tenantId, storeId, productIds }) {
   );
 }
 
-async function releaseExpiredCatalogSaves({ tenantId, storeId }) {
+async function markCatalogSaveInterrupted({ tenantId, storeId, productIds }) {
+  const ids = positiveIds(productIds);
+  if (!ids.length) return;
   await configuredDb.query(
-    `UPDATE storefront_catalog_snapshots
-     SET status='superseded',last_error='SAVE_INTERRUPTED'
+    `UPDATE storefront_catalog_snapshots SET last_error='SAVE_INTERRUPTED'
+     WHERE tenant_id=? AND store_id=? AND entity_type='product' AND entity_id IN (?)
+       AND status='building' AND JSON_EXTRACT(dependency_refs_json,'$.save_pending')=true`,
+    [tenantId, storeId, ids]
+  );
+}
+
+async function markInterruptedCatalogSaves({ tenantId, storeId }) {
+  const [result] = await configuredDb.query(
+    `UPDATE storefront_catalog_snapshots SET last_error='SAVE_INTERRUPTED'
      WHERE tenant_id=? AND store_id=? AND entity_type='product' AND status='building'
        AND JSON_EXTRACT(dependency_refs_json,'$.save_pending')=true
-       AND (build_started_at IS NULL OR build_started_at < CURRENT_TIMESTAMP - INTERVAL 5 MINUTE)`,
+       AND (build_started_at IS NULL OR build_started_at < CURRENT_TIMESTAMP - INTERVAL 5 MINUTE)
+       AND (last_error IS NULL OR last_error<>'SAVE_INTERRUPTED')`,
     [tenantId, storeId]
   );
+  if (Number(result.affectedRows || 0)) {
+    console.warn('Storefront catalog is waiting for an interrupted product save to be resumed:', tenantId, storeId);
+  }
 }
 
 async function queueCatalogBuild({ tenantId, storeId, wait = false }) {
@@ -559,6 +574,7 @@ async function queueCatalogBuild({ tenantId, storeId, wait = false }) {
     entry = { tenantId, storeId, targetRevision, promise, resolve, reject };
     pendingCatalogBuilds.set(key, entry);
   } else if (BigInt(targetRevision) > BigInt(entry.targetRevision)) entry.targetRevision = targetRevision;
+  entry.retryAfter = 0;
   try {
     await configuredDb.query(
       `INSERT INTO storefront_catalog_snapshots
@@ -625,14 +641,15 @@ async function processCatalogBuild([key, entry]) {
     for (;;) {
       const sourceRevision = entry.targetRevision;
       buildRevision = sourceRevision;
-      await releaseExpiredCatalogSaves({ tenantId, storeId });
+      await markInterruptedCatalogSaves({ tenantId, storeId });
       const [holds] = await configuredDb.query(
-        `SELECT entity_id FROM storefront_catalog_snapshots WHERE tenant_id=? AND store_id=?
+        `SELECT entity_id,last_error FROM storefront_catalog_snapshots WHERE tenant_id=? AND store_id=?
          AND entity_type='product' AND status='building' AND JSON_EXTRACT(dependency_refs_json,'$.save_pending')=true LIMIT 1`,
         [tenantId, storeId]
       );
       if (holds.length) {
-        entry.retryAfter = Date.now() + 1000;
+        const interrupted = holds.some(row => row.last_error === 'SAVE_INTERRUPTED');
+        entry.retryAfter = Date.now() + (interrupted ? 60000 : 1000);
         deferred = true;
         return;
       }
@@ -873,9 +890,9 @@ async function recoverCatalogPreparation() {
           .catch(error => console.error('Catalog publication scheduling failed:', error));
       }
     }));
-    await releaseExpiredCatalogSaves({ tenantId: store.tenant_id, storeId: store.id });
+    await markInterruptedCatalogSaves({ tenantId: store.tenant_id, storeId: store.id });
     const [holds] = await configuredDb.query(
-      `SELECT id FROM storefront_catalog_snapshots WHERE tenant_id=? AND store_id=? AND entity_type='product'
+      `SELECT id,last_error FROM storefront_catalog_snapshots WHERE tenant_id=? AND store_id=? AND entity_type='product'
        AND status='building' AND JSON_EXTRACT(dependency_refs_json,'$.save_pending')=true LIMIT 1`, [store.tenant_id, store.id]
     );
     if (!holds.length) await queueCatalogBuild({ tenantId: store.tenant_id, storeId: store.id });
@@ -934,5 +951,5 @@ module.exports = {
   prepareRelatedProductsDirty,
   activatePreparedProductsDirty,
   readPublishedCatalog, readCatalogRecords, readCatalogContents, readPreparedStates,
-  queueCatalogBuild, queueStateBuild, holdCatalogSave, releaseCatalogSave,
+  queueCatalogBuild, queueStateBuild, holdCatalogSave, releaseCatalogSave, markCatalogSaveInterrupted,
 };

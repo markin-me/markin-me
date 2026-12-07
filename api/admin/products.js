@@ -469,12 +469,12 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
             const tenantId = helpers.getTenantId(req);
             const [stores] = await db.query('SELECT id FROM ten_stores WHERE tenant_id=?', [tenantId]);
             for (const store of stores) {
-              await productPassportSnapshots.releaseCatalogSave({
+              await productPassportSnapshots.markCatalogSaveInterrupted({
                 tenantId, storeId: store.id, productIds: [savingProductId],
               });
             }
           } catch (error) {
-            console.error('Failed to release product catalog save after request error:', error);
+            console.error('Failed to mark product catalog save as interrupted:', error);
           }
         }
         return originalJson(payload);
