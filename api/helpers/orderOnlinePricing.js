@@ -442,28 +442,44 @@ function normalizeStoredIngredientQuantity(row, quantity) {
 
 async function normalizeProductConfiguration(conn, tenantId, productId, configuration, depth = 0, storedConfiguration = false) {
   if (configuration == null) return null;
-  const fail = () => { throw Object.assign(new Error('INVALID_PRODUCT_CONFIGURATION'), { status: 400 }); };
-  if (depth > 4) fail();
+  const fail = (reason = 'INVALID_SELECTION', context = {}) => {
+    throw Object.assign(new Error('INVALID_PRODUCT_CONFIGURATION'), {
+      status: 400, pricingContext: { reason, product_id: Number(productId), ...context },
+    });
+  };
+  if (depth > 4) fail('CONFIGURATION_DEPTH_LIMIT', { depth });
   if (typeof configuration !== 'object' || Array.isArray(configuration)) fail();
-  const result = { variant_group_id: null, variant_value_index: null, variant_label: '', ingredients: [] };
+  const result = { variant_group_id: null, variant_value_index: null, variant_label: '', variant_group: null, variants: [], ingredients: [] };
   if (configuration.variant_group_id != null) {
-    const [groups] = await conn.query(`SELECT vg.*, u.short_title AS unit_label FROM prod_variant_assignments va
+    const [groups] = await conn.query(`SELECT vg.*, va.default_value_index AS assignment_default_value_index, u.short_title AS unit_label FROM prod_variant_assignments va
       JOIN prod_variant_groups vg ON vg.tenant_id=va.tenant_id AND vg.id=va.variant_group_id
       LEFT JOIN prod_units u ON u.tenant_id=vg.tenant_id AND u.id=vg.unit_id
-      WHERE va.tenant_id=? AND va.product_id=? AND va.variant_group_id=? AND va.is_active=1 AND vg.is_active=1`, [tenantId, productId, configuration.variant_group_id]);
-    if (!groups.length) fail();
-    const values = typeof groups[0].values === 'string' ? JSON.parse(groups[0].values) : groups[0].values;
-    const index = configuration.variant_value_index;
-    if (!Number.isInteger(index) || index < 0 || index >= values.length) fail();
-    const [excluded] = await conn.query('SELECT value_index FROM prod_variant_value_exclusions WHERE tenant_id=? AND product_id=? AND variant_group_id=? AND value_index=?', [tenantId, productId, groups[0].id, index]);
-    if (excluded.length) fail();
-    result.variant_group_id = Number(groups[0].id);
-    result.variant_value_index = index;
-    result.variant_label = `${values[index]} ${groups[0].unit_label || ''}`.trim();
-    result.variant_group = { id: result.variant_group_id, unit_id: Number(groups[0].unit_id),
-      values, title: groups[0].title, default_value_index: index };
-    result.variants = [{ variant_group_id: result.variant_group_id, value_index: index,
-      value: values[index], label: values[index], unit_id: Number(groups[0].unit_id) }];
+      WHERE va.tenant_id=? AND va.product_id=? AND (? OR va.variant_group_id=?) AND va.is_active=1 AND vg.is_active=1
+      ORDER BY (va.variant_group_id=?) DESC, va.sort_order, vg.sort_order, vg.id`,
+      [tenantId, productId, storedConfiguration, configuration.variant_group_id, configuration.variant_group_id]);
+    if (!groups.length && !storedConfiguration) fail();
+    // Stored selections follow the product's current variant assignment, as recipe rows do below.
+    if (groups.length) {
+      const values = typeof groups[0].values === 'string' ? JSON.parse(groups[0].values) : groups[0].values;
+      const [exclusions] = await conn.query('SELECT value_index FROM prod_variant_value_exclusions WHERE tenant_id=? AND product_id=? AND variant_group_id=?', [tenantId, productId, groups[0].id]);
+      const excludedIndexes = new Set(exclusions.map(row => Number(row.value_index)));
+      let index = configuration.variant_value_index;
+      if (storedConfiguration && (Number(groups[0].id) !== Number(configuration.variant_group_id)
+          || !Number.isInteger(index) || index < 0 || index >= values.length || excludedIndexes.has(index))) {
+        const defaultIndex = Number(groups[0].assignment_default_value_index ?? groups[0].default_value_index ?? 0);
+        index = Number.isInteger(defaultIndex) && defaultIndex >= 0 && defaultIndex < values.length && !excludedIndexes.has(defaultIndex)
+          ? defaultIndex : values.findIndex((value, valueIndex) => !excludedIndexes.has(valueIndex));
+      }
+      if (!Number.isInteger(index) || index < 0 || index >= values.length) fail();
+      if (excludedIndexes.has(index)) fail();
+      result.variant_group_id = Number(groups[0].id);
+      result.variant_value_index = index;
+      result.variant_label = `${values[index]} ${groups[0].unit_label || ''}`.trim();
+      result.variant_group = { id: result.variant_group_id, unit_id: Number(groups[0].unit_id),
+        values, title: groups[0].title, default_value_index: index };
+      result.variants = [{ variant_group_id: result.variant_group_id, value_index: index,
+        value: values[index], label: values[index], unit_id: Number(groups[0].unit_id) }];
+    }
   }
   if (!Array.isArray(configuration.ingredients) || configuration.ingredients.length > 1000) fail();
   const [rows] = await conn.query(`SELECT i.*,p.name AS ingredient_name,p.price AS ingredient_price,
@@ -518,8 +534,28 @@ async function normalizeProductConfiguration(conn, tenantId, productId, configur
       FROM prod_option_assignments a JOIN prod_option_groups g ON g.tenant_id=a.tenant_id AND g.id=a.group_id AND g.is_active=1
       WHERE a.tenant_id=? AND a.assign_type='product' AND a.assign_id=? AND a.is_active=1`, [tenantId, productId]);
     const assignedGroupIds = new Set(groups.map(group => Number(group.id)));
-    const requestedOptions = configuredOptions.filter(value => !storedConfiguration || value.group_id == null
-      || assignedGroupIds.has(Number(value.group_id)));
+    // Older saved selections do not carry group_id. Resolve their current
+    // membership by item ID, rather than trusting optional snapshot metadata.
+    const optionIds = [...new Set([...configuredOptions.map(value => Number(value?.id)),
+      ...(storedConfiguration ? lockedRows.map(row => Number(row.option_item_id)) : [])])];
+    if (optionIds.some(id => !Number.isSafeInteger(id) || id <= 0)) fail('INVALID_OPTION_ID');
+    const [currentOptions] = optionIds.length ? await conn.query(`SELECT oi.*,g.is_packaging,
+      CASE WHEN g.is_packaging=1 THEN oi.configuration_json ELSE COALESCE(s.configuration_json,oi.configuration_json) END AS configuration_json,
+      p.name AS product_name FROM prod_option_items oi
+      JOIN prod_option_groups g ON g.tenant_id=oi.tenant_id AND g.id=oi.group_id AND g.is_active=1
+      JOIN prod_option_assignments a ON a.tenant_id=g.tenant_id AND a.group_id=g.id AND a.is_active=1
+      JOIN prod_products p ON p.tenant_id=oi.tenant_id AND p.id=oi.target_product_id AND p.is_active=1
+      LEFT JOIN prod_option_item_product_settings s ON s.tenant_id=oi.tenant_id AND s.option_item_id=oi.id AND s.product_id=a.assign_id AND s.group_id=oi.group_id
+      WHERE oi.tenant_id=? AND oi.id IN (?) AND oi.is_active=1 AND oi.target_type='product'
+        AND a.assign_type='product' AND a.assign_id=?
+        AND (g.is_packaging=1 OR NOT EXISTS (SELECT 1 FROM prod_option_item_exclusions e
+          WHERE e.tenant_id=oi.tenant_id AND e.product_id=? AND e.group_id=oi.group_id AND e.option_item_id=oi.id))`,
+      [tenantId, optionIds, productId, productId]) : [[]];
+    const optionById = new Map(currentOptions.map(option => [Number(option.id), option]));
+    const currentStoredIds = new Set(currentOptions.filter(option => assignedGroupIds.has(Number(option.group_id))
+      && (Number(option.is_packaging) !== 1 || lockedIds.has(Number(option.id))))
+      .map(option => Number(option.id)));
+    const requestedOptions = configuredOptions.filter(value => !storedConfiguration || currentStoredIds.has(Number(value.id)));
     if (storedConfiguration) {
       for (const row of lockedRows) {
         if (requestedOptions.some(value => Number(value.id) === Number(row.option_item_id))) continue;
@@ -530,22 +566,12 @@ async function normalizeProductConfiguration(conn, tenantId, productId, configur
     const selectedIds = new Set(), counts = new Map();
     for (const value of requestedOptions) {
       const id = Number(value.id), qty = Number(value.qty ?? value.quantity ?? 1);
-      if (!Number.isSafeInteger(id) || selectedIds.has(id) || !Number.isSafeInteger(qty) || qty < 1) fail();
+      if (!Number.isSafeInteger(id) || selectedIds.has(id) || !Number.isSafeInteger(qty) || qty < 1) fail('INVALID_OPTION_QUANTITY_OR_DUPLICATE', { option_item_id: id, quantity: qty });
       selectedIds.add(id);
-      const [options] = await conn.query(`SELECT oi.*,g.is_packaging,
-        CASE WHEN g.is_packaging=1 THEN oi.configuration_json ELSE COALESCE(s.configuration_json,oi.configuration_json) END AS configuration_json,
-        p.name AS product_name FROM prod_option_items oi
-        JOIN prod_option_groups g ON g.tenant_id=oi.tenant_id AND g.id=oi.group_id AND g.is_active=1
-        JOIN prod_option_assignments a ON a.tenant_id=g.tenant_id AND a.group_id=g.id AND a.is_active=1
-        JOIN prod_products p ON p.tenant_id=oi.tenant_id AND p.id=oi.target_product_id AND p.is_active=1
-        LEFT JOIN prod_option_item_product_settings s ON s.tenant_id=oi.tenant_id AND s.option_item_id=oi.id AND s.product_id=a.assign_id AND s.group_id=oi.group_id
-        WHERE oi.tenant_id=? AND oi.id=? AND oi.is_active=1 AND oi.target_type='product'
-          AND a.assign_type='product' AND a.assign_id=?
-          AND (g.is_packaging=1 OR NOT EXISTS (SELECT 1 FROM prod_option_item_exclusions e WHERE e.tenant_id=oi.tenant_id
-            AND e.product_id=? AND e.group_id=oi.group_id AND e.option_item_id=oi.id))`, [tenantId, id, productId, productId]);
-      const option = options[0];
-      if (!option || qty < Number(option.qty_min ?? 1) || qty > Number(option.qty_max ?? 1)) fail();
-      if (lockedIds.has(id) && qty !== Math.max(1, Number(option.qty_min || 1))) fail();
+      const option = optionById.get(id);
+      if (!option) fail('OPTION_NOT_ASSIGNED', { option_item_id: id });
+      if (qty < Number(option.qty_min ?? 1) || qty > Number(option.qty_max ?? 1)) fail('OPTION_QUANTITY_LIMIT', { option_item_id: id, quantity: qty });
+      if (lockedIds.has(id) && qty !== Math.max(1, Number(option.qty_min || 1))) fail('LOCKED_OPTION_QUANTITY', { option_item_id: id, quantity: qty });
       if (Number(option.is_packaging) && option.default_variant_group_id != null
           && ((value.variant_group_id != null && Number(value.variant_group_id) !== Number(option.default_variant_group_id))
             || (value.variant_value_index != null && Number(value.variant_value_index) !== Number(option.default_variant_value_index)))) fail();
@@ -567,7 +593,7 @@ async function normalizeProductConfiguration(conn, tenantId, productId, configur
     for (const group of groups.filter(group => Number(group.is_packaging) !== 1)) {
       const count = counts.get(Number(group.id)) || 0;
       if (count < Math.max(Number(group.minimum || 0), Number(group.is_required) === 1 && !lockedGroupIds.has(Number(group.id)) ? 1 : 0)
-        || (group.selection_type === 'single' && count > 1) || (group.maximum != null && count > Number(group.maximum))) fail();
+        || (group.selection_type === 'single' && count > 1) || (group.maximum != null && count > Number(group.maximum))) fail('OPTION_GROUP_SELECTION', { group_id: Number(group.id), count });
     }
     result.option_item_ids = result.option_items.map(value => value.id);
   }

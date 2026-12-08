@@ -88,8 +88,9 @@
         <div style="width:40%;height:100%;background:#f60;border-radius:2px;animation:splashBar 1.2s ease-in-out infinite;"></div>
       </div>
       <% } %>
+    </div>
       <% if ((pageClass || "").includes("page-shop") && !(pageClass || "").includes("page-kso")) { %>
-        <div class="app-modal-confirmation-panel" style="width:280px;max-width:80vw;min-height:0;padding:16px;border-radius:24px;background:var(--color-surface,#fff);color:var(--color-text,#111827);box-shadow:0 8px 28px rgba(0,0,0,.18);box-sizing:border-box;font:14px/1.4 var(--font-family,sans-serif);animation:none;">
+        <div style="position:absolute;left:50%;bottom:calc(24px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);width:min(560px,calc(100% - 48px));color:#fff;box-sizing:border-box;font:600 16px/1.4 var(--font-family,sans-serif);text-shadow:0 1px 4px rgba(0,0,0,.8);-webkit-text-stroke:.3px rgba(0,0,0,.45);">
           <div style="display:flex;align-items:center;gap:10px;">
             <div id="shopSplashPercent" style="flex:0 0 38px;font-variant-numeric:tabular-nums;">0%</div>
             <div id="shopSplashProgress" role="progressbar" aria-label="Готовность первой категории" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="flex:1;height:6px;background:var(--color-border,#e5e7eb);border-radius:3px;overflow:hidden;">
@@ -99,7 +100,6 @@
           <div id="shopSplashStatus" role="status" style="display:flex;align-items:center;justify-content:center;text-align:center;height:3em;margin-top:8px;">Загружаем интерфейс…</div>
         </div>
       <% } %>
-    </div>
     <style>
       @keyframes splashBar{0%{transform:translateX(-100%)}50%{transform:translateX(150%)}100%{transform:translateX(-100%)}}
       #shopSplash.is-done{opacity:0;pointer-events:none}

@@ -676,10 +676,28 @@
     const product = id ? productsById.get(id) : null;
     if (!id || !product) return false;
     const patch = stableValue(fields) || {};
+    const previousCategoryIds = uniqueIds([...(product.categoryIds || []), ...(product.category_ids || []), product.categoryId, product.category_id]);
+    const hasCategories = Object.prototype.hasOwnProperty.call(patch, 'category_ids') || Object.prototype.hasOwnProperty.call(patch, 'categoryIds');
     Object.keys(patch).forEach((key) => {
       if (patch[key] !== undefined) product[key === "stock" ? "stock_qty" : key] = patch[key];
     });
     const passport = passportsByProductId.get(id);
+    if (hasCategories) {
+      const next = uniqueIds(patch.category_ids ?? patch.categoryIds);
+      product.categoryIds = next;
+      product.category_ids = next;
+      if (!next.includes(Number(product.categoryId))) product.categoryId = next[0] || null;
+      product.category_id = product.categoryId;
+      updateProductCategoryIndex(id, previousCategoryIds, next);
+      if (passport?.editor) passport.editor.categories = next.map(id => ({ id }));
+      if (passport?.product) {
+        passport.product.category_ids = next; passport.product.categoryIds = next;
+        passport.product.categoryId = product.categoryId; passport.product.category_id = product.categoryId;
+      }
+      if (passport?.revision && (previousCategoryIds.length !== next.length || previousCategoryIds.some(id => !next.includes(id)))) {
+        delete passport.revision.storefront_revision;
+      }
+    }
     if (passport) {
       if (passport.product && typeof passport.product === "object") {
         Object.keys(patch).forEach((key) => {
@@ -1269,19 +1287,24 @@
       }
     }
     if (!scopeIsCurrent(targetScope, generation)) throw new Error("CATALOG_SCOPE_CHANGED");
-    const completedIds = requested.filter(id => !errors[id] && result.ready_ids.includes(id)
-      && typeof result.ready_revisions[id] === "string"
-      && getProductPersistedStorefrontRevision(id) === result.ready_revisions[id]
-      && !dirtyPassports.has(id) && !pendingMutationFields.get(id)?.size);
-    const skippedIds = requested.filter(id => !errors[id] && result.skipped_ids.includes(id));
-    const failedIds = requested.filter(id => !completedIds.includes(id) && !skippedIds.includes(id));
-    failedIds.forEach(id => { errors[id] ||= "PASSPORT_PREPARATION_NOT_CONFIRMED"; });
     notify("storefront-passports", requested, {
       readyIds: result.ready_ids, readyRevisions: result.ready_revisions,
       tenantId: result.tenant_id, storeId: result.store_id,
     });
     if (await flushPersistence() !== true) throw new Error("CATALOG_PERSIST_INCOMPLETE");
     if (!scopeIsCurrent(targetScope, generation)) throw new Error("CATALOG_SCOPE_CHANGED");
+    const completedIds = requested.filter(id => !errors[id] && result.ready_ids.includes(id)
+      && typeof result.ready_revisions[id] === "string"
+      && getProductPersistedStorefrontRevision(id) === result.ready_revisions[id]
+      && !dirtyPassports.has(id) && !pendingMutationFields.get(id)?.size);
+    const skippedIds = requested.filter(id => !errors[id] && result.skipped_ids.includes(id));
+    const failedIds = requested.filter(id => !completedIds.includes(id) && !skippedIds.includes(id));
+    failedIds.forEach(id => {
+      if (errors[id]) return;
+      errors[id] = !result.ready_ids.includes(id) ? "PRODUCT_PUBLICATION_NOT_CONFIRMED"
+        : getProductPersistedStorefrontRevision(id) !== result.ready_revisions[id] ? "PASSPORT_REVISION_NOT_CONFIRMED"
+        : pendingMutationFields.get(id)?.size ? "PRODUCT_CHANGED_DURING_PREPARATION" : "CATALOG_PERSIST_INCOMPLETE";
+    });
     if (failedIds.length && !allowPartial) {
       const error = new Error(errors[failedIds[0]]);
       error.productIds = failedIds;
@@ -1651,6 +1674,7 @@
     }
     const missing = requested.filter((id) => {
       if (options.force === true) return true;
+      if (options.storefrontRevisions?.[id] && durableStorefrontRevisions.get(id) !== options.storefrontRevisions[id]) return true;
       if (!requiredOrderReady) return !productsById.has(id);
       if (options.awaitPersistence === true) {
         return !(requiredEditorReady ? durableEditorReadyProductIds.has(id) : durableOrderReadyProductIds.has(id));
@@ -1658,7 +1682,7 @@
       const passport = passportsByProductId.get(id);
       return !(requiredEditorReady ? isEditorReadyPassport(passport) : isOrderReadyPassport(passport));
     });
-    const bypassPending = id => priority && requested.length === 1 &&
+    const bypassPending = id => !options.storefrontRevisions?.[id] && priority && requested.length === 1 &&
       (pendingByProductId.get(id)?.background === true || Number(pendingByProductId.get(id)?.productCount) > 1);
     const pendingIds = missing.filter((id) => pendingByProductId.has(id)
       && ((!requiredOrderReady && pendingByProductId.get(id).requiredCompleteness !== "summary")
@@ -1753,7 +1777,7 @@
     // A concurrent force/foreground request may replace the request we awaited.
     // Wait for its result instead of returning before the owning load finishes.
     while (requiredOrderReady && scopeIsCurrent(targetScope, generation)) {
-      const owningRequests = [...new Set(requested.map(id => pendingByProductId.get(id)?.promise).filter(Boolean))];
+      const owningRequests = [...new Set(missing.map(id => pendingByProductId.get(id)?.promise).filter(Boolean))];
       if (!owningRequests.length) break;
       await Promise.all(owningRequests);
     }
@@ -1779,6 +1803,15 @@
         error.storage = true;
         throw error;
       }
+    }
+    const stalePublished = requested.filter(id => options.storefrontRevisions?.[id]
+      && durableStorefrontRevisions.get(id) !== options.storefrontRevisions[id]);
+    if (stalePublished.length && options.force !== true) {
+      await ensureProducts(stalePublished, { ...options, force: true });
+    }
+    if (requested.some(id => options.storefrontRevisions?.[id]
+        && durableStorefrontRevisions.get(id) !== options.storefrontRevisions[id])) {
+      throw new Error('PRODUCT_PUBLISHED_REVISION_CHANGED');
     }
     const result = new Map();
     requested.forEach((id) => result.set(id, productsById.get(id) || null));
@@ -1872,7 +1905,7 @@
     return { ...combo, blocks };
   }
 
-  function getComboForOrder(comboId) {
+  function getComboForOrder(comboId, { getProductPrice } = {}) {
     const combo = getCombo(comboId);
     if (!combo) return null;
     const blocks = combo.blocks.map((block) => ({
@@ -1886,7 +1919,8 @@
     }));
     const isAvailable = blocks.every((block) => block.products.length >= Math.max(1, Number(block.min_select || 1)));
     const basePrice = blocks.reduce((sum, block) => {
-      const prices = block.products.map((product) => Number(product.price || 0)).filter(Number.isFinite);
+      const prices = block.products.map((product) => Number(getProductPrice ? getProductPrice(product) : product.price || 0))
+        .filter(Number.isFinite);
       return sum + (prices.length ? Math.min(...prices) : 0);
     }, 0);
     const discountPercent = Math.max(0, Number(combo.discount_percent || 0));
@@ -2172,7 +2206,7 @@
           return;
         }
         if (change.operation === "delete") deletes.push(Number(change.entity_id));
-        else if (durableOrderReadyProductIds.has(Number(change.entity_id))) refresh.push(Number(change.entity_id));
+        else refresh.push(Number(change.entity_id));
       });
       if (referenceChanged) {
         editorReferences = { units: {}, unitConversions: [], relatedProductUnitLinks: {} };
@@ -2298,6 +2332,25 @@
         const payload = JSON.parse(data || "{}");
         const eventRevision = revision(payload.revision);
         syncReconnectAttempts = 0;
+        if (eventName === "published") {
+          void (async () => {
+            await reconcile({ targetRevision: eventRevision });
+            if (source !== syncSource || generation !== scopeGeneration) return;
+            const ids = uniqueIds(payload.product_ids).filter(id => {
+              const product = productsById.get(id);
+              return !product || (Number(product.is_active ?? product.active ?? 1) === 1
+                && Number(product.site_visibility ?? product.visible ?? 1) === 1);
+            });
+            for (let offset = 0; offset < ids.length; offset += 100) {
+              if (source !== syncSource || generation !== scopeGeneration) return;
+              await ensureProducts(ids.slice(offset, offset + 100), {
+                requiredCompleteness: "editor-ready", force: !payload.ready_revisions,
+                storefrontRevisions: payload.ready_revisions, priority: true, awaitPersistence: true,
+              });
+            }
+          })().catch(error => console.error("Published admin catalog refresh failed:", error));
+          return;
+        }
         if (revisionGreater(eventRevision, manifest.durableRevision)) {
           void requestReconcile({ reason: "sse", targetRevision: eventRevision });
         } else if (eventName === "snapshot") {
@@ -2339,7 +2392,7 @@
             buffer = buffer.slice(boundary + 2);
             const eventName = frame.split("\n").find((line) => line.startsWith("event:"))?.slice(6).trim() || "message";
             const data = frame.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
-            if ((eventName === "snapshot" || eventName === "change") && data) onRevision(data, eventName);
+            if ((eventName === "snapshot" || eventName === "change" || eventName === "published") && data) onRevision(data, eventName);
             boundary = buffer.indexOf("\n\n");
           }
           if (chunk.done) break;

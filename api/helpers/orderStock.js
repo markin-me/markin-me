@@ -248,7 +248,21 @@ function createStockAvailabilityContext({ db, tenantId, storeId }) {
   const records = new Map();
   return {
     db, tenantId: Number(tenantId), storeId: Number(storeId),
+    packagingGroupsByProduct: new Map(),
     resolveUnitFactor: createUnitFactorResolver(db, tenantId),
+    async preloadProducts(productIds) {
+      const visited = new Set();
+      let pending = [...new Set(productIds.map(Number).filter(id => id > 0))];
+      while (pending.length) {
+        pending.forEach(id => visited.add(id));
+        const [, ingredients] = await Promise.all([
+          this.load('products', pending, ids => loadProductData(db, tenantId, ids)),
+          this.load('ingredients', pending, ids => loadDefaultIngredientsByParentProducts(db, tenantId, ids)),
+        ]);
+        pending = [...new Set([...ingredients.values()].flatMap(rows => rows.map(row => row.ingredientId)))]
+          .filter(id => !visited.has(id));
+      }
+    },
     async load(name, ids, loader) {
       if (!records.has(name)) records.set(name, new Map());
       const cache = records.get(name);
@@ -263,8 +277,8 @@ function createStockAvailabilityContext({ db, tenantId, storeId }) {
   };
 }
 
-async function resolveOrderPackaging(db, tenantId, items) {
-  const groupsByProduct = new Map();
+async function resolveOrderPackaging(db, tenantId, items, context = null) {
+  const groupsByProduct = context ? context.packagingGroupsByProduct : new Map();
 
   async function resolveOptions(productId, selection, includePackaging, depth = 0) {
     if (!productId || depth > 4) return [];
@@ -358,7 +372,7 @@ async function buildDeductions({ db, tenantId, items, context = null }) {
   const optionItemIdsSet = new Set();
   const parentProductIdsNeedingDefaultIngredientsSet = new Set();
 
-  const normalizedItems = await resolveOrderPackaging(db, tenantId, Array.isArray(items) ? items : []);
+  const normalizedItems = await resolveOrderPackaging(db, tenantId, Array.isArray(items) ? items : [], context);
 
   for (const item of normalizedItems) {
     if (!item) continue;

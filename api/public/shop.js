@@ -5291,13 +5291,16 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     return roundPrice(minPrice);
   }
 
-  async function calculatePublicCatalogPrices(tenantId, storeId, items, roundPrice, conversion) {
+  function createPublicPricingDb() {
     const queries = new Map();
-    const pricingDb = { query(sql, params) {
+    return { query(sql, params) {
       const key = JSON.stringify([sql, params]);
       if (!queries.has(key)) queries.set(key, db.query(sql, params));
       return queries.get(key);
     } };
+  }
+
+  async function calculatePublicCatalogPrices(tenantId, storeId, items, roundPrice, conversion, pricingDb = createPublicPricingDb()) {
     const revision = await catalogSync.getManifest({ db, tenantId, storeId });
     const rounding = [roundPrice(1.2345), roundPrice(1.7654)];
     const results = await mapWithConcurrency(items, 4, async item => {
@@ -5313,7 +5316,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
             conversion, validateAvailability: false });
           return prices.get(configuredItem);
         } catch (error) {
-          if (error.code === 'BAD_ITEMS') error.catalogProductId = Number(item.product_id);
+          error.catalogProductId = Number(item.product_id);
           throw error;
         }
       });
@@ -5322,7 +5325,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     return new Map(results);
   }
 
-  async function enrichProductsWithDisplayPrice(rows, tenantId, storeId) {
+  async function enrichProductsWithDisplayPrice(rows, tenantId, storeId, passportDetails = null) {
     if (!rows.length) return;
     const productIds = [...new Set(rows.map((r) => Number(r.id)).filter(Boolean))];
     if (!productIds.length) return;
@@ -5744,7 +5747,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       return config?.mode === 'auto' || (config?.mode !== 'manual' && row.price_source === 'auto');
     });
     if (automaticRows.length) {
-      const details = await buildPublicProductPassportDetails(tenantId, storeId, automaticRows.map(row => Number(row.id)));
+      const details = passportDetails || await buildPublicProductPassportDetails(tenantId, storeId, automaticRows.map(row => Number(row.id)));
       const items = automaticRows.map(row => ({ ...details.defaultConfigs[Number(row.id)], product_id: Number(row.id), qty: 1 }));
       const prices = await calculatePublicCatalogPrices(tenantId, storeId, items, roundPrice, getConversionFactor);
       automaticRows.forEach((row, index) => {
@@ -14434,6 +14437,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
    * (РЎРѓ РЎС“РЎвЂЎРЎвЂРЎвЂљР С•Р С Р Р†Р В°РЎР‚Р С‘Р В°Р Р…РЎвЂљР С•Р Р†/Р С—Р С•РЎР‚РЎвЂ Р С‘Р в„– РІР‚вЂќ Р В±Р ВµРЎР‚РЎвЂРЎвЂљРЎРѓРЎРЏ Р СР С‘Р Р…Р С‘Р СРЎС“Р С Р С—Р С• Р Р†РЎРѓР ВµР С Р Р†Р В°РЎР‚Р С‘Р В°Р Р…РЎвЂљР В°Р С РЎвЂљР С•Р Р†Р В°РЎР‚Р В°), РЎРѓРЎС“Р СР СР С‘РЎР‚РЎС“Р ВµР С, Р С—РЎР‚Р С‘Р СР ВµР Р…РЎРЏР ВµР С РЎРѓР С”Р С‘Р Т‘Р С”РЎС“ Р С”Р С•Р СР В±Р С•.
    */
   async function calculateComboProductPrices(tenantId, storeId, products, roundPrice, minimum = false) {
+    const pricingDb = createPublicPricingDb();
     const ids = [...new Set(products.map(row => Number(row.product_id || row.id)).filter(id => id > 0))];
     const details = await buildPublicProductPassportDetails(tenantId, storeId, ids);
     const candidates = new Map();
@@ -14456,12 +14460,12 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         ? group.visible_value_indexes : [preset?.variant_value_index ?? defaultIndex];
       const choices = await mapWithConcurrency(indexes, 4, async index => {
         const selection = { ...configuration, variant_value_index: index };
-        const normalized = preset ? await normalizeProductConfiguration(db, tenantId, id, selection, 0, true) : selection;
+        const normalized = preset ? await normalizeProductConfiguration(pricingDb, tenantId, id, selection, 0, true) : selection;
         return { ...selection, ...normalized, product_id: id, qty: 1 };
       });
       candidates.set(row, choices);
     }
-    const prices = await calculatePublicCatalogPrices(tenantId, storeId, [...candidates.values()].flat(), roundPrice, getConversionFactorMap(tenantId, db));
+    const prices = await calculatePublicCatalogPrices(tenantId, storeId, [...candidates.values()].flat(), roundPrice, getConversionFactorMap(tenantId, db), pricingDb);
     return new Map([...candidates].map(([row, choices]) => {
       const selected = choices.reduce((best, choice) => !best || prices.get(choice).unitPrice < prices.get(best).unitPrice ? choice : best, null);
       return [row, { configuration: selected, price: prices.get(selected).unitPrice }];
@@ -14662,6 +14666,20 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     try {
       const tenantId = helpers.getTenantId(req);
       const storeId = helpers.getStoreId(req);
+      if (req.query.prepared_catalog === '1') {
+        const catalog = await productPassportSnapshots.readPublishedCatalog({ db, tenantId, storeId, catalogId: req.query.catalog_id });
+        const [categories] = await db.query(
+          'SELECT id FROM prod_categories WHERE tenant_id=? AND cart_visibility=1 AND is_active=1 ORDER BY sort_order,id', [tenantId]);
+        const categoryIds = categories.map(category => Number(category.id)).filter(id => catalog.refs.category?.[id]);
+        if (!categoryIds.length) return res.json({ ok: true, data: [], catalog_id: catalog.id });
+        const bundle = await readPreparedStorefrontBundle(tenantId, storeId, { catalog_id: catalog.id, category_ids: categoryIds });
+        const products = new Map();
+        categoryIds.forEach(id => (bundle.data[id] || []).forEach(product => {
+          if (!products.has(Number(product.id))) products.set(Number(product.id), product);
+        }));
+        res.set('Cache-Control', 'no-store');
+        return res.json({ ok: true, data: [...products.values()].slice(0, 30), catalog_id: catalog.id });
+      }
       const cacheKey = makePublicCacheKey('cart-upsell', { tenantId, storeId });
       const cached = getPublicCache(cacheKey);
       if (cached) {
@@ -16157,7 +16175,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
 
     const ingredientsByProductId = {};
     ids.forEach((id) => { ingredientsByProductId[id] = []; });
-    const relatedProductIds = new Set(ids);
+    const relatedProductIds = new Set([...ids, ...getPositiveIds(options.recipeProductIds || [])]);
     (Array.isArray(ingredientRows) ? ingredientRows : []).forEach((row) => {
       const productId = Number(row.product_id || 0);
       const ingredientId = Number(row.ingredient_id || 0);
@@ -16280,7 +16298,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         });
         relatedProductIds.add(ingredientId);
       });
-      if (options.includeEditorData) pendingRecipeIds = getPositiveIds([...relatedProductIds].filter(id => !visitedRecipeIds.has(id)));
+      pendingRecipeIds = getPositiveIds([...relatedProductIds].filter(id => !visitedRecipeIds.has(id)));
     }
 
     const relatedIds = getPositiveIds([...relatedProductIds]);
@@ -16818,22 +16836,26 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         attachProductThumbs(p);
         p.is_available = p.stock_qty == null || Number(p.stock_qty) > 0;
       }
+      const rowIds = rows.map((row) => Number(row.id || 0)).filter((id) => id > 0).sort((a, b) => a - b);
+      const detailsTask = buildPublicProductPassportDetails(tenantId, storeId, rowIds, !includeInactiveHidden);
+      const [details, support] = await Promise.all([
+        detailsTask,
+        detailsTask.then(details => buildPublicFullProductPassportSupport(tenantId, storeId, rowIds, {
+          includeEditorData: includeInactiveHidden,
+          recipeProductIds: Object.values(details.optionGroupsByProduct || {}).flatMap(groups => groups
+            .flatMap(group => group.items || []).flatMap(item => [item.target_product_id,
+              ...(item.packaging_groups || []).flatMap(group => (group.items || []).map(entry => entry.target_product_id))])),
+        })),
+      ]);
+      markStage('passport_details');
       if (!options.snapshot) await applyPublicProductAvailability(rows, tenantId, storeId);
       await applyPublicProductBlocksToRows(rows, tenantId, storeId, { includeEditorData: includeInactiveHidden });
       await applyPublicProductNutrition(rows, tenantId);
-      await enrichProductsWithDisplayPrice(rows, tenantId, storeId);
+      await enrichProductsWithDisplayPrice(rows, tenantId, storeId, details);
       await enrichProductsWithDiscounts(rows, tenantId, storeId);
       await attachPublicProductCategoryIds(rows, tenantId);
 
-      const rowIds = rows.map((row) => Number(row.id || 0)).filter((id) => id > 0).sort((a, b) => a - b);
       markStage('passport_product_data');
-      const [details, support] = await Promise.all([
-        buildPublicProductPassportDetails(tenantId, storeId, rowIds, !includeInactiveHidden),
-        buildPublicFullProductPassportSupport(tenantId, storeId, rowIds, {
-          includeEditorData: includeInactiveHidden,
-        }),
-      ]);
-      markStage('passport_details');
       const availabilityByProductId = options.snapshot ? new Map()
         : await buildPublicFullProductAvailabilityMap(tenantId, storeId, rows, details);
 
@@ -16857,7 +16879,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
             if (!(id > 0) || id === productId || related.has(id)) continue;
             related.add(id);
             relatedProductIds.add(id);
-            for (const ingredient of support.nestedIngredientsByProductId?.[id] || []) pending.push(Number(ingredient.ingredient_id));
+            for (const ingredient of support.ingredientsByProductId?.[id] ?? support.nestedIngredientsByProductId?.[id] ?? []) pending.push(Number(ingredient.ingredient_id));
           }
           dependenciesByProduct.set(productId, related);
         }
@@ -16883,7 +16905,15 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         const passport = buildPublicFullProductPassport(product, details, support, availabilityByProductId);
         if (!includeInactiveHidden) {
           passport.dependencies_included = true;
-          passport.dependency_ids = [...dependenciesByProduct.get(id)];
+          passport.dependency_ids = [...dependenciesByProduct.get(id)].sort((a, b) => a - b);
+          passport.nestedIngredients = Object.fromEntries(passport.dependency_ids.map(relatedId => [relatedId,
+            (support.ingredientsByProductId?.[relatedId] ?? support.nestedIngredientsByProductId?.[relatedId] ?? []).map(ingredient => {
+              // A dependency may also be a root in this batch. Both query paths
+              // must produce the same nested recipe representation.
+              const { product_id, ingredient_photos_json, nutrition_per_100g, nutrition_incomplete,
+                unit_to_grams_factor, ...recipe } = sanitizePublicIngredient(ingredient);
+              return { ...recipe, parent_product_id: relatedId };
+            })]));
           passport.relatedProducts = Object.fromEntries([...dependenciesByProduct.get(id)]
             .filter(relatedId => relatedProducts.has(relatedId))
             .map(relatedId => [relatedId, relatedProducts.get(relatedId)]));
@@ -17021,7 +17051,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     return result;
   }
 
-  async function buildPreparedStorefrontCatalog(tenantId, storeId, { previousRecords }) {
+  async function buildPreparedStorefrontCatalog(tenantId, storeId, { previous: previousCatalog, previousRecords }) {
     const previous = new Map([...previousRecords.values()].map(row => [`${row.type}:${row.entityId}`, row]));
     const categories = await buildPublicCategoryTree(tenantId);
     const flatCategories = categories.flatMap(category => [category, ...(category.children || [])]);
@@ -17029,7 +17059,9 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       db.query('SELECT id FROM prod_products WHERE tenant_id=? AND is_active=1 AND site_visibility=1 ORDER BY id', [tenantId]),
       db.query('SELECT product_id,category_id,sort_order,id FROM prod_product_categories WHERE tenant_id=? ORDER BY category_id,sort_order,id', [tenantId]),
       db.query('SELECT * FROM prod_combos WHERE tenant_id=? AND is_active=1 ORDER BY sort_order,id', [tenantId]),
-      db.query('SELECT * FROM prod_combo_blocks WHERE tenant_id=? ORDER BY sort_order,id', [tenantId]),
+      db.query(`SELECT b.* FROM prod_combo_blocks b WHERE b.tenant_id=? AND EXISTS (
+        SELECT 1 FROM prod_combo_set_blocks sb JOIN prod_combos c ON c.tenant_id=sb.tenant_id AND c.id=sb.combo_id
+        WHERE sb.tenant_id=b.tenant_id AND sb.block_id=b.id AND c.is_active=1) ORDER BY b.sort_order,b.id`, [tenantId]),
       db.query(`SELECT bp.id AS relation_id,bp.block_id,bp.product_id,bp.sort_order,bp.is_default,bp.configuration_json,
         p.name AS product_name,p.description_short AS product_description_short,p.price,p.base_qty,p.base_unit_id,p.unit_id,
         p.sale_mode,p.preorder_settings_json,p.photos_json AS product_photos_json
@@ -17037,23 +17069,60 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         WHERE bp.tenant_id=? AND p.is_active=1 AND p.site_visibility=1 ORDER BY bp.block_id,bp.sort_order,bp.id`, [tenantId]),
     ]);
     const ids = productRows.map(row => Number(row.id));
-    const passports = await productPassportSnapshots.readPassports({ db, tenantId, storeId, productIds: ids, includeRevision: true });
+    const checkpoint = previousCatalog?.payload.checkpoint_revision;
+    const [[checkpointRows = []], [changes = []], [dirtyRows = []]] = checkpoint ? await Promise.all([
+      db.query('SELECT id FROM catalog_changes WHERE tenant_id=? AND store_id=? AND id=? LIMIT 1', [tenantId, storeId, checkpoint]),
+      db.query("SELECT entity_type,entity_id,operation FROM catalog_changes WHERE tenant_id=? AND store_id=? AND id>? AND operation<>'stock'", [tenantId, storeId, checkpoint]),
+      db.query("SELECT product_id FROM prod_product_passport_snapshots WHERE tenant_id=? AND store_id=? AND (status<>'ready' OR schema_version<>?)", [tenantId, storeId, productPassportSnapshots.schemaVersion]),
+    ]) : [[], [], []];
+    // A missing/expired checkpoint or a shared definition change requires the
+    // existing validator. Ordinary product edits only load affected passports.
+    const validateAll = !checkpointRows?.length || changes.some(change =>
+      !['product', 'category', 'combo', 'combo-block', 'checkout_settings', 'promotion'].includes(change.entity_type)
+      || (change.entity_type === 'product' && change.entity_id == null));
+    const changedIds = new Set(changes.filter(change => change.entity_type === 'product').map(change => Number(change.entity_id)));
+    const dependencyChanges = new Set(changes.filter(change => change.entity_type === 'product' && change.operation !== 'metadata').map(change => Number(change.entity_id)));
+    const dirtyIds = new Set(dirtyRows.map(row => Number(row.product_id)));
+    const passports = {};
+    const loadIds = ids.filter(id => {
+      const old = previous.get(`product:${id}`)?.payload;
+      if (validateAll || !old
+          || dirtyIds.has(id) || changedIds.has(id)
+          || old.dependency_ids.some(dependency => dependencyChanges.has(Number(dependency)))) return true;
+      passports[id] = old;
+      return false;
+    });
+    Object.assign(passports, await productPassportSnapshots.readPassports({ db, tenantId, storeId, productIds: loadIds, includeRevision: true }));
     if (ids.some(id => !passports[id])) throw new Error('CATALOG_PRODUCTS_INCOMPLETE');
-    const entities = ids.map(id => ({ type: 'product', id, payload: passports[id], refs: {
-      product_ids: passports[id].dependency_ids, storefront_revision: passports[id].storefront_revision,
-    } }));
+    const entities = ids.map(id => {
+      const old = previous.get(`product:${id}`);
+      const passport = old && (old.payload === passports[id]
+        || productPassportSnapshots.getPassportContentRevision(old.payload)
+          === productPassportSnapshots.getPassportContentRevision(passports[id]))
+        ? old.payload : passports[id];
+      passports[id] = passport;
+      return { type: 'product', id, payload: passport, refs: {
+        product_ids: passport.dependency_ids, storefront_revision: passport.storefront_revision,
+      } };
+    });
     const blocks = {};
-    for (const row of blockRows) {
+    const blockInputs = blockRows.map(row => {
       const products = relations.filter(relation => Number(relation.block_id) === Number(row.id));
       const source = JSON.stringify([row, products.map(product => [product,
         passports[product.product_id]?.storefront_revision])]);
       const signature = crypto.createHash('sha256').update(source).digest('hex');
       const old = previous.get(`combo_block:${row.id}`);
+      return { row, products, signature, old };
+    });
+    const changedBlockProducts = blockInputs.filter(input => input.old?.refs.source_signature !== input.signature)
+      .flatMap(input => input.products);
+    const minimumPrices = changedBlockProducts.length
+      ? await calculateComboProductPrices(tenantId, storeId, changedBlockProducts, value => Math.round(Number(value) * 100) / 100, true)
+      : new Map();
+    for (const { row, products, signature, old } of blockInputs) {
       let payload;
       if (old?.refs.source_signature === signature) payload = old.payload;
       else {
-        const round = value => Math.round(Number(value) * 100) / 100;
-        const minimumPrices = products.length ? await calculateComboProductPrices(tenantId, storeId, products, round, true) : new Map();
         payload = { block_id: Number(row.id), block_title: row.title || '',
           min_select: Math.max(1, Number(row.min_select) || 1), max_select: Math.max(1, Number(row.max_select) || 1),
           products: products.map(product => ({ ...product,
@@ -17112,7 +17181,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       counts: { products: ids.length, categories: flatCategories.length, combos: entities.filter(entity => entity.type === 'combo').length, blocks: blockRows.length } } };
   }
 
-  async function buildPreparedStorefrontStates(tenantId, storeId, { catalog, records, productIds, affectedComboIds = [], full }) {
+  async function buildPreparedStorefrontStates(tenantId, storeId, { catalog, records, productIds, affectedComboIds = [], full, preparedBlocks = false }) {
     const products = Object.fromEntries(Object.entries(catalog.refs.product || {}).map(([id, snapshot]) => [id, records.get(String(snapshot)).payload]));
     const requested = new Set(productIds.map(Number));
     const ids = Object.keys(products).map(Number).filter(id => full || requested.has(id)
@@ -17144,8 +17213,13 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const blocks = [];
       for (const block of blockRows) {
         if (!blockPrices.has(block.block_id)) {
-          const prices = block.products.length ? await calculateComboProductPrices(tenantId, storeId, block.products, value => Math.round(Number(value) * 100) / 100, true) : new Map();
-          blockPrices.set(block.block_id, { ...block, products: block.products.map(product => ({ ...product, min_price: prices.get(product).price })) });
+          if (preparedBlocks) {
+            // Structural preparation already priced these exact block versions.
+            blockPrices.set(block.block_id, block);
+          } else {
+            const prices = block.products.length ? await calculateComboProductPrices(tenantId, storeId, block.products, value => Math.round(Number(value) * 100) / 100, true) : new Map();
+            blockPrices.set(block.block_id, { ...block, products: block.products.map(product => ({ ...product, min_price: prices.get(product).price })) });
+          }
         }
         blocks.push(blockPrices.get(block.block_id));
       }
@@ -17237,9 +17311,10 @@ window.location.replace(${JSON.stringify(redirectUrl)});
   productPassportSnapshots.configure({
     db, builder: buildProductPassportSnapshotPayloads,
     catalogBuilder: buildPreparedStorefrontCatalog, stateBuilder: buildPreparedStorefrontStates,
-    onCatalogPublished: ({ tenantId, storeId, catalogId, revision, productIds, categoryIds, stateOnly }) => {
+    onCatalogPublished: ({ tenantId, storeId, catalogId, revision, productIds, categoryIds, stateOnly, readyRevisions }) => {
       ordersEvents?.publish(tenantId, storeId, stateOnly ? 'catalog.state.changed' : 'catalog.published', {
         catalog_id: catalogId, revision, product_ids: productIds, category_ids: categoryIds || [],
+        ...(readyRevisions ? { ready_revisions: readyRevisions } : {}),
       });
     },
     onStatusChanged: ({ tenantId, storeId, productIds }) => {
@@ -18735,6 +18810,10 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           });
         });
       }
+      await stockContext.preloadProducts([
+        ...ids,
+        ...Object.values(result).flatMap(config => (config.option_items || []).map(item => Number(item.target_product_id))),
+      ]);
       for (const config of Object.values(result)) {
         for (const item of (config.option_items || [])) {
           const ingredients = targetIngredientsByProductId.get(Number(item.target_product_id || 0)) || [];
@@ -19011,17 +19090,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
 
       }
 
-      for (const pid of ids) {
-        const entry = result[pid] || {
-          option_item_ids: [],
-          option_items: [],
-          ingredients: [],
-          ingredient_price_diff: 0,
-          variant_group_id: null,
-          variant_value_index: null,
-          variant_label: '',
-          variant_unit_price: 0,
-        };
+      for (const [pid, entry] of Object.entries(result)) {
         const product = productsById.get(Number(pid));
         entry.display_price = Number(entry.variant_unit_price || product?.price || 0)
           + Number(entry.ingredient_price_diff || 0)
@@ -19085,7 +19154,9 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       if (req.body?.prepared_catalog === true) {
         const catalog = await productPassportSnapshots.readPublishedCatalog({ db, tenantId, storeId, catalogId: req.body.catalog_id });
         const availableIds = ids.filter(id => catalog.refs.product?.[id]);
-        if (availableIds.length !== ids.length) throw Object.assign(new Error('PRODUCT_NOT_PUBLISHED'), { httpStatus: 404 });
+        if (availableIds.length !== ids.length) throw Object.assign(new Error('PRODUCT_NOT_PUBLISHED'), {
+          httpStatus: 404, catalog_id: catalog.id, product_ids: ids.filter(id => !catalog.refs.product?.[id]),
+        });
         const data = await productPassportSnapshots.readPreparedStates({ db, tenantId, storeId,
           type: 'product_state', entityIds: ids, inputRefs: catalog.refs.product });
         const comboStates = await productPassportSnapshots.readPreparedStates({ db, tenantId, storeId, type: 'combo_state',
@@ -19095,7 +19166,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const timings = [];
       const result = await buildPublicEffectiveConfigs(tenantId, storeId, ids, timings);
       for (const timing of timings) res.append('Server-Timing', timing);
-      res.json({ ok: true, data: result });
+      res.json({ ok: true, data: result, unavailable_ids: ids.filter(id => !Object.prototype.hasOwnProperty.call(result, id)) });
     } catch (e) {
       console.error(e);
       res.status(e.httpStatus || 500).json({ ok: false, error: e.code || e.message || 'DB_ERROR' });

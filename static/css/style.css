@@ -33685,7 +33685,30 @@ body:is(.page-new-order,.new-order-editor-active) .page-col-left > .panel:not(#c
 
 .modal-backdrop.cash-payment-modal-backdrop{
   z-index:4000;
+  background:rgba(15,23,42,.66);
 }
+
+@media (min-width:769px){
+  .app-modal.cash-payment-app-modal{
+    top:20px;
+    right:20px;
+    left:auto;
+    width:min(486px, calc(100vw - 40px)) !important;
+    max-width:calc(100vw - 40px) !important;
+    height:calc(100dvh - 40px) !important;
+    max-height:calc(100dvh - 40px) !important;
+    border:0;
+    border-radius:34px !important;
+    box-shadow:0 20px 60px rgba(15,23,42,.35) !important;
+    transform:translateX(44px);
+    opacity:0;
+    transition:transform 280ms cubic-bezier(.2,.9,.25,1), opacity 220ms ease;
+  }
+  .app-modal.cash-payment-app-modal.is-open{transform:translateX(0);opacity:1}
+}
+
+.app-modal.cash-payment-app-modal .app-modal-body{scrollbar-width:none;-ms-overflow-style:none}
+.app-modal.cash-payment-app-modal .app-modal-body::-webkit-scrollbar{display:none}
 
 .app-modal.cash-payment-app-modal .app-modal-header{
   min-height:64px !important;
@@ -33730,16 +33753,21 @@ body:is(.page-new-order,.new-order-editor-active) .page-col-left > .panel:not(#c
 }
 
 .app-modal.cash-payment-app-modal.cash-payment-modal--deferred-action #appModalSecondarySaveBtn{
-  grid-column:1 / -1;
+  grid-column:2;
   grid-row:1;
+  background:var(--color-primary);
+  border-color:transparent;
+  color:var(--on-primary);
 }
-.app-modal.cash-payment-app-modal.cash-payment-modal--deferred-action #appModalCancelBtn{
-  grid-column:1;
-  grid-row:2;
+.app-modal.cash-payment-app-modal.cash-payment-modal--deferred-action #appModalSecondarySaveBtn:hover{
+  background:var(--color-primary-hover);
 }
 .app-modal.cash-payment-app-modal.cash-payment-modal--deferred-action #appModalSaveBtn{
-  grid-column:2;
-  grid-row:2;
+  grid-column:1;
+  grid-row:1;
+  background:var(--surface-2, #f3f4f6);
+  border-color:var(--border, #e1e4eb);
+  color:var(--text, #222b3a);
 }
 .app-modal.cash-payment-app-modal.cash-payment-modal--deferred-action #appModalFooterNotice{
   grid-column:1 / -1;
@@ -37121,3 +37149,10 @@ body.page-products .product-row-photo-select .product-passport-ready{
   color:#fff;font-size:10px;line-height:1;font-weight:800;pointer-events:none;
 }
 body.page-products .product-row-photo-select .product-passport-ready.hidden{display:none}
+body.page-products .product-row-photo-select .product-passport-ready.is-error{background:#dc2626}
+body.page-products .product-publication-status{display:block;color:#a65a12;font-size:10px;line-height:14px}
+body.page-products .product-publication-status.is-error{color:#dc2626}
+body.page-products .product-publication-error{
+  margin:12px;padding:12px;border:1px solid #fecaca;border-radius:12px;
+  background:#fef2f2;color:#991b1b;font-size:13px;
+}

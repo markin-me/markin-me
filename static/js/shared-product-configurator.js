@@ -2,7 +2,8 @@
 SharedProductRuntime.register(function (runtime) {
   "use strict";
 
-async function renderProductDetailsInto(container, product, { onBack, cartKey, prefillItem, readOnly, favoriteButton, mode, onSave, cartContext, configurationOnly = false, showIngredientControls = true, expandOptions = false, giftQuantity = null, saveLabel = 'Сохранить', inlineActions = false, transformPrice = null, isCurrent } = {}) {
+async function renderProductDetailsInto(container, product, { onBack, cartKey, prefillItem, readOnly, favoriteButton, mode, onSave, cartContext, configurationOnly = false, showIngredientControls = true, expandOptions = false, giftQuantity = null, saveLabel = 'Сохранить', presentation = false, inlineActions = false, transformPrice = null, isCurrent } = {}) {
+  const renderOptions = arguments[2];
   if (!container || (isCurrent && !isCurrent())) return;
   const renderGeneration = Number(container.__shopProductRenderGeneration || 0) + 1;
   container.__shopProductRenderGeneration = renderGeneration;
@@ -1202,6 +1203,7 @@ optionGroups.forEach((group) => {
       guardDraftMutation,
       getQuantity: () => qty,
       groupPackaging: isAdminOrderMode,
+      presentation,
       showIngredientControls,
       expandOptions,
       getPreorderConfiguration: () => ({ option_items: runtime.collectSelectedOptionItems(optionGroups, selectionState) }),
@@ -1457,7 +1459,7 @@ optionGroups.forEach((group) => {
     });
   }
 
-  if (window.AppModal?.isOpen && window.AppModal.isOpen()) {
+  if (!presentation && window.AppModal?.isOpen && window.AppModal.isOpen()) {
     runtime.setSheetHeaderMode("product", {
       onBack,
       favoriteBuildSnapshot: buildCurrentProductFavoriteSnapshot,
@@ -1490,7 +1492,7 @@ optionGroups.forEach((group) => {
   container.replaceChildren(wrap);
 
   const immersiveShell = container.closest('.shop-product-immersive');
-  if (immersiveShell && document.body.matches('.page-shop:not(.page-kso)')) {
+  if (immersiveShell && (presentation || document.body.matches('.page-shop:not(.page-kso)'))) {
     wrap.classList.add('shop-pd--immersive');
     const scroller = wrap.querySelector('.shop-pd-scroll');
     const mainTitle = wrap.querySelector('.shop-pd-title');
@@ -2002,6 +2004,7 @@ optionGroups.forEach((group) => {
     product,
     stockSelectionMode: container.dataset.stockSelectionMode || "auto",
     refreshAvailability: refreshVariantAvailability,
+    refreshStructure: nextProduct => renderProductDetailsInto(container, nextProduct, renderOptions),
   };
   if (!container.dataset.stockSelectionMode) container.dataset.stockSelectionMode = "auto";
   if (container.dataset.stockSelectionBound !== "1") {

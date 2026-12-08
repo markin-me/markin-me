@@ -683,6 +683,7 @@
     const { cache, entry, key } = context;
     if (!cache.complete || !(context.id > 0)) return loader();
     const cached = !options.force ? await cache.getEntry(entry, { allowStale: true }) : null;
+    if (cached && !clientResourceDirty.has(key) && options.missingOnly === true) return cached.data;
     const synchronized = ["orders", "header"].includes(kind) ? ordersResourceSynchronized
       : clientEventsSynchronized && ["profile", "addresses", "discounts"].includes(kind);
     if (cached && !cached.stale && !clientResourceDirty.has(key) && (synchronized || clientResourceVerified.has(key))) return cached.data;

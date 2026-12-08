@@ -624,42 +624,9 @@
   }
 
   // Local weekly intervals; include the previous day's overnight interval.
-  function checkoutScheduleIntervals(hours,date) {
-    const weekday=date.getUTCDay(),rows=[];
-    const minutes=value=>{const match=String(value || '').match(/^(\d{1,2}):(\d{2})/);return match?Number(match[1])*60+Number(match[2]):null;};
-    for(const shift of [-1,0]) {
-      const day=(weekday+shift+7)%7;
-      for(const entry of (Array.isArray(hours)?hours:[]).filter(row=>Number(row.day_of_week)===day && Number(row.is_closed)!==1)) {
-        const start=minutes(entry.opens_at),end=minutes(entry.closes_at);
-        if(start==null || end==null)continue;
-        rows.push([start+shift*1440,(end<=start?end+1440:end)+shift*1440]);
-      }
-    }
-    return rows;
-  }
-  function checkoutScheduleAllows(schedule,date,minute) {
-    return (schedule.sets || [schedule.hours]).every(hours=>checkoutScheduleIntervals(hours,date).some(([start,end])=>minute>=start && minute<end));
-  }
-  function checkoutScheduleNextDelay(schedule,options=[]) {
-    const offset=(Number(schedule.timezone)||0)*3600000,now=Date.now()+offset;
-    const date=new Date(now),midnight=Date.UTC(date.getUTCFullYear(),date.getUTCMonth(),date.getUTCDate());
-    let next=midnight+86400000;
-    for(let day=0;day<8;day++) {
-      const target=new Date(midnight+day*86400000);
-      for(const hours of schedule.sets || [schedule.hours])for(const [start,end] of checkoutScheduleIntervals(hours,target)) {
-        for(const value of [start,end]) {const at=midnight+day*86400000+value*60000;if(at>now)next=Math.min(next,at);}
-      }
-    }
-    // Slot expiry also changes today's selectable times without a server request.
-    for(const option of options) {
-      const start=String(option.starts_at || '00:00').split(':').map(Number);
-      const step=Math.max(1,Number(option.step_minutes)||30),lead=Math.max(0,Number(option.lead_minutes)||0);
-      const base=midnight+((start[0]*60+(start[1]||0))-lead+1)*60000;
-      const boundary=base+(Math.floor((now-base)/(step*60000))+1)*step*60000;
-      if(boundary>now)next=Math.min(next,boundary);
-    }
-    return Math.max(100,Math.min(2147483647,next-now+50));
-  }
+  function checkoutScheduleIntervals(...args) { return window.SharedOrderItems.orderTiming.checkoutScheduleIntervals(...args); }
+  function checkoutScheduleAllows(...args) { return window.SharedOrderItems.orderTiming.checkoutScheduleAllows(...args); }
+  function checkoutScheduleNextDelay(...args) { return window.SharedOrderItems.orderTiming.checkoutScheduleNextDelay(...args); }
   window.ShopCheckoutSchedule={intervals:checkoutScheduleIntervals,allows:checkoutScheduleAllows,nextDelay:checkoutScheduleNextDelay};
 
   let checkoutSettingsDbPromise = null;
@@ -5580,6 +5547,8 @@
       do {
         const wanted = preparedPublicationWanted;
         if (preparedCatalogAppliedId === wanted) return;
+        const openedProduct = openProductCtx;
+        const openedSnapshot = openedProduct?.productId ? preparedCatalogVersions[openedProduct.productId] : null;
         await loadCategories();
         if (scope !== storefrontCatalogScope()) return;
         if (preparedCatalogId !== wanted) {
@@ -5598,7 +5567,23 @@
           state.productsByCategory.delete(id); state.combosByCategory.delete(id);
         }
         renderCategories(); renderCategoryChips(); renderProducts();
+        if (upsellLoaded) {
+          upsellLoaded = false;
+          await loadUpsellProducts();
+          if (scope !== storefrontCatalogScope()) return;
+        }
+        if (openedProduct === openProductCtx && openedProduct?.container?.isConnected
+            && openedSnapshot !== preparedCatalogVersions[openedProduct.productId]) {
+          if (preparedCatalogVersions[openedProduct.productId]) {
+            await window.preloadProductPassportsBatch([Number(openedProduct.productId)], { details: true });
+            if (scope !== storefrontCatalogScope()) return;
+          }
+          const product = state.productCache.get(Number(openedProduct.productId));
+          if (openedProduct === openProductCtx && product && preparedCatalogVersions[openedProduct.productId])
+            await openedProduct.refreshStructure?.(product);
+        }
         await loadProductsByCategory({ background: true });
+        if (scope !== storefrontCatalogScope()) return;
         await saveCatalogSnapshotFromState({ required: true });
         if (scope !== storefrontCatalogScope()) return;
         if (preparedCatalogId !== wanted) {
@@ -8185,130 +8170,11 @@
    * Учитывает: основной товар, option items, ingredients, combo selections.
    */
   function resolveOptionTargetProductId(optionItem) {
-    const direct = Number(optionItem?.target_product_id || optionItem?.product_id || 0);
-    if (Number.isFinite(direct) && direct > 0) return direct;
-
-    const optionItemId = Number(optionItem?.id || 0);
-    if (!Number.isFinite(optionItemId) || optionItemId <= 0) return 0;
-    if (!(state.optionGroupCache instanceof Map) || state.optionGroupCache.size === 0) return 0;
-
-    for (const details of state.optionGroupCache.values()) {
-      const items = Array.isArray(details?.items) ? details.items : [];
-      const matched = items.find((it) => Number(it?.id || 0) === optionItemId);
-      if (!matched) continue;
-      const matchedPid = Number(matched?.target_product_id || matched?.product_id || 0);
-      if (Number.isFinite(matchedPid) && matchedPid > 0) return matchedPid;
-    }
-    return 0;
+    return getSharedShopProductRuntime().resolveOptionTargetProductId(optionItem);
   }
 
   function calcProductStockConsumed(productId, sourceCart) {
-    const pid = Number(productId);
-    if (!Number.isFinite(pid) || pid <= 0) return 0;
-    const cart = Array.isArray(sourceCart) ? sourceCart : state.cart;
-    let total = 0;
-
-    for (const item of cart) {
-      if (!item) continue;
-      const itemQty = Math.max(0, Number(item.qty || 0));
-      if (!itemQty) continue;
-
-      // ----- Combo -----
-      if (item.type === "combo") {
-        const selections = Array.isArray(item.selections) ? item.selections : [];
-        for (const sel of selections) {
-          const selPid = Number(sel?.product_id || 0);
-          // Combo selection — основной продукт
-          if (selPid === pid) {
-            const selProduct = state.productCache.get(selPid);
-            const variantLabel = sel?.variant_label || sel?.variant_value || "";
-            const variantGroupId = Number(sel?.variant_group_id || 0);
-            const selVariants = selProduct && Array.isArray(selProduct.variants) ? selProduct.variants : [];
-            const variantUnitId = Number(sel?.unit_id || 0)
-              || (variantGroupId > 0 && selVariants.length ? Number(selVariants[0]?.unit_id || 0) : 0);
-            total += calcConsumedPerUnit(selProduct, variantLabel, variantUnitId) * itemQty;
-          }
-          // Combo selection — ingredients
-          const selIngredients = Array.isArray(sel?.ingredients_display)
-            ? sel.ingredients_display
-            : (Array.isArray(sel?.ingredients) ? sel.ingredients : []);
-          for (const ing of selIngredients) {
-            const ingPid = Number(ing?.ingredient_id || ing?.product_id || 0);
-            if (ingPid !== pid) continue;
-            const ingQty = Number(ing?.quantity ?? ing?.qty ?? 0);
-            if (ingQty <= 0) continue;
-            const ingProduct = state.productCache.get(ingPid);
-            const ingUnitId = Number(ing?.unit_id || 0);
-            if (ingProduct && ingUnitId) {
-              const baseUnitId = Number(ingProduct.base_unit_id || ingProduct.unit_id || 0);
-              if (baseUnitId && ingUnitId !== baseUnitId) {
-                const factor = getConversionFactor(ingUnitId, baseUnitId);
-                if (factor != null) {
-                  total += ingQty * factor * itemQty;
-                  continue;
-                }
-              }
-            }
-            total += ingQty * itemQty;
-          }
-          if (sel.option_items?.length) {
-            total += calcProductStockConsumed(pid, [{ qty: itemQty, option_items: sel.option_items }]);
-          }
-        }
-        continue;
-      }
-
-      // ----- Regular product -----
-      const itemPid = Number(item.product_id || 0);
-
-      // Основной товар
-      if (itemPid === pid) {
-        const product = state.productCache.get(itemPid);
-        const variantLabel = item.variant_label || "";
-        const variants = product && Array.isArray(product.variants) ? product.variants : [];
-        const variantUnitId = Number(variants[0]?.unit_id || 0);
-        total += calcConsumedPerUnit(product, variantLabel, variantUnitId) * itemQty;
-      }
-
-      // Option items
-      const optionItems = Array.isArray(item.option_items) ? item.option_items : [];
-      for (const opt of optionItems) {
-        const optPid = resolveOptionTargetProductId(opt);
-        if (optPid !== pid) continue;
-        const optQty = Math.max(0, Number(opt?.qty || 1));
-        const optProduct = state.productCache.get(optPid);
-        const optVariantLabel = opt?.variant_label || "";
-        const optVariants = optProduct && Array.isArray(optProduct.variants) ? optProduct.variants : [];
-        const optVariantGroupId = Number(opt?.variant_group_id || 0);
-        const optVariantUnitId = Number(opt?.unit_id || 0)
-          || (optVariantGroupId > 0 && optVariants.length ? Number(optVariants[0]?.unit_id || 0) : 0);
-        total += calcConsumedPerUnit(optProduct, optVariantLabel, optVariantUnitId) * optQty * itemQty;
-      }
-
-      // Ingredients
-      const ingredients = Array.isArray(item.ingredients) ? item.ingredients : [];
-      for (const ing of ingredients) {
-        const ingPid = Number(ing?.ingredient_id || ing?.product_id || 0);
-        if (ingPid !== pid) continue;
-        const ingQty = Number(ing?.quantity ?? ing?.qty ?? 0);
-        if (ingQty <= 0) continue;
-        const ingProduct = state.productCache.get(ingPid);
-        const ingUnitId = Number(ing?.unit_id || 0);
-        if (ingProduct && ingUnitId) {
-          const baseUnitId = Number(ingProduct.base_unit_id || ingProduct.unit_id || 0);
-          if (baseUnitId && ingUnitId !== baseUnitId) {
-            const factor = getConversionFactor(ingUnitId, baseUnitId);
-            if (factor != null) {
-              total += ingQty * factor * itemQty;
-              continue;
-            }
-          }
-        }
-        total += ingQty * itemQty;
-      }
-    }
-
-    return total;
+    return getSharedShopProductRuntime().getCartProductStockConsumed(productId, sourceCart);
   }
 
   /**
@@ -9372,19 +9238,7 @@
   }
 
   function mergeVariantUnitForOrder(labelRaw, unitRaw) {
-    const cleanLabel = str(labelRaw || "").trim();
-    const cleanUnit = str(unitRaw || "").trim();
-    if (!cleanLabel) return cleanUnit;
-    if (!cleanUnit) return cleanLabel;
-    const escapedUnit = cleanUnit.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const measureMatch = cleanLabel.match(new RegExp(`^\\s*([\\d.,]+\\s*${escapedUnit})(?:\\b|\\s|$)`, "i"));
-    if (measureMatch && str(measureMatch[1] || "").trim()) {
-      return str(measureMatch[1] || "").trim();
-    }
-    const labelLower = cleanLabel.toLowerCase();
-    const unitLower = cleanUnit.toLowerCase();
-    if (labelLower.endsWith(` ${unitLower}`) || labelLower === unitLower) return cleanLabel;
-    return `${cleanLabel} ${cleanUnit}`.trim();
+    return getSharedShopProductRuntime().mergeVariantUnitForOrder(labelRaw, unitRaw);
   }
 
   function extractVariantValueForOrder() {
@@ -9392,35 +9246,15 @@
   }
 
   function isDefaultVariantLabelForOrder(valueRaw) {
-    const value = str(valueRaw || "").trim().toLowerCase();
-    return value === "не указано" || value === "не указано:";
+    return getSharedShopProductRuntime().isDefaultVariantLabelForOrder(valueRaw);
   }
 
   function normalizeVariantDisplayLineForOrder(lineRaw, groupTitleRaw) {
-    let line = str(lineRaw || "").trim();
-    if (!line) return "";
-
-    const groupTitle = str(groupTitleRaw || "").trim();
-    if (groupTitle) {
-      const escapedGroupTitle = groupTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      line = line.replace(new RegExp(`\\s+${escapedGroupTitle}(?:\\s*\\([^)]*\\))?\\s*$`, "i"), "").trim();
-    }
-
-    if (!line) return "";
-    const compactMatch = line.match(/^([\d.,]+\s+[^\s()]+)\s+.+$/);
-    if (compactMatch && (groupTitle || line.includes("("))) {
-      return str(compactMatch[1] || "").trim();
-    }
-    return line;
+    return getSharedShopProductRuntime().normalizeVariantDisplayLineForOrder(lineRaw, groupTitleRaw);
   }
 
   function buildVariantDisplayLineForOrder(labelRaw, unitRaw, groupTitleRaw) {
-    const variantValue = extractVariantValueForOrder(labelRaw, groupTitleRaw);
-    let line = mergeVariantUnitForOrder(variantValue, unitRaw);
-    line = normalizeVariantDisplayLineForOrder(line, groupTitleRaw);
-    if (!line) return "";
-    if (isDefaultVariantLabelForOrder(line)) return "";
-    return line;
+    return getSharedShopProductRuntime().buildVariantDisplayLineForOrder(labelRaw, unitRaw, groupTitleRaw);
   }
 
   window.extractVariantValueForOrder = extractVariantValueForOrder;
@@ -15782,34 +15616,8 @@ async function initAddresses() {
     };
   }
 
-  function applyCompactShopCartRowLayout({ row, title, titleText, badges, center, qtyLabel, priceGroup, priceHost, qty }) {
-    if (!isShopPage()) return;
-    row.classList.add("cart-row--compact");
-    const heading = document.createElement("div");
-    heading.className = "cart-heading";
-    title.before(heading);
-    title.textContent = titleText;
-    heading.append(title, badges);
-    const mid = heading.parentElement;
-    const content = [...mid.children].filter(node => node !== heading && !node.hidden && node.style.display !== "none");
-    if (content.length) {
-      const composition = document.createElement("details");
-      composition.className = "cart-composition";
-      const summary = document.createElement("summary");
-      const chevron = document.createElement("i");
-      chevron.className = "fas fa-chevron-down cart-composition-chevron";
-      chevron.setAttribute("aria-hidden", "true");
-      summary.append(heading, chevron);
-      composition.append(summary, ...content);
-      composition.addEventListener("click", event => event.stopPropagation());
-      const packaging = composition.querySelector(".cart-packaging-accordion");
-      if (packaging) packaging.open = true;
-      mid.prepend(composition);
-    }
-    const qtyCenter = row.querySelector(".qty-pill__center") || center;
-    qtyCenter.replaceChildren(qtyLabel);
-    qtyLabel.textContent = String(qty);
-    priceHost.appendChild(priceGroup);
+  function applyCompactShopCartRowLayout(options) {
+    if (isShopPage()) window.SharedOrderItems.mountCompactCartRow(options);
   }
 
   function syncCartRowMinusButton(btnMinus, qty) {
@@ -17340,104 +17148,12 @@ function removeFromCartByKey(cartKey, productId) {
   }
 
   function initSwipeGesture(container, content, deleteBtn, actions) {
-    container.classList.add("has-swipe-delete");
-    container.style.setProperty("--cart-swipe-actions-width", `${SWIPE_ACTIONS_WIDTH}px`);
     deleteBtn.replaceChildren(document.querySelector("[data-cart-clear] i").cloneNode(true));
-    deleteBtn.setAttribute("aria-label", "\u0423\u0434\u0430\u043b\u0438\u0442\u044c \u0442\u043e\u0432\u0430\u0440");
-    deleteBtn.title = deleteBtn.getAttribute("aria-label");
-    deleteBtn.tabIndex = -1;
-    actions.replaceChildren(deleteBtn);
-    container.prepend(actions);
-    let pointerId = null;
-    let startX = 0;
-    let startY = 0;
-    let startOffset = 0;
-    let offset = 0;
-    let horizontal = null;
-    let dragging = false;
-    let suppressClick = false;
-    const interactive = "button, input, textarea, select, a, [contenteditable]";
-    const stopPointer = () => {
-      const id = pointerId;
-      pointerId = null;
-      dragging = false;
-      horizontal = null;
-      container.classList.remove("is-dragging");
-      content.style.transition = "";
-      window.removeEventListener("blur", cancelGesture);
-      if (id !== null && content.hasPointerCapture(id)) content.releasePointerCapture(id);
-    };
-    container._cancelCartSwipe = stopPointer;
-    const cancelGesture = () => resetSwipe(container);
-    const setOpen = open => {
-      content.style.transform = `translateX(${open ? -SWIPE_ACTIONS_WIDTH : 0}px)`;
-      container.classList.toggle("is-swiped", open);
-      deleteBtn.tabIndex = open ? 0 : -1;
-      if (open) currentSwipedContainer = container;
-      else if (currentSwipedContainer === container) currentSwipedContainer = null;
-    };
-    content.addEventListener("pointerdown", event => {
-      suppressClick = false;
-      if (!event.isPrimary || pointerId !== null || event.button !== 0 || container.dataset.removing === "1") return;
-      if (currentSwipedContainer && currentSwipedContainer !== container) resetSwipe(currentSwipedContainer);
-      if (event.target.closest(interactive)) return;
-      pointerId = event.pointerId;
-      startX = event.clientX;
-      startY = event.clientY;
-      startOffset = container.classList.contains("is-swiped") ? -SWIPE_ACTIONS_WIDTH : 0;
-      offset = startOffset;
-      horizontal = null;
-      dragging = false;
+    window.SharedOrderItems.initCartSwipe(container, content, deleteBtn, actions, {
+      resetSwipe, getCurrent: () => currentSwipedContainer,
+      setCurrent: value => { currentSwipedContainer = value; },
+      width: SWIPE_ACTIONS_WIDTH, threshold: SWIPE_THRESHOLD,
     });
-    content.addEventListener("pointermove", event => {
-      if (event.pointerId !== pointerId) return;
-      if (event.pointerType === "mouse" && !(event.buttons & 1)) { finishPointer(event, true); return; }
-      const dx = event.clientX - startX;
-      const dy = event.clientY - startY;
-      if (horizontal === null) {
-        if (Math.max(Math.abs(dx), Math.abs(dy)) < SWIPE_THRESHOLD) return;
-        horizontal = Math.abs(dx) > Math.abs(dy) && (startOffset < 0 || dx < 0);
-      }
-      if (!horizontal) return;
-      if (!dragging) {
-        dragging = true;
-        container.classList.add("is-dragging");
-        content.style.transition = "none";
-        content.setPointerCapture(event.pointerId);
-        window.addEventListener("blur", cancelGesture);
-        currentSwipedContainer = container;
-      }
-      event.preventDefault();
-      offset = Math.max(-SWIPE_ACTIONS_WIDTH, Math.min(0, startOffset + dx));
-      content.style.transform = `translateX(${offset}px)`;
-    }, { passive: false });
-    const finishPointer = (event, cancelled = false) => {
-      if (event.pointerId !== pointerId) return;
-      const moved = dragging;
-      const open = cancelled ? startOffset < 0 : offset < -SWIPE_ACTIONS_WIDTH / 2;
-      stopPointer();
-      if (!moved) return;
-      suppressClick = !cancelled;
-      setOpen(open);
-    };
-    content.addEventListener("pointerup", event => finishPointer(event));
-    content.addEventListener("pointercancel", event => finishPointer(event, true));
-    content.addEventListener("lostpointercapture", event => {
-      // A touch can transfer implicit capture from a child to this row.
-      if (event.target === content) finishPointer(event, true);
-    });
-    content.addEventListener("dragstart", event => event.preventDefault());
-    content.addEventListener("click", event => {
-      if (suppressClick) {
-        suppressClick = false;
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      } else if (container.classList.contains("is-swiped") && !event.target.closest(interactive)) {
-        resetSwipe(container);
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      }
-    }, true);
   }
 
   // ????? ?????? ??? ????? ??? ????????
@@ -19478,7 +19194,10 @@ function updateCartBadge() {
     if (upsellLoadPromise) return upsellLoadPromise;
     upsellLoadPromise = (async () => {
     try {
-      const json = await apiJson(`/api/public/cart-upsell`);
+      const catalogId = preparedCatalogId;
+      const json = await apiJson(isKsoCatalogCache ? '/api/public/cart-upsell'
+        : `/api/public/cart-upsell?prepared_catalog=1&catalog_id=${encodeURIComponent(catalogId)}`);
+      if (!isKsoCatalogCache && catalogId !== preparedCatalogId) throw new Error('STOREFRONT_CATALOG_CHANGED');
       state.upsellProducts = Array.isArray(json.data) ? json.data : [];
       const productsById = new Map();
       state.upsellProducts.forEach((product) => {

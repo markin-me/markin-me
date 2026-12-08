@@ -688,7 +688,721 @@
     accordion.open = !accordion.open;
   }, true);
 
+  function mountCompactCartRow({ row, title, titleText, badges, center, qtyLabel, priceGroup, priceHost, qty, expanded = false, stopCompositionClick = true }) {
+    row.classList.add("cart-row--compact", "shared-cart-row");
+    const heading = document.createElement("div");
+    heading.className = "cart-heading";
+    title.before(heading);
+    title.textContent = titleText;
+    heading.append(title, badges);
+    const mid = heading.parentElement;
+    const content = [...mid.children].filter(node => node !== heading && !node.hidden && node.style.display !== "none");
+    if (content.length) {
+      const composition = document.createElement("details");
+      composition.className = "cart-composition";
+      composition.open = expanded;
+      const summary = document.createElement("summary");
+      const chevron = document.createElement("i");
+      chevron.className = "fas fa-chevron-down cart-composition-chevron";
+      chevron.setAttribute("aria-hidden", "true");
+      summary.append(heading, chevron);
+      composition.append(summary, ...content);
+      if (stopCompositionClick) composition.addEventListener("click", event => event.stopPropagation());
+      const packaging = composition.querySelector(".cart-packaging-accordion");
+      if (packaging) packaging.open = true;
+      mid.prepend(composition);
+    }
+    const qtyCenter = row.querySelector(".qty-pill__center") || center;
+    qtyCenter.replaceChildren(qtyLabel);
+    qtyLabel.textContent = String(qty);
+    priceHost.appendChild(priceGroup);
+  }
+
+  function initCartSwipe(container, content, deleteBtn, actions, context) {
+    const { resetSwipe, getCurrent, setCurrent, width: SWIPE_ACTIONS_WIDTH = 74, threshold: SWIPE_THRESHOLD = 10 } = context;
+    container.classList.add("has-swipe-delete");
+    container.style.setProperty("--cart-swipe-actions-width", `${SWIPE_ACTIONS_WIDTH}px`);
+    deleteBtn.setAttribute("aria-label", "\u0423\u0434\u0430\u043b\u0438\u0442\u044c \u0442\u043e\u0432\u0430\u0440");
+    deleteBtn.title = deleteBtn.getAttribute("aria-label");
+    deleteBtn.tabIndex = -1;
+    actions.replaceChildren(deleteBtn);
+    container.prepend(actions);
+    let pointerId = null;
+    let startX = 0;
+    let startY = 0;
+    let startOffset = 0;
+    let offset = 0;
+    let horizontal = null;
+    let dragging = false;
+    let suppressClick = false;
+    const interactive = "button, input, textarea, select, a, [contenteditable]";
+    const stopPointer = () => {
+      const id = pointerId;
+      pointerId = null;
+      dragging = false;
+      horizontal = null;
+      container.classList.remove("is-dragging");
+      content.style.transition = "";
+      window.removeEventListener("blur", cancelGesture);
+      if (id !== null && content.hasPointerCapture(id)) content.releasePointerCapture(id);
+    };
+    container._cancelCartSwipe = stopPointer;
+    const cancelGesture = () => resetSwipe(container);
+    const setOpen = open => {
+      content.style.transform = `translateX(${open ? -SWIPE_ACTIONS_WIDTH : 0}px)`;
+      container.classList.toggle("is-swiped", open);
+      deleteBtn.tabIndex = open ? 0 : -1;
+      if (open) setCurrent(container);
+      else if (getCurrent() === container) setCurrent(null);
+    };
+    content.addEventListener("pointerdown", event => {
+      suppressClick = false;
+      if (!event.isPrimary || pointerId !== null || event.button !== 0 || container.dataset.removing === "1") return;
+      if (getCurrent() && getCurrent() !== container) resetSwipe(getCurrent());
+      if (event.target.closest(interactive)) return;
+      pointerId = event.pointerId;
+      startX = event.clientX;
+      startY = event.clientY;
+      startOffset = container.classList.contains("is-swiped") ? -SWIPE_ACTIONS_WIDTH : 0;
+      offset = startOffset;
+      horizontal = null;
+      dragging = false;
+    });
+    content.addEventListener("pointermove", event => {
+      if (event.pointerId !== pointerId) return;
+      if (event.pointerType === "mouse" && !(event.buttons & 1)) { finishPointer(event, true); return; }
+      const dx = event.clientX - startX;
+      const dy = event.clientY - startY;
+      if (horizontal === null) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < SWIPE_THRESHOLD) return;
+        horizontal = Math.abs(dx) > Math.abs(dy) && (startOffset < 0 || dx < 0);
+      }
+      if (!horizontal) return;
+      if (!dragging) {
+        dragging = true;
+        container.classList.add("is-dragging");
+        content.style.transition = "none";
+        content.setPointerCapture(event.pointerId);
+        window.addEventListener("blur", cancelGesture);
+        setCurrent(container);
+      }
+      event.preventDefault();
+      offset = Math.max(-SWIPE_ACTIONS_WIDTH, Math.min(0, startOffset + dx));
+      content.style.transform = `translateX(${offset}px)`;
+    }, { passive: false });
+    const finishPointer = (event, cancelled = false) => {
+      if (event.pointerId !== pointerId) return;
+      const moved = dragging;
+      const open = cancelled ? startOffset < 0 : offset < -SWIPE_ACTIONS_WIDTH / 2;
+      stopPointer();
+      if (!moved) return;
+      suppressClick = !cancelled;
+      setOpen(open);
+    };
+    content.addEventListener("pointerup", event => finishPointer(event));
+    content.addEventListener("pointercancel", event => finishPointer(event, true));
+    content.addEventListener("lostpointercapture", event => {
+      // A touch can transfer implicit capture from a child to this row.
+      if (event.target === content) finishPointer(event, true);
+    });
+    content.addEventListener("dragstart", event => event.preventDefault());
+    content.addEventListener("click", event => {
+      if (suppressClick) {
+        suppressClick = false;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      } else if (container.classList.contains("is-swiped") && !event.target.closest(interactive)) {
+        resetSwipe(container);
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }, true);
+  }
+
+function checkoutScheduleIntervals(hours,date) {
+    const weekday=date.getUTCDay(),rows=[];
+    const minutes=value=>{const match=String(value || '').match(/^(\d{1,2}):(\d{2})/);return match?Number(match[1])*60+Number(match[2]):null;};
+    for(const shift of [-1,0]) {
+      const day=(weekday+shift+7)%7;
+      for(const entry of (Array.isArray(hours)?hours:[]).filter(row=>Number(row.day_of_week)===day && Number(row.is_closed)!==1)) {
+        const start=minutes(entry.opens_at),end=minutes(entry.closes_at);
+        if(start==null || end==null)continue;
+        rows.push([start+shift*1440,(end<=start?end+1440:end)+shift*1440]);
+      }
+    }
+    return rows;
+  }
+
+function checkoutScheduleAllows(schedule,date,minute) {
+    return (schedule.sets || [schedule.hours]).every(hours=>checkoutScheduleIntervals(hours,date).some(([start,end])=>minute>=start && minute<end));
+  }
+
+function checkoutScheduleNextDelay(schedule,options=[]) {
+    const offset=(Number(schedule.timezone)||0)*3600000,now=Date.now()+offset;
+    const date=new Date(now),midnight=Date.UTC(date.getUTCFullYear(),date.getUTCMonth(),date.getUTCDate());
+    let next=midnight+86400000;
+    for(let day=0;day<8;day++) {
+      const target=new Date(midnight+day*86400000);
+      for(const hours of schedule.sets || [schedule.hours])for(const [start,end] of checkoutScheduleIntervals(hours,target)) {
+        for(const value of [start,end]) {const at=midnight+day*86400000+value*60000;if(at>now)next=Math.min(next,at);}
+      }
+    }
+    // Slot expiry also changes today's selectable times without a server request.
+    for(const option of options) {
+      const start=String(option.starts_at || '00:00').split(':').map(Number);
+      const step=Math.max(1,Number(option.step_minutes)||30),lead=Math.max(0,Number(option.lead_minutes)||0);
+      const base=midnight+((start[0]*60+(start[1]||0))-lead+1)*60000;
+      const boundary=base+(Math.floor((now-base)/(step*60000))+1)*step*60000;
+      if(boundary>now)next=Math.min(next,boundary);
+    }
+    return Math.max(100,Math.min(2147483647,next-now+50));
+  }
+
+function getShopOrderTimeOptionTitle(code, title) {
+    return code === "on_date" ? "\u041f\u0440\u0435\u0434\u0437\u0430\u043a\u0430\u0437" : String(title || "");
+  }
+
+function buildCheckoutSelectionSlotButton(title, isActive, onClick) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `shop-checkout-selection-sheet__slot${isActive ? " is-active" : ""}`;
+    button.textContent = title || "";
+    if (typeof onClick === "function") button.addEventListener("click", onClick);
+    return button;
+  }
+
+function parseTimeToMinutes(timeStr) {
+      if (!timeStr) return null;
+      const match = timeStr.match(/(\d{1,2}):(\d{2})/);
+      if (!match) return null;
+      return parseInt(match[1]) * 60 + parseInt(match[2]);
+    }
+
+function getStoreDateNow(timezone) {
+    const offsetHours = Number.isNaN(Number(timezone)) ? 0 : Number(timezone);
+    const offsetMs = offsetHours * 60 * 60 * 1000;
+    const localNow = Date.now() + offsetMs;
+    return new Date(localNow);
+  }
+
+function getTodayDateString(timezone) {
+    const d = timezone ? getStoreDateNow(timezone) : new Date();
+    const yyyy = d.getUTCFullYear();
+    const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+    const dd = String(d.getUTCDate()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
+function getDateString(d) {
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
+function toShopDateKey(d) {
+    return getDateString(d);
+  }
+
+function parseShopDateKey(s) {
+    if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+    const [y, m, d] = s.split("-").map(Number);
+    const date = new Date(y, m - 1, d);
+    if (Number.isNaN(date.getTime())) return null;
+    return date;
+  }
+
+function extractTimeValue(raw) {
+    const v = str(raw || "").trim();
+    if (!v) return "";
+    if (v.includes("T")) return v.split("T")[1]?.slice(0, 5) || "";
+    if (v.includes(" ")) return v.split(" ")[1]?.slice(0, 5) || "";
+    if (/^\d{1,2}:\d{2}/.test(v)) return v.slice(0, 5);
+    return "";
+  }
+
+function formatMinutesToTime(total) {
+    if (!Number.isFinite(total)) return "";
+    const normalized = ((total % (24 * 60)) + 24 * 60) % (24 * 60);
+    const hours = Math.floor(normalized / 60);
+    const minutes = normalized % 60;
+    return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+  }
+
+function buildTimeSlots(option, targetDate, storeTimezone, schedule = null) {
+    if (!option) return [];
+    let start = parseTimeToMinutes(option.starts_at);
+    let end = parseTimeToMinutes(option.ends_at);
+    const stepMinutes = Math.max(1, Number(option.step_minutes) || 30);
+    const leadMinutes = Math.max(0, Number(option.lead_minutes) || 0);
+
+    // Fallbacks for incomplete or midnight-bound config.
+    if (start === null) start = 0;
+    if (end === null) end = 24 * 60;
+    if (end === 0 && start > 0) end = 24 * 60;
+    if (end <= start) end += 24 * 60;
+    if (start < 0) start = 0;
+    if (end > 48 * 60) end = 48 * 60;
+    if (end <= start) return [];
+
+    // IMPORTANT: use store timezone, not device local timezone.
+    const now = getStoreDateNow(storeTimezone || "+0");
+    const todayKey = getTodayDateString(storeTimezone || "+0");
+    const targetKey = targetDate ? getDateString(targetDate) : todayKey;
+    const isToday = (targetKey === todayKey);
+
+    let slot = start;
+    if (isToday) {
+      const nowMinutes = now.getUTCHours() * 60 + now.getUTCMinutes();
+      const minAllowed = nowMinutes + leadMinutes;
+      if (slot < minAllowed) {
+        const diff = minAllowed - slot;
+        const stepsAhead = Math.ceil(diff / stepMinutes);
+        slot += stepsAhead * stepMinutes;
+      }
+    }
+
+    const slots = [];
+    const limit = Math.min(end, 24 * 60 - 1);
+    while (slot <= limit) {
+      const localDay=new Date(`${targetKey}T00:00:00Z`);
+      if((!schedule || checkoutScheduleAllows(schedule,localDay,slot))
+        && (!schedule?.preorder || checkoutPreorderAllows(schedule.preorder,targetKey,slot,schedule.timezone)))slots.push(formatMinutesToTime(slot));
+      slot += stepMinutes;
+    }
+    return slots;
+  }
+
+function checkoutPreorderAllows(preorder, date, minutes, timezone) {
+    if (preorder.error) return false;
+    if (!preorder.products.length) return true;
+    if (date <= getTodayDateString(timezone)) return false;
+    const weekday = (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7;
+    const timestamp = Date.parse(`${date}T00:00:00Z`) + minutes * 60000 - Number(timezone || 0) * 3600000;
+    return preorder.products.every(({ settings }) => {
+      const receipt = settings.receipt;
+      return timestamp >= Date.now() + settings.lead_hours * 3600000
+        && (receipt.mode !== 'period' || (date >= receipt.start && date <= receipt.end))
+        && (receipt.mode !== 'dates' || receipt.dates.includes(date))
+        && (!receipt.weekdays.length || receipt.weekdays.includes(weekday));
+    });
+  }
+
+function createShopOrderTiming({ getConfig, getMethodCode, getPickupStoreId, getQuote, getSelectedAddress, getItems, getProduct, getCombo, getProductPreorders, getDraft }) {
+    function getOptions() {
+      const cfg = getConfig();
+      const timeOptions = (cfg.timeOptions || []).map(x => ({ code: x.code, title: x.title, icon: x.icon }));
+      for(const [code,title] of [['asap','\u0411\u044b\u0441\u0442\u0440\u0435\u0435'],['at_time','\u041a\u043e \u0432\u0440\u0435\u043c\u0435\u043d\u0438'],['on_date','\u041d\u0430 \u0434\u0430\u0442\u0443']]) {
+        if(!timeOptions.some(option=>option.code===code))timeOptions.push({code,title});
+      }
+      return timeOptions;
+    }
+    function getOptionsMap() {
+      return Object.fromEntries((getConfig().timeOptions || []).map(option => [option.code, option]));
+    }
+    function getTitle(code) {
+      return getShopOrderTimeOptionTitle(code, getOptions().find(option => option.code === code)?.title);
+    }
+    function getCheckoutTimeScheduleContext() {
+      const cfg = getConfig();
+      const deliveryQuote = getQuote();
+      const selectedPickupStoreId = getPickupStoreId();
+      const methodCode = getMethodCode();
+      const storeId=methodCode==='delivery' ? (deliveryQuote?.delivery_store_id || getSelectedAddress()?.delivery_store_id || cfg.deliverySettings?.default_store_id || cfg.settingsStoreId) : (selectedPickupStoreId || cfg.settingsStoreId);
+      const store=(cfg.checkoutStores || []).find(row=>Number(row.id)===Number(storeId));
+      const pointHours=store?.storeHours || (Number(storeId)===Number(cfg.settingsStoreId)?cfg.storeHours:[]);
+      const deliveryHours=store?.delivery_hours || cfg.storeDeliveryHours || [];
+      const sets=[pointHours || []];
+      if(methodCode==='delivery' && Number(store?.use_delivery_hours ?? 1)===1)sets.push(deliveryHours);
+      const timezone=String(store?.timezone || cfg.storeTimezone || '+0');
+      const now=getStoreDateNow(timezone);
+      const schedule={storeId, hours:pointHours || [],sets,timezone};
+      schedule.isOpen=checkoutScheduleAllows(schedule,now,now.getUTCHours()*60+now.getUTCMinutes());
+      schedule.preorder = getCheckoutPreorders(schedule.timezone);
+      return schedule;
+    }
+
+    function getCheckoutTimeTimezone() {
+      return getCheckoutTimeScheduleContext().timezone || getConfig().storeTimezone || "+0";
+    }
+
+    function getCheckoutPreorders(timezone) {
+      const ids = new Set();
+      const combos = new Map();
+      const inherited = new Map();
+      const addOptions = item => {
+        const product = getProduct(Number(item.product_id));
+        for (const rule of getProductPreorders(product, item)) inherited.set(Number(rule.id), rule);
+        for (const option of item.option_items || item.options || []) {
+          if (Number(option.qty ?? option.quantity ?? 1) > 0) ids.add(Number(option.target_product_id || option.product_id));
+        }
+      };
+      for (const item of getItems() || []) {
+        if (!(Number(item.qty) > 0)) continue;
+        if (item.type === 'combo') {
+          const comboId = Number(item.combo_id);
+          const combo = getCombo(comboId);
+          if (comboId > 0) combos.set(`combo:${comboId}`, combo);
+          for (const row of item.selections || []) { ids.add(Number(row.product_id)); addOptions(row); }
+        }
+        else ids.add(Number(item.product_id));
+        addOptions(item);
+      }
+      const result = { products: [], error: '' };
+      const today = getTodayDateString(timezone);
+      const entities = new Map([...ids].filter(id => id > 0).map(id => [id, getProduct(id)]));
+      for (const [id, combo] of combos) entities.set(id, combo);
+      for (const [id, product] of inherited) entities.set(id, product);
+      for (const [id, product] of entities) {
+        if (!product || !['order','preorder'].includes(product.sale_mode)) {
+          result.error = 'Не удалось получить режим продажи товаров. Обновите корзину.';
+          continue;
+        }
+        if (product.sale_mode !== 'preorder') continue;
+        let settings = product.preorder_settings_json;
+        try { if (typeof settings === 'string') settings = JSON.parse(settings); }
+        catch (error) { result.error = 'Не удалось прочитать условия предзаказа.'; }
+        if (!settings || !Number.isSafeInteger(settings.lead_hours) || settings.lead_hours <= 0
+          || !['any','period'].includes(settings.acceptance?.mode)
+          || !['any','period','dates'].includes(settings.receipt?.mode)
+          || !Array.isArray(settings.receipt.weekdays) || !Array.isArray(settings.receipt.dates)) {
+          result.error = 'Некорректные условия предзаказа. Обновите корзину.';
+          continue;
+        }
+        result.products.push({ product_id: id, settings });
+        if (settings.acceptance.mode === 'period' && (today < settings.acceptance.start || today > settings.acceptance.end)) {
+          result.error = `Сейчас предзаказ товара «${product.name}» не принимается.`;
+        }
+      }
+      return result;
+    }
+
+    function getCheckoutAvailableTimeState() {
+      const cfg = getConfig();
+      const timeOptions = getOptions();
+      const timeOptionByCodeInitial = getOptionsMap();
+      const selectedMethod = getMethodCode();
+      if(!(cfg.methods || []).some(method=>method.code===selectedMethod))return {availableOptions:[],fallbackCode:''};
+      const schedule = getCheckoutTimeScheduleContext();
+      if (schedule.preorder.error) return { availableOptions: [], fallbackCode: '', error: schedule.preorder.error };
+      const hasPreorder = schedule.preorder.products.length > 0;
+      const atTimeOption=timeOptionByCodeInitial.at_time;
+      const todaySlots=atTimeOption?buildTimeSlots(atTimeOption,null,schedule.timezone,schedule):[];
+      const onDateOption=timeOptionByCodeInitial.on_date;
+      const futureSlots=onDateOption && getCheckoutSelectableDates(hasPreorder ? 1 : 7).some(date=>buildTimeSlots(onDateOption,date,schedule.timezone,schedule).length>0);
+      const configured=new Set((cfg.timeOptions || []).map(option=>option.code));
+      const availableOptions=timeOptions.filter(option=>configured.has(option.code) && (!hasPreorder || option.code==='on_date') && (option.code==='asap'?schedule.isOpen:option.code==='at_time'?todaySlots.length>0:option.code==='on_date' && futureSlots));
+      const defaultFallback=schedule.isOpen?'asap':todaySlots.length?'at_time':'on_date';
+      const fallbackCode = availableOptions.some(opt => opt.code === defaultFallback)
+        ? defaultFallback
+        : (availableOptions[0]?.code || '');
+      return { availableOptions, fallbackCode };
+    }
+
+    function getCheckoutStoreTodayDate() {
+      const now = getStoreDateNow(getCheckoutTimeTimezone());
+      return new Date(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    }
+
+    function getCheckoutSelectableDates(limit = 30) {
+      const timeOptionByCodeInitial = getOptionsMap();
+      const dates = [];
+      const startDate = getCheckoutStoreTodayDate();
+      const schedule = getCheckoutTimeScheduleContext();
+      const preorder = schedule.preorder;
+      if (preorder.error) return dates;
+      if (preorder.products.length) {
+        const tomorrow = new Date(startDate);
+        tomorrow.setDate(tomorrow.getDate() + 1);
+        let start = getDateString(tomorrow);
+        let end = '9999-12-31';
+        let explicitDates = null;
+        for (const { settings } of preorder.products) {
+          const leadDate = new Date(Date.now() + settings.lead_hours * 3600000 + Number(schedule.timezone || 0) * 3600000);
+          if (!Number.isFinite(leadDate.getTime())) return dates;
+          start = [start, leadDate.toISOString().slice(0,10)].sort().pop();
+          const receipt = settings.receipt;
+          if (receipt.mode === 'period') {
+            start = [start, receipt.start].sort().pop();
+            end = [end, receipt.end].sort()[0];
+          }
+          if (receipt.mode === 'dates') explicitDates = explicitDates === null ? receipt.dates.slice() : explicitDates.filter(date => receipt.dates.includes(date));
+        }
+        const option = timeOptionByCodeInitial.on_date;
+        if (!option || start > end) return dates;
+        const addDate = (key) => {
+          const date = parseShopDateKey(key);
+          if (date && key >= start && key <= end && buildTimeSlots(option,date,schedule.timezone,schedule).length) dates.push(date);
+        };
+        if (explicitDates !== null) {
+          for (const key of [...new Set(explicitDates)].sort()) { addDate(key); if (dates.length >= limit) break; }
+        } else {
+          const cursor = parseShopDateKey(start);
+          // Weekly store schedules and weekday intersections repeat every seven days.
+          // One extra week covers the partial first day caused by lead_hours.
+          const maxDays = limit * 7 + 7;
+          for (let index = 0; index < maxDays && dates.length < limit; index++) {
+            const key = getDateString(cursor);
+            if (key > end) break;
+            addDate(key);
+            cursor.setDate(cursor.getDate() + 1);
+          }
+        }
+        return dates;
+      }
+      for (let index = 1; index <= limit; index += 1) {
+        const nextDate = new Date(startDate);
+        nextDate.setDate(startDate.getDate() + index);
+        dates.push(nextDate);
+      }
+      return dates;
+    }
+
+
+    function readSelection(draft = getDraft()) {
+      const available = getCheckoutAvailableTimeState();
+      const isKso = document.body.classList.contains("page-kso");
+      const confirmed = isKso || draft.time_selection_confirmed === true;
+      let code = confirmed && available.availableOptions.some(option => option.code === draft.time_option_code)
+        ? draft.time_option_code : (isKso ? available.fallbackCode : "");
+      const schedule = getCheckoutTimeScheduleContext();
+      let date = parseShopDateKey(str(draft.scheduled_date || ""));
+      if (code === "on_date" && (!date || getDateString(date) <= getTodayDateString(schedule.timezone)
+        || !buildTimeSlots(getOptionsMap().on_date, date, schedule.timezone, schedule).length)) {
+        if (isKso) date = getCheckoutSelectableDates(schedule.preorder.products.length ? 1 : 7).find(day =>
+          buildTimeSlots(getOptionsMap().on_date, day, schedule.timezone, schedule).length) || null;
+        else code = "";
+      }
+      if (!date) date = getCheckoutStoreTodayDate();
+      const slots = code && code !== "asap"
+        ? buildTimeSlots(getOptionsMap()[code], code === "on_date" ? date : null, schedule.timezone, schedule) : [];
+      const savedTime = extractTimeValue(draft.scheduled_at);
+      const time = slots.includes(savedTime) ? savedTime : (isKso ? slots[0] || "" : "");
+      if (code && code !== "asap" && !time) code = "";
+      return { code, time: code === "asap" ? "" : time, date, available };
+    }
+    return {
+      getOptions, getOptionsMap, getTitle, readSelection,
+      getSchedule: getCheckoutTimeScheduleContext,
+      getTimezone: getCheckoutTimeTimezone,
+      getAvailable: getCheckoutAvailableTimeState,
+      getDates: getCheckoutSelectableDates,
+      getToday: getCheckoutStoreTodayDate,
+    };
+  }
+
+function bindCheckoutHorizontalWheelScroll(node) {
+    if (!node || node.dataset.shopWheelBound === "1") return;
+    node.dataset.shopWheelBound = "1";
+    node.addEventListener("wheel", (event) => {
+      if (!event) return;
+      if (node.scrollWidth <= node.clientWidth + 1) return;
+      const deltaX = Number(event.deltaX || 0);
+      const deltaY = Number(event.deltaY || 0);
+      const rawDelta = Math.abs(deltaX) > Math.abs(deltaY) ? deltaX : deltaY;
+      if (!Number.isFinite(rawDelta) || Math.abs(rawDelta) < 0.5) return;
+      event.preventDefault();
+      node.scrollLeft += rawDelta;
+    }, { passive: false });
+  }
+
+function openShopOrderTimeSelection(code, { timing, selection, openSheet, onSelect, title = timing.getTitle(code) }) {
+    const currentAvailableTimeCodes = new Set(timing.getAvailable().availableOptions.map(option => option.code));
+    const timeOptionByCode = timing.getOptionsMap();
+    const getCheckoutTimeTimezone = timing.getTimezone;
+    const getCheckoutTimeScheduleContext = timing.getSchedule;
+    const getCheckoutSelectableDates = timing.getDates;
+    const getCheckoutStoreTodayDate = timing.getToday;
+    const openCheckoutSelectionSheet = openSheet;
+    let selectedDate = selection.date;
+    let selectedTime = selection.time;
+    function formatCheckoutSelectionDateTitle(date) {
+      if (!(date instanceof Date) || Number.isNaN(date.getTime())) return "";
+      return date.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+    }
+
+    function formatCheckoutSelectionDateMeta(date) {
+      if (!(date instanceof Date) || Number.isNaN(date.getTime())) return "";
+      const today = getCheckoutStoreTodayDate();
+      const tomorrowDate = new Date(today);
+      tomorrowDate.setDate(today.getDate() + 1);
+      const dateKey = toShopDateKey(date);
+      if (dateKey === toShopDateKey(tomorrowDate)) return "Завтра";
+      return date.toLocaleDateString("ru-RU", { weekday: "long" });
+    }
+
+    function openAtTimeSelectionSheet() {
+      if (!currentAvailableTimeCodes.has("at_time")) return;
+      const config = timeOptionByCode.at_time;
+      const initialSlots = buildTimeSlots(config, null, getCheckoutTimeTimezone(), getCheckoutTimeScheduleContext());
+      let selectedSlot = initialSlots.includes(selectedTime)
+        ? selectedTime
+        : (initialSlots[0] || "");
+
+      openCheckoutSelectionSheet({
+        title,
+        description: "Выберите удобный интервал получения",
+        applyLabel: "Выбрать время",
+        showApply: false,
+        bodyClass: "shop-checkout-selection-sheet--time",
+        bodyBuilder: (body, controls) => {
+          const section = document.createElement("div");
+          section.className = "shop-checkout-selection-sheet__section shop-checkout-selection-sheet__section--fixed";
+          const sectionTitle = document.createElement("div");
+          sectionTitle.className = "shop-checkout-selection-sheet__section-title";
+          sectionTitle.textContent = "Сегодня";
+          section.appendChild(sectionTitle);
+          body.appendChild(section);
+          const scroll = document.createElement("div");
+          scroll.className = "shop-checkout-selection-sheet__scroll";
+          const slotsGrid = document.createElement("div");
+          slotsGrid.className = "shop-checkout-selection-sheet__grid shop-checkout-selection-sheet__grid--single";
+          scroll.appendChild(slotsGrid);
+          body.appendChild(scroll);
+
+          const renderSlots = () => {
+            const slots = buildTimeSlots(config, null, getCheckoutTimeTimezone(), getCheckoutTimeScheduleContext());
+            slotsGrid.innerHTML = "";
+            if (!slots.length) {
+              const empty = document.createElement("div");
+              empty.className = "shop-checkout-selection-sheet__empty";
+              empty.textContent = "Сейчас доступных интервалов нет";
+              slotsGrid.appendChild(empty);
+              selectedSlot = "";
+              return;
+            }
+            if (!slots.includes(selectedSlot)) {
+              selectedSlot = slots.includes(selectedTime) ? selectedTime : (slots[0] || "");
+            }
+            slots.forEach((slot) => {
+              slotsGrid.appendChild(buildCheckoutSelectionSlotButton(slot, slot === selectedSlot, () => {
+                selectedSlot = slot;
+                selectedTime = selectedSlot || "";
+                if (onSelect({ code: "at_time", time: selectedTime, date: selectedDate }) !== false) controls.close();
+              }));
+            });
+          };
+
+          renderSlots();
+        },
+      });
+    }
+
+    function openOnDateSelectionSheet() {
+      if (!currentAvailableTimeCodes.has("on_date")) return;
+      const config = timeOptionByCode.on_date;
+      const selectableDates = getCheckoutSelectableDates();
+      const selectedDateKey = toShopDateKey(selectedDate);
+      if (selectedDateKey > toShopDateKey(getCheckoutStoreTodayDate()) && !selectableDates.some((date) => toShopDateKey(date) === selectedDateKey)
+        && buildTimeSlots(config,selectedDate,getCheckoutTimeTimezone(),getCheckoutTimeScheduleContext()).length) {
+        selectableDates.unshift(new Date(selectedDate));
+      }
+      let sheetDate = selectableDates.find((date) => toShopDateKey(date) === selectedDateKey) || selectableDates[0] || new Date(selectedDate);
+      let selectedSlot = "";
+
+      openCheckoutSelectionSheet({
+        title,
+        description: "Сначала выберите дату, затем время получения",
+        applyLabel: "Выбрать дату и время",
+        showApply: false,
+        bodyClass: "shop-checkout-selection-sheet--date",
+        bodyBuilder: (body, controls) => {
+          const dateSection = document.createElement("div");
+          dateSection.className = "shop-checkout-selection-sheet__section shop-checkout-selection-sheet__section--fixed";
+          const dateTitle = document.createElement("div");
+          dateTitle.className = "shop-checkout-selection-sheet__section-title";
+          dateTitle.textContent = "Дата";
+          const dateChips = document.createElement("div");
+          dateChips.className = "shop-checkout-selection-sheet__chips";
+          bindCheckoutHorizontalWheelScroll(dateChips);
+          dateSection.appendChild(dateTitle);
+          dateSection.appendChild(dateChips);
+          body.appendChild(dateSection);
+
+          const timeSection = document.createElement("div");
+          timeSection.className = "shop-checkout-selection-sheet__section shop-checkout-selection-sheet__section--fixed";
+          const timeTitle = document.createElement("div");
+          timeTitle.className = "shop-checkout-selection-sheet__section-title";
+          timeTitle.textContent = "Время";
+          timeSection.appendChild(timeTitle);
+          body.appendChild(timeSection);
+          const scroll = document.createElement("div");
+          scroll.className = "shop-checkout-selection-sheet__scroll";
+          const slotsGrid = document.createElement("div");
+          slotsGrid.className = "shop-checkout-selection-sheet__grid shop-checkout-selection-sheet__grid--single";
+          scroll.appendChild(slotsGrid);
+          body.appendChild(scroll);
+
+          const renderDates = () => {
+            dateChips.innerHTML = "";
+            const calendarBtn = document.createElement("button");
+            calendarBtn.type = "button";
+            calendarBtn.className = "shop-checkout-selection-sheet__chip shop-checkout-selection-sheet__chip--calendar";
+            calendarBtn.style.display = "none";
+            calendarBtn.innerHTML = '<span class="shop-checkout-selection-sheet__chip-icon"><i class="fas fa-calendar-alt"></i></span><span class="shop-checkout-selection-sheet__chip-title">Календарь</span>';
+            dateChips.appendChild(calendarBtn);
+            selectableDates.forEach((date) => {
+              const dateKey = toShopDateKey(date);
+              const button = document.createElement("button");
+              button.type = "button";
+              button.className = `shop-checkout-selection-sheet__chip shop-checkout-selection-sheet__chip--date${dateKey === toShopDateKey(sheetDate) ? " is-active" : ""}`;
+              const titleEl = document.createElement("span");
+              titleEl.className = "shop-checkout-selection-sheet__chip-title";
+              titleEl.textContent = formatCheckoutSelectionDateTitle(date);
+              const metaEl = document.createElement("span");
+              metaEl.className = "shop-checkout-selection-sheet__chip-meta";
+              metaEl.textContent = formatCheckoutSelectionDateMeta(date);
+              button.appendChild(titleEl);
+              button.appendChild(metaEl);
+              button.addEventListener("click", () => {
+                sheetDate = new Date(date);
+                renderDates();
+                renderSlots();
+              });
+              dateChips.appendChild(button);
+            });
+          };
+
+          const renderSlots = () => {
+            const slots = buildTimeSlots(config, sheetDate, getCheckoutTimeTimezone(), getCheckoutTimeScheduleContext());
+            slotsGrid.innerHTML = "";
+            if (!slots.length) {
+              const empty = document.createElement("div");
+              empty.className = "shop-checkout-selection-sheet__empty";
+              empty.textContent = "Для этой даты интервалов пока нет";
+              slotsGrid.appendChild(empty);
+              selectedSlot = "";
+              return;
+            }
+            const isCurrentDate = toShopDateKey(sheetDate) === toShopDateKey(selectedDate);
+            const preferredSlot = isCurrentDate ? selectedTime : "";
+            if (!slots.includes(selectedSlot)) {
+              selectedSlot = slots.includes(preferredSlot) ? preferredSlot : (slots[0] || "");
+            }
+            slots.forEach((slot) => {
+              slotsGrid.appendChild(buildCheckoutSelectionSlotButton(slot, slot === selectedSlot, () => {
+                selectedSlot = slot;
+                selectedDate = new Date(sheetDate);
+                selectedTime = selectedSlot || "";
+                if (onSelect({ code: "on_date", time: selectedTime, date: selectedDate }) !== false) controls.close();
+              }));
+            });
+          };
+
+          renderDates();
+          renderSlots();
+        },
+      });
+    }
+
+    if (code === "at_time") openAtTimeSelectionSheet();
+    else if (code === "on_date") openOnDateSelectionSheet();
+  }
+
   window.SharedOrderItems = Object.assign({}, window.SharedOrderItems, {
+    orderTiming: { checkoutScheduleIntervals, checkoutScheduleAllows, checkoutScheduleNextDelay, getStoreDateNow, getTodayDateString, getDateString, toShopDateKey, parseShopDateKey, extractTimeValue, parseTimeToMinutes, formatMinutesToTime, buildTimeSlots, checkoutPreorderAllows, getShopOrderTimeOptionTitle, buildCheckoutSelectionSlotButton, bindCheckoutHorizontalWheelScroll, createShopOrderTiming, openShopOrderTimeSelection },
+    mountCompactCartRow,
+    initCartSwipe,
     mergeAutoAddDisplayItems: mergeAutoAddDisplayItems,
     isPaidAutoAddItem: isPaidAutoAddItem,
     getOrderItemDisplayPricing: getOrderItemDisplayPricing,

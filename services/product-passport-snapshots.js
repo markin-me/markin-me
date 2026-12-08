@@ -15,6 +15,9 @@ let buildRunning = false;
 const CATALOG_SCHEMA_VERSION = 1;
 const pendingCatalogBuilds = new Map();
 const pendingStateBuilds = new Map();
+const preparedRecordCache = new Map();
+let preparedRecordCacheBytes = 0;
+const PREPARED_RECORD_CACHE_LIMIT = 32 * 1024 * 1024;
 let configuredCatalogBuilder = null;
 let configuredStateBuilder = null;
 let configuredCatalogPublished = null;
@@ -118,11 +121,14 @@ async function processBuildQueue() {
   buildRunning = true;
   try {
     while (pendingBuilds.size || pendingCatalogBuilds.size || pendingStateBuilds.size) {
+      const catalog = [...pendingCatalogBuilds].find(([, entry]) => !(entry.retryAfter > Date.now()));
+      if (catalog) {
+        await processCatalogBuild(catalog);
+        continue;
+      }
       if (!pendingBuilds.size) {
-        const catalog = [...pendingCatalogBuilds].find(([, entry]) => !(entry.retryAfter > Date.now()));
         const states = [...pendingStateBuilds].find(([key]) => !pendingCatalogBuilds.has(key));
-        if (catalog) await processCatalogBuild(catalog);
-        else if (states) await processStateBuild(states);
+        if (states) await processStateBuild(states);
         else break;
         continue;
       }
@@ -222,7 +228,7 @@ async function readPassports({ db, tenantId, storeId, productIds, buildMissing =
     const dependencyIds = positiveIds(passports.flatMap(({ row, passport }) =>
       [row.product_id, ...(passport?.dependency_ids || [])]));
     const [changes] = minimumRevision === null ? [[]] : await db.query(
-      `SELECT id, entity_type, entity_id FROM catalog_changes
+      `SELECT id, entity_type, entity_id, operation FROM catalog_changes
        WHERE tenant_id=? AND store_id=? AND id>? AND operation<>'stock'
          AND (entity_type<>'product' OR entity_id IS NULL OR entity_id IN (?)) ORDER BY id`,
       [tenantId, storeId, minimumRevision, dependencyIds]
@@ -249,16 +255,19 @@ async function readPassports({ db, tenantId, storeId, productIds, buildMissing =
         if (BigInt(change.id) <= BigInt(catalogSync.revision(passport._snapshot_revision))) return false;
         if (['combo', 'combo-block', 'category', 'checkout_settings', 'promotion'].includes(change.entity_type)) return false;
         if (change.entity_id == null) return true;
-        if (change.entity_type === 'product') return dependencies.has(Number(change.entity_id));
+        if (change.entity_type === 'product') return dependencies.has(Number(change.entity_id))
+          && (change.operation !== 'metadata' || Number(change.entity_id) === Number(row.product_id));
         if (change.entity_type === 'option-group') return groupIds.has(Number(change.entity_id));
         return true;
       });
       if (changed) continue;
       const { _snapshot_revision, ...publicPassport } = passport;
       publicPassport.revision = { ...publicPassport.revision, catalog_revision: catalogSync.revision(_snapshot_revision) };
+      // Build generations/checkpoints detect concurrent edits; they are not
+      // content versions. Unchanged dependent passports must retain a version.
       data[String(row.product_id)] = includeRevision ? {
         ...publicPassport,
-        storefront_revision: `${SNAPSHOT_SCHEMA_VERSION}:${row.source_revision}:${catalogSync.revision(passport._snapshot_revision)}`,
+        storefront_revision: getPassportContentRevision(publicPassport),
       } : publicPassport;
     }
     const missing = ids.filter(id => !data[String(id)]);
@@ -409,6 +418,15 @@ function stableSnapshotValue(value) {
   return value;
 }
 
+function getPassportContentRevision(passport) {
+  if (!passport || typeof passport !== 'object') return null;
+  const { _snapshot_revision, storefront_revision, revision, ...content } = passport;
+  const hash = crypto.createHash('sha256').update(JSON.stringify(stableSnapshotValue({
+    ...content, revision: { data_version: revision?.data_version },
+  }))).digest('hex');
+  return `${SNAPSHOT_SCHEMA_VERSION}:content:${hash}`;
+}
+
 async function getCatalogSourceRevision(db, tenantId, storeId) {
   const [rows] = await db.query(
     `SELECT COALESCE(MAX(id),0) AS revision FROM catalog_changes
@@ -440,18 +458,43 @@ async function readPublishedCatalog({ db = configuredDb, tenantId, storeId, cata
 async function readCatalogRecords({ db = configuredDb, tenantId, storeId, snapshotIds }) {
   const ids = [...new Set((snapshotIds || []).map(String))];
   const result = new Map();
-  for (let offset = 0; offset < ids.length; offset += 200) {
+  const cacheKey = id => `${tenantId}:${storeId}:${CATALOG_SCHEMA_VERSION}:${id}`;
+  if (db === configuredDb) for (const id of ids) {
+    const key = cacheKey(id), cached = preparedRecordCache.get(key);
+    if (!cached) continue;
+    preparedRecordCache.delete(key);
+    preparedRecordCache.set(key, cached);
+    result.set(id, structuredClone(cached.record));
+  }
+  const missing = ids.filter(id => !result.has(id));
+  for (let offset = 0; offset < missing.length; offset += 200) {
     const [rows] = await db.query(
       `SELECT id,entity_type,entity_id,source_revision,payload_json,dependency_refs_json,content_hash
        FROM storefront_catalog_snapshots WHERE tenant_id=? AND store_id=? AND id IN (?)
          AND schema_version=? AND status='ready'`,
-      [tenantId, storeId, ids.slice(offset, offset + 200), CATALOG_SCHEMA_VERSION]
+      [tenantId, storeId, missing.slice(offset, offset + 200), CATALOG_SCHEMA_VERSION]
     );
     for (const row of rows) result.set(String(row.id), { id: String(row.id), type: row.entity_type,
       entityId: Number(row.entity_id), revision: String(row.source_revision), payload: parseSnapshot(row.payload_json),
       refs: parseSnapshot(row.dependency_refs_json) || {}, hash: row.content_hash });
   }
   if (result.size !== ids.length) throw catalogError('CATALOG_REFERENCES_INCOMPLETE');
+  if (db === configuredDb) for (const id of missing) {
+    const record = result.get(id);
+    if (!['category', 'product', 'combo', 'combo_block'].includes(record.type)) continue;
+    const bytes = Buffer.byteLength(JSON.stringify(record));
+    if (bytes > PREPARED_RECORD_CACHE_LIMIT) continue;
+    const key = cacheKey(id);
+    const existing = preparedRecordCache.get(key);
+    if (existing) { preparedRecordCacheBytes -= existing.bytes; preparedRecordCache.delete(key); }
+    while (preparedRecordCache.size && preparedRecordCacheBytes + bytes > PREPARED_RECORD_CACHE_LIMIT) {
+      const oldest = preparedRecordCache.keys().next().value;
+      preparedRecordCacheBytes -= preparedRecordCache.get(oldest).bytes;
+      preparedRecordCache.delete(oldest);
+    }
+    preparedRecordCache.set(key, { record: structuredClone(record), bytes });
+    preparedRecordCacheBytes += bytes;
+  }
   return result;
 }
 
@@ -498,7 +541,8 @@ async function persistCatalogEntities({ db, tenantId, storeId, sourceRevision, e
       [tenantId, storeId, sourceRevision, CATALOG_SCHEMA_VERSION, ...batch.flatMap(row => [row.type, row.id])]
     );
     for (const entity of batch) {
-      const row = rows.find(row => row.entity_type === entity.type && Number(row.entity_id) === Number(entity.id));
+      const row = rows.find(row => row.entity_type === entity.type && Number(row.entity_id) === Number(entity.id)
+        && row.content_hash === entity.hash);
       if (!row || row.content_hash !== entity.hash) throw catalogError('CATALOG_ENTITY_REVISION_CONFLICT');
       const id = String(row.id);
       refs[entity.type][entity.id] = id;
@@ -571,7 +615,7 @@ async function queueCatalogBuild({ tenantId, storeId, wait = false }) {
     const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
     // Automatic preparations also retain their errors in the durable job row.
     promise.catch(() => {});
-    entry = { tenantId, storeId, targetRevision, promise, resolve, reject };
+    entry = { tenantId, storeId, targetRevision, promise, resolve, reject, previousPublished: published };
     pendingCatalogBuilds.set(key, entry);
   } else if (BigInt(targetRevision) > BigInt(entry.targetRevision)) entry.targetRevision = targetRevision;
   entry.retryAfter = 0;
@@ -587,6 +631,11 @@ async function queueCatalogBuild({ tenantId, storeId, wait = false }) {
     if (pendingCatalogBuilds.get(key) === entry) pendingCatalogBuilds.delete(key);
     entry.reject(error);
     throw error;
+  }
+  // A completed save must wake a build previously delayed by a save hold.
+  if (buildTimer && !buildRunning) {
+    clearTimeout(buildTimer);
+    buildTimer = null;
   }
   scheduleBuildTurn();
   return wait ? entry.promise : { source_revision: targetRevision, status: 'dirty' };
@@ -654,7 +703,18 @@ async function processCatalogBuild([key, entry]) {
         return;
       }
       const previous = await readPublishedCatalog({ tenantId, storeId, required: false });
-      if (previous?.source_revision === sourceRevision) { entry.resolve(previous); return; }
+      if (previous?.source_revision === sourceRevision) {
+        if (entry.previousPublished?.id !== previous.id) {
+          const oldRefs = entry.previousPublished?.refs.product || {};
+          const nextRefs = previous.refs.product || {};
+          const productIds = [...new Set([...Object.keys(oldRefs), ...Object.keys(nextRefs)])]
+            .filter(id => oldRefs[id] !== nextRefs[id]).map(Number);
+          configuredCatalogPublished?.({ tenantId, storeId, catalogId: previous.id, revision: sourceRevision,
+            productIds, categoryIds: Object.keys(previous.refs.category || {}).map(Number) });
+        }
+        entry.resolve(previous);
+        return;
+      }
       const [jobs] = await configuredDb.query(
         `SELECT id,status,build_started_at FROM storefront_catalog_snapshots WHERE tenant_id=? AND store_id=?
          AND entity_type='catalog' AND entity_id=0 AND schema_version=? AND source_revision=? LIMIT 1`,
@@ -684,7 +744,7 @@ async function processCatalogBuild([key, entry]) {
       const refreshAllStates = !previous || waitingState?.all === true;
       const stateEntities = await configuredStateBuilder(tenantId, storeId, { catalog: current,
         records: stored.records, productIds: [...new Set([...changedProductIds, ...(waitingState?.ids || [])])],
-        affectedComboIds: changedComboIds, full: refreshAllStates });
+        affectedComboIds: changedComboIds, full: refreshAllStates, preparedBlocks: true });
       const states = await persistCatalogEntities({ db: configuredDb, tenantId, storeId,
         sourceRevision: stateRevision, entities: stateEntities, reuse: false });
       const latest = await getCatalogSourceRevision(configuredDb, tenantId, storeId);
@@ -733,7 +793,9 @@ async function processCatalogBuild([key, entry]) {
         .filter(([id, snapshot]) => previous?.refs.product?.[id] !== snapshot).map(([id]) => Number(id));
       const removedProducts = Object.keys(previous?.refs.product || {}).filter(id => !stored.refs.product?.[id]).map(Number);
       configuredCatalogPublished?.({ tenantId, storeId, catalogId: String(jobId), revision: sourceRevision,
-        productIds: [...changedProducts, ...removedProducts], categoryIds: Object.keys(stored.refs.category || {}).map(Number) });
+        productIds: [...changedProducts, ...removedProducts], categoryIds: Object.keys(stored.refs.category || {}).map(Number),
+        readyRevisions: Object.fromEntries(changedProducts.map(id => [id, stored.records.get(String(stored.refs.product[id])).payload.storefront_revision])) });
+      entry.previousPublished = current;
       const inventoryRevision = await catalogSync.getManifest({ db: configuredDb, tenantId, storeId });
       if (BigInt(inventoryRevision) > BigInt(stateRevision)) queueStateBuild({ tenantId, storeId });
       schedulePreparedStateBoundary();
@@ -784,9 +846,15 @@ async function processCatalogBuild([key, entry]) {
       }
     }
     try {
+      const context = error.pricingContext;
+      const message = error.message === 'INVALID_PRODUCT_CONFIGURATION' && context
+        ? `${error.message}:product=${context.product_id}:reason=${context.reason}`
+          + (context.option_item_id != null ? `:option=${context.option_item_id}` : '')
+          + (context.group_id != null ? `:group=${context.group_id}` : '')
+        : error.message;
       if (jobId && token) await configuredDb.query(
         "UPDATE storefront_catalog_snapshots SET status='error',last_error=? WHERE id=? AND build_token=? AND status='building'",
-        [String(error.message).slice(0, 1000), jobId, token]
+        [String(message).slice(0, 1000), jobId, token]
       );
     } catch (recordError) { console.error('Catalog preparation error recording failed:', recordError); }
     entry.reject(error);
@@ -924,6 +992,7 @@ async function schedulePreparedStateBoundary() {
 }
 
 function configure({ db, builder, onStatusChanged, catalogBuilder, stateBuilder, onCatalogPublished }) {
+  if (configuredDb !== db) { preparedRecordCache.clear(); preparedRecordCacheBytes = 0; }
   configuredDb = db;
   configuredBuilder = builder;
   configuredStatusChanged = onStatusChanged;
@@ -945,6 +1014,7 @@ module.exports = {
   schemaVersion: SNAPSHOT_SCHEMA_VERSION,
   configure,
   readPassports,
+  getPassportContentRevision,
   markProductsDirty,
   markRelatedProductsDirty,
   resolveRelatedProductIds,

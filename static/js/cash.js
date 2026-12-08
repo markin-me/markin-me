@@ -3737,6 +3737,10 @@
     }
 
     function syncCashPaymentFooter(order) {
+      if (sharedOrderPayment) sharedOrderPayment.prepare({
+        order: order, apiJson: apiJson, money: money, formatDateTimeNumeric: formatDateTimeNumeric,
+        getOrderNumber: getOrderNumber, allowDeferredPayment: true,
+      });
       if (!cashOrderPaymentBtnEl) return;
       if (!order) {
         cashOrderPaymentBtnEl.textContent = 'Принять оплату';

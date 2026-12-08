@@ -147,7 +147,7 @@
       getAvailableStock: getRemaining,
       getStockLevelEntry: getStockEntry,
       isProductBlockedByIngredientRequirements: id => getPassport(id)?.defaultConfig?.is_fulfillable === false,
-      calcProductStockConsumed: id => currentOptions.cartContext?.getConsumed(Number(id)) || 0,
+      calcProductStockConsumed: (id, items) => getRuntime().getCartProductStockConsumed(id, items),
       getConversionFactor: (from, to) => {
         if (Number(from) === Number(to)) return 1;
         const direct = data.unitConversions.find(row => Number(row.from_unit_id) === Number(from) && Number(row.to_unit_id) === Number(to) && Number(row.is_active) === 1);
@@ -167,6 +167,7 @@
       apiJson: request,
       showToast: showError,
       mobileProductActionsState: {},
+      getCustomerToken: () => source.getCustomerToken?.() || null,
       isKsoCatalogCache: false,
       openProductBuyXGetYBenefitDetail: product => {
         if (!source.openBenefit) throw new Error("PRODUCT_BENEFIT_ACTION_UNAVAILABLE");
@@ -218,7 +219,7 @@
   }
 
   function renderCompositionRow(row, context) {
-    const { item, active, isGiftReward, fixedGiftComposition, getCartItemCheckoutRequireAll, escapeHtml, selectionMode = false, hideOptionConfiguration = false } = context;
+    const { item, active, isGiftReward, fixedGiftComposition, getCartItemCheckoutRequireAll, escapeHtml, selectionMode = false, hideOptionConfiguration = false, hideVariants = false, bulletRelated = false } = context;
   const comboLineText = row.rowKind === "combo"
     ? [String(row.unitLabel || "").trim(), String(row.productName || "").trim()].filter(Boolean).join(" ").trim()
     : "";
@@ -236,7 +237,7 @@
     && comboRequireAll === false
     && Number.isFinite(Number(row.sectionIndex))
     && Number(row.sectionIndex) >= 0;
-  const canRemoveProductRow = row.rowKind === "product" && row.variantValues.length > 1;
+  const canRemoveProductRow = !hideVariants && row.rowKind === "product" && row.variantValues.length > 1;
   const removeBtn = !selectionMode && !fixedGiftComposition && (canRemoveProductRow || canRemoveComboSection)
     ? `
       <button
@@ -258,7 +259,7 @@
   const productOptionIcon = row.rowKind === "product" && row.hasOptions && !fixedGiftComposition && !hideOptionConfiguration
     ? `<button type="button" class="new-order-right-cart-variant-chip new-order-right-cart-variant-option-icon" data-action="right-cart-open-product" data-order-id="${Number(active?.id || 0)}" data-cart-item-id="${Number(item?.id || 0)}" data-product-id="${Number(item?.product_id || 0)}" title="Опции товара"><i class="fas fa-sliders-h"></i></button>`
     : "";
-  const chips = row.variantValues.length > 1 && !fixedGiftComposition
+  const chips = !hideVariants && row.variantValues.length > 1 && !fixedGiftComposition
     ? `
       <div class="new-order-right-cart-variant-scroll no-scrollbar">
         <div class="new-order-right-cart-variant-row">
@@ -311,6 +312,12 @@
           const ingName = String(ing?.ingredient_name || "").trim();
           const qty = Number(ing?.qty || 0);
           const unitLabel = String(ing?.unit_label || "").trim();
+          if (bulletRelated) {
+            if (!(qty > 0)) return "";
+            const quantityLabel = qty === 1 && /^\d/.test(unitLabel) ? "" : String(qty);
+            const line = [quantityLabel, unitLabel, ingName].filter(Boolean).join(" ");
+            return `<div class="new-order-right-cart-related-line">&bull; ${escapeHtml(line)}</div>`;
+          }
           if (fixedGiftComposition || (selectionMode && ing.is_variable != null && Number(ing.is_variable) !== 1)) {
             return `
               <div class="new-order-right-cart-ing-row">
@@ -337,7 +344,9 @@
       </div>
     `
     : "";
-  const optionTitle = row.rowKind === "option"
+  const optionTitle = row.rowKind === "option" && bulletRelated
+    ? `<div class="new-order-right-cart-related-line">&bull; ${escapeHtml([Number(row.optionQty || 1) !== 1 || !row.unitLabel ? String(Number(row.optionQty || 1)) : "", row.unitLabel, row.productName].filter(Boolean).join(" "))}</div>`
+    : row.rowKind === "option"
     ? `<div class="new-order-right-cart-option-title">${
         row.showQtyControls
           ? `${escapeHtml(String(Number(row.optionQty || 0)))} ${baseLine || escapeHtml(row.productName || "")}`
@@ -381,7 +390,72 @@
 
   let overlayGeneration = 0;
   let closeSelectionOverlay = null;
+  async function openPresentation(options) {
+    await ensureDetails();
+    const content = document.createElement("div");
+    content.className = "shop-product-immersive-content" + (options.combo ? " shop-combo-presentation-content" : "");
+    let disposed = false;
+    const close = () => window.AppModal.close("back");
+    let stepBack = close;
+    const back = () => stepBack();
+    const modal = document.getElementById("appModal");
+    const closeButton = document.getElementById("appModalCloseBtn");
+    const handleClose = event => {
+      if (!event.target.closest("#appModalCloseBtn")) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      back();
+    };
+    const handleKey = event => {
+      if (event.key !== "Escape" || disposed) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      back();
+    };
+    window.AppModal.open({
+      title: options.product?.name || options.combo?.title || "", content,
+      presentationClass: "shop-product-immersive",
+      showCancel: false, showSave: false, closeOnBackdrop: true, closeOnEsc: false,
+      onClose: () => {
+        disposed = true;
+        content.__shopProductPresentationCleanup?.();
+        modal.removeEventListener("click", handleClose, true);
+        document.removeEventListener("keydown", handleKey, true);
+        modal.classList.remove("shop-product-immersive", "shared-product-presentation");
+        options.onBack?.();
+      },
+    });
+    modal.classList.add("shared-product-presentation");
+    modal.addEventListener("click", handleClose, true);
+    document.addEventListener("keydown", handleKey, true);
+    const current = () => !disposed && content.isConnected && (!options.isCurrent || options.isCurrent());
+    options.onOpen?.(modal, close, back);
+    const setStepBack = callback => {
+      stepBack = callback || close;
+      if (closeButton) closeButton.innerHTML = options.combo || stepBack !== close
+        ? '<i class="fas fa-arrow-left" aria-hidden="true"></i>' : '<i class="fas fa-xmark" aria-hidden="true"></i>';
+    };
+    setStepBack(close);
+    const save = async value => {
+      if (!current()) return false;
+      const saved = await options.onSave(value);
+      if (saved !== false && current()) close();
+      return saved;
+    };
+    try {
+      if (options.combo) {
+        await mountCombo({ ...options, container: content, onBack: close, onStepBack: setStepBack, onSave: save, isCurrent: current });
+      } else {
+        await mount({ ...options, container: content, onBack: close, onSave: save, isCurrent: current });
+      }
+    } catch (error) {
+      console.error("Shared catalog presentation failed", error);
+      if (current()) { content.textContent = "\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c \u043a\u0430\u0440\u0442\u043e\u0447\u043a\u0443"; }
+    }
+  }
+
   async function open(options = {}) {
+    if (options.presentation) return openPresentation(options);
     closeSelectionOverlay?.(true);
     const overlay = ensureOverlay();
     const generation = ++overlayGeneration;
@@ -759,6 +833,52 @@
       oldPriceText: oldPrice > price ? ui.money(oldPrice) : '' };
   }
 
+  async function mountCombo(options) {
+    await ensureDetails();
+    const ids = normalizeIds((options.combo.blocks || []).flatMap(block => (block.products || []).map(product => product.product_id)));
+    await fetchPassports(ids);
+    if (options.isCurrent && !options.isCurrent()) return;
+    currentOptions = options;
+    const ui = getRuntime();
+    const warm = new Map(), resolved = new Map();
+    const state = { productCache: ui.state.productCache, get cart() { return options.cartContext.getItems(); } };
+    const context = Object.create(ui);
+    Object.defineProperties(context, {
+      state: { value: state },
+      getSharedShopProductRuntime: { value: () => ui },
+      comboDiscountedPrice: { value: options.discountPrice },
+      getComboBlockPreviewCacheKey: { value: (block, discount) => JSON.stringify([block, discount]) },
+      getSharedComboBlockPreviewResolved: { value: key => resolved.get(key) },
+      setSharedComboBlockPreviewResolved: { value: (key, value) => resolved.set(key, value) },
+      getSharedComboBlockPreviewWarm: { value: key => warm.get(key) },
+      setSharedComboBlockPreviewWarm: { value: (key, value) => warm.set(key, value) },
+      comboBlockPreviewWarmCache: { value: warm },
+      preloadProductDetailsConfigBatch: { value: fetchPassports },
+      preloadProductPassportsBatch: { value: fetchPassports },
+      resolveCartOptionPackaging: { value: window.SharedProductDetails.resolveSelectionOptionPackaging },
+      getCartOptionGroupsByItemId: { value: id => {
+        const groups = resolveSelectionPassportDetails(getPassport(id), ui).optionGroups;
+        return new Map(groups.flatMap(group => (group.items || []).map(item => [Number(item.id), group])));
+      } },
+      formatOptionLineForOrder: { value: option => [option.variant_label || (Number(option.qty || 1) + " \u0448\u0442"), option.title || option.name || option.label].filter(Boolean).join(" ") },
+      createCartPackagingAccordion: { value: (id, items, qty, config = {}) => {
+        const element = document.createElement("details");
+        const update = count => {
+          const template = document.createElement("template");
+          template.innerHTML = renderPackagingDetails(id, items, count, config);
+          const details = template.content.firstElementChild;
+          element.hidden = !details;
+          if (details) { element.className = details.className + " cart-packaging-accordion"; element.replaceChildren(...details.childNodes); }
+          else element.replaceChildren();
+        };
+        update(qty);
+        return { element, update };
+      } },
+      mountProductDetails: { value: child => mount({ ...child, cartContext: options.cartContext, presentation: true, showIngredientControls: false }) },
+    });
+    return ui.renderComboDetailsInto(options.container, options.combo, options, context);
+  }
+
   async function mount(options = {}) {
     const id = Number(options.productId || options.product?.id || 0);
     if (!(id > 0) || !options.container) throw new Error("INVALID_PRODUCT_DETAILS_TARGET");
@@ -769,7 +889,7 @@
     const native = document.body.classList.contains("page-shop") && typeof window.getSharedShopProductRuntime === "function";
     const renderer = native ? window.getSharedShopProductRuntime() : getRuntime();
     let target = options.container;
-    if (!native || options.mode === "subscription") {
+    if ((!native || options.mode === "subscription") && !options.presentation) {
       const previous = createSurface(options.container, "shared-product-details-root");
       target = document.createElement("div");
       target.className = "shared-product-details-root";
@@ -832,7 +952,7 @@
     configure(options) { source = options || {}; },
     retainPaidAutoAddItem: item => getRuntime().retainPaidAutoAddItem(item),
     getAutoAddConfigurationKey: item => getRuntime().getAutoAddConfigurationKey(item),
-    getSelectionPackagingTotals, normalizePriceRoundingSettings, mount, open, prepare, ensureOverlay, renderCompositionRow, prepareSelections, getSelection, getSelectionPresentation, getConfiguredSelectionOptions, ensureDetails, preload: ensureDetails,
+    getSelectionPackagingTotals, normalizePriceRoundingSettings, mount, mountCombo, open, prepare, ensureOverlay, renderCompositionRow, prepareSelections, getSelection, getSelectionPresentation, getConfiguredSelectionOptions, ensureDetails, preload: ensureDetails,
     prefetch: fetchPassports, getSummaries,
     getOptionItemDisplayPricing: (item, variant, includePackaging = true) => {
       const ui = getRuntime();

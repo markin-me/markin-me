@@ -178,23 +178,43 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       [tenantId, ids]
     ) : [[]];
     const selectedIds = products.map(product => Number(product.id));
+    let publicationRevision = null;
     if (buildMissing) {
+      if (waitForCatalog) {
+        const current = await prepareStorefrontProductPassports(tenantId, storeId, selectedIds, { buildMissing: false });
+        const unconfirmedIds = selectedIds.filter(id => !current.ready_ids.includes(id));
+        // A ready catalog root can still reference an older/inconsistent full
+        // passport. Give only these repairs a new publication generation.
+        if (unconfirmedIds.length) await productPassportSnapshots.markProductsDirty({
+          db, tenantId, storeId, productIds: unconfirmedIds, catalogChangeScope: 'store', queueBuild: false,
+        });
+      }
       const [stores] = await db.query('SELECT id FROM ten_stores WHERE tenant_id=?', [tenantId]);
       for (const store of stores) await productPassportSnapshots.releaseCatalogSave({ tenantId, storeId: store.id, productIds: ids });
-      await productPassportSnapshots.queueCatalogBuild({ tenantId, storeId, wait: waitForCatalog });
+      const catalogPreparation = productPassportSnapshots.queueCatalogBuild({ tenantId, storeId, wait: waitForCatalog });
+      // Queue every affected store before waiting for the current publication.
+      // Attach rejection immediately while the other stores are being queued.
+      catalogPreparation.catch(() => {});
       for (const store of stores) if (Number(store.id) !== Number(storeId)) await productPassportSnapshots.queueCatalogBuild({ tenantId, storeId: store.id });
+      publicationRevision = (await catalogPreparation).source_revision;
     }
+    // Confirm against the source passports left by the completed build, not a
+    // generation captured before that build refreshed its dependencies.
     const passports = await productPassportSnapshots.readPassports({
-      db, tenantId, storeId, productIds: selectedIds, buildMissing: buildMissing && waitForCatalog, includeRevision: true,
+      db, tenantId, storeId, productIds: selectedIds,
+      buildMissing: buildMissing && waitForCatalog, includeRevision: true,
     });
     const published = await productPassportSnapshots.readPublishedCatalog({ db, tenantId, storeId, required: false });
     const publishedIds = selectedIds.filter(id => published?.refs.product?.[id]);
     const records = await productPassportSnapshots.readCatalogRecords({ db, tenantId, storeId, snapshotIds: publishedIds.map(id => published.refs.product[id]) });
-    const confirmed = Object.fromEntries([...records.values()].filter(row => passports[row.entityId]?.storefront_revision === row.payload.storefront_revision)
+    const confirmed = Object.fromEntries([...records.values()].filter(row => passports[row.entityId]
+      && productPassportSnapshots.getPassportContentRevision(passports[row.entityId])
+        === productPassportSnapshots.getPassportContentRevision(row.payload))
       .map(row => [row.entityId, row.payload]));
     return { schema_version: productPassportSnapshots.schemaVersion, tenant_id: tenantId, store_id: storeId,
       product_ids: selectedIds, affected_product_ids: ids, ready_ids: Object.keys(confirmed).map(Number),
       ...(buildMissing && !waitForCatalog ? { publication_queued: true } : {}),
+      ...(publicationRevision != null ? { publication_revision: String(publicationRevision) } : {}),
       ready_revisions: Object.fromEntries(Object.entries(confirmed).map(([id, passport]) => [id, passport.storefront_revision])) };
   }
 
@@ -233,6 +253,8 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
     }
     payload.storefront_passports = confirmation.publication_queued ? {
       ...verified,
+      publication_queued: true,
+      publication_revision: confirmation.publication_revision,
       ready_ids: matchingIds,
       ready_revisions: Object.fromEntries(matchingIds.map(id => [id, verified.ready_revisions[id]])),
       pending_ids: verified.product_ids.filter(id => !matchingIds.includes(Number(id))),
@@ -240,8 +262,19 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
     return payload;
   }
 
+  async function prepareBulkProductChanges(writeDb, tenantId, storeId, changes, pendingChanges) {
+    const { structuralIds, metadataIds, stockIds } = changes;
+    const related = await productPassportSnapshots.markRelatedProductsDirty({ db: writeDb, tenantId, storeId, productIds: structuralIds, queueBuild: false }) || [];
+    const metadata = metadataIds.filter(id => !related.includes(id));
+    await productPassportSnapshots.markProductsDirty({ db: writeDb, tenantId, storeId, productIds: metadata, queueBuild: false });
+    const deferred = { db: writeDb, deferEmit: true, pendingChanges, tenantId, entityType: 'product' };
+    await catalogSync.recordTenantChanges({ ...deferred, operation: 'upsert' }, related);
+    await catalogSync.recordTenantChanges({ ...deferred, operation: 'metadata' }, metadata);
+    return [...new Set([...related, ...metadata, ...stockIds])];
+  }
+
   async function invalidateProductPassportsForMutation(req) {
-    if (req.__catalogMutationHandled === true) return;
+    if (req.__catalogMutationHandled === true) return req.__catalogPreparedAffectedIds || [];
     const method = String(req.method || '').toUpperCase();
     if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) return;
     const requestPath = String(req.path || req.originalUrl || '');
@@ -251,6 +284,9 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
     const tenantId = helpers.getTenantId(req);
     const storeId = helpers.getStoreId(req);
     const directMatch = requestPath.match(/(?:prod_products|admin\/products)\/(\d+)/);
+    if (req.__catalogBulkChanges) {
+      return prepareBulkProductChanges(db, tenantId, storeId, req.__catalogBulkChanges, req.__catalogPendingChanges);
+    }
     // Product mutations publish affected product IDs below. Only changes to an
     // option group itself should publish an option-group structural event.
     if (/^\/admin\/options\//.test(requestPath)) {
@@ -497,6 +533,19 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
           for (const store of stores) await productPassportSnapshots.releaseCatalogSave({ tenantId, storeId: store.id, productIds: [savedProductId] });
         }
         catalogSync.publishCommittedChanges(req.__catalogPendingChanges || []);
+        if (payload?.ok === true && req.__catalogBulkChanges
+            && (req.__catalogBulkChanges.structuralIds.length || req.__catalogBulkChanges.metadataIds.length)) {
+          payload.affected_product_ids = affectedIds;
+          try {
+            const [stores] = await db.query('SELECT id FROM ten_stores WHERE tenant_id=?', [tenantId]);
+            const publication = await productPassportSnapshots.queueCatalogBuild({ tenantId, storeId });
+            payload.publication_revision = String(publication.source_revision);
+            for (const store of stores) if (Number(store.id) !== Number(storeId)) await productPassportSnapshots.queueCatalogBuild({ tenantId, storeId: store.id });
+          } catch (error) {
+            console.error('Bulk catalog publication scheduling failed:', error);
+            payload.publication_error = String(error.message || error);
+          }
+        }
         try {
           if (payload?.ok === true && ['POST', 'PUT'].includes(req.method) && savedProductId > 0
               && !deferPreparation) {
@@ -1809,12 +1858,25 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
         ids = products.map(product => Number(product.id));
       } else if (ids.length > 100) return res.status(400).json({ ok: false, error: 'TOO_MANY' });
       const catalog = await productPassportSnapshots.readPublishedCatalog({ db, tenantId, storeId, required: false });
-      const records = await productPassportSnapshots.readCatalogRecords({ db, tenantId, storeId,
-        snapshotIds: ids.map(id => catalog?.refs.product?.[id]).filter(Boolean) });
-      const readyRevisions = Object.fromEntries([...records.values()].map(row => [row.entityId, row.payload.storefront_revision]));
+      const snapshotIds = ids.map(id => catalog?.refs.product?.[id]).filter(Boolean);
+      const [records] = snapshotIds.length ? await db.query(`SELECT entity_id,
+        JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.storefront_revision')) AS storefront_revision
+        FROM storefront_catalog_snapshots WHERE tenant_id=? AND store_id=? AND entity_type='product' AND status='ready' AND id IN (?)`,
+        [tenantId, storeId, snapshotIds]) : [[]];
+      if (records.length !== snapshotIds.length) throw new Error('CATALOG_REFERENCES_INCOMPLETE');
+      if (records.some(row => typeof row.storefront_revision !== 'string')) throw new Error('PRODUCT_PASSPORT_REVISION_MISSING');
+      const readyRevisions = Object.fromEntries(records.map(row => [Number(row.entity_id), row.storefront_revision]));
+      let publication;
+      if (req.body.publication === true) {
+        const [[job]] = await db.query(`SELECT source_revision,status,last_error FROM storefront_catalog_snapshots
+          WHERE tenant_id=? AND store_id=? AND entity_type='catalog' AND entity_id=0 ORDER BY source_revision DESC,id DESC LIMIT 1`, [tenantId, storeId]);
+        publication = { published_revision: catalog?.source_revision || '0',
+          revision: String(job?.source_revision || '0'), status: job?.status || 'missing', error: job?.last_error || null };
+      }
       res.set('Cache-Control', 'no-store');
       return res.json({ ok: true, product_ids: ids, ready_ids: Object.keys(readyRevisions).map(Number), ready_revisions: readyRevisions,
-        schema_version: productPassportSnapshots.schemaVersion, tenant_id: tenantId, store_id: storeId });
+        catalog_revision: catalog?.source_revision || '0',
+        schema_version: productPassportSnapshots.schemaVersion, tenant_id: tenantId, store_id: storeId, ...(publication ? { publication } : {}) });
     } catch (error) {
       console.error('Product passport status failed:', error);
       return res.status(500).json({ ok: false, error: 'PASSPORT_STATUS_FAILED' });
@@ -2064,8 +2126,11 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
     };
     write('snapshot', { revision: currentRevision });
     const unsubscribe = catalogSync.subscribe(tenantId, storeId, (change) => write('change', change));
+    const unsubscribePublication = ordersEvents?.subscribe?.(tenantId, storeId, (event) => {
+      if (event.event === 'catalog.published') write('published', event.data);
+    });
     const keepalive = setInterval(() => { if (!res.destroyed && !res.writableEnded) res.write(': keepalive\n\n'); }, 25000);
-    const cleanup = () => { clearInterval(keepalive); unsubscribe(); };
+    const cleanup = () => { clearInterval(keepalive); unsubscribe(); unsubscribePublication?.(); };
     req.once('close', cleanup);
     req.once('aborted', cleanup);
     res.once('close', cleanup);
@@ -3124,8 +3189,7 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
   async function saveEditorIngredients(conn, tenantId, productId, rows) {
     if (!Array.isArray(rows)) throw Object.assign(new Error('BAD_INGREDIENTS'), { status: 400 });
     const seen = new Set();
-    const [existing] = await conn.query('SELECT ingredient_id FROM prod_product_ingredients WHERE tenant_id=? AND product_id=?', [tenantId, productId]);
-    const previous = new Set(existing.map(row => Number(row.ingredient_id)));
+    const savedRows = [];
     for (const row of rows) {
       const id = Number(row.ingredient_id), qty = Number(row.quantity), unitId = Number(row.unit_id);
       if (!Number.isSafeInteger(id) || id <= 0 || seen.has(id) || !Number.isFinite(qty) || qty < 0 || !Number.isSafeInteger(unitId) || unitId <= 0)
@@ -3135,10 +3199,95 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       if (!Number.isFinite(loss) || loss < 0 || loss > 100) throw Object.assign(new Error('BAD_INGREDIENT_LOSS_PERCENT'), { status: 400 });
       const values = [qty, unitId, row.quantity_min ?? null, row.quantity_max ?? null, row.quantity_step ?? null,
         row.price_override ?? null, Number(row.is_variable) === 1 ? 1 : 0, Number(row.sort_order || 0), loss];
-      if (previous.has(id)) await conn.query(`UPDATE prod_product_ingredients SET quantity=?,unit_id=?,quantity_min=?,quantity_max=?,quantity_step=?,price_override=?,is_variable=?,sort_order=?,loss_percent=? WHERE tenant_id=? AND product_id=? AND ingredient_id=?`, [...values, tenantId, productId, id]);
-      else await conn.query(`INSERT INTO prod_product_ingredients (quantity,unit_id,quantity_min,quantity_max,quantity_step,price_override,is_variable,sort_order,loss_percent,tenant_id,product_id,ingredient_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, [...values, tenantId, productId, id]);
+      savedRows.push([...values, tenantId, productId, id]);
     }
-    for (const id of previous) if (!seen.has(id)) await conn.query('DELETE FROM prod_product_ingredients WHERE tenant_id=? AND product_id=? AND ingredient_id=?', [tenantId, productId, id]);
+    if (savedRows.length) await conn.query(`INSERT INTO prod_product_ingredients
+      (quantity,unit_id,quantity_min,quantity_max,quantity_step,price_override,is_variable,sort_order,loss_percent,tenant_id,product_id,ingredient_id)
+      VALUES ? ON DUPLICATE KEY UPDATE quantity=VALUES(quantity),unit_id=VALUES(unit_id),
+      quantity_min=VALUES(quantity_min),quantity_max=VALUES(quantity_max),quantity_step=VALUES(quantity_step),
+      price_override=VALUES(price_override),is_variable=VALUES(is_variable),sort_order=VALUES(sort_order),loss_percent=VALUES(loss_percent)`, [savedRows]);
+    await conn.query(`DELETE FROM prod_product_ingredients WHERE tenant_id=? AND product_id=?${seen.size ? ' AND ingredient_id NOT IN (?)' : ''}`,
+      [tenantId, productId, ...(seen.size ? [[...seen]] : [])]);
+  }
+
+  async function saveEditorConfiguration(conn, tenantId, productId, config) {
+    const invalid = code => { throw Object.assign(new Error(code), { status: 400 }); };
+    if (!config || typeof config !== 'object' || !Array.isArray(config.option_group_ids)) invalid('BAD_EDITOR_CONFIGURATION');
+    const groupIds = config.option_group_ids;
+    if (groupIds.some(id => !Number.isSafeInteger(id) || id <= 0) || new Set(groupIds).size !== groupIds.length) invalid('BAD_OPTION_GROUP_IDS');
+    await lockOptionAssignmentProducts(conn, tenantId, [productId]);
+    if (groupIds.length) {
+      const [groups] = await conn.query('SELECT id,is_packaging,updated_at FROM prod_option_groups WHERE tenant_id=? AND id IN (?) AND is_active=1', [tenantId, groupIds]);
+      if (groups.length !== groupIds.length || groups.filter(group => Number(group.is_packaging) === 1).length > 1) invalid('BAD_OPTION_GROUP_IDS');
+      if (groups.some(group => config.option_group_versions?.[group.id]
+          && new Date(config.option_group_versions[group.id]).getTime() !== new Date(group.updated_at).getTime())) {
+        throw Object.assign(new Error('EDITOR_REFERENCES_CHANGED'), { status: 409 });
+      }
+    }
+    await conn.query(`UPDATE prod_option_assignments SET is_active=0 WHERE tenant_id=? AND assign_type='product' AND assign_id=?${groupIds.length ? ' AND group_id NOT IN (?)' : ''}`,
+      [tenantId, productId, ...(groupIds.length ? [groupIds] : [])]);
+    if (groupIds.length) await addProductOptionAssignments(conn, tenantId, productId, groupIds);
+    for (const override of config.component_overrides || []) {
+      if (!groupIds.includes(override.group_id) || (override.is_component !== null && typeof override.is_component !== 'boolean')) invalid('INVALID_COMPONENT_OVERRIDE');
+      const [changed] = await conn.query(`UPDATE prod_option_assignments a JOIN prod_option_groups g ON g.tenant_id=a.tenant_id AND g.id=a.group_id AND g.is_packaging=0
+        SET a.is_component=? WHERE a.tenant_id=? AND a.assign_type='product' AND a.assign_id=? AND a.group_id=? AND a.is_active=1`,
+        [override.is_component === null ? null : Number(override.is_component), tenantId, productId, override.group_id]);
+      if (!changed.affectedRows) invalid('OPTION_ASSIGNMENT_NOT_FOUND');
+    }
+    if (config.option_order) {
+      const order = config.option_order.group_ids;
+      if (config.option_order.reset === true) {
+        await conn.query("UPDATE prod_option_assignments SET product_display_order=NULL WHERE tenant_id=? AND assign_type='product' AND assign_id=? AND is_active=1", [tenantId, productId]);
+      } else {
+        if (!Array.isArray(order) || order.length !== groupIds.length || new Set(order).size !== order.length || order.some(id => !groupIds.includes(id))) invalid('INVALID_OPTION_ORDER');
+        if (order.length) await conn.query(`UPDATE prod_option_assignments SET product_display_order=CASE group_id ${order.map(() => 'WHEN ? THEN ?').join(' ')} END
+          WHERE tenant_id=? AND assign_type='product' AND assign_id=? AND is_active=1`,
+          [...order.flatMap((id, index) => [id, (index + 1) * 10]), tenantId, productId]);
+      }
+    }
+    for (const setting of config.option_settings || []) {
+      if (!groupIds.includes(setting.group_id)) invalid('BAD_OPTION_GROUP_ID');
+      await saveProductOptionItems(conn, tenantId, productId, setting.group_id, setting, { prepared: true });
+    }
+    const variantId = config.variant_group_id;
+    if (variantId != null && (!Number.isSafeInteger(variantId) || variantId <= 0)) invalid('BAD_VARIANT_GROUP_ID');
+    let variantGroup = null;
+    if (variantId != null) {
+      const [[group]] = await conn.query('SELECT id,`values` FROM prod_variant_groups WHERE tenant_id=? AND id=? AND is_active=1', [tenantId, variantId]);
+      if (!group) invalid('BAD_VARIANT_GROUP_ID');
+      variantGroup = group;
+    }
+    await conn.query(`DELETE FROM prod_variant_assignments WHERE tenant_id=? AND product_id=?${variantId != null ? ' AND variant_group_id<>?' : ''}`,
+      [tenantId, productId, ...(variantId != null ? [variantId] : [])]);
+    if (variantId != null) {
+      const [[assignment]] = await conn.query('SELECT id FROM prod_variant_assignments WHERE tenant_id=? AND product_id=? AND variant_group_id=?', [tenantId, productId, variantId]);
+      if (!assignment) await conn.query('INSERT INTO prod_variant_assignments (tenant_id,product_id,variant_group_id,sort_order,is_active) VALUES (?,?,?,0,1)', [tenantId, productId, variantId]);
+      else await conn.query('UPDATE prod_variant_assignments SET is_active=1 WHERE tenant_id=? AND id=?', [tenantId, assignment.id]);
+      const values = helpers.safeJsonArray(variantGroup.values);
+      if (Object.prototype.hasOwnProperty.call(config, 'variant_excluded_value_indexes')) {
+        const excluded = config.variant_excluded_value_indexes;
+        if (!Array.isArray(excluded) || new Set(excluded).size !== excluded.length || excluded.some(index => !Number.isInteger(index) || index < 0 || index >= values.length) || excluded.length >= values.length) invalid('INVALID_VALUE_INDEXES');
+        await conn.query('DELETE FROM prod_variant_value_exclusions WHERE tenant_id=? AND product_id=? AND variant_group_id=?', [tenantId, productId, variantId]);
+        if (excluded.length) await conn.query('INSERT INTO prod_variant_value_exclusions (tenant_id,product_id,variant_group_id,value_index) VALUES ?', [excluded.map(index => [tenantId, productId, variantId, index])]);
+      }
+      if (Object.prototype.hasOwnProperty.call(config, 'variant_default_value_index')) {
+        const index = config.variant_default_value_index;
+        if (!Number.isInteger(index) || index < 0 || index >= values.length || config.variant_excluded_value_indexes?.includes(index)) invalid('INVALID_DEFAULT_VARIANT');
+        await conn.query('UPDATE prod_variant_assignments SET default_value_index=? WHERE tenant_id=? AND product_id=? AND variant_group_id=?', [index, tenantId, productId, variantId]);
+      }
+    }
+    if (config.unit_link) {
+      const { unit_id: unitId, base_unit_id: baseUnitId, factor } = config.unit_link;
+      if (!Number.isSafeInteger(unitId) || unitId <= 0) invalid('BAD_UNIT_ID');
+      if (baseUnitId == null) {
+        await conn.query('DELETE FROM prod_product_unit_links WHERE tenant_id=? AND product_id=? AND unit_id=?', [tenantId, productId, unitId]);
+      } else {
+        if (!Number.isSafeInteger(baseUnitId) || baseUnitId <= 0 || !Number.isFinite(factor) || factor <= 0) invalid('BAD_UNIT_LINK');
+        const [[link]] = await conn.query('SELECT id FROM prod_product_unit_links WHERE tenant_id=? AND product_id=? AND unit_id=? AND base_unit_id=?', [tenantId, productId, unitId, baseUnitId]);
+        if (link) await conn.query('UPDATE prod_product_unit_links SET factor=? WHERE tenant_id=? AND id=?', [factor, tenantId, link.id]);
+        else await conn.query('INSERT INTO prod_product_unit_links (tenant_id,product_id,unit_id,base_unit_id,factor) VALUES (?,?,?,?,?)', [tenantId, productId, unitId, baseUnitId, factor]);
+      }
+    }
   }
 
   router.post('/prod_products', async (req, res) => {
@@ -3203,7 +3352,7 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
 
       const preorder = validateProductPreorder(req.body);
       if (preorder.error) return res.status(400).json({ ok: false, ...preorder });
-      if (Object.prototype.hasOwnProperty.call(req.body, 'ingredients')) {
+      if (Object.prototype.hasOwnProperty.call(req.body, 'ingredients') || req.body.editor_configuration) {
         saveConnection = await db.getConnection();
         await saveConnection.beginTransaction();
       }
@@ -3235,14 +3384,15 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       );
 
       if (saveConnection) {
-        await saveEditorIngredients(saveConnection, tenantId, productId, req.body.ingredients);
+        if (Object.prototype.hasOwnProperty.call(req.body, 'ingredients')) await saveEditorIngredients(saveConnection, tenantId, productId, req.body.ingredients);
+        if (req.body.editor_configuration) await saveEditorConfiguration(saveConnection, tenantId, productId, req.body.editor_configuration);
         await saveConnection.commit();
       }
       res.json({ ok: true, id: productId });
     } catch (e) {
       if (saveConnection) await saveConnection.rollback();
       console.error(e);
-      res.status(e.status === 400 ? 400 : 500).json({ ok: false, error: e.status === 400 ? e.message : 'DB_ERROR' });
+      res.status(e.status || 500).json({ ok: false, error: e.status ? e.message : 'DB_ERROR' });
     } finally {
       saveConnection?.release();
     }
@@ -3320,13 +3470,18 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       const photos_json = photosArr.length ? JSON.stringify(photosArr.slice(0, 10)) : null;
 
       let removedPhotos = [];
+      const expectedUpdatedAt = req.body.editor_configuration?.expected_updated_at;
 
       // Запоминаем файлы фото, которые были удалены пользователем.
       // Физически удаляем их только после успешного сохранения товара.
       const [oldRows] = await db.query(
-        'SELECT photos_json, sale_mode, preorder_settings_json FROM prod_products WHERE tenant_id=? AND id=? LIMIT 1',
+        'SELECT photos_json, sale_mode, preorder_settings_json, updated_at FROM prod_products WHERE tenant_id=? AND id=? LIMIT 1',
         [tenantId, id]
       );
+      if (expectedUpdatedAt && (!oldRows.length
+          || new Date(expectedUpdatedAt).getTime() !== new Date(oldRows[0].updated_at).getTime())) {
+        return res.status(409).json({ ok: false, error: 'PRODUCT_CHANGED_DURING_EDIT' });
+      }
       if (oldRows.length) {
         const oldPhotos = helpers.safeJsonArray(oldRows[0].photos_json);
         const newSet = new Set(photosArr);
@@ -3336,37 +3491,42 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       const preorder = validateProductPreorder(req.body, oldRows[0]);
       if (preorder.error) return res.status(400).json({ ok: false, ...preorder });
 
-      if (Object.prototype.hasOwnProperty.call(req.body, 'ingredients')) {
+      if (Object.prototype.hasOwnProperty.call(req.body, 'ingredients') || req.body.editor_configuration) {
         saveConnection = await db.getConnection();
         await saveConnection.beginTransaction();
       }
       const writeDb = saveConnection || db;
-      await writeDb.query(
+      const [updated] = await writeDb.query(
         `UPDATE prod_products
          SET name=?, sku=?, description_short=?, description=?, price=?, old_price=?, promo_enabled=?, promo_title=?, promo_discount_percent=?, cost_price=?, price_source=?, margin_percent=?, cost_price_source=?, unit_id=?, base_unit_id=?, base_qty=?, base_qty_source=?, fulfillment_mode=?, production_zone_id=?, photos_json=?, blocks_config_json=COALESCE(?, blocks_config_json), pricing_config_json=COALESCE(?, pricing_config_json), is_active=?, site_visibility=?,
              nutrition_protein_100g=?, nutrition_fat_100g=?, nutrition_carbs_100g=?, client_composition=?, tech_process=?,
              show_description_short=?, show_description=?, show_client_composition=?, show_tech_process=?, sale_mode=?, preorder_settings_json=?, updated_at=CURRENT_TIMESTAMP
-         WHERE tenant_id=? AND id=?`,
+         WHERE tenant_id=? AND id=?${expectedUpdatedAt ? ' AND updated_at=?' : ''}`,
         [
           name, sku, description_short, description,
           price, old_price, promo_enabled, promo_title, promo_discount_percent, cost_price, price_source, margin_percent, cost_price_source, unit_id, base_unit_id, base_qty, base_qty_source, fulfillment_mode, production_zone_id, photos_json, blocks_config_json, pricingConfigJson,
           is_active, site_visibility,
           nutrition_protein_100g, nutrition_fat_100g, nutrition_carbs_100g, client_composition, tech_process,
           show_description_short, show_description, show_client_composition, show_tech_process, preorder.mode, preorder.settings == null ? null : JSON.stringify(preorder.settings),
-          tenantId, id
+          tenantId, id, ...(expectedUpdatedAt ? [oldRows[0].updated_at] : [])
         ]
       );
+      if (expectedUpdatedAt && !updated.affectedRows) throw Object.assign(new Error('PRODUCT_CHANGED_DURING_EDIT'), { status: 409 });
 
       const categoryIds = Array.isArray(req.body.category_ids) ? req.body.category_ids : [];
       await helpers.setProductCategories(writeDb, tenantId, id, categoryIds);
 
       if (saveConnection) {
-        await saveEditorIngredients(saveConnection, tenantId, id, req.body.ingredients);
-        await saveConnection.commit();
+        if (Object.prototype.hasOwnProperty.call(req.body, 'ingredients')) await saveEditorIngredients(saveConnection, tenantId, id, req.body.ingredients);
+        if (req.body.editor_configuration) await saveEditorConfiguration(saveConnection, tenantId, id, req.body.editor_configuration);
       }
       const stockAdjustment = await applyInlineStockAdjustment(req, {
-        tenantId, storeId, productId: id, stockQty: stock_qty,
+        tenantId, storeId, productId: id, stockQty: stock_qty, connection: saveConnection,
       });
+      if (saveConnection) {
+        await saveConnection.commit();
+        catalogSync.publishCommittedChanges(stockAdjustment.pendingCatalogChanges || []);
+      }
       if (stockAdjustment.changed) {
         await publishStockChanged(tenantId, storeId, {
           source: 'products.editor_adjustment',
@@ -3395,7 +3555,7 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
     } catch (e) {
       if (saveConnection) await saveConnection.rollback();
       console.error(e);
-      res.status(e.status === 400 ? 400 : 500).json({ ok: false, error: e.status === 400 ? e.message : 'DB_ERROR' });
+      res.status(e.status || 500).json({ ok: false, error: e.status ? e.message : 'DB_ERROR' });
     } finally {
       saveConnection?.release();
     }
@@ -3412,6 +3572,9 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
     }
     let conn = null;
     const adjustments = [];
+    const savedItems = [];
+    const bulkChanges = { structuralIds: [], metadataIds: [], stockIds: [] };
+    const pendingChanges = [];
     let committed = false;
     const invalid = message => { const error = new Error(message); error.code = 'BAD_BULK_UPDATE'; throw error; };
     try {
@@ -3419,64 +3582,143 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       conn = await db.getConnection();
       await conn.beginTransaction();
       const ids = items.map(item => item.id).sort((a,b)=>a-b);
-      const [rows] = await conn.query(`SELECT id, sale_mode, preorder_settings_json FROM prod_products WHERE tenant_id=? AND id IN (${ids.map(()=>'?').join(',')}) ORDER BY id FOR UPDATE`,[tenantId,...ids]);
+      const [rows] = await conn.query(`SELECT id,is_active,site_visibility,fulfillment_mode,production_zone_id,sale_mode,preorder_settings_json FROM prod_products WHERE tenant_id=? AND id IN (${ids.map(()=>'?').join(',')}) ORDER BY id FOR UPDATE`,[tenantId,...ids]);
       if (rows.length !== ids.length) invalid('Один из выбранных товаров больше недоступен.');
       const current = new Map(rows.map(row=>[Number(row.id),row]));
-      const allowed = new Set(['id','is_active','site_visibility','fulfillment_mode','production_zone_id','stock','category_ids','sale_mode','preorder_settings_json']);
+      const fieldUpdates = new Map();
+      const zoneIds = [...new Set(items.map(item => item.production_zone_id).filter(id => Number.isSafeInteger(id) && id > 0))];
+      const [zones] = zoneIds.length ? await conn.query('SELECT id FROM prod_production_zones WHERE tenant_id=? AND id IN (?) AND is_active=1', [tenantId, zoneIds]) : [[]];
+      const availableZones = new Set(zones.map(row => Number(row.id)));
+      const recipeIds = items.filter(item => item.fulfillment_mode === 'made_to_order' && current.get(item.id).fulfillment_mode !== item.fulfillment_mode).map(item => item.id);
+      const [recipes] = recipeIds.length ? await conn.query('SELECT DISTINCT product_id FROM prod_product_ingredients WHERE tenant_id=? AND product_id IN (?)', [tenantId, recipeIds]) : [[]];
+      const productsWithRecipe = new Set(recipes.map(row => Number(row.product_id)));
+      const categoryItems = items.filter(item => Object.hasOwn(item, 'category_ids') || Object.hasOwn(item, 'category_action'));
+      const categoryMemberships = new Map();
+      let categoryContext = null;
+      if (categoryItems.length) {
+        const [memberships] = await conn.query('SELECT product_id,category_id FROM prod_product_categories WHERE tenant_id=? AND product_id IN (?)', [tenantId, categoryItems.map(item => item.id)]);
+        memberships.forEach(row => {
+          const id = Number(row.product_id);
+          if (!categoryMemberships.has(id)) categoryMemberships.set(id, []);
+          categoryMemberships.get(id).push(Number(row.category_id));
+        });
+        const [categories] = await conn.query(`SELECT c.id,
+          GREATEST(c.favorites_disabled,COALESCE(parent.favorites_disabled,0)) AS favorites_disabled,
+          GREATEST(c.standalone_purchase_disabled,COALESCE(parent.standalone_purchase_disabled,0)) AS standalone_purchase_disabled
+          FROM prod_categories c LEFT JOIN prod_categories parent ON parent.tenant_id=c.tenant_id AND parent.id=c.parent_id WHERE c.tenant_id=?`, [tenantId]);
+        const [sortOrders] = await conn.query('SELECT category_id,MAX(sort_order) AS maximum FROM prod_product_categories WHERE tenant_id=? GROUP BY category_id', [tenantId]);
+        categoryContext = { allCategoryId: await helpers.getAllCategoryId(conn, tenantId),
+          validIds: new Set(categories.map(row => Number(row.id))),
+          restrictions: new Map(categories.map(row => [Number(row.id), row])),
+          nextSortOrders: new Map(sortOrders.map(row => [Number(row.category_id), Number(row.maximum || 0) + 10])),
+          mutations: { deletions: [], insertions: [], timestamps: [] } };
+        if (categoryContext.allCategoryId) categoryContext.validIds.add(Number(categoryContext.allCategoryId));
+      }
+      const allowed = new Set(['id','is_active','site_visibility','fulfillment_mode','production_zone_id','stock','category_ids','category_action','sale_mode','preorder_settings_json']);
       for (const item of items.slice().sort((a,b)=>a.id-b.id)) {
         if (Object.keys(item).some(key=>!allowed.has(key))) invalid('Недопустимое поле массового изменения.');
         const updates = [], params = [];
         for (const field of ['is_active','site_visibility']) if (Object.hasOwn(item,field)) {
           if (![0,1].includes(item[field])) invalid('Некорректное значение переключателя.');
-          updates.push(`${field}=?`); params.push(item[field]);
+          if (Number(current.get(item.id)[field]) !== item[field]) { updates.push(`${field}=?`); params.push(item[field]); }
         }
         if (Object.hasOwn(item,'fulfillment_mode')) {
           if (!['stock','made_to_order'].includes(item.fulfillment_mode)) invalid('Некорректный учёт и списание.');
-          if (item.fulfillment_mode === 'made_to_order') {
-            const [ingredients] = await conn.query('SELECT ingredient_id FROM prod_product_ingredients WHERE tenant_id=? AND product_id=? LIMIT 1',[tenantId,item.id]);
-            if (!ingredients.length) invalid(`Для товара ${item.id} нужно заполнить состав.`);
+          if (item.fulfillment_mode === 'made_to_order' && current.get(item.id).fulfillment_mode !== item.fulfillment_mode) {
+            if (!productsWithRecipe.has(item.id)) invalid(`Для товара ${item.id} нужно заполнить состав.`);
           }
-          updates.push('fulfillment_mode=?'); params.push(item.fulfillment_mode);
+          if (current.get(item.id).fulfillment_mode !== item.fulfillment_mode) { updates.push('fulfillment_mode=?'); params.push(item.fulfillment_mode); }
         }
         if (Object.hasOwn(item,'production_zone_id')) {
           const zone = item.production_zone_id;
           if (zone !== null) {
             if (!Number.isSafeInteger(zone) || zone <= 0) invalid('Некорректная зона производства.');
-            const [zones] = await conn.query('SELECT id FROM prod_production_zones WHERE tenant_id=? AND id=? AND is_active=1',[tenantId,zone]);
-            if (!zones.length) invalid('Зона производства недоступна.');
+            if (!availableZones.has(zone)) invalid('Зона производства недоступна.');
           }
-          updates.push('production_zone_id=?'); params.push(zone);
+          if ((current.get(item.id).production_zone_id == null ? null : Number(current.get(item.id).production_zone_id)) !== zone) { updates.push('production_zone_id=?'); params.push(zone); }
         }
         if (Object.hasOwn(item,'sale_mode') || Object.hasOwn(item,'preorder_settings_json')) {
           const preorder = validateProductPreorder(item,current.get(item.id));
           if (preorder.error) invalid(preorder.message);
-          updates.push('sale_mode=?','preorder_settings_json=?');
-          params.push(preorder.mode,preorder.settings == null ? null : JSON.stringify(preorder.settings));
+          const previousSettings = current.get(item.id).preorder_settings_json;
+          if (current.get(item.id).sale_mode !== preorder.mode || !isDeepStrictEqual(
+              typeof previousSettings === 'string' ? JSON.parse(previousSettings) : previousSettings, preorder.settings)) {
+            updates.push('sale_mode=?','preorder_settings_json=?');
+            params.push(preorder.mode,preorder.settings == null ? null : JSON.stringify(preorder.settings));
+          }
         }
-        if (updates.length) await conn.query(`UPDATE prod_products SET ${updates.join(', ')}, updated_at=CURRENT_TIMESTAMP WHERE tenant_id=? AND id=?`,[...params,tenantId,item.id]);
+        if (updates.length) {
+          const key = JSON.stringify([updates, params]);
+          if (!fieldUpdates.has(key)) fieldUpdates.set(key, { updates, params, ids: [] });
+          fieldUpdates.get(key).ids.push(item.id);
+        }
+        if (Object.hasOwn(item, 'category_action')) {
+          const action = item.category_action;
+          if (!action || !['replace', 'add', 'remove'].includes(action.mode) || !Array.isArray(action.category_ids)
+              || !action.category_ids.length || action.category_ids.some(id => !Number.isSafeInteger(id) || id <= 0)) invalid('BAD_CATEGORY_ACTION');
+          const existingIds = categoryMemberships.get(item.id) || [];
+          item.category_ids = action.mode === 'replace' ? [...new Set(action.category_ids)]
+            : action.mode === 'add' ? [...new Set([...existingIds, ...action.category_ids])]
+            : existingIds.filter(id => !action.category_ids.includes(id));
+        }
+        let categoryChanged = false;
+        let restrictionsChanged = false;
         if (Object.hasOwn(item,'category_ids')) {
           if (!Array.isArray(item.category_ids) || item.category_ids.some(id=>!Number.isSafeInteger(id) || id<=0)) invalid('Некорректные категории.');
-          if (item.category_ids.length) {
-            const [categories] = await conn.query('SELECT id FROM prod_categories WHERE tenant_id=? AND id IN (?)',[tenantId,[...new Set(item.category_ids)]]);
-            if (categories.length !== new Set(item.category_ids).size) invalid('Одна из выбранных категорий недоступна.');
+          if (item.category_ids.some(id => !categoryContext.validIds.has(id))) invalid('Одна из выбранных категорий недоступна.');
+          const existingIds = categoryMemberships.get(item.id) || [];
+          item.category_ids = await helpers.setProductCategories(conn,tenantId,item.id,item.category_ids, { ...categoryContext, existingCategoryIds: existingIds });
+          categoryChanged = existingIds.length !== item.category_ids.length || existingIds.some(id => !item.category_ids.includes(id));
+          if (categoryChanged) {
+            const restrictions = ids => ['favorites_disabled', 'standalone_purchase_disabled'].map(field =>
+              ids.some(id => Number(categoryContext.restrictions.get(id)?.[field]) === 1)).join(':');
+            restrictionsChanged = restrictions(existingIds) !== restrictions(item.category_ids);
           }
-          await helpers.setProductCategories(conn,tenantId,item.id,item.category_ids);
+          if (categoryChanged && !updates.length) categoryContext.mutations.timestamps.push(item.id);
         }
         if (Object.hasOwn(item,'stock')) {
           if (item.stock !== null && (!Number.isFinite(item.stock) || item.stock<0)) invalid('Некорректный остаток.');
           const result = await applyInlineStockAdjustment(req,{tenantId,storeId,productId:item.id,stockQty:item.stock,connection:conn});
           if (result.notFound) invalid('Товар не найден.');
-          if (result.changed) adjustments.push({id:item.id,...result});
+          if (result.changed) {
+            adjustments.push({id:item.id,...result});
+            bulkChanges.stockIds.push(...result.affectedProductIds);
+          }
         }
+        const structural = restrictionsChanged || updates.some(field => /^(is_active|site_visibility|fulfillment_mode|sale_mode|preorder_settings_json)=/.test(field));
+        if (structural) bulkChanges.structuralIds.push(item.id);
+        else if (categoryChanged || updates.includes('production_zone_id=?')) bulkChanges.metadataIds.push(item.id);
+        const { category_action, ...saved } = item;
+        savedItems.push(saved);
       }
+      for (const group of fieldUpdates.values()) await conn.query(`UPDATE prod_products SET ${group.updates.join(', ')},updated_at=CURRENT_TIMESTAMP WHERE tenant_id=? AND id IN (?)`,
+        [...group.params, tenantId, group.ids]);
+      if (categoryContext) {
+        const { deletions, insertions, timestamps } = categoryContext.mutations;
+        for (let offset = 0; offset < deletions.length; offset += 200) {
+          const batch = deletions.slice(offset, offset + 200);
+          await conn.query(`DELETE FROM prod_product_categories WHERE tenant_id=? AND (${batch.map(() => '(product_id=? AND category_id IN (?))').join(' OR ')})`,
+            [tenantId, ...batch.flatMap(item => [item.productId, item.categoryIds])]);
+        }
+        if (insertions.length) await conn.query('INSERT INTO prod_product_categories (tenant_id,product_id,category_id,sort_order) VALUES ? ON DUPLICATE KEY UPDATE sort_order=sort_order', [insertions]);
+        if (timestamps.length) await conn.query('UPDATE prod_products SET updated_at=CURRENT_TIMESTAMP WHERE tenant_id=? AND id IN (?)', [tenantId, timestamps]);
+        const [versions] = await conn.query('SELECT id,updated_at FROM prod_products WHERE tenant_id=? AND id IN (?)', [tenantId, ids]);
+        const versionById = new Map(versions.map(row => [Number(row.id), row.updated_at]));
+        savedItems.forEach(item => { item.updated_at = versionById.get(item.id); });
+      }
+      const affectedIds = await prepareBulkProductChanges(conn, tenantId, storeId, bulkChanges, pendingChanges);
       await conn.commit();
       committed = true;
+      req.__catalogBulkChanges = bulkChanges;
+      req.__catalogMutationHandled = true;
+      req.__catalogPreparedAffectedIds = affectedIds;
+      req.__catalogPendingChanges = pendingChanges;
       for (const adjustment of adjustments) {
         catalogSync.publishCommittedChanges(adjustment.pendingCatalogChanges);
         productPassportSnapshots.activatePreparedProductsDirty({tenantId,storeId,productIds:adjustment.affectedProductIds});
         await publishStockChanged(tenantId,storeId,{source:'products.bulk_adjustment',product_ids:[adjustment.id],affected_product_ids:adjustment.affectedProductIds,document_id:adjustment.documentId,stock_qty:adjustment.stockQty,previous_stock_qty:adjustment.previousQty});
       }
-      return res.json({ok:true,updated_ids:ids});
+      return res.json({ok:true,updated_ids:ids,data:savedItems});
     } catch (error) {
       if (!committed && conn) await conn.rollback();
       console.error('Product bulk update failed:',error);
@@ -6593,17 +6835,7 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
     }
   });
 
-  router.post('/admin/products/:id/option-assignments', async (req, res) => {
-    const tenantId = helpers.getTenantId(req);
-    const productId = Number(req.params.id);
-    if (!Number.isFinite(productId) || productId <= 0) return res.status(400).json({ ok: false, error: 'BAD_ID' });
-    const groupIds = Array.isArray(req.body.group_ids) ? req.body.group_ids : [];
-    const norm = Array.from(new Set(groupIds.map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0)));
-    if (!norm.length) return res.status(400).json({ ok: false, error: 'EMPTY' });
-
-    const conn = await db.getConnection();
-    try {
-      await conn.beginTransaction();
+  async function addProductOptionAssignments(conn, tenantId, productId, norm) {
       await lockOptionAssignmentProducts(conn, tenantId, [productId]);
       const [packagingGroups] = await conn.query(
         `SELECT id FROM prod_option_groups WHERE tenant_id=? AND is_packaging=1 AND id IN (${norm.map(() => '?').join(',')})`,
@@ -6650,8 +6882,23 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
 
       const replaced = lastPackaging ? await replaceProductPackaging(conn, tenantId, lastPackaging, [productId]) : [];
       for (const groupId of added) await excludeNewCompositionItems(conn, tenantId, groupId, { productIds: [productId] });
+    return { ok: true, added, reenabled, skipped, replaced };
+  }
+
+  router.post('/admin/products/:id/option-assignments', async (req, res) => {
+    const tenantId = helpers.getTenantId(req);
+    const productId = Number(req.params.id);
+    if (!Number.isFinite(productId) || productId <= 0) return res.status(400).json({ ok: false, error: 'BAD_ID' });
+    const groupIds = Array.isArray(req.body.group_ids) ? req.body.group_ids : [];
+    const norm = Array.from(new Set(groupIds.map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0)));
+    if (!norm.length) return res.status(400).json({ ok: false, error: 'EMPTY' });
+
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const result = await addProductOptionAssignments(conn, tenantId, productId, norm);
       await conn.commit();
-      res.json({ ok: true, added, reenabled, skipped, replaced });
+      res.json(result);
     } catch (e) {
       await conn.rollback();
       console.error(e);
@@ -6761,27 +7008,13 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
   });
   router.delete('/admin/products/:id/option-assignments/:groupId', disableProductAssignment);
 
-  router.put('/admin/products/:id/option-assignments/:groupId/item-exclusions', async (req, res) => {
-    const tenantId = helpers.getTenantId(req);
-    const productId = Number(req.params.id);
-    const groupId = Number(req.params.groupId);
-    if (!Number.isFinite(productId) || productId <= 0) {
-      return res.status(400).json({ ok: false, error: 'BAD_ID' });
-    }
-    if (!Number.isFinite(groupId) || groupId <= 0) {
-      return res.status(400).json({ ok: false, error: 'BAD_GROUP_ID' });
-    }
-
+  async function saveProductOptionItems(conn, tenantId, productId, groupId, body, { prepared = false } = {}) {
     const excludedItemIds = Array.from(new Set(
-      (Array.isArray(req.body?.excluded_item_ids) ? req.body.excluded_item_ids : [])
+      (Array.isArray(body?.excluded_item_ids) ? body.excluded_item_ids : [])
         .map((itemId) => Number(itemId))
         .filter((itemId) => Number.isFinite(itemId) && itemId > 0)
     ));
-    const itemSettings = Array.isArray(req.body?.item_settings) ? req.body.item_settings : null;
-
-    const conn = await db.getConnection();
-    try {
-      await conn.beginTransaction();
+    const itemSettings = Array.isArray(body?.item_settings) ? body.item_settings : null;
 
       const [assignmentRows] = await conn.query(
         `SELECT id
@@ -6791,8 +7024,8 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
         [tenantId, productId, groupId]
       );
       if (!assignmentRows.length) {
-        await conn.rollback();
-        return res.status(404).json({ ok: false, error: 'ASSIGNMENT_NOT_FOUND' });
+
+        throw Object.assign(new Error('ASSIGNMENT_NOT_FOUND'), { status: 404, response: { ok: false, error: 'ASSIGNMENT_NOT_FOUND' } });
       }
 
       const [[group]] = await conn.query(
@@ -6812,8 +7045,8 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
       );
       const invalidItemIds = excludedItemIds.filter((itemId) => !validItemIds.has(itemId));
       if (invalidItemIds.length) {
-        await conn.rollback();
-        return res.status(400).json({ ok: false, error: 'INVALID_ITEM_IDS', item_ids: invalidItemIds });
+
+        throw Object.assign(new Error('INVALID_ITEM_IDS'), { status: 400, response: { ok: false, error: 'INVALID_ITEM_IDS', item_ids: invalidItemIds } });
       }
 
       if (itemSettings) {
@@ -6821,13 +7054,13 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
         const settingIds = itemSettings.map((setting) => Number(setting.option_item_id));
         if (new Set(settingIds).size !== settingIds.length ||
             settingIds.some((itemId) => !itemById.has(itemId))) {
-          await conn.rollback();
-          return res.status(400).json({ ok: false, error: 'INVALID_ITEM_IDS' });
+
+          throw Object.assign(new Error('INVALID_ITEM_IDS'), { status: 400, response: { ok: false, error: 'INVALID_ITEM_IDS' } });
         }
         const locked = itemSettings.filter(setting => helpers.toBool(setting.is_locked, false));
         if (locked.some(setting => excludedItemIds.includes(Number(setting.option_item_id)))) {
-          await conn.rollback();
-          return res.status(400).json({ ok: false, error: 'INVALID_LOCKED_OPTION' });
+
+          throw Object.assign(new Error('INVALID_LOCKED_OPTION'), { status: 400, response: { ok: false, error: 'INVALID_LOCKED_OPTION' } });
         }
         const variantGroupIds = [...new Set(itemSettings.map((setting) => Number(setting.default_variant_group_id))
           .filter((id) => Number.isInteger(id) && id > 0))];
@@ -6848,30 +7081,40 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
           ));
         }
         for (const setting of itemSettings) {
-          setting.configuration = await normalizeProductConfiguration(conn, tenantId,
-            Number(itemById.get(Number(setting.option_item_id)).target_product_id), setting.configuration ?? null);
+          if (prepared) {
+            const config = setting.configuration;
+            if (config != null && (typeof config !== 'object' || Array.isArray(config)
+                || !Array.isArray(config.ingredients) || config.ingredients.length > 1000
+                || config.ingredients.some(row => !Number.isSafeInteger(Number(row.ingredient_id))
+                  || Number(row.ingredient_id) <= 0 || !Number.isFinite(Number(row.quantity ?? row.qty)) || Number(row.quantity ?? row.qty) < 0))) {
+              throw Object.assign(new Error('INVALID_PRODUCT_CONFIGURATION'), { status: 400 });
+            }
+          } else {
+            setting.configuration = await normalizeProductConfiguration(conn, tenantId,
+              Number(itemById.get(Number(setting.option_item_id)).target_product_id), setting.configuration ?? null);
+          }
           if (setting.default_selected != null && ![0, 1, false, true].includes(setting.default_selected)) {
-            await conn.rollback();
-            return res.status(400).json({ ok: false, error: 'INVALID_DEFAULT_SELECTED' });
+
+            throw Object.assign(new Error('INVALID_DEFAULT_SELECTED'), { status: 400, response: { ok: false, error: 'INVALID_DEFAULT_SELECTED' } });
           }
           const hasVariantOverride = helpers.toBool(setting.variant_override_enabled, false);
           const variantGroupId = setting.default_variant_group_id == null ? null : Number(setting.default_variant_group_id);
           const variantIndex = setting.default_variant_value_index == null ? null : Number(setting.default_variant_value_index);
           if (!hasVariantOverride && (variantGroupId != null || variantIndex != null)) {
-            await conn.rollback();
-            return res.status(400).json({ ok: false, error: 'INVALID_DEFAULT_VARIANT' });
+
+            throw Object.assign(new Error('INVALID_DEFAULT_VARIANT'), { status: 400, response: { ok: false, error: 'INVALID_DEFAULT_VARIANT' } });
           }
           if ((variantGroupId == null) !== (variantIndex == null)) {
-            await conn.rollback();
-            return res.status(400).json({ ok: false, error: 'INVALID_DEFAULT_VARIANT' });
+
+            throw Object.assign(new Error('INVALID_DEFAULT_VARIANT'), { status: 400, response: { ok: false, error: 'INVALID_DEFAULT_VARIANT' } });
           }
           if (variantGroupId != null) {
             const targetProductId = Number(itemById.get(Number(setting.option_item_id)).target_product_id);
             const values = allowedVariants.get(`${targetProductId}:${variantGroupId}`);
             if (!group?.allow_variants || !values || !Number.isInteger(variantIndex) ||
                 variantIndex < 0 || variantIndex >= values.length) {
-              await conn.rollback();
-              return res.status(400).json({ ok: false, error: 'INVALID_DEFAULT_VARIANT' });
+
+              throw Object.assign(new Error('INVALID_DEFAULT_VARIANT'), { status: 400, response: { ok: false, error: 'INVALID_DEFAULT_VARIANT' } });
             }
           }
         }
@@ -6919,22 +7162,33 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
         }
       }
 
-      await conn.commit();
+    return { ok: true, data: { product_id: productId, group_id: groupId,
+      excluded_item_ids: excludedItemIds,
+      visible_item_ids: Array.from(validItemIds).filter(id => !excludedItemIds.includes(id)),
+    } };
+  }
 
-      const visibleItemIds = Array.from(validItemIds).filter((itemId) => !excludedItemIds.includes(itemId));
-      return res.json({
-        ok: true,
-        data: {
-          product_id: productId,
-          group_id: groupId,
-          excluded_item_ids: excludedItemIds,
-          visible_item_ids: visibleItemIds,
-        },
-      });
-    } catch (e) {
+  router.put('/admin/products/:id/option-assignments/:groupId/item-exclusions', async (req, res) => {
+    const tenantId = helpers.getTenantId(req);
+    const productId = Number(req.params.id);
+    const groupId = Number(req.params.groupId);
+    if (!Number.isFinite(productId) || productId <= 0) {
+      return res.status(400).json({ ok: false, error: 'BAD_ID' });
+    }
+    if (!Number.isFinite(groupId) || groupId <= 0) {
+      return res.status(400).json({ ok: false, error: 'BAD_GROUP_ID' });
+    }
+
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const result = await saveProductOptionItems(conn, tenantId, productId, groupId, req.body);
+      await conn.commit();
+      return res.json(result);
+    } catch (error) {
       await conn.rollback();
-      console.error(e);
-      return res.status(500).json({ ok: false, error: 'DB_ERROR' });
+      console.error(error);
+      return res.status(error.status || 500).json(error.response || { ok: false, error: error.status ? error.message : 'DB_ERROR' });
     } finally {
       conn.release();
     }

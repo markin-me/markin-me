@@ -23,6 +23,13 @@
   if (!categoriesListEl || !productsGridEl) return;
 
   function ensureShopCssForNewOrder() {
+    if (!document.getElementById("newOrderSharedProductCss")) {
+      const sharedStyles = document.createElement("link");
+      sharedStyles.id = "newOrderSharedProductCss";
+      sharedStyles.rel = "stylesheet";
+      sharedStyles.href = "/static/css/shared-product-components.css";
+      document.head.appendChild(sharedStyles);
+    }
     const id = "newOrderShopCss";
     if (document.getElementById(id)) return;
     const link = document.createElement("link");
@@ -560,7 +567,383 @@
       || String(order?.title || "Новый заказ");
   }
 
+  async function handleRightCartItemAction(e) {
+    const cartItemDeleteBtn = e.target.closest("[data-action='right-cart-item-delete'][data-order-id][data-cart-item-id]");
+    if (cartItemDeleteBtn) {
+      const orderId = Number(cartItemDeleteBtn.getAttribute("data-order-id") || 0);
+      const cartItemId = Number(cartItemDeleteBtn.getAttribute("data-cart-item-id") || 0);
+      if (!(orderId > 0) || !(cartItemId > 0)) return;
+      const orderIndex = state.rightOrders.findIndex((order) => Number(order?.id || 0) === orderId);
+      if (orderIndex < 0) return;
+      const order = state.rightOrders[orderIndex] || {};
+      const form = order.form && typeof order.form === "object" ? { ...order.form } : {};
+      const cartItems = Array.isArray(form.cartItems) ? form.cartItems.map((item) => ({ ...item })) : [];
+      const removedItem = cartItems.find((item) => Number(item?.id || 0) === cartItemId) || null;
+      const giftRewardId = Number(removedItem?.gift_reward_id || 0);
+      const isGiftReward = Number(removedItem?.is_gift_reward || 0) === 1 && giftRewardId > 0;
+      if (isGiftReward) {
+        const giftBundleItems = cartItems.filter((item) => Number(item?.gift_reward_id || 0) === giftRewardId);
+        const restored = await restoreRightOrderGiftRewardsFromItems(orderId, giftBundleItems);
+        if (!restored) return;
+      }
+      const nextItems = isGiftReward
+        ? cartItems.filter((item) => Number(item?.gift_reward_id || 0) !== giftRewardId)
+        : cartItems.filter((item) => Number(item?.id || 0) !== cartItemId);
+      if (nextItems.length === cartItems.length) return;
+      markRightOrderAutoAddDismissedByCartItem(orderId, removedItem);
+      updateRightOrderCartItems(orderId, nextItems, { render: true });
+      return;
+    }
+
+    const cartItemCopyBtn = e.target.closest("[data-action='right-cart-item-copy'][data-order-id][data-cart-item-id]");
+    if (cartItemCopyBtn) {
+      const orderId = Number(cartItemCopyBtn.getAttribute("data-order-id") || 0);
+      const cartItemId = Number(cartItemCopyBtn.getAttribute("data-cart-item-id") || 0);
+      if (!(orderId > 0) || !(cartItemId > 0)) return;
+      const orderIndex = state.rightOrders.findIndex((order) => Number(order?.id || 0) === orderId);
+      if (orderIndex < 0) return;
+      const order = state.rightOrders[orderIndex] || {};
+      const form = order.form && typeof order.form === "object" ? { ...order.form } : {};
+      const cartItems = Array.isArray(form.cartItems) ? form.cartItems.map((item) => ({ ...item })) : [];
+      const itemIndex = cartItems.findIndex((item) => Number(item?.id || 0) === cartItemId);
+      if (itemIndex < 0) return;
+
+      const sourceItem = cartItems[itemIndex];
+      let copiedItem = null;
+      try {
+        copiedItem = JSON.parse(JSON.stringify(sourceItem));
+      } catch {
+        copiedItem = { ...sourceItem };
+      }
+      copiedItem.id = Date.now() + Math.floor(Math.random() * 10000);
+      copiedItem.qty = 1;
+      copiedItem = recalculateCartItemTotals(copiedItem);
+      const limited = enforceProductStockLimitForCartItem(cartItems, copiedItem, { showAlert: true });
+      if (!limited.ok || !limited.item) return;
+
+      cartItems.splice(itemIndex + 1, 0, limited.item);
+      updateRightOrderCartItems(orderId, cartItems, { render: true });
+      return;
+    }
+
+    const cartItemSplitBtn = e.target.closest("[data-action='right-cart-item-split'][data-order-id][data-cart-item-id]");
+    if (cartItemSplitBtn) {
+      const orderId = Number(cartItemSplitBtn.getAttribute("data-order-id") || 0);
+      const cartItemId = Number(cartItemSplitBtn.getAttribute("data-cart-item-id") || 0);
+      if (!(orderId > 0) || !(cartItemId > 0)) return;
+      const orderIndex = state.rightOrders.findIndex((order) => Number(order?.id || 0) === orderId);
+      if (orderIndex < 0) return;
+      const order = state.rightOrders[orderIndex] || {};
+      const form = order.form && typeof order.form === "object" ? { ...order.form } : {};
+      const cartItems = Array.isArray(form.cartItems) ? form.cartItems.map((item) => ({ ...item })) : [];
+      const itemIndex = cartItems.findIndex((item) => Number(item?.id || 0) === cartItemId);
+      if (itemIndex < 0) return;
+
+      const sourceItem = { ...cartItems[itemIndex] };
+      const sourceQty = Math.max(1, Number(sourceItem?.qty || 1));
+      if (sourceQty <= 1) return;
+
+      sourceItem.qty = sourceQty - 1;
+      cartItems[itemIndex] = recalculateCartItemTotals(sourceItem);
+
+      let splitItem = null;
+      try {
+        splitItem = JSON.parse(JSON.stringify(sourceItem));
+      } catch {
+        splitItem = { ...sourceItem };
+      }
+      splitItem.id = Date.now() + Math.floor(Math.random() * 10000);
+      splitItem.qty = 1;
+      splitItem = recalculateCartItemTotals(splitItem);
+
+      cartItems.splice(itemIndex + 1, 0, splitItem);
+      updateRightOrderCartItems(orderId, cartItems, { render: true });
+      return;
+    }
+
+  }
+
+  let rightCartContextMenu = null;
+  document.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || !window.SharedOrderPanel?.isRowPopoverOpen(rightCartContextMenu)) return;
+    if (!rightCartContextMenu.contains(event.target)) window.SharedOrderPanel.closeRowPopover(rightCartContextMenu);
+  }, true);
+  document.addEventListener("contextmenu", event => {
+    if (!window.SharedOrderPanel?.isRowPopoverOpen(rightCartContextMenu)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    window.SharedOrderPanel.closeRowPopover(rightCartContextMenu);
+  }, true);
+  document.addEventListener("click", event => {
+    if (!window.SharedOrderPanel?.isRowPopoverOpen(rightCartContextMenu)) return;
+    if (!event.target.closest("button[data-action]") || !rightCartContextMenu.contains(event.target)) {
+      window.SharedOrderPanel.closeRowPopover(rightCartContextMenu);
+    }
+  }, true);
+  document.addEventListener("keydown", event => {
+    if (!window.SharedOrderPanel?.isRowPopoverOpen(rightCartContextMenu)) return;
+    if (["Enter", " "].includes(event.key) && rightCartContextMenu.contains(event.target) && event.target.closest("button[data-action]")) return;
+    window.SharedOrderPanel.closeRowPopover(rightCartContextMenu);
+  }, true);
+
+  let rightTimingConfig = null;
+  let rightTimingScope = "";
+  let rightTimingRequest = null;
+  let rightTimingError = "";
+  let rightTimingTimer = null;
+  const rightTimingData = new Map();
+
+  function getRightTimingProduct(id) {
+    return window.CatalogRepository?.getProductPassport(Number(id))?.product || getNewOrderPresentationProduct(id);
+  }
+
+  function getRightTimingEntities(order) {
+    const products = new Set(), combos = new Set();
+    const visit = (item, parents = new Set()) => {
+      const id = Number(item?.target_product_id || item?.product_id || 0);
+      if (!(id > 0) || parents.has(id)) return;
+      products.add(id);
+      const nextParents = new Set(parents).add(id);
+      const passport = window.CatalogRepository?.getProductPassport(id);
+      const definitions = (passport?.optionGroups || passport?.options || []).flatMap(group => group.items || []);
+      for (const option of item.option_items || item.options || passport?.defaultConfig?.option_items || []) {
+        if (!(Number(option.qty ?? option.quantity ?? 1) > 0)) continue;
+        const definition = definitions.find(row => Number(row.id) === Number(option.id || option.option_item_id));
+        visit({ ...definition, ...option, product_id: Number(option.target_product_id || option.product_id
+          || definition?.target_product_id || definition?.product_id) }, nextParents);
+      }
+    };
+    for (const item of order.form.cartItems || []) {
+      if (item.type === "combo") {
+        if (Number(item.combo_id) > 0) combos.add(Number(item.combo_id));
+        getComboSeedSelectionsFromCartItem(item).forEach(row => visit(row));
+      } else visit(item);
+    }
+    return { products: [...products], combos: [...combos] };
+  }
+
+  function ensureRightTimingData(order) {
+    const scope = newOrderCacheScopeKey(), id = Number(order.id);
+    const entities = getRightTimingEntities(order);
+    const key = JSON.stringify([scope, entities]);
+    const previous = rightTimingData.get(id);
+    const repository = window.CatalogRepository;
+    const ready = entities.products.every(productId => repository?.isOrderReadyPassport(repository.getProductPassport(productId)))
+      && entities.combos.every(comboId => repository?.isComboReady(comboId, { requiredCompleteness: "order-ready" }));
+    if (previous?.key === key && (previous.ready ? ready : !ready)) return previous;
+    const entry = { key, ready, error: "", promise: null };
+    rightTimingData.set(id, entry);
+    if (entry.ready) {
+      entry.promise = repository?.flushPersistence().catch(error => console.error("Order timing persistence failed", error));
+      return entry;
+    }
+    entry.promise = (async () => {
+      await repository.init();
+      if (entities.combos.length) await repository.ensureCombos(entities.combos, {
+        requiredCompleteness: "order-ready", awaitPersistence: true,
+      });
+      const loaded = new Set();
+      let missing = getRightTimingEntities(order).products;
+      while (missing.length) {
+        for (let offset = 0; offset < missing.length; offset += 100) {
+          await repository.ensureProducts(missing.slice(offset, offset + 100), {
+            requiredCompleteness: "order-ready", awaitPersistence: true, loader: loadNewOrderCatalogPassports,
+          });
+        }
+        missing.forEach(productId => loaded.add(productId));
+        missing = getRightTimingEntities(order).products.filter(productId => !loaded.has(productId));
+      }
+      for (const productId of loaded) {
+        if (!["order", "preorder"].includes(getRightTimingProduct(productId)?.sale_mode)) throw new Error("Не удалось загрузить условия получения товара");
+      }
+      if (scope !== newOrderCacheScopeKey() || rightTimingData.get(id) !== entry) return;
+      entry.key = JSON.stringify([scope, getRightTimingEntities(order)]);
+      entry.ready = true;
+    })().catch(error => {
+      if (scope === newOrderCacheScopeKey() && rightTimingData.get(id) === entry) entry.error = error.message;
+      console.error("Order timing products failed", error);
+    }).finally(() => {
+      if (scope === newOrderCacheScopeKey() && Number(state.rightActiveOrderId) === id && rightTimingData.get(id) === entry) queueRenderRightOrderTabs();
+    });
+    return entry;
+  }
+
+  function ensureRightTimingConfig() {
+    const scope = newOrderCacheScopeKey();
+    if (rightTimingScope === scope && (rightTimingConfig || rightTimingError)) return Promise.resolve(rightTimingConfig);
+    if (rightTimingRequest?.scope === scope) return rightTimingRequest.promise;
+    rightTimingScope = scope;
+    rightTimingConfig = null;
+    rightTimingError = "";
+    const load = async () => {
+      const json = await apiJson("/api/public/order-config", { headers: {
+        "x-tenant-id": String(getTenantIdFromStorage()), "x-store-id": String(getStoreIdFromStorage()),
+      } });
+      if (!Array.isArray(json?.data?.checkoutStores)
+          || !/^\d+$/.test(String(json?.data?.settingsRevision || ""))
+          || Number(json.data.settingsTenantId) !== getTenantIdFromStorage()
+          || Number(json.data.settingsStoreId) !== getStoreIdFromStorage()) throw new Error("Не удалось получить расписание точек");
+      return json.data;
+    };
+    const promise = (window.AdminReferenceCache
+      ? window.AdminReferenceCache.getOrLoadReference("order-timing-config", { load,
+          missingOnly: true, validate: data => Array.isArray(data?.checkoutStores)
+            && /^\d+$/.test(String(data.settingsRevision || ""))
+            && Number(data.settingsTenantId) === getTenantIdFromStorage()
+            && Number(data.settingsStoreId) === getStoreIdFromStorage(), isActive: canRunNewOrderBackgroundWork,
+          onUpdate: data => {
+            if (scope !== newOrderCacheScopeKey()) return;
+            if (BigInt(data.settingsRevision) < BigInt(rightTimingConfig?.settingsRevision || 0)) return;
+            rightTimingConfig = data;
+            rightTimingError = "";
+            queueRenderRightOrderTabs();
+          },
+        }) : load()).then(data => {
+      if (scope !== newOrderCacheScopeKey()) return null;
+      if (BigInt(data.settingsRevision) >= BigInt(rightTimingConfig?.settingsRevision || 0)) rightTimingConfig = data;
+      schedulePersistBootstrapSnapshot();
+      queueRenderRightOrderTabs();
+      return rightTimingConfig;
+    }).catch(error => {
+      if (scope === newOrderCacheScopeKey()) {
+        rightTimingError = error.message;
+        queueRenderRightOrderTabs();
+      }
+      console.error("Order timing configuration failed", error);
+      return null;
+    }).finally(() => { if (rightTimingRequest?.promise === promise) rightTimingRequest = null; });
+    rightTimingRequest = { scope, promise };
+    return promise;
+  }
+
+  function getRightOrderTiming(order) {
+    if (!rightTimingConfig || rightTimingScope !== newOrderCacheScopeKey()) return null;
+    if (!ensureRightTimingData(order).ready) return null;
+    const current = () => state.rightOrders.find(row => Number(row.id) === Number(order.id)) || order;
+    return window.SharedOrderItems.orderTiming.createShopOrderTiming({
+      getConfig: () => ({ ...rightTimingConfig,
+        methods: state.rightDeliveryTypes.filter(item => Number(item.is_active) === 1),
+        timeOptions: state.rightTimeOptions.filter(item => Number(item.is_active) === 1
+          || (current().mode === "edit" && item.code === "on_date" && getRightPreorderAvailability(current())?.data)),
+      }),
+      getMethodCode: () => current().form.pickupMethod,
+      getPickupStoreId: () => Number(current().storeId || getRightOrderPreferredPickupStoreId()),
+      getQuote: () => state.rightDeliveryQuoteByOrder.get(Number(order.id)) || getRightOrderStoredAddressDraft(Number(order.id), current()),
+      getSelectedAddress: () => getRightOrderStoredAddressDraft(Number(order.id), current()),
+      getItems: () => (current().form.cartItems || []).map(item => item.type === "combo"
+        ? { ...item, selections: getComboSeedSelectionsFromCartItem(item) } : item),
+      getProduct: getRightTimingProduct,
+      getCombo: id => window.CatalogRepository?.getCombo(id) || state.comboDetailsCache.get(id),
+      getProductPreorders: (product, item) => window.SharedProductDetails.getPreorderProducts(product, item),
+      getDraft: () => ({ time_option_code: current().form.cookWhen,
+        time_selection_confirmed: Boolean(current().form.cookWhen), scheduled_date: current().form.scheduledDate,
+        scheduled_at: current().form.dateTime }),
+    });
+  }
+
+  function applyRightOrderTiming(orderId, selection) {
+    const order = state.rightOrders.find(row => Number(row.id) === Number(orderId));
+    if (!order) return false;
+    const timing = getRightOrderTiming(order);
+    if (!timing || !timing.getAvailable().availableOptions.some(option => option.code === selection.code)) {
+      showNewOrderAlert("Выбранный способ времени уже недоступен. Выберите другой.");
+      return false;
+    }
+    const date = selection.code === "on_date" ? selection.date : timing.getToday();
+    if (selection.code !== "asap" && !window.SharedOrderItems.orderTiming.buildTimeSlots(
+      timing.getOptionsMap()[selection.code], date, timing.getTimezone(), timing.getSchedule()).includes(selection.time)) {
+      showNewOrderAlert("Выбранный интервал уже недоступен. Выберите другое время.");
+      return false;
+    }
+    updateRightOrderFormField(orderId, "cookWhen", selection.code);
+    updateRightOrderFormField(orderId, "scheduledDate", window.SharedOrderItems.orderTiming.getDateString(date));
+    updateRightOrderFormField(orderId, "dateTime", selection.time || "");
+    updateRightOrderFormField(orderId, "timingSelectionChanged", true);
+    renderRightOrderTabs();
+    return true;
+  }
+
+  function openRightOrderTimeSelection(orderId, code) {
+    const order = state.rightOrders.find(row => Number(row.id) === Number(orderId));
+    const timing = order && getRightOrderTiming(order);
+    if (!timing) return;
+    const selection = timing.readSelection();
+    if (code === "asap") { applyRightOrderTiming(orderId, { ...selection, code }); return; }
+    window.SharedOrderItems.orderTiming.openShopOrderTimeSelection(code, {
+      timing, selection,
+      onSelect: value => applyRightOrderTiming(orderId, value),
+      openSheet: spec => {
+        const content = document.createElement("div");
+        content.className = "shop-checkout-selection-sheet__body " + spec.bodyClass;
+        const description = document.createElement("div");
+        description.className = "shop-checkout-selection-sheet__description";
+        description.textContent = spec.description;
+        content.appendChild(description);
+        window.AppModal.open({ title: spec.title, content, presentationClass: "new-order-time-modal",
+          showSave: false, showCancel: false, hideFooter: true });
+        spec.bodyBuilder(content, { close: () => window.AppModal.close("selected") });
+      },
+    });
+  }
+
+  function renderRightOrderFulfillment(order, summary) {
+    void ensureRightTimingConfig();
+    const data = ensureRightTimingData(order);
+    const timing = getRightOrderTiming(order);
+    const selection = timing?.readSelection();
+    const schedule = timing?.getSchedule();
+    const delivery = isDeliveryMethodCode(order.form.pickupMethod);
+    const methods = state.rightDeliveryTypes.filter(method => Number(method.is_active) === 1);
+    const available = new Set(selection?.available.availableOptions.map(option => option.code) || []);
+    const icons = { delivery: "fa-truck", pickup: "fa-store", takeaway: "fa-bag-shopping", dine_in: "fa-utensils", dinein: "fa-utensils", hall: "fa-utensils" };
+    const now = schedule && window.SharedOrderItems.orderTiming.getStoreDateNow(schedule.timezone);
+    let intervals = schedule ? window.SharedOrderItems.orderTiming.checkoutScheduleIntervals(schedule.sets[0], now) : [];
+    for (const hours of schedule?.sets.slice(1) || []) {
+      const other = window.SharedOrderItems.orderTiming.checkoutScheduleIntervals(hours, now);
+      intervals = intervals.flatMap(([start, end]) => other.map(([a, b]) => [Math.max(start, a), Math.min(end, b)]).filter(([a, b]) => a < b));
+    }
+    const hoursText = [...new Set(intervals.map(([start, end]) => `${window.SharedOrderItems.orderTiming.formatMinutesToTime(start)}–${window.SharedOrderItems.orderTiming.formatMinutesToTime(end)}`))].join(", ");
+    const subtitle = schedule ? (hoursText ? `${delivery ? "Доставка" : "Работаем"} ${hoursText}` : "Сегодня закрыто") : "Загрузка расписания…";
+    const point = rightTimingConfig?.checkoutStores.find(store => Number(store.id) === Number(schedule?.storeId));
+    const addressDraft = delivery ? getRightOrderStoredAddressDraft(Number(order.id), order) : null;
+    const address = delivery ? [addressDraft?.street, addressDraft?.house,
+      addressDraft?.apartment ? `кв. ${addressDraft.apartment}` : ""].filter(Boolean).join(", ") : point?.address || order.form.address;
+    const error = rightTimingError || data.error || selection?.available.error || getRightPreorderAvailability(order)?.error
+      || (!available.size && timing ? "Нет доступного времени" : "");
+    clearTimeout(rightTimingTimer);
+    if (schedule) rightTimingTimer = setTimeout(() => {
+      if (canRunNewOrderBackgroundWork()) queueRenderRightOrderTabs();
+    }, Math.min(schedule.preorder.products.length ? 60000 : Infinity,
+      window.SharedOrderItems.orderTiming.checkoutScheduleNextDelay(schedule, state.rightTimeOptions)));
+    return `<div class="new-order-fulfillment">
+      <div class="new-order-fulfillment-row">
+        <div class="new-order-fulfillment-methods" role="group" aria-label="Способ получения">${methods.map(method => `
+          <button type="button" title="${escapeHtml(method.title)}" aria-label="${escapeHtml(method.title)}" aria-pressed="${method.code === order.form.pickupMethod}"
+            class="${method.code === order.form.pickupMethod ? "is-active" : ""}" data-action="right-select-option" data-field="pickupMethod"
+            data-order-id="${Number(order.id)}" data-value="${escapeHtml(method.code)}"><i class="fas ${icons[method.code] || "fa-utensils"}" aria-hidden="true"></i></button>`).join("")}</div>
+        <button type="button" class="new-order-fulfillment-address${delivery ? " new-order-right-address-wrap" : ""}" ${delivery ? "" : "disabled"}>
+          <strong>${escapeHtml(String(address || (delivery ? "Укажите адрес доставки" : "Адрес точки не указан")))}</strong>
+          <span>${escapeHtml(subtitle)}</span>
+        </button>${delivery ? '<i class="fas fa-chevron-right" aria-hidden="true"></i>' : ""}
+      </div>
+      <section class="shop-cart-time ${selection?.code ? "" : "is-unselected"}">
+        <div class="shop-cart-time__heading"><i class="far fa-calendar-check" aria-hidden="true"></i>${delivery ? "Время доставки" : "Время получения"}</div>
+        <div class="shop-cart-time__options">${(timing?.getOptions() || state.rightTimeOptions).filter(option => ["asap", "at_time", "on_date"].includes(option.code)).map(option => {
+          const enabled = available.has(option.code), active = selection?.code === option.code;
+          const label = option.code === "asap" ? (Number(summary.etaMinutes) > 0 ? `${summary.etaMinutes} мин` : "Ближайшее время")
+            : active ? `${option.code === "on_date" ? selection.date.toLocaleDateString("ru-RU", { day: "numeric", month: "short" }) : "Сегодня"} · ${selection.time}`
+            : option.code === "on_date" ? "Дата и время" : "Выбрать время";
+          return `<button type="button" class="shop-cart-time__option ${active ? "is-active" : ""}" data-action="right-time-select" data-order-id="${Number(order.id)}" data-code="${escapeHtml(option.code)}" ${enabled ? "" : "disabled"} aria-pressed="${active}">
+            <span class="shop-cart-time__option-title">${escapeHtml(timing ? timing.getTitle(option.code) : option.title)}</span>
+            <span class="shop-cart-time__option-meta">${escapeHtml(!timing && !error ? "Загрузка…" : !enabled ? "Недоступно" : label + (delivery ? ` · ${toMoney(Number(summary.deliveryApplied || 0))}` : ""))}</span></button>`;
+        }).join("")}</div>
+        ${error ? `<div class="shop-cart-time__error" role="alert">${escapeHtml(error)}</div>` : ""}
+      </section>
+    </div>`;
+  }
+
   function renderRightOrderTabs() {
+    if (rightCartContextMenu) window.SharedOrderPanel.closeRowPopover(rightCartContextMenu);
     syncNewOrderSharedCards();
     if (!rightTabsEl || !rightContentEl) return;
     const orders = Array.isArray(state.rightOrders) ? state.rightOrders : [];
@@ -646,6 +1029,11 @@
       void ensureRightBonusCardLoaded(activeClientId, { render: true });
     }
     const cartSummary = getRightOrderLiveSummary(active);
+    sharedOrderPayment?.prepare({
+      order: buildRightPaymentModalOrder(active, cartSummary), paymentMethods: state.rightPaymentTypes,
+      money: toMoney, formatDateTimeNumeric: formatRightPaymentModalDateTime,
+      allowDeferredPayment: activeMode === "edit",
+    });
     scheduleRightDeliveryQuoteRefresh(activeOrderId);
     const cartItems = cartSummary.cartItems;
     let preorderAvailability = getRightPreorderAvailability(active);
@@ -718,7 +1106,7 @@
     const checkoutSubmitting = Boolean(state.rightCheckoutSubmittingByOrder.get(Number(active?.id || 0)));
     const checkoutActionLabel = isEditCheckout
       ? "\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c"
-      : "\u041e\u0444\u043e\u0440\u043c\u0438\u0442\u044c";
+      : "Перейти к оплате и оформить";
     const checkoutSubmittingLabel = isEditCheckout
       ? "\u0421\u043e\u0445\u0440\u0430\u043d\u044f\u0435\u043c..."
       : "\u041e\u0442\u043f\u0440\u0430\u0432\u043b\u044f\u0435\u043c...";
@@ -836,83 +1224,11 @@
     const currentPaymentCode = String(form.paymentMethod || "").trim();
     const resolvedPaymentMethod = paymentMethodOptions.includes(currentPaymentCode) ? currentPaymentCode : fallbackPaymentCode;
 
-    const activeTimeOptions = (Array.isArray(state.rightTimeOptions) ? state.rightTimeOptions : [])
-      .filter((item) => (Number(item?.is_active || 0) === 1 || (isEditCheckout && preorderAvailability?.data && item.code === 'on_date')) && (!preorderAvailability?.data || item.code === 'on_date'));
-    const cookWhenLabels = Object.fromEntries(
-      activeTimeOptions.map((item) => [String(item?.code || ""), String(item?.title || item?.code || "")])
-    );
-    const cookWhenOptions = activeTimeOptions.map((item) => String(item?.code || "")).filter(Boolean);
-    const fallbackCookWhenCode = cookWhenOptions[0] || (preorderAvailability?.data ? 'on_date' : 'asap');
-    const currentCookWhenCode = String(form.cookWhen || "").trim();
-    const resolvedCookWhen = cookWhenOptions.includes(currentCookWhenCode) ? currentCookWhenCode : fallbackCookWhenCode;
-
-    const cookWhenKind = getCookWhenKind(resolvedCookWhen);
-    const initialDateByKind = cookWhenKind === "on_date" ? getTomorrowIsoDate() : formatIsoDate(getTodayDate());
-    const currentTime = String(form.dateTime || "").trim();
-    const currentDate = String(form.scheduledDate || "").trim();
-    const resolvedDate = preorderAvailability?.data
-      ? (preorderAvailability.data.dates.some(item => item.date === currentDate) ? currentDate : (preorderAvailability.data.dates[0]?.date || ''))
-      : (/^\d{4}-\d{2}-\d{2}$/.test(currentDate) ? currentDate : initialDateByKind);
-    const effectiveDateForTime = cookWhenKind === "on_date" ? resolvedDate : formatIsoDate(getTodayDate());
-    const timeSlots = preorderAvailability?.data ? getRightPreorderSlots(active,resolvedDate) : buildTimeSlotsForOptionWithDate(resolvedCookWhen, effectiveDateForTime);
-    const resolvedDateTime = timeSlots.includes(currentTime) ? currentTime : (timeSlots[0] || (preorderAvailability?.data ? '' : "18:00"));
-    if (preorderAvailability?.data) {
-      form.cookWhen = resolvedCookWhen;
-      form.scheduledDate = resolvedDate;
-      form.dateTime = resolvedDateTime;
-    }
-
-
-    const selectValues = {
-      pickupMethod: resolvedPickupMethod,
-      cookWhen: resolvedCookWhen,
-      scheduledDate: resolvedDate,
-      dateTime: resolvedDateTime,
-      paymentMethod: resolvedPaymentMethod,
-      changeType: form.changeType || "no_change",
-    };
-    const labels = {
-      pickupMethod: pickupMethodLabels,
-      cookWhen: cookWhenLabels,
-      scheduledDate: { [resolvedDate]: formatDateHuman(resolvedDate) },
-      dateTime: Object.fromEntries(timeSlots.map((t) => [t, t])),
-      paymentMethod: paymentMethodLabels,
-      changeType: { no_change: "РЎРґР°С‡Р° РЅРµ РЅСѓР¶РЅР°", "500": "500", "1000": "1000", "2000": "2000", "5000": "5000", other: "Р”СЂСѓРіР°СЏ СЃСѓРјРјР°" },
-    };
-    const options = {
-      pickupMethod: pickupMethodOptions,
-      cookWhen: cookWhenOptions,
-      scheduledDate: [resolvedDate],
-      dateTime: timeSlots,
-      paymentMethod: paymentMethodOptions,
-      changeType: ["no_change", "500", "1000", "2000", "5000", "other"],
-    };
-    const renderSelect = (field, orderId) => {
-      const value = selectValues[field];
-      const isOpen = Number(state.rightOpenSelect?.orderId || 0) === Number(orderId) && String(state.rightOpenSelect?.field || "") === field;
-      return `
-        <div class="new-order-right-select-wrap ${isOpen ? "is-open" : ""}">
-          <button type="button" class="new-order-right-select-trigger" data-action="right-select-toggle" data-order-id="${orderId}" data-field="${field}">
-            <span>${escapeHtml(labels[field]?.[value] || value || "\u0412\u044b\u0431\u0440\u0430\u0442\u044c")}</span>
-            <i class="fas fa-chevron-down"></i>
-          </button>
-          ${isOpen ? `
-            <div class="new-order-right-select-menu no-scrollbar">
-              ${(options[field] || []).map((opt) => `
-                <button type="button" class="new-order-right-select-option ${String(opt) === String(value) ? "is-selected" : ""}" data-action="right-select-option" data-order-id="${orderId}" data-field="${field}" data-value="${escapeHtml(String(opt))}">
-                  ${escapeHtml(labels[field]?.[opt] || String(opt))}
-                </button>
-              `).join("")}
-            </div>
-          ` : ""}
-        </div>
-      `;
-    };
     const rightSummaryHtml = buildRightOrderSummaryCardHtml(
       active,
       cartSummary,
-      labels.paymentMethod?.[selectValues.paymentMethod] || selectValues.paymentMethod || "",
-      selectValues.paymentMethod
+      paymentMethodLabels[resolvedPaymentMethod] || resolvedPaymentMethod,
+      resolvedPaymentMethod
     );
     const noAutofillReadonly = window.matchMedia("(max-width: 768px)").matches ? "" : "readonly";
     const renderCartThumb = (item) => {
@@ -949,62 +1265,7 @@
           </label>
         </div>
 
-        <div class="new-order-right-form-row">
-          <div class="new-order-right-form-field">
-            <span class="new-order-right-form-label">РЎРїРѕСЃРѕР± РїРѕР»СѓС‡РµРЅРёСЏ</span>
-            ${renderSelect("pickupMethod", Number(active?.id || 0))}
-          </div>
-          <label class="new-order-right-form-field">
-            <span class="new-order-right-form-label">РђРґСЂРµСЃ</span>
-            <span class="new-order-right-address-wrap">
-              <input class="control" type="text" value="${escapeHtml(String(form.address || ""))}" data-action="right-input-change" data-order-id="${Number(active?.id || 0)}" data-field="address" placeholder="Р’РІРµРґРёС‚Рµ Р°РґСЂРµСЃ" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" ${noAutofillReadonly} data-no-autofill="1" name="noaf_address_${Number(active?.id || 0)}" />
-              <button type="button" class="new-order-right-address-edit" title="Р”РѕР±Р°РІРёС‚СЊ Р°РґСЂРµСЃ" aria-label="Р”РѕР±Р°РІРёС‚СЊ Р°РґСЂРµСЃ">
-                <i class="fas fa-pen"></i>
-              </button>
-            </span>
-          </label>
-        </div>
-
-        ${preorderAvailability?.error ? `<div role="alert">${escapeHtml(preorderAvailability.error)}</div>` : preorderAvailability?.data && !preorderAvailability.data.dates.length ? '<div role="alert">Нет общей доступной даты получения.</div>' : ''}
-        <div class="new-order-right-form-row ${cookWhenKind !== "asap" ? "is-three-cols" : ""}">
-          <div class="new-order-right-form-field">
-            <span class="new-order-right-form-label">РљРѕРіРґР° РїСЂРёРіРѕС‚РѕРІРёС‚СЊ</span>
-            ${renderSelect("cookWhen", Number(active?.id || 0))}
-          </div>
-          ${cookWhenKind === "asap" ? `
-            <div class="new-order-right-form-field">
-              <span class="new-order-right-form-label">Р”Р°С‚Р° Рё РІСЂРµРјСЏ</span>
-              <div class="new-order-right-time-hint is-single"><span>${escapeHtml(asapEtaLabel)}</span></div>
-            </div>
-          ` : cookWhenKind === "at_time" ? `
-            <div class="new-order-right-form-field">
-              <span class="new-order-right-form-label">Р”Р°С‚Р°</span>
-              <button type="button" class="new-order-right-select-trigger is-static" disabled><span>РЎРµРіРѕРґРЅСЏ</span></button>
-            </div>
-            <div class="new-order-right-form-field">
-              <span class="new-order-right-form-label">Р’СЂРµРјСЏ</span>
-              ${renderSelect("dateTime", Number(active?.id || 0))}
-            </div>
-          ` : `
-            <div class="new-order-right-form-field">
-              <span class="new-order-right-form-label">Р”Р°С‚Р°</span>
-              <div class="new-order-right-select-wrap ${Number(state.rightOpenSelect?.orderId || 0) === Number(active?.id || 0) && String(state.rightOpenSelect?.field || "") === "scheduledDate" ? "is-open" : ""}">
-                <button type="button" class="new-order-right-select-trigger" data-action="right-select-toggle" data-order-id="${Number(active?.id || 0)}" data-field="scheduledDate">
-                  <span>${escapeHtml(formatDateHuman(selectValues.scheduledDate))}</span>
-                  <i class="fas fa-chevron-down"></i>
-                </button>
-                ${Number(state.rightOpenSelect?.orderId || 0) === Number(active?.id || 0) && String(state.rightOpenSelect?.field || "") === "scheduledDate"
-                  ? renderDatePickerCalendar(Number(active?.id || 0), selectValues.scheduledDate)
-                  : ""
-                }
-              </div>
-            </div>
-            <div class="new-order-right-form-field">
-              <span class="new-order-right-form-label">Р’СЂРµРјСЏ</span>
-              ${renderSelect("dateTime", Number(active?.id || 0))}
-            </div>
-          `}
-        </div>
+        ${renderRightOrderFulfillment(active, cartSummary)}
 
         <label class="new-order-right-form-field is-comment">
           <span class="new-order-right-form-label">РљРѕРјРјРµРЅС‚Р°СЂРёР№</span>
@@ -1014,7 +1275,7 @@
         <div class="new-order-right-divider"></div>
 
         <div class="new-order-right-cart">
-          <div class="new-order-right-cart-list">
+          <div class="new-order-right-cart-list shared-cart-list">
             ${cartItems.length ? cartItems.map((item, itemIndex) => ({ item, itemIndex }))
               .sort((a, b) => Number(window.SharedOrderItems.isPaidAutoAddItem(a.item)) - Number(window.SharedOrderItems.isPaidAutoAddItem(b.item)))
               .map(({ item, itemIndex }) => {
@@ -1148,8 +1409,8 @@
                 }];
               const renderCompositionRowHtml = (row, options = {}) => window.SharedProductDetails.renderCompositionRow(row, {
                 item, active, isGiftReward,
-                fixedGiftComposition: options.readOnly === true ? true : fixedGiftComposition,
-                getCartItemCheckoutRequireAll, escapeHtml,
+                fixedGiftComposition: true,
+                getCartItemCheckoutRequireAll, escapeHtml, hideVariants: true, hideOptionConfiguration: true, bulletRelated: true,
               });
               const compositionBodyHtml = type === "combo" && compositionRows.length
                 ? `
@@ -1166,83 +1427,49 @@
               const autoFreeLineHtml = autoFreeQty > 0
                 ? `<div class="new-order-right-cart-composition-row">• Бесплатно: ${escapeHtml(formatQtyPlain(autoFreeQty))} шт.</div>`
                 : "";
+              const editAction = type === "combo" && Number(item?.combo_id || 0) > 0
+                ? "right-cart-open-combo"
+                : resolveCheckoutBlockForCartItem(item) ? "right-cart-open-checkout-item" : "right-cart-open-product";
               return `
-                <div class="new-order-right-cart-item-wrap" data-cart-item-id="${Number(item?.id || 0)}">
-                  <div class="new-order-right-cart-item-tools">
-                    <button
-                      type="button"
-                      class="new-order-right-cart-item-delete"
-                      data-action="right-cart-item-delete"
-                      data-order-id="${Number(active?.id || 0)}"
-                      data-cart-item-id="${Number(item?.id || 0)}"
-                      aria-label="РЈРґР°Р»РёС‚СЊ С‚РѕРІР°СЂ РёР· РєРѕСЂР·РёРЅС‹"
-                      title="РЈРґР°Р»РёС‚СЊ С‚РѕРІР°СЂ РёР· РєРѕСЂР·РёРЅС‹"
-                    >
-                      <i class="fas fa-trash"></i>
-                    </button>
-                    ${isGiftReward ? "" : `
-                    <button
-                      type="button"
-                      class="new-order-right-cart-item-copy"
-                      data-action="right-cart-item-copy"
-                      data-order-id="${Number(active?.id || 0)}"
-                      data-cart-item-id="${Number(item?.id || 0)}"
-                      aria-label="РЎРєРѕРїРёСЂРѕРІР°С‚СЊ РїРѕР·РёС†РёСЋ"
-                      title="РЎРєРѕРїРёСЂРѕРІР°С‚СЊ РїРѕР·РёС†РёСЋ"
-                    >
-                      <i class="far fa-copy"></i>
-                    </button>
-                    `}
-                    ${!isGiftReward && resolveCheckoutBlockForCartItem(item) ? `
-                    <button
-                      type="button"
-                      class="new-order-right-cart-item-copy"
-                      data-action="right-cart-open-checkout-item"
-                      data-order-id="${Number(active?.id || 0)}"
-                      data-cart-item-id="${Number(item?.id || 0)}"
-                      aria-label="Редактировать состав позиции"
-                      title="Редактировать состав позиции"
-                    >
-                      <i class="fas fa-sliders-h"></i>
-                    </button>
-                    ` : ""}
-                    ${type === "combo" && Number(item?.combo_id || 0) > 0 ? `
-                    <button
-                      type="button"
-                      class="new-order-right-cart-item-copy"
-                      data-action="right-cart-open-combo"
-                      data-order-id="${Number(active?.id || 0)}"
-                      data-cart-item-id="${Number(item?.id || 0)}"
-                      data-combo-id="${Number(item?.combo_id || 0)}"
-                      aria-label="Р РµРґР°РєС‚РёСЂРѕРІР°С‚СЊ РєРѕРјР±Рѕ"
-                      title="Р РµРґР°РєС‚РёСЂРѕРІР°С‚СЊ РєРѕРјР±Рѕ"
-                    >
-                      <i class="fas fa-sliders-h"></i>
-                    </button>
-                    ` : ""}
-                    ${!isGiftReward && qty > 1 ? `
-                    <button
-                      type="button"
-                      class="new-order-right-cart-item-split"
-                      data-action="right-cart-item-split"
-                      data-order-id="${Number(active?.id || 0)}"
-                      data-cart-item-id="${Number(item?.id || 0)}"
-                      aria-label="Р Р°Р·РґРµР»РёС‚СЊ РїРѕР·РёС†РёСЋ"
-                      title="Р Р°Р·РґРµР»РёС‚СЊ РїРѕР·РёС†РёСЋ"
-                    >
-                      <i class="fas fa-code-branch"></i>
-                    </button>
-                    ` : ""}
+                <div class="new-order-right-cart-item-wrap shared-cart-container" data-cart-item-id="${Number(item?.id || 0)}">
+                  <div class="cart-swipe-actions">
+                    <button type="button" class="cart-swipe-delete" data-action="right-cart-item-delete"
+                      data-order-id="${Number(active?.id || 0)}" data-cart-item-id="${Number(item?.id || 0)}" aria-label="Удалить товар"><i class="fas fa-trash-can" aria-hidden="true"></i></button>
                   </div>
-                  <article class="new-order-right-cart-item">
-                  <div class="new-order-right-cart-left">
-                    <div class="new-order-right-cart-thumb">${renderCartThumb(item)}</div>
-                    ${isGiftReward ? `
-                    <div class="qty-pill qty-pill--muted new-order-right-cart-qty is-disabled" data-qty-wrap>
+                  <article class="cart-swipe-content shared-admin-cart-row">
+                    <button type="button" class="cart-thumb-wrap new-order-right-cart-thumb" data-action="${editAction}"
+                      data-read-only="${fixedGiftComposition ? "1" : "0"}"
+                      data-order-id="${Number(active?.id || 0)}" data-cart-item-id="${Number(item?.id || 0)}"
+                      data-product-id="${Number(item?.product_id || 0)}" data-combo-id="${Number(item?.combo_id || 0)}" aria-label="Открыть товар для редактирования">
+                      ${renderCartThumb(item)}
+                    </button>
+                    <div class="cart-mid">
+                      <div class="cart-title">${escapeHtml([type === "product" ? item?.variant?.label : "", title].filter(Boolean).join(" "))}</div>
+                      <div class="cart-bottom-row__badges">
+                        ${Number(item?.auto_add) === 1 && Number(item?.auto_add_rule_version) === 1 && item.auto_add_pricing_mode !== 'product' ? '<span class="shared-cart-gift"><i class="fas fa-gift" aria-label="Подарок"></i></span>' : ''}
+                        ${discountPercent > 0 ? `<span class="cart-discount-badge">-${discountPercent}%</span>` : ""}
+                    ${(() => {
+                      const preorder = item.type === 'combo'
+                        ? preorderAvailability?.data?.combos?.find(combo => Number(combo.combo_id) === Number(item.combo_id))
+                        : preorderAvailability?.data?.products.find(product => Number(product.product_id) === Number(item.product_id))
+                          || window.SharedProductDetails.getPreorderInfo(getProductById(item.product_id), item);
+                      if (!preorder) return '';
+                      const daysHtml = window.SharedProductDetails.getPreorderWeekdaysHtml(preorder.settings?.receipt?.weekdays);
+                      return `<span class="new-order-cart-preorder-badge${daysHtml ? ' has-preorder-weekdays' : ''}">\u041f\u043e \u043f\u0440\u0435\u0434\u0437\u0430\u043a\u0430\u0437\u0443${daysHtml ? ` ${daysHtml}` : ''}</span>`;
+                    })()}
+
+                      </div>
+                      ${item?.durableDraftIssue ? `<div class="new-order-right-cart-item-sub" style="color:#b91c1c">${escapeHtml(item.durableDraftIssue)}</div>` : ""}
+                      <div class="new-order-right-cart-item-sub">${compositionBodyHtml}${autoFreeLineHtml}</div>
+
+                    </div>
+                    <div class="cart-bottom-row">
+                      <div class="cart-bottom-row__controls">                    ${isGiftReward ? `
+                    <div class="qty-pill qty-pill--muted is-disabled" data-qty-wrap>
                       <span class="qty-pill__center" data-qty-value>${qty}</span>
                     </div>
                     ` : `
-                    <div class="qty-pill qty-pill--muted new-order-right-cart-qty" data-qty-wrap>
+                    <div class="qty-pill qty-pill--muted" data-qty-wrap>
                       <button
                         class="qty-pill__btn qty-pill__btn--minus${(qty <= 0 || !qtyEditable) ? " is-disabled" : ""}"
                         type="button"
@@ -1250,7 +1477,7 @@
                         data-order-id="${Number(active?.id || 0)}"
                         data-cart-item-id="${Number(item?.id || 0)}"
                         ${qtyEditable ? "" : "disabled aria-disabled=\"true\""}
-                      >−</button>
+                      >${qty <= 1 ? '<i class="fas fa-trash-can" aria-hidden="true"></i>' : "\u2212"}</button>
                       <span class="qty-pill__center" data-qty-value>${qty}</span>
                       <button
                         class="qty-pill__btn qty-pill__btn--plus${!qtyEditable ? " is-disabled" : ""}"
@@ -1261,29 +1488,12 @@
                         ${qtyEditable ? "" : "disabled aria-disabled=\"true\""}
                       >+</button>
                     </div>
-                    `}
-                  </div>
-                  <div class="new-order-right-cart-item-main">
-                    <div class="new-order-right-cart-item-title">${Number(item?.auto_add) === 1 && (Number(item?.auto_add_rule_version) === 1 && item.auto_add_pricing_mode !== 'product') ? '<i class="fas fa-gift" aria-label="Подарок"></i> ' : ''}${qty} × ${escapeHtml(title)}</div>
-                    ${(() => {
-                      const preorder = item.type === 'combo'
-                        ? preorderAvailability?.data?.combos?.find(combo => Number(combo.combo_id) === Number(item.combo_id))
-                        : preorderAvailability?.data?.products.find(product => Number(product.product_id) === Number(item.product_id))
-                          || window.SharedProductDetails.getPreorderInfo(getProductById(item.product_id), item);
-                      if (!preorder) return '';
-                      const daysHtml = window.SharedProductDetails.getPreorderWeekdaysHtml(preorder.settings?.receipt?.weekdays);
-                      return `<span class="new-order-cart-preorder-badge${daysHtml ? ' has-preorder-weekdays' : ''}">\u041f\u043e \u043f\u0440\u0435\u0434\u0437\u0430\u043a\u0430\u0437\u0443${daysHtml ? ` ${daysHtml}` : ''}</span>`;
-                    })()}
-                    ${item?.durableDraftIssue ? `<div class="new-order-right-cart-item-sub" style="color:#b91c1c">${escapeHtml(item.durableDraftIssue)}</div>` : ""}
-                    <div class="new-order-right-cart-item-sub">
-                      ${compositionBodyHtml}${autoFreeLineHtml}
+                    `}</div>
+                      <div class="cart-bottom-row__main"><div class="cart-price-group"><div class="cart-price-stack">
+                        ${hasDiscount ? `<div class="cart-old">${escapeHtml(toMoney(oldSum))}</div>` : ""}
+                        <div class="cart-price">${escapeHtml(toMoney(sum))}</div>
+                      </div></div></div>
                     </div>
-                  </div>
-                  <div class="new-order-right-cart-item-sum-wrap">
-                    ${hasDiscount ? `<div class="new-order-right-cart-item-sum-old">${escapeHtml(toMoney(oldSum))}</div>` : ""}
-                    <div class="new-order-right-cart-item-sum">${escapeHtml(toMoney(sum))}</div>
-                    ${discountPercent > 0 ? `<div class="new-order-right-cart-item-discount">-${discountPercent}%</div>` : ""}
-                  </div>
                   </article>
                 </div>
               `;
@@ -1293,6 +1503,53 @@
         </div>
       </div>
     `;
+    window.SharedOrderItems.orderTiming.bindCheckoutHorizontalWheelScroll(rightContentEl.querySelector(".shop-cart-time__options"));
+    let swipedCartRow = null;
+    const resetCartSwipe = container => {
+      container._cancelCartSwipe?.();
+      container.querySelector(".cart-swipe-content").style.transform = "";
+      container.classList.remove("is-swiped", "is-dragging");
+      container.querySelector(".cart-swipe-delete").tabIndex = -1;
+      if (swipedCartRow === container) swipedCartRow = null;
+    };
+    rightContentEl.querySelectorAll(".shared-admin-cart-row").forEach(row => {
+      const container = row.parentElement;
+      row.addEventListener("contextmenu", event => {
+        event.preventDefault();
+        if (!rightCartContextMenu) {
+          rightCartContextMenu = document.createElement("div");
+          rightCartContextMenu.className = "order-row-popover";
+          rightCartContextMenu.setAttribute("role", "menu");
+          document.body.append(rightCartContextMenu);
+          rightCartContextMenu.addEventListener("click", async event => {
+            if (!event.target.closest("button[data-action]")) return;
+            window.SharedOrderPanel.closeRowPopover(rightCartContextMenu);
+            await handleRightCartItemAction(event);
+          });
+        }
+        const item = (active?.form?.cartItems || []).find(item => Number(item.id) === Number(container.dataset.cartItemId));
+        if (!item) return;
+        const actions = [
+          ["right-cart-item-delete", "\u0423\u0434\u0430\u043b\u0438\u0442\u044c"],
+          ...(!isGiftRewardCartItem(item) && Number(item.qty) > 1 ? [["right-cart-item-split", "\u0420\u0430\u0437\u0434\u0435\u043b\u0438\u0442\u044c"]] : []),
+          ...(!isGiftRewardCartItem(item) ? [["right-cart-item-copy", "\u041a\u043e\u043f\u0438\u0440\u043e\u0432\u0430\u0442\u044c"]] : []),
+        ];
+        rightCartContextMenu.innerHTML = actions.map(([action, label]) => `<button type="button" role="menuitem" class="order-status-inline-option" data-action="${action}" data-order-id="${Number(active.id)}" data-cart-item-id="${Number(item.id)}">${label}</button>`).join("");
+        window.SharedOrderPanel.openRowPopover(rightCartContextMenu, row, { x: event.clientX, y: event.clientY });
+        rightCartContextMenu.querySelector("button").focus();
+      });
+      const title = row.querySelector(".cart-title");
+      const center = row.querySelector(".qty-pill__center");
+      const qtyLabel = document.createElement("span");
+      window.SharedOrderItems.mountCompactCartRow({
+        row, title, titleText: title.textContent, badges: row.querySelector(".cart-bottom-row__badges"),
+        center, qtyLabel, priceGroup: row.querySelector(".cart-price-group"),
+        priceHost: row.querySelector(".cart-bottom-row__main"), qty: Number(center.textContent), expanded: true, stopCompositionClick: false,
+      });
+      window.SharedOrderItems.initCartSwipe(container, row, container.querySelector(".cart-swipe-delete"), container.querySelector(".cart-swipe-actions"), {
+        resetSwipe: resetCartSwipe, getCurrent: () => swipedCartRow, setCurrent: value => { swipedCartRow = value; },
+      });
+    });
     if (rightFooterEl) {
       rightFooterEl.innerHTML = rightFooterHtml;
       rightFooterEl.classList.remove("hidden");
@@ -2789,7 +3046,7 @@
     try {
       const loader = () => apiJson(`/api/admin/clients/${id}/discounts`);
       const json = window.AdminPersistentCache?.clientData
-        ? await window.AdminPersistentCache.clientData.load("discounts", id, loader)
+        ? await window.AdminPersistentCache.clientData.load("discounts", id, loader, { missingOnly: true })
         : await loader();
       const rows = Array.isArray(json?.data) ? json.data : [];
       const normalized = rows.map((row) => normalizeRightClientDiscountRow(row)).filter((row) => row.id > 0);
@@ -7511,7 +7768,7 @@
       formatDateTimeNumeric: formatRightPaymentModalDateTime,
       collectPayloadOnly: true,
       paymentMethods: state.rightPaymentTypes,
-      confirmText: String(order?.mode || "") === "edit" ? "Сохранить" : "Принять оплату и оформить",
+      confirmText: String(order?.mode || "") === "edit" ? "Сохранить" : "Принять оплату",
       allowDeferredAction: String(order?.mode || "") !== "edit",
       getOrderId: () => 0,
       isPaidOrder: () => false,
@@ -7705,9 +7962,29 @@
       return;
     }
 
+    const enforceSharedTiming = !isEditSubmit || form.timingSelectionChanged === true;
+    let sharedTiming = null, sharedTimeSelection = null;
+    if (enforceSharedTiming) {
+      await ensureRightTimingConfig();
+      await ensureRightTimingData(order).promise;
+      if (!isSubmitFormCurrent()) return;
+      sharedTiming = getRightOrderTiming(order);
+      sharedTimeSelection = sharedTiming?.readSelection();
+      if (!sharedTimeSelection?.code || sharedTimeSelection.available.error) {
+        setRightOrderSubmitFeedback(id, false);
+        showNewOrderAlert(rightTimingError || sharedTimeSelection?.available.error || "\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e\u0435 \u0432\u0440\u0435\u043c\u044f \u043f\u043e\u043b\u0443\u0447\u0435\u043d\u0438\u044f \u0437\u0430\u043a\u0430\u0437\u0430");
+        queueRenderRightOrderTabs();
+        return;
+      }
+      timeOptionCode = sharedTimeSelection.code;
+    }
+
     const cookWhenKind = getCookWhenKind(timeOptionCode);
     let scheduledAt = null;
-    if (cookWhenKind === "at_time" || cookWhenKind === "on_date") {
+    if (enforceSharedTiming && cookWhenKind !== "asap") {
+      const date = cookWhenKind === "on_date" ? sharedTimeSelection.date : sharedTiming.getToday();
+      scheduledAt = `${window.SharedOrderItems.orderTiming.getDateString(date)} ${sharedTimeSelection.time}:00`;
+    } else if (!enforceSharedTiming && (cookWhenKind === "at_time" || cookWhenKind === "on_date")) {
       const currentDateValue = String(form.scheduledDate || "").trim();
       const baseDateValue = /^\d{4}-\d{2}-\d{2}$/.test(currentDateValue)
         ? currentDateValue
@@ -7977,6 +8254,12 @@
       if (submittedOrder) {
         document.dispatchEvent(new CustomEvent("dashboard:order-updated", { detail: { order: submittedOrder } }));
       }
+      try {
+        await cacheSubmittedRightOrderClient(order, submittedOrder);
+      } catch (error) {
+        console.error("Submitted client persistence failed", error);
+      }
+      if (!isSubmitContextCurrent()) return;
       const submittedClientId = Number(order?.form?.clientId || 0);
       if (submittedClientId > 0 && window.AdminPersistentCache?.clientBenefits) {
         void window.AdminPersistentCache.clientBenefits.invalidate(submittedClientId, sharedProductCacheScope())
@@ -8419,6 +8702,7 @@
         rightDeliverySettings: state.rightDeliverySettings && typeof state.rightDeliverySettings === "object"
           ? state.rightDeliverySettings
           : null,
+        rightTimingConfig: rightTimingScope === newOrderCacheScopeKey() ? rightTimingConfig : null,
         rightPickupStores: Array.isArray(state.rightPickupStores) ? state.rightPickupStores : [],
         autoAdd: {
           groups: Array.isArray(state.autoAdd?.groups) ? state.autoAdd.groups : [],
@@ -8542,6 +8826,8 @@
       : null;
     state.rightDeliverySettingsReady = Object.prototype.hasOwnProperty.call(snapshot, "rightDeliverySettings");
     state.rightDeliverySettingsLoading = false;
+    rightTimingConfig = snapshot.rightTimingConfig || null;
+    rightTimingScope = rightTimingConfig ? newOrderCacheScopeKey() : "";
     state.rightPickupStores = Array.isArray(snapshot.rightPickupStores) ? snapshot.rightPickupStores : [];
     const autoAddSnapshot = snapshot.autoAdd && typeof snapshot.autoAdd === "object" ? snapshot.autoAdd : null;
     const autoAddGroups = Array.isArray(autoAddSnapshot?.groups) ? autoAddSnapshot.groups : [];
@@ -8733,13 +9019,13 @@
     try{await cache.set(key,value);}
     catch(error){console.warn('Client IndexedDB write:',error);}
   }
-  async function fetchClientAddressSnapshot(clientId) {
+  async function fetchClientAddressSnapshot(clientId, opts = {}) {
     const cache=clientLocalScope(),key=`${cache?.namespace}:${clientId}`;
     if(clientLocalRequests.has(key))return clientLocalRequests.get(key);
     const task=(async()=>{
       const loader = () => apiJson(`/api/admin/clients/${clientId}/addresses`);
       const json = window.AdminPersistentCache?.clientData
-        ? await window.AdminPersistentCache.clientData.load("addresses", clientId, loader)
+        ? await window.AdminPersistentCache.clientData.load("addresses", clientId, loader, { missingOnly: opts.force !== true, force: opts.force === true })
         : await loader();
       const rows=(Array.isArray(json.data)?json.data:[]).map(normalizeClientAddressRow).filter(row=>row.id>0);
       await applyClientAddressSnapshot(cache,clientId,rows);
@@ -8758,14 +9044,30 @@
       if(rightAddressLookupState.orderId===Number(order.id))renderRightAddressList(order.id);
     }
   }
-  async function refreshLocalClient(clientId) {
+  async function cacheSubmittedRightOrderClient(order, submittedOrder) {
+    const scope = clientLocalScope()?.namespace;
+    let clientId = Number(submittedOrder?.customer_id || order.form?.clientId || 0);
+    const phone = normalizePhoneRu(order.form?.phone);
+    if (!(clientId > 0) && phone.length === 11) {
+      const current = state.rightOrders.find(row => Number(row.id) === Number(order.id));
+      if (normalizePhoneRu(current?.form?.phone) !== phone) return;
+      if (state.rightClientLookupCache.get(phone)?.found === false) state.rightClientLookupCache.delete(phone);
+      clientId = await getClientIdByOrder(Number(order.id));
+    }
+    if (!(clientId > 0) || scope !== clientLocalScope()?.namespace) return;
+    await refreshLocalClient(clientId, { missingOnly: true });
+    const payload = phone.length === 11 ? await readClientLocal(`phone:${phone}`) : null;
+    if (scope === clientLocalScope()?.namespace && payload?.found) setBoundedRuntimeCache(state.rightClientLookupCache, phone, payload);
+  }
+
+  async function refreshLocalClient(clientId, opts = {}) {
     const cache=clientLocalScope();
     const previous=await readClientLocal(`client:${clientId}`);
     let row;
     try {
       const loader = () => apiJson(`/api/admin/clients/${clientId}`);
       row = (window.AdminPersistentCache?.clientData
-        ? await window.AdminPersistentCache.clientData.load("profile", clientId, loader)
+        ? await window.AdminPersistentCache.clientData.load("profile", clientId, loader, { missingOnly: opts.missingOnly === true })
         : await loader()).data;
     }
     catch(error) {
@@ -8784,7 +9086,7 @@
     }
     const payload={found:true,clientId,name:String(row.name || '')};
     if(phone.length===11)await writeClientLocal(cache,`phone:${phone}`,payload);
-    await writeClientLocal(cache,`client:${clientId}`,{phone});
+    await writeClientLocal(cache,`client:${clientId}`,{phone,name:payload.name});
     await fetchClientAddressSnapshot(clientId);
   }
   function connectClientSync() {
@@ -8841,7 +9143,7 @@
           qs.set("q", normalizedDigits);
           const listJson = await apiJson(`/api/admin/clients?${qs.toString()}`);
           const rows = Array.isArray(listJson?.data) ? listJson.data : [];
-          const match = rows.find((client) => normalizePhoneDigits(client?.phone) === normalizedDigits) || rows[0] || null;
+          const match = rows.find((client) => normalizePhoneDigits(client?.phone) === normalizedDigits) || null;
           return !match || !(Number(match?.id || 0) > 0)
             ? { found: false, clientId: 0, name: "" }
             : { found: true, clientId: Number(match.id), name: String(match?.name || "").trim() };
@@ -8851,7 +9153,10 @@
       try {
         payload = await lookupPromise;
         if(localScope?.namespace!==clientLocalScope()?.namespace)return;
-        if(payload.found)await writeClientLocal(localScope,`phone:${cacheKey}`,payload);
+        if (payload.found) {
+          await writeClientLocal(localScope, `phone:${cacheKey}`, payload);
+          await writeClientLocal(localScope, `client:${payload.clientId}`, { phone: cacheKey, name: payload.name });
+        }
         setBoundedRuntimeCache(state.rightClientLookupCache, cacheKey, payload);
       } catch {
         return;
@@ -8868,6 +9173,9 @@
     const order = state.rightOrders[index] || {};
     const form = order.form && typeof order.form === "object" ? { ...order.form } : {};
     if (normalizePhoneRu(form.phone) !== normalizedDigits) return;
+    const isLookupCurrent = () => localScope?.namespace === clientLocalScope()?.namespace
+      && Number(state.rightClientLookupReqSeqByOrder.get(id) || 0) === reqSeq
+      && state.rightOrders[index] === order;
     const previousClientId = Number(form.clientId || 0) || null;
     const previousGiftItems = Array.isArray(form.cartItems)
       ? form.cartItems.filter((item) => Number(item?.is_gift_reward || 0) === 1)
@@ -8887,6 +9195,7 @@
           clientId: previousClientId,
           silent: true,
         });
+        if (!isLookupCurrent()) return;
         clearRightOrderGiftRewardItems(Number(orderId || 0), { render: false });
         form.promo_code = null;
         form.selected_discount_id = null;
@@ -8901,6 +9210,7 @@
           clientId: previousClientId,
           silent: true,
         });
+        if (!isLookupCurrent()) return;
         clearRightOrderGiftRewardItems(Number(orderId || 0), { render: false });
       }
       form.clientId = null;
@@ -8915,6 +9225,7 @@
       state.rightAddressEditingIdByOrder.delete(Number(orderId || 0));
       state.rightAddressDraftByOrder.delete(Number(orderId || 0));
     }
+    if (!isLookupCurrent()) return;
     invalidateRightDeliveryQuote(Number(orderId || 0));
     state.rightOrders[index] = { ...order, form };
     invalidateRightOrderBenefitsPreview(Number(orderId || 0));
@@ -8932,6 +9243,7 @@
   async function hydrateSelectedRightOrderClient(orderId, clientId) {
     const id = Number(orderId || 0);
     const selectedClientId = Number(clientId || 0);
+    const scope = clientLocalScope()?.namespace;
     if (!(id > 0) || !(selectedClientId > 0)) return;
     const reqSeq = Number(state.rightClientAddressReqSeqByOrder.get(id) || 0) + 1;
     state.rightClientAddressReqSeqByOrder.set(id, reqSeq);
@@ -8941,6 +9253,7 @@
       if(Number(state.rightOrders.find(row=>Number(row.id)===id)?.form?.clientId)===selectedClientId)renderRightOrderTabs();
     });
     const addresses = await loadClientAddressesForRightOrder(id, { clientId: selectedClientId });
+    if (scope !== clientLocalScope()?.namespace) return;
     if (Number(state.rightClientAddressReqSeqByOrder.get(id) || 0) !== reqSeq) return;
     const index = state.rightOrders.findIndex((row) => Number(row?.id || 0) === id);
     if (index < 0) return;
@@ -9000,6 +9313,7 @@
     } else {
       form[key] = value;
     }
+    if (key === "pickupMethod" && value !== order.form?.pickupMethod) form.timingSelectionChanged = true;
     state.rightOrders[index] = { ...order, form };
     if (key === "phone" || key === "name") {
       const title = rightTabsEl?.querySelector(`[data-order-id="${id}"] .product-tab-title`);
@@ -13736,43 +14050,43 @@
 
   async function getClientIdByOrder(orderId) {
     const id = Number(orderId || 0);
-    const idx = state.rightOrders.findIndex((o) => Number(o?.id || 0) === id);
-    if (idx < 0) return 0;
-    const order = state.rightOrders[idx] || {};
-    const form = order.form || {};
-    const directId = Number(form.clientId || 0);
-    if (directId > 0) return directId;
-
-    const normalizedDigits = normalizePhoneRu(form.phone || "");
-    if (normalizedDigits.length !== 11) return 0;
-    const cachePayload = state.rightClientLookupCache.get(normalizedDigits);
-    if (cachePayload && Number(cachePayload.clientId || 0) > 0) {
-      form.clientId = Number(cachePayload.clientId);
-      state.rightOrders[idx] = { ...order, form };
-      return Number(cachePayload.clientId);
-    }
-    try {
-      const qs = new URLSearchParams();
-      qs.set("limit", "1");
-      qs.set("offset", "0");
-      qs.set("q", normalizedDigits);
-      const listJson = await apiJson(`/api/admin/clients?${qs.toString()}`);
-      const rows = Array.isArray(listJson?.data) ? listJson.data : [];
-      const match = rows.find((client) => normalizePhoneDigits(client?.phone) === normalizedDigits) || rows[0] || null;
-      const clientId = Number(match?.id || 0);
-      if (clientId > 0) {
-        form.clientId = clientId;
-        state.rightOrders[idx] = { ...order, form };
-        return clientId;
-      }
-    } catch {}
-    return 0;
+    const sourceOrder = state.rightOrders.find(order => Number(order.id) === id);
+    if (!sourceOrder) return 0;
+    if (Number(sourceOrder.form?.clientId) > 0) return Number(sourceOrder.form.clientId);
+    const phone = normalizePhoneRu(sourceOrder.form?.phone);
+    if (phone.length !== 11) return 0;
+    const scope = clientLocalScope()?.namespace;
+    const apply = clientId => {
+      if (scope !== clientLocalScope()?.namespace) return 0;
+      const index = state.rightOrders.findIndex(order => Number(order.id) === id);
+      if (index < 0 || normalizePhoneRu(state.rightOrders[index].form?.phone) !== phone) return 0;
+      const order = state.rightOrders[index];
+      state.rightOrders[index] = { ...order, form: { ...order.form, clientId } };
+      return clientId;
+    };
+    const cached = state.rightClientLookupCache.get(phone) || await readClientLocal(`phone:${phone}`);
+    if (cached) return cached.found && Number(cached.clientId) > 0 ? apply(Number(cached.clientId)) : 0;
+    const query = new URLSearchParams({ limit: "1", offset: "0", q: phone });
+    let json;
+    try { json = await apiJson(`/api/admin/clients?${query}`); }
+    catch (error) { console.error("Client identity load failed", error); return 0; }
+    if (scope !== clientLocalScope()?.namespace) return 0;
+    const match = (json.data || []).find(client => normalizePhoneRu(client.phone) === phone);
+    if (!(Number(match?.id) > 0)) return 0;
+    const payload = { found: true, clientId: Number(match.id), name: String(match.name || "") };
+    await writeClientLocal(clientLocalScope(), `phone:${phone}`, payload);
+    await writeClientLocal(clientLocalScope(), `client:${payload.clientId}`, { phone, name: payload.name });
+    setBoundedRuntimeCache(state.rightClientLookupCache, phone, payload);
+    return apply(payload.clientId);
   }
 
   async function loadClientAddressesForRightOrder(orderId, opts = {}) {
     const id = Number(orderId || 0);
     const addressScope=clientLocalScope()?.namespace;
     const clientId = Number(opts?.clientId || 0) || await getClientIdByOrder(id);
+    const isCurrentClient = () => addressScope === clientLocalScope()?.namespace
+      && Number(state.rightOrders.find(row => Number(row.id) === id)?.form?.clientId || 0) === clientId;
+    if (!isCurrentClient()) return [];
     if (!(clientId > 0)) {
       state.rightClientAddressesByOrder.set(id, []);
       return [];
@@ -13789,12 +14103,12 @@
         if(addressScope!==clientLocalScope()?.namespace)return [];
         if(cached){
           setBoundedRuntimeCache(state.rightClientAddressesByClientId,clientId,cached);
+          if (!isCurrentClient()) return cached;
           state.rightClientAddressesByOrder.set(id,cached);
-          void fetchClientAddressSnapshot(clientId).catch(error=>console.warn('Address revalidation:',error));
           return cached;
         }
       }
-      requestPromise = fetchClientAddressSnapshot(clientId);
+      requestPromise = fetchClientAddressSnapshot(clientId, { force: opts.force === true });
       state.rightClientAddressesPromiseByClientId.set(clientId, requestPromise);
     }
     try {
@@ -13813,7 +14127,7 @@
       }
       return list;
     } catch {
-      state.rightClientAddressesByOrder.set(id, []);
+      if (isCurrentClient()) state.rightClientAddressesByOrder.set(id, []);
       return [];
     } finally {
       if (state.rightClientAddressesPromiseByClientId.get(clientId) === requestPromise) {
@@ -15212,6 +15526,15 @@
 
     if (String(item.type || "") === "combo") {
       const sections = Array.isArray(item.sections) ? item.sections.map((section) => ({ ...section })) : [];
+      const missingProducts = sections.filter(section => section.pricing?.use_product_configuration === true
+        && !window.CatalogRepository?.isOrderReadyPassport(window.CatalogRepository.getProductPassport(section.product_id)))
+        .map(section => ({ id: Number(section.product_id) }));
+      if (missingProducts.length) {
+        warmNewOrderProductPassports(missingProducts);
+        // Restored orders already contain their saved prices. Recalculate when their passports arrive.
+        if (Number.isFinite(Number(item.unit_price))) item.sum = roundPrice(Number(item.unit_price) * qty);
+        return item;
+      }
       const discountPercent = Number(item?.combo_discount_percent ?? item?.discount_percent ?? 0);
       let sumOld = 0;
       const nextSections = sections.map((section) => {
@@ -15232,7 +15555,7 @@
               ...(section.pricing?.variant_group?.id ? { variant_group_id: section.pricing.variant_group.id } : {}),
               variant_value_index: safeIndex,
               ingredients: (section.ingredients || []).map(row => ({ ...row, quantity: row.qty ?? row.quantity })),
-              option_items: section.option_items.map(row => ({ ...row, variant_value_index: row.variantIndex ?? row.variant_value_index })),
+              option_items: (section.option_items || []).map(row => ({ ...row, variant_value_index: row.variantIndex ?? row.variant_value_index })),
             }).price : null;
         const sectionOldPrice = roundPrice(configuredPrice ?? sectionBasePrice + ingredientDiff);
         sumOld += sectionOldPrice;
@@ -16062,7 +16385,9 @@
     if (!(id > 0)) return null;
     if (window.CatalogRepository) {
       await window.CatalogRepository.ensureCombos([id], { requiredCompleteness: "order-ready" });
-      const combo = window.CatalogRepository.getComboForOrder(id);
+      const componentIds = window.CatalogRepository.getCombo(id)?.blocks.flatMap(block => block.products.map(product => Number(product.product_id))) || [];
+      await window.SharedProductDetails.prepareSelections([...new Set(componentIds)]);
+      const combo = getNewOrderComboForOrder(id);
       if (!combo) return null;
       if (!combo.blocks.length || !Number(combo.is_available)) throw new Error("COMBO_UNAVAILABLE");
       const ids = [...new Set(combo.blocks.flatMap((block) => block.products.map((product) => Number(product.product_id))))];
@@ -16176,7 +16501,10 @@
     });
   }
 
+  let closeSharedComboPresentation = null;
+
   function closeComboOverlay() {
+    if (closeSharedComboPresentation) { closeSharedComboPresentation(); return; }
     comboOverlayRequestGeneration += 1;
     const { backdrop, list } = getComboOverlayElements();
     if (!backdrop) return;
@@ -16404,7 +16732,7 @@
     if (!(productId > 0)) return;
     const product = await ensureProductById(productId);
     if (generation !== comboOverlayRequestGeneration) return;
-    if (isNewOrderEditorSurface() && !isCheckoutScreenActive()) {
+    if (isNewOrderEditorSurface()) {
       await getNewOrderSharedPassports([productId]);
       await window.SharedProductDetails.prepareSelections([productId]);
       if (generation !== comboOverlayRequestGeneration) return;
@@ -16657,7 +16985,7 @@
 
   function renderComboDetailsLinesHtml(selection) {
     const lineRows = [];
-    if (isNewOrderEditorSurface() && !isCheckoutScreenActive() && Array.isArray(selection?.option_items)) {
+    if (isNewOrderEditorSurface() && Array.isArray(selection?.option_items)) {
       const productId = Number(selection.product_id);
       for (const option of selection.option_items) {
         if (window.SharedProductDetails.isPackagingOption(productId, option)) continue;
@@ -16770,7 +17098,7 @@
     }
     const loaded = await ensureProductById(productId);
     const product = loaded || { id: productId, price: Number(prod?.price || 0), base_qty: 1 };
-    if (isNewOrderEditorSurface() && !isCheckoutScreenActive()) {
+    if (isNewOrderEditorSurface()) {
       await getNewOrderSharedPassports([productId]);
       await window.SharedProductDetails.prepareSelections([productId]);
       const raw = prod.configuration_json;
@@ -17069,7 +17397,7 @@
           description: prod?.product_description_short || "",
           picker: true, selected: isSelected,
         });
-        const sharedPicker = isNewOrderEditorSurface() && !isCheckoutScreenActive();
+        const sharedPicker = isNewOrderEditorSurface();
         card.row.dataset.action = sharedPicker ? "combo-overlay-picker-open" : "combo-overlay-picker-select";
         card.row.dataset.blockIndex = String(blockIndex);
         card.row.dataset.productIndex = String(idx);
@@ -17145,7 +17473,7 @@
     const combo = state.comboModal.combo;
     if (!combo) return;
     syncComboMobilePage();
-    backdrop.classList.toggle("is-shared-combo", isNewOrderEditorSurface() && !isCheckoutScreenActive());
+    backdrop.classList.toggle("is-shared-combo", isNewOrderEditorSurface());
     backdrop.classList.toggle("is-shared-product", state.comboModal.view === "product");
     const footer = backdrop.querySelector(".new-order-product-sheet-footer");
     if (footer) {
@@ -17206,13 +17534,45 @@
     }
   }
 
-  async function buildCartItemFromComboOverlay() {
+  async function commitComboOverlay(selection = null) {
+    const generation = comboOverlayRequestGeneration;
+    const mode = String(state.comboModal.mode || "add");
+    const orderId = Number(state.comboModal.editOrderId || state.rightActiveOrderId || 0);
+    const cartItemId = Number(state.comboModal.editCartItemId || 0);
+    const cartItem = await buildCartItemFromComboOverlay(selection);
+    if (!cartItem || generation !== comboOverlayRequestGeneration) return false;
+    if (mode === "edit" && orderId > 0 && cartItemId > 0) {
+      const orderIndex = state.rightOrders.findIndex((order) => Number(order?.id || 0) === orderId);
+      if (orderIndex >= 0) {
+        const order = state.rightOrders[orderIndex] || {};
+        const form = order.form && typeof order.form === "object" ? { ...order.form } : {};
+        const cartItems = Array.isArray(form.cartItems) ? form.cartItems.map((x) => ({ ...x })) : [];
+        const idx = cartItems.findIndex((x) => Number(x?.id || 0) === cartItemId);
+        if (idx >= 0) {
+          cartItem.id = cartItemId;
+          cartItems[idx] = cartItem;
+          updateRightOrderCartItems(orderId, cartItems, { render: true });
+          closeComboOverlay();
+          return true;
+        }
+      }
+    }
+    if (!state.rightActiveOrderId) openRightNewOrderTab();
+    const activeOrderId = Number(state.rightActiveOrderId || 0);
+    if (!(activeOrderId > 0)) return false;
+    if (!addCartItemToRightOrder(activeOrderId, cartItem)) return false;
+    renderRightOrderTabs();
+    closeComboOverlay();
+    return true;
+  }
+
+  async function buildCartItemFromComboOverlay(selection = null) {
     const combo = state.comboModal.combo;
     if (!combo) return null;
     const comboId = Number(combo?.id || combo?.combo_id || state.comboModal.comboId || 0);
     if (!(comboId > 0)) return null;
-    const qty = Math.max(1, Number(state.comboModal.qty || 1));
-    const selections = buildComboSelections();
+    const qty = Math.max(1, Number(selection?.qty ?? state.comboModal.qty ?? 1));
+    const selections = selection?.selections || buildComboSelections();
     if (!selections.length) return null;
 
     const sections = await Promise.all(selections.map(async (sel) => {
@@ -17245,7 +17605,7 @@
           selected_index: safeVariantIndex,
         },
         pricing: {
-          use_product_configuration: isNewOrderEditorSurface() && !isCheckoutScreenActive(),
+          use_product_configuration: isNewOrderEditorSurface(),
           base_price: Number(product?.price || sel?.unit_price_before_discount || 0),
           old_price: Number(product?.old_price || 0),
           base_unit_id: Number(product?.base_unit_id || product?.unit_id || 0),
@@ -17301,18 +17661,19 @@
     ensureComboOverlay();
     const { backdrop, list } = getComboOverlayElements();
     if (!backdrop) return;
-    backdrop.classList.toggle("is-shared-combo", isNewOrderEditorSurface() && !isCheckoutScreenActive());
-    backdrop.classList.remove("hidden");
+    backdrop.classList.toggle("is-shared-combo", isNewOrderEditorSurface());
+    if (!isNewOrderEditorSurface()) backdrop.classList.remove("hidden");
     if (list) list.textContent = "Загрузка…";
     const { addBtn } = getComboOverlayElements();
     if (addBtn) addBtn.disabled = true;
-    syncComboMobilePage();
+    if (!isNewOrderEditorSurface()) syncComboMobilePage();
     let combo;
     try {
       combo = await resolveComboDetails(id);
     } catch (error) {
       if (generation !== comboOverlayRequestGeneration) return;
       console.error("Combo loading failed", error);
+      if (isNewOrderEditorSurface()) showNewOrderAlert(error.message);
       if (list) list.textContent = "Не удалось загрузить комбо";
       return;
     }
@@ -17380,6 +17741,27 @@
       });
     }
 
+    if (isNewOrderEditorSurface()) {
+      backdrop.classList.add("hidden");
+      const seed = sourceCartItem ? { ...sourceCartItem, selections: getComboSeedSelectionsFromCartItem(sourceCartItem) } : null;
+      await window.SharedProductDetails.open({
+        presentation: true, combo, discountPrice: comboDiscountedPrice, prefillItem: seed, saveLabel: state.comboModal.mode === "edit" ? "\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c" : "\u0412 \u043a\u043e\u0440\u0437\u0438\u043d\u0443",
+        isCurrent: () => generation === comboOverlayRequestGeneration,
+        cartContext: getNewOrderSharedCartContext(Number(state.comboModal.editCartItemId || 0)),
+        onOpen: (modal, close, back) => {
+          closeSharedComboPresentation = close;
+          openNewOrderMobileOverlayPage(modal, String(combo.title || ""), close, () => { back(); return false; });
+        },
+        onBack: () => {
+          closeSharedComboPresentation = null;
+          closeNewOrderMobileOverlayPage(document.getElementById("appModal"));
+          closeComboOverlay();
+          opts.onBack?.();
+        },
+        onSave: selection => generation === comboOverlayRequestGeneration ? commitComboOverlay(selection) : false,
+      });
+      return;
+    }
     backdrop.classList.remove("hidden");
     backdrop.onclick = (ev) => {
       if (ev.target === backdrop) closeComboOverlay();
@@ -17428,7 +17810,10 @@
     if (!document.querySelector('[data-mobile-page="1"]')) document.body.classList.remove("new-order-mobile-subpage");
   }
 
+  let closeSharedProductPresentation = null;
+
   function closeProductOverlay() {
+    if (closeSharedProductPresentation) { closeSharedProductPresentation(); return; }
     productOverlayRequestGeneration += 1;
     const { backdrop, list } = getProductOverlayElements();
     if (!backdrop) return;
@@ -17898,7 +18283,7 @@
     const qty = Math.max(1, Number(state.productModal.qty || 1));
     const mode = String(state.productModal.mode || "add");
     const cartItem = buildCartItemFromProduct(pid, qty);
-    if (!cartItem) return;
+    if (!cartItem) return false;
     if (mode === "edit") {
       const orderId = Number(state.productModal.editOrderId || 0);
       const cartItemId = Number(state.productModal.editCartItemId || 0);
@@ -17915,21 +18300,22 @@
               excludeCartItemId: cartItemId,
               showAlert: true,
             });
-            if (!limited.ok || !limited.item) return;
+            if (!limited.ok || !limited.item) return false;
             cartItems[idx] = limited.item;
             updateRightOrderCartItems(orderId, cartItems, { render: true });
             closeProductOverlay();
-            return;
+            return true;
           }
         }
       }
     }
     if (!state.rightActiveOrderId) openRightNewOrderTab();
-    if (!state.rightActiveOrderId) return;
+    if (!state.rightActiveOrderId) return false;
     const added = addCartItemToRightOrder(state.rightActiveOrderId, cartItem);
-    if (!added) return;
+    if (!added) return false;
     renderRightOrderTabs();
     closeProductOverlay();
+    return true;
   }
 
 
@@ -17973,15 +18359,10 @@
       }
     };
     if (isNewOrderEditorSurface() && !isCheckoutScreenActive()) {
-      backdrop.classList.add("is-shared-product");
-    openNewOrderMobileOverlayPage(backdrop, repairUtf8Mojibake(String(product.title || product.name || "Товар")), onBack);
-      list.replaceChildren();
-      const host = document.createElement("div");
-      host.className = "new-order-shared-product-host";
-      list.appendChild(host);
+      backdrop.classList.add("hidden");
       try {
         const passports = await getNewOrderSharedPassports([pid]);
-        if (generation !== productOverlayRequestGeneration || !host.isConnected) return;
+        if (generation !== productOverlayRequestGeneration) return;
         const initialValue = mode === "edit" && sourceCartItem ? {
           ...sourceCartItem,
           variant_value_index: sourceCartItem.variant?.selected_index,
@@ -17990,23 +18371,32 @@
           option_item_ids: (sourceCartItem.option_items || []).map((row) => Number(row.id)),
           option_items: (sourceCartItem.option_items || []).map((row) => ({ ...row, variant_value_index: row.variantIndex ?? row.variant_value_index })),
         } : null;
-        await window.SharedProductDetails.mount({
-          container: host, productId: pid, product: getProductById(pid), passports,
-          mode: "admin-order", expandOptions: true, readOnly: opts.readOnly === true, initialValue: opts.initialValue || initialValue,
-          onBack,
-          isCurrent: () => generation === productOverlayRequestGeneration && host.isConnected,
+
+        await window.SharedProductDetails.open({
+          presentation: true, productId: pid, product: getProductById(pid), passports,
+          mode: "admin-order", showIngredientControls: false, readOnly: opts.readOnly === true,
+          initialValue: opts.initialValue || initialValue,
+          isCurrent: () => generation === productOverlayRequestGeneration,
           cartContext: getNewOrderSharedCartContext(mode === "edit" ? editCartItemId : 0),
-          onSave: (selection) => {
-            if (generation !== productOverlayRequestGeneration) return;
+          onOpen: (modal, close, back) => {
+            closeSharedProductPresentation = close;
+            openNewOrderMobileOverlayPage(modal, String(product.title || product.name), close, () => { back(); return false; });
+          },
+          onBack: () => {
+            closeSharedProductPresentation = null;
+            closeNewOrderMobileOverlayPage(document.getElementById("appModal"));
+            onBack();
+          },
+          onSave: selection => {
+            if (generation !== productOverlayRequestGeneration) return false;
             state.productModal.qty = Number(selection.qty || 1);
             applyNewOrderSharedSelection(pid, selection);
-            commitProductOverlay();
+            return commitProductOverlay();
           },
         });
       } catch (error) {
-        if (generation !== productOverlayRequestGeneration || !host.isConnected) return;
         console.error("Shared product rendering failed", error);
-        host.textContent = "Не удалось загрузить карточку товара";
+        showNewOrderAlert("\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c \u043a\u0430\u0440\u0442\u043e\u0447\u043a\u0443 \u0442\u043e\u0432\u0430\u0440\u0430");
       }
       return;
     }
@@ -18631,6 +19021,7 @@
       newOrderPassportWarmScope = scope;
     }
     for (const product of products) {
+      if (String(product?.type || "").toLowerCase() === "combo" || Number(product?.is_combo) === 1) continue;
       const id = Number(product.id);
       if (id > 0 && !repository.isOrderReadyPassport(repository.getProductPassport(id))) newOrderPassportWarmIds.add(id);
     }
@@ -18756,13 +19147,34 @@
     return window.CatalogRepository.getProductsForCategory(id);
   }
 
+  function getNewOrderComboForOrder(comboId) {
+    return window.CatalogRepository.getComboForOrder(comboId, {
+      getProductPrice: product => {
+        const raw = product.configuration_json;
+        const preset = typeof raw === "string" ? JSON.parse(raw) : raw;
+        const productId = Number(product.product_id);
+        const passport = window.CatalogRepository.getProductPassport(productId);
+        const configuration = { ...passport.defaultConfig, ...preset };
+        const group = (passport.variants || []).find(row => Number(row.id || row.variant_group_id) === Number(configuration.variant_group_id));
+        const indexes = preset?.variant_value_index == null && group?.values?.length
+          ? (group.visible_value_indexes || group.values.map((value, index) => index))
+          : [configuration.variant_value_index];
+        const price = Math.min(...indexes.map(index => buildSharedComboProductSelection(productId,
+          { ...configuration, variant_value_index: index }).unit_price_before_discount));
+        if (!Number.isFinite(price)) throw new Error(`COMBO_PRODUCT_PRICE_UNAVAILABLE:${productId}`);
+        return price;
+      },
+    });
+  }
+
   function repositoryCombosForCategory(categoryId) {
     const category = window.CatalogRepository?.getCategory(categoryId);
     const code = String(category?.code || "").trim();
     if (!code) return [];
     return window.CatalogRepository.getAllCombos().filter((combo) => (
       String(combo?.category_code || "").trim() === code
-    )).map((combo) => window.CatalogRepository.getComboForOrder(combo.id)).filter(Boolean);
+    )).filter(combo => window.CatalogRepository.isComboReady(combo.id, { requiredCompleteness: "order-ready" }))
+      .map((combo) => getNewOrderComboForOrder(combo.id)).filter(Boolean);
   }
 
   function hydrateNewOrderFromCatalogRepository(options = {}) {
@@ -18869,7 +19281,8 @@
   function applyNewOrderRepositoryComboChanges(comboIds) {
     const ids = [...new Set((Array.isArray(comboIds) ? comboIds : []).map(Number).filter((id) => id > 0))];
     if (!ids.length || !window.CatalogRepository) return [];
-    const changed = new Map(ids.map((id) => [id, window.CatalogRepository.getComboForOrder(id)]));
+    const changed = new Map(ids.map((id) => [id, window.CatalogRepository.isComboReady(id, { requiredCompleteness: "order-ready" })
+      ? getNewOrderComboForOrder(id) : window.CatalogRepository.getCombo(id)]));
     state.categoryProductsCache.forEach((previous, categoryId) => {
       const categoryCode = String(window.CatalogRepository.getCategory(categoryId)?.code || "").trim();
       let combos = Array.isArray(previous?.combos) ? previous.combos.slice() : [];
@@ -19939,7 +20352,6 @@
       const passport = window.CatalogRepository.getProductPassport(id);
       if (passport) applyCatalogPassportToNewOrder(passport);
     });
-    await ensureNewOrderProductDetails(ids);
     const passports = {};
     ids.forEach((id) => {
       const passport = window.CatalogRepository?.getProductPassport(id);
@@ -21435,6 +21847,7 @@
   }
 
   async function preloadAllCategoryProductsTask(categoryIds) {
+    const requestScope = newOrderCacheScopeKey();
     const ids = [...new Set((Array.isArray(categoryIds) ? categoryIds : [])
       .map((id) => Number(id || 0))
       .filter((id) => Number.isFinite(id) && id > 0))];
@@ -21445,13 +21858,55 @@
         const chunk = ids.slice(offset, offset + 50);
         adminRequests.push(apiJson(`/api/admin/catalog/products?category_ids=${encodeURIComponent(chunk.join(","))}`));
       }
-      const [adminPayloads, publicPayload] = await Promise.all([
-        Promise.all(adminRequests),
-        apiJson("/api/public/products/batch/categories", {
-          method: "POST",
-          body: JSON.stringify({ category_ids: ids }),
-        }),
-      ]);
+      const comboRequest = window.CatalogRepository
+        ? window.CatalogRepository.ensureCombosForCategoryCodes(ids.map(id =>
+            window.CatalogRepository.getCategory(id)?.code), { requiredCompleteness: "definition" })
+        : apiJson("/api/public/products/batch/categories", {
+            method: "POST", body: JSON.stringify({ category_ids: ids }),
+          });
+      // Attach rejection handling immediately, while product summaries load independently.
+      const comboResult = comboRequest.then(data => ({ data }), error => ({ error }));
+      const adminPayloads = await Promise.all(adminRequests);
+      if (requestScope !== newOrderCacheScopeKey()) return false;
+      adminPayloads.forEach(response => Object.entries(response?.data || {}).forEach(([categoryId, source]) => {
+        if (!Array.isArray(source)) return;
+        const cid = Number(categoryId);
+        const payload = buildCategoryPayload(source, state.categoryProductsCache.get(cid)?.combos || [], cid);
+        setNewOrderCategoryPayload(cid, payload);
+        state.checkoutCategoryProducts.set(cid, payload.activeOnly);
+        seedRightOrderProductsByIdCache(payload.activeOnly);
+        state.categoryWorkingSetComplete.add(cid);
+        window.CatalogRepository?.upsertProducts(payload.source, { categoryId: cid, completeness: "summary" });
+      }));
+      const activeCategoryId = getActiveProductCategoryId();
+      if (getProductCategoryLoadIds(activeCategoryId).some(id => ids.includes(Number(id))) && !isCheckoutScreenActive()) {
+        const payload = buildCombinedCategoryPayload(getProductCategoryLoadIds(activeCategoryId));
+        state.currentProducts = payload.currentProducts;
+        renderProducts(state.currentProducts);
+      }
+      const result = await comboResult;
+      if (requestScope !== newOrderCacheScopeKey()) return false;
+      if (result.error) throw result.error;
+      let publicPayload = result.data;
+      let comboFailures = [];
+      if (window.CatalogRepository) {
+        const definitions = Array.isArray(result.data) ? result.data : [];
+        const loaded = await Promise.allSettled(definitions.map(async combo => {
+          await window.CatalogRepository.ensureCombos([combo.id], { requiredCompleteness: "order-ready", awaitPersistence: true });
+          if (requestScope !== newOrderCacheScopeKey()) throw new Error("CATALOG_SCOPE_CHANGED");
+          const componentIds = window.CatalogRepository.getCombo(combo.id)?.blocks.flatMap(block =>
+            block.products.map(product => Number(product.product_id))) || [];
+          await window.SharedProductDetails.prepareSelections([...new Set(componentIds)]);
+          if (requestScope !== newOrderCacheScopeKey()) throw new Error("CATALOG_SCOPE_CHANGED");
+          return getNewOrderComboForOrder(combo.id);
+        }));
+        if (requestScope !== newOrderCacheScopeKey()) return false;
+        const ready = loaded.flatMap(item => item.status === "fulfilled" && item.value ? [item.value] : []);
+        comboFailures = loaded.filter(item => item.status === "rejected");
+        comboFailures.forEach(item => console.error('New Order combo load failed:', item.reason));
+        publicPayload = { combos: Object.fromEntries(ids.map(id => [id, ready.filter(combo =>
+          String(combo.category_code || "").trim() === String(window.CatalogRepository.getCategory(id)?.code || "").trim())])) };
+      }
       if (!publicPayload?.combos || typeof publicPayload.combos !== "object" || Array.isArray(publicPayload.combos)) {
         throw new Error("INVALID_CATEGORY_COMBO_LIST_RESPONSE");
       }
@@ -21468,19 +21923,15 @@
         : {};
       ids.forEach((cid) => {
         const source = Array.isArray(productsByCategory[String(cid)]) ? productsByCategory[String(cid)] : [];
-        const combos = Array.isArray(combosByCategory[String(cid)]) ? combosByCategory[String(cid)] : [];
+        const combos = Array.isArray(combosByCategory[String(cid)]) ? combosByCategory[String(cid)].slice() : [];
         const payload = buildCategoryPayload(source, combos, cid);
         setNewOrderCategoryPayload(cid, payload);
         state.checkoutCategoryProducts.set(cid, payload.activeOnly);
         seedRightOrderProductsByIdCache(payload.activeOnly);
         state.categoryWorkingSetComplete.add(cid);
-        state.categoryComboListsComplete.add(cid);
+        if (!comboFailures.length) state.categoryComboListsComplete.add(cid);
       });
       if (window.CatalogRepository) {
-        ids.forEach((cid) => {
-          const payload = state.categoryProductsCache.get(cid);
-          if (payload) window.CatalogRepository.upsertProducts(payload.source, { categoryId: cid, completeness: "summary" });
-        });
         const loadedIds = new Set(ids);
         const roots = new Set(ids.map(id => window.CatalogRepository.getRootCategoryId(id) || id));
         roots.forEach(rootId => {
@@ -21491,8 +21942,9 @@
         });
       }
       schedulePersistBootstrapSnapshot(0);
-      return true;
-    } catch {
+      return comboFailures.length === 0;
+    } catch (error) {
+      console.error('New Order category products and combos load failed:', error);
       return false;
     }
   }
@@ -21741,6 +22193,11 @@
       };
 
       rightInteractionEl.addEventListener("click", async (e) => {
+        const timeButton = e.target.closest("[data-action='right-time-select'][data-order-id]");
+        if (timeButton) {
+          openRightOrderTimeSelection(Number(timeButton.dataset.orderId), timeButton.dataset.code);
+          return;
+        }
         if (state.rightCartClearConfirmUntilByOrder.size) {
           const anyActionTarget = e.target.closest("[data-action]");
           const clearActionTarget = e.target.closest("[data-action='right-cart-clear'][data-order-id]");
@@ -21877,6 +22334,7 @@
               orderId,
               cartItemId,
               cartItem: sourceItem,
+              readOnly: cartOpenProductBtn.getAttribute("data-read-only") === "1",
             });
           }
           return;
@@ -22017,96 +22475,8 @@
           return;
         }
 
-        const cartItemDeleteBtn = e.target.closest("[data-action='right-cart-item-delete'][data-order-id][data-cart-item-id]");
-        if (cartItemDeleteBtn) {
-          const orderId = Number(cartItemDeleteBtn.getAttribute("data-order-id") || 0);
-          const cartItemId = Number(cartItemDeleteBtn.getAttribute("data-cart-item-id") || 0);
-          if (!(orderId > 0) || !(cartItemId > 0)) return;
-          const orderIndex = state.rightOrders.findIndex((order) => Number(order?.id || 0) === orderId);
-          if (orderIndex < 0) return;
-          const order = state.rightOrders[orderIndex] || {};
-          const form = order.form && typeof order.form === "object" ? { ...order.form } : {};
-          const cartItems = Array.isArray(form.cartItems) ? form.cartItems.map((item) => ({ ...item })) : [];
-          const removedItem = cartItems.find((item) => Number(item?.id || 0) === cartItemId) || null;
-          const giftRewardId = Number(removedItem?.gift_reward_id || 0);
-          const isGiftReward = Number(removedItem?.is_gift_reward || 0) === 1 && giftRewardId > 0;
-          if (isGiftReward) {
-            const giftBundleItems = cartItems.filter((item) => Number(item?.gift_reward_id || 0) === giftRewardId);
-            const restored = await restoreRightOrderGiftRewardsFromItems(orderId, giftBundleItems);
-            if (!restored) return;
-          }
-          const nextItems = isGiftReward
-            ? cartItems.filter((item) => Number(item?.gift_reward_id || 0) !== giftRewardId)
-            : cartItems.filter((item) => Number(item?.id || 0) !== cartItemId);
-          if (nextItems.length === cartItems.length) return;
-          markRightOrderAutoAddDismissedByCartItem(orderId, removedItem);
-          updateRightOrderCartItems(orderId, nextItems, { render: true });
-          return;
-        }
-
-        const cartItemCopyBtn = e.target.closest("[data-action='right-cart-item-copy'][data-order-id][data-cart-item-id]");
-        if (cartItemCopyBtn) {
-          const orderId = Number(cartItemCopyBtn.getAttribute("data-order-id") || 0);
-          const cartItemId = Number(cartItemCopyBtn.getAttribute("data-cart-item-id") || 0);
-          if (!(orderId > 0) || !(cartItemId > 0)) return;
-          const orderIndex = state.rightOrders.findIndex((order) => Number(order?.id || 0) === orderId);
-          if (orderIndex < 0) return;
-          const order = state.rightOrders[orderIndex] || {};
-          const form = order.form && typeof order.form === "object" ? { ...order.form } : {};
-          const cartItems = Array.isArray(form.cartItems) ? form.cartItems.map((item) => ({ ...item })) : [];
-          const itemIndex = cartItems.findIndex((item) => Number(item?.id || 0) === cartItemId);
-          if (itemIndex < 0) return;
-
-          const sourceItem = cartItems[itemIndex];
-          let copiedItem = null;
-          try {
-            copiedItem = JSON.parse(JSON.stringify(sourceItem));
-          } catch {
-            copiedItem = { ...sourceItem };
-          }
-          copiedItem.id = Date.now() + Math.floor(Math.random() * 10000);
-          copiedItem.qty = 1;
-          copiedItem = recalculateCartItemTotals(copiedItem);
-          const limited = enforceProductStockLimitForCartItem(cartItems, copiedItem, { showAlert: true });
-          if (!limited.ok || !limited.item) return;
-
-          cartItems.splice(itemIndex + 1, 0, limited.item);
-          updateRightOrderCartItems(orderId, cartItems, { render: true });
-          return;
-        }
-
-        const cartItemSplitBtn = e.target.closest("[data-action='right-cart-item-split'][data-order-id][data-cart-item-id]");
-        if (cartItemSplitBtn) {
-          const orderId = Number(cartItemSplitBtn.getAttribute("data-order-id") || 0);
-          const cartItemId = Number(cartItemSplitBtn.getAttribute("data-cart-item-id") || 0);
-          if (!(orderId > 0) || !(cartItemId > 0)) return;
-          const orderIndex = state.rightOrders.findIndex((order) => Number(order?.id || 0) === orderId);
-          if (orderIndex < 0) return;
-          const order = state.rightOrders[orderIndex] || {};
-          const form = order.form && typeof order.form === "object" ? { ...order.form } : {};
-          const cartItems = Array.isArray(form.cartItems) ? form.cartItems.map((item) => ({ ...item })) : [];
-          const itemIndex = cartItems.findIndex((item) => Number(item?.id || 0) === cartItemId);
-          if (itemIndex < 0) return;
-
-          const sourceItem = { ...cartItems[itemIndex] };
-          const sourceQty = Math.max(1, Number(sourceItem?.qty || 1));
-          if (sourceQty <= 1) return;
-
-          sourceItem.qty = sourceQty - 1;
-          cartItems[itemIndex] = recalculateCartItemTotals(sourceItem);
-
-          let splitItem = null;
-          try {
-            splitItem = JSON.parse(JSON.stringify(sourceItem));
-          } catch {
-            splitItem = { ...sourceItem };
-          }
-          splitItem.id = Date.now() + Math.floor(Math.random() * 10000);
-          splitItem.qty = 1;
-          splitItem = recalculateCartItemTotals(splitItem);
-
-          cartItems.splice(itemIndex + 1, 0, splitItem);
-          updateRightOrderCartItems(orderId, cartItems, { render: true });
+        if (e.target.closest("[data-action='right-cart-item-delete'], [data-action='right-cart-item-copy'], [data-action='right-cart-item-split']")) {
+          await handleRightCartItemAction(e);
           return;
         }
 
@@ -22314,6 +22684,14 @@
           const field = String(optionBtn.getAttribute("data-field") || "");
           const value = String(optionBtn.getAttribute("data-value") || "");
           if (orderId > 0 && field) {
+            if (field === "pickupMethod") {
+              const previous = state.rightOrders.find(order => Number(order.id) === orderId);
+              if (previous?.form?.pickupMethod === value
+                  || !state.rightDeliveryTypes.some(method => method.code === value && Number(method.is_active) === 1)) return;
+              if (previous && !isDeliveryMethodCode(previous.form.pickupMethod) && isDeliveryMethodCode(value)) {
+                updateRightOrderFormField(orderId, "address", "");
+              }
+            }
             updateRightOrderFormField(orderId, field, value);
             if (field === "changeType" && value !== "other") {
               updateRightOrderFormField(orderId, "changeAmount", "");
@@ -23135,7 +23513,7 @@
         const blockIndex = Number(actionNode.getAttribute("data-block-index") || 0);
         const productIndex = Number(actionNode.getAttribute("data-product-index") || 0);
         void (async () => {
-          if (isNewOrderEditorSurface() && !isCheckoutScreenActive()) {
+          if (isNewOrderEditorSurface()) {
             await openComboProductConfiguration(blockIndex, productIndex);
             return;
           }
@@ -23273,35 +23651,7 @@
       }
 
       if (action === "combo-overlay-add") {
-        const mode = String(state.comboModal.mode || "add");
-        const orderId = Number(state.comboModal.editOrderId || state.rightActiveOrderId || 0);
-        const cartItemId = Number(state.comboModal.editCartItemId || 0);
-        void (async () => {
-          const cartItem = await buildCartItemFromComboOverlay();
-          if (!cartItem) return;
-          if (mode === "edit" && orderId > 0 && cartItemId > 0) {
-            const orderIndex = state.rightOrders.findIndex((order) => Number(order?.id || 0) === orderId);
-            if (orderIndex >= 0) {
-              const order = state.rightOrders[orderIndex] || {};
-              const form = order.form && typeof order.form === "object" ? { ...order.form } : {};
-              const cartItems = Array.isArray(form.cartItems) ? form.cartItems.map((x) => ({ ...x })) : [];
-              const idx = cartItems.findIndex((x) => Number(x?.id || 0) === cartItemId);
-              if (idx >= 0) {
-                cartItem.id = cartItemId;
-                cartItems[idx] = cartItem;
-                updateRightOrderCartItems(orderId, cartItems, { render: true });
-                closeComboOverlay();
-                return;
-              }
-            }
-          }
-          if (!state.rightActiveOrderId) openRightNewOrderTab();
-          const activeOrderId = Number(state.rightActiveOrderId || 0);
-          if (!(activeOrderId > 0)) return;
-          addCartItemToRightOrder(activeOrderId, cartItem);
-          renderRightOrderTabs();
-          closeComboOverlay();
-        })();
+        void commitComboOverlay();
         return;
       }
     });
@@ -25840,10 +26190,14 @@
       await Promise.all([
         window.AdminReferenceCache?.setReference("payment-methods", state.rightPaymentTypes),
         window.AdminReferenceCache?.setReference("delivery-settings", data.deliverySettings),
+        window.AdminReferenceCache?.setReference("order-timing-config", data),
       ]);
       if (newOrderStockSocket !== socket || scope !== newOrderCacheScopeKey()) return;
       sharedOrderPayment?.clearCache?.();
       rightBenefitsPreviewUpdatedAt.clear();
+      rightTimingConfig = data;
+      rightTimingScope = scope;
+      rightTimingError = "";
       applyRightDeliverySettings(data.deliverySettings, scope);
       checkoutSettingsRevision = revision;
       schedulePersistBootstrapSnapshot(0);
@@ -25980,7 +26334,12 @@
           patchActiveCatalogItems(productIds, changedComboIds);
           patchCheckoutCatalogItems(productIds);
         }
-        if (productIds.length) void refreshNewOrderEffectiveStockConfigs(productIds);
+        if (productIds.length) {
+          void refreshNewOrderEffectiveStockConfigs(productIds);
+          if (state.rightOrders.some(order => (order.form?.cartItems || []).some(item => item.type === "combo"
+              && (item.sections || []).some(section => section.pricing?.use_product_configuration === true
+                && productIds.includes(Number(section.product_id)))))) queueRenderRightOrderTabs();
+        }
 
         const openComboId = Number(state.comboModal?.comboId || 0);
         if (openComboId > 0 && comboIds.has(openComboId)) {
@@ -25989,7 +26348,8 @@
             const products = Array.isArray(block?.products) ? block.products : [];
             return Number(products[Number(state.comboModal.selectedIndexByBlock[index] || 0)]?.product_id || 0);
           });
-          const nextCombo = window.CatalogRepository.getComboForOrder(openComboId);
+          const nextCombo = window.CatalogRepository.isComboReady(openComboId, { requiredCompleteness: "order-ready" })
+            ? getNewOrderComboForOrder(openComboId) : null;
           if (nextCombo && window.CatalogRepository.isComboReady(openComboId, { requiredCompleteness: "order-ready" })) {
             state.comboModal.combo = nextCombo;
             state.comboModal.selectedIndexByBlock = nextCombo.blocks.map((block, index) => {
@@ -25998,6 +26358,15 @@
               if (selectedIndex >= 0) return selectedIndex;
               const defaultIndex = products.findIndex((product) => Number(product?.is_default || 0) === 1);
               return defaultIndex >= 0 ? defaultIndex : 0;
+            });
+            state.comboModal.selectionStateByBlock = nextCombo.blocks.map((block, index) => {
+              const product = block.products[state.comboModal.selectedIndexByBlock[index]];
+              if (!product) return makeEmptyComboBlockState();
+              const saved = state.comboModal.selectionStateByBlock[index];
+              const raw = product.configuration_json;
+              const preset = typeof raw === "string" ? JSON.parse(raw) : raw;
+              return buildSharedComboProductSelection(Number(product.product_id),
+                Number(saved?.product_id) === Number(product.product_id) ? saved : preset);
             });
             renderComboOverlay();
           }
@@ -26130,7 +26499,3 @@
     void load();
   }
 })();
-
-
-
-

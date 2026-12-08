@@ -1490,5 +1490,180 @@ function preloadImageOnce(url, opts = {}) {
     }
   }
 
-  return { prepareProductCartFlight, animateProductCartFlight, resolveOptionPackaging, collectPackagingItems, getConfigurableIngredients, createOptimizedImage, setOptimizedImageTemplate, getOptimizedImageTemplate, waitForComboGridImage, preloadComboGridImage, rememberComboGridImageReady, str, preloadComboGridImagesInBackground, normalizeComboGridPhotoUrls, normalizeComboVariantList, buildProductOptionGroupsFromBatch, normalizeOptionItemForDisplay, getOptionItemPhotos, safePhotos, makeCartKey, getAutoAddConfigurationKey, retainPaidAutoAddItem, cloneCartState, buildFavoriteSnapshotFromResolvedItem, extractVariantValueForOrder, normalizeFavoriteIngredientsFromCart, toFiniteNumberOrNull, normalizeFavoriteOptionItemsFromCart, createProductBuyXGetYActionCard, renderOptionItemPrice, escapeHtml, money, moneyNoSign, decorateOptionItemThumb, createCatalogBuyXGetYBadge, getCatalogBuyXGetYBadgeText, getOptionGroupUiType, buildOptionItemVariantState, getStandaloneOptionPackaging, collectSelectedOptionItems, buildStockCheckItemsPayloadFromResolved, syncProductHeroBadges, createCatalogDiscountBadge, createQtyPill, normalizeProductOptionGroups, preloadImageOnce };
+  function resolveOptionTargetProductId(optionItem) {
+    const direct = Number(optionItem?.target_product_id || optionItem?.product_id || 0);
+    if (Number.isFinite(direct) && direct > 0) return direct;
+
+    const optionItemId = Number(optionItem?.id || 0);
+    if (!Number.isFinite(optionItemId) || optionItemId <= 0) return 0;
+    if (!(runtime.state.optionGroupCache instanceof Map) || runtime.state.optionGroupCache.size === 0) return 0;
+
+    for (const details of runtime.state.optionGroupCache.values()) {
+      const items = Array.isArray(details?.items) ? details.items : [];
+      const matched = items.find((it) => Number(it?.id || 0) === optionItemId);
+      if (!matched) continue;
+      const matchedPid = Number(matched?.target_product_id || matched?.product_id || 0);
+      if (Number.isFinite(matchedPid) && matchedPid > 0) return matchedPid;
+    }
+    return 0;
+  }
+
+  function getCartProductStockConsumed(productId, sourceCart) {
+    const pid = Number(productId);
+    if (!Number.isFinite(pid) || pid <= 0) return 0;
+    const cart = Array.isArray(sourceCart) ? sourceCart : runtime.state.cart;
+    let total = 0;
+
+    for (const item of cart) {
+      if (!item) continue;
+      const itemQty = Math.max(0, Number(item.qty || 0));
+      if (!itemQty) continue;
+
+      // ----- Combo -----
+      if (item.type === "combo") {
+        const selections = Array.isArray(item.selections) ? item.selections : [];
+        for (const sel of selections) {
+          const selPid = Number(sel?.product_id || 0);
+          // Combo selection — основной продукт
+          if (selPid === pid) {
+            const selProduct = runtime.state.productCache.get(selPid);
+            const variantLabel = sel?.variant_label || sel?.variant_value || "";
+            const variantGroupId = Number(sel?.variant_group_id || 0);
+            const selVariants = selProduct && Array.isArray(selProduct.variants) ? selProduct.variants : [];
+            const variantUnitId = Number(sel?.unit_id || 0)
+              || (variantGroupId > 0 && selVariants.length ? Number(selVariants[0]?.unit_id || 0) : 0);
+            total += runtime.calcConsumedPerUnit(selProduct, variantLabel, variantUnitId) * itemQty;
+          }
+          // Combo selection — ingredients
+          const selIngredients = Array.isArray(sel?.ingredients_display)
+            ? sel.ingredients_display
+            : (Array.isArray(sel?.ingredients) ? sel.ingredients : []);
+          for (const ing of selIngredients) {
+            const ingPid = Number(ing?.ingredient_id || ing?.product_id || 0);
+            if (ingPid !== pid) continue;
+            const ingQty = Number(ing?.quantity ?? ing?.qty ?? 0);
+            if (ingQty <= 0) continue;
+            const ingProduct = runtime.state.productCache.get(ingPid);
+            const ingUnitId = Number(ing?.unit_id || 0);
+            if (ingProduct && ingUnitId) {
+              const baseUnitId = Number(ingProduct.base_unit_id || ingProduct.unit_id || 0);
+              if (baseUnitId && ingUnitId !== baseUnitId) {
+                const factor = runtime.getConversionFactor(ingUnitId, baseUnitId);
+                if (factor != null) {
+                  total += ingQty * factor * itemQty;
+                  continue;
+                }
+              }
+            }
+            total += ingQty * itemQty;
+          }
+          if (sel.option_items?.length) {
+            total += getCartProductStockConsumed(pid, [{ qty: itemQty, option_items: sel.option_items }]);
+          }
+        }
+        continue;
+      }
+
+      // ----- Regular product -----
+      const itemPid = Number(item.product_id || 0);
+
+      // Основной товар
+      if (itemPid === pid) {
+        const product = runtime.state.productCache.get(itemPid);
+        const variantLabel = item.variant_label || "";
+        const variants = product && Array.isArray(product.variants) ? product.variants : [];
+        const variantUnitId = Number(variants[0]?.unit_id || 0);
+        total += runtime.calcConsumedPerUnit(product, variantLabel, variantUnitId) * itemQty;
+      }
+
+      // Option items
+      const optionItems = Array.isArray(item.option_items) ? item.option_items : [];
+      for (const opt of optionItems) {
+        const optPid = resolveOptionTargetProductId(opt);
+        if (optPid !== pid) continue;
+        const optQty = Math.max(0, Number(opt?.qty || 1));
+        const optProduct = runtime.state.productCache.get(optPid);
+        const optVariantLabel = opt?.variant_label || "";
+        const optVariants = optProduct && Array.isArray(optProduct.variants) ? optProduct.variants : [];
+        const optVariantGroupId = Number(opt?.variant_group_id || 0);
+        const optVariantUnitId = Number(opt?.unit_id || 0)
+          || (optVariantGroupId > 0 && optVariants.length ? Number(optVariants[0]?.unit_id || 0) : 0);
+        total += runtime.calcConsumedPerUnit(optProduct, optVariantLabel, optVariantUnitId) * optQty * itemQty;
+      }
+
+      // Ingredients
+      const ingredients = Array.isArray(item.ingredients) ? item.ingredients : [];
+      for (const ing of ingredients) {
+        const ingPid = Number(ing?.ingredient_id || ing?.product_id || 0);
+        if (ingPid !== pid) continue;
+        const ingQty = Number(ing?.quantity ?? ing?.qty ?? 0);
+        if (ingQty <= 0) continue;
+        const ingProduct = runtime.state.productCache.get(ingPid);
+        const ingUnitId = Number(ing?.unit_id || 0);
+        if (ingProduct && ingUnitId) {
+          const baseUnitId = Number(ingProduct.base_unit_id || ingProduct.unit_id || 0);
+          if (baseUnitId && ingUnitId !== baseUnitId) {
+            const factor = runtime.getConversionFactor(ingUnitId, baseUnitId);
+            if (factor != null) {
+              total += ingQty * factor * itemQty;
+              continue;
+            }
+          }
+        }
+        total += ingQty * itemQty;
+      }
+    }
+
+    return total;
+  }
+
+  function mergeVariantUnitForOrder(labelRaw, unitRaw) {
+    const cleanLabel = runtime.str(labelRaw || "").trim();
+    const cleanUnit = runtime.str(unitRaw || "").trim();
+    if (!cleanLabel) return cleanUnit;
+    if (!cleanUnit) return cleanLabel;
+    const escapedUnit = cleanUnit.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const measureMatch = cleanLabel.match(new RegExp(`^\\s*([\\d.,]+\\s*${escapedUnit})(?:\\b|\\s|$)`, "i"));
+    if (measureMatch && runtime.str(measureMatch[1] || "").trim()) {
+      return runtime.str(measureMatch[1] || "").trim();
+    }
+    const labelLower = cleanLabel.toLowerCase();
+    const unitLower = cleanUnit.toLowerCase();
+    if (labelLower.endsWith(` ${unitLower}`) || labelLower === unitLower) return cleanLabel;
+    return `${cleanLabel} ${cleanUnit}`.trim();
+  }
+
+  function isDefaultVariantLabelForOrder(valueRaw) {
+    const value = runtime.str(valueRaw || "").trim().toLowerCase();
+    return value === "не указано" || value === "не указано:";
+  }
+
+  function normalizeVariantDisplayLineForOrder(lineRaw, groupTitleRaw) {
+    let line = runtime.str(lineRaw || "").trim();
+    if (!line) return "";
+
+    const groupTitle = runtime.str(groupTitleRaw || "").trim();
+    if (groupTitle) {
+      const escapedGroupTitle = groupTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      line = line.replace(new RegExp(`\\s+${escapedGroupTitle}(?:\\s*\\([^)]*\\))?\\s*$`, "i"), "").trim();
+    }
+
+    if (!line) return "";
+    const compactMatch = line.match(/^([\d.,]+\s+[^\s()]+)\s+.+$/);
+    if (compactMatch && (groupTitle || line.includes("("))) {
+      return runtime.str(compactMatch[1] || "").trim();
+    }
+    return line;
+  }
+
+  function buildVariantDisplayLineForOrder(labelRaw, unitRaw, groupTitleRaw) {
+    const variantValue = runtime.extractVariantValueForOrder(labelRaw, groupTitleRaw);
+    let line = mergeVariantUnitForOrder(variantValue, unitRaw);
+    line = normalizeVariantDisplayLineForOrder(line, groupTitleRaw);
+    if (!line) return "";
+    if (isDefaultVariantLabelForOrder(line)) return "";
+    return line;
+  }
+
+  return { mergeVariantUnitForOrder, isDefaultVariantLabelForOrder, normalizeVariantDisplayLineForOrder, buildVariantDisplayLineForOrder, getCartProductStockConsumed, resolveOptionTargetProductId, prepareProductCartFlight, animateProductCartFlight, resolveOptionPackaging, collectPackagingItems, getConfigurableIngredients, createOptimizedImage, setOptimizedImageTemplate, getOptimizedImageTemplate, waitForComboGridImage, preloadComboGridImage, rememberComboGridImageReady, str, preloadComboGridImagesInBackground, normalizeComboGridPhotoUrls, normalizeComboVariantList, buildProductOptionGroupsFromBatch, normalizeOptionItemForDisplay, getOptionItemPhotos, safePhotos, makeCartKey, getAutoAddConfigurationKey, retainPaidAutoAddItem, cloneCartState, buildFavoriteSnapshotFromResolvedItem, extractVariantValueForOrder, normalizeFavoriteIngredientsFromCart, toFiniteNumberOrNull, normalizeFavoriteOptionItemsFromCart, createProductBuyXGetYActionCard, renderOptionItemPrice, escapeHtml, money, moneyNoSign, decorateOptionItemThumb, createCatalogBuyXGetYBadge, getCatalogBuyXGetYBadgeText, getOptionGroupUiType, buildOptionItemVariantState, getStandaloneOptionPackaging, collectSelectedOptionItems, buildStockCheckItemsPayloadFromResolved, syncProductHeroBadges, createCatalogDiscountBadge, createQtyPill, normalizeProductOptionGroups, preloadImageOnce };
 });

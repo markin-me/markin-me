@@ -327,8 +327,8 @@ async function getAllCategoryId(db, tenantId) {
 /**
  * Проставляет категории товару. "all" держим всегда.
  */
-async function setProductCategories(db, tenantId, productId, categoryIds) {
-  const allCategoryId = await getAllCategoryId(db, tenantId);
+async function setProductCategories(db, tenantId, productId, categoryIds, context = {}) {
+  const allCategoryId = Object.prototype.hasOwnProperty.call(context, 'allCategoryId') ? context.allCategoryId : await getAllCategoryId(db, tenantId);
 
   const normalized = Array.from(
     new Set(
@@ -342,7 +342,7 @@ async function setProductCategories(db, tenantId, productId, categoryIds) {
     ? Array.from(new Set([allCategoryId, ...normalized]))
     : normalized;
 
-  const [existing] = await db.query(
+  const [existing] = context.existingCategoryIds ? [context.existingCategoryIds.map(category_id => ({ category_id }))] : await db.query(
     'SELECT category_id FROM prod_product_categories WHERE tenant_id=? AND product_id=?',
     [tenantId, productId]
   );
@@ -352,7 +352,8 @@ async function setProductCategories(db, tenantId, productId, categoryIds) {
   const toInsert = finalIds.filter(id => !existingIds.has(id));
 
   if (toDelete.length) {
-    await db.query(
+    if (context.mutations) context.mutations.deletions.push({ productId, categoryIds: toDelete });
+    else await db.query(
       `DELETE FROM prod_product_categories
        WHERE tenant_id=? AND product_id=? AND category_id IN (${toDelete.map(() => '?').join(',')})`,
       [tenantId, productId, ...toDelete]
@@ -360,8 +361,10 @@ async function setProductCategories(db, tenantId, productId, categoryIds) {
   }
 
   for (const cid of toInsert) {
-    const sort = await nextSortOrderForCategory(db, tenantId, cid, 10);
-    await db.query(
+    const sort = context.nextSortOrders ? context.nextSortOrders.get(cid) ?? 10 : await nextSortOrderForCategory(db, tenantId, cid, 10);
+    if (context.nextSortOrders) context.nextSortOrders.set(cid, sort + 10);
+    if (context.mutations) context.mutations.insertions.push([tenantId, productId, cid, sort]);
+    else await db.query(
       `INSERT INTO prod_product_categories (tenant_id, product_id, category_id, sort_order)
        VALUES (?,?,?,?)
        ON DUPLICATE KEY UPDATE sort_order=sort_order`,

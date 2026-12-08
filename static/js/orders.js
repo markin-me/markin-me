@@ -4923,7 +4923,9 @@
 
   function syncOrderCapabilities() {
     const capabilities = getActiveOrderCapabilities();
-    orderInfoPaymentButtons.forEach((node) => node.classList.toggle("hidden", !capabilities.payment));
+    orderInfoPaymentButtons.forEach((node) => node.classList.toggle("hidden", isCourierWorkspace
+      ? !workspaceCapabilities.payment || !getActiveOrder() || isPaidOrder(getActiveOrder())
+      : !capabilities.payment));
     $$('[data-action="order-status-next"], [data-action="order-status-menu-toggle"]').forEach((node) => node.classList.toggle("hidden", !capabilities.status));
     $$('[data-action="order-edit"]').forEach((node) => node.classList.toggle("hidden", !capabilities.edit));
     $$('[data-action="order-print"], [data-action="order-print-item-label"], #ordersBulkPrint').forEach((node) => node.classList.toggle("hidden", !capabilities.print));
@@ -5849,6 +5851,11 @@
 
   function setInfo(order) {
     syncOrderPaymentFooter(order);
+    sharedOrderPayment?.prepare({
+      order, apiJson, money, formatDateTimeNumeric, getOrderNumber,
+      allowDeferredPayment: !isCourierWorkspace,
+      cacheOnlyPaymentMethods: isCourierWorkspace && !courierOfflineState.online,
+    });
     if (sharedOrderInfoRenderers.length) {
       hideClientSurfaces();
       setSheetTitle("Информация");

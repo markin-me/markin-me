@@ -27449,6 +27449,16 @@
   }
 
   function renderClientOrderInfo(order) {
+    const paymentPreparation = {
+      order, apiJson, money, formatDateTimeNumeric,
+      getOrderNumber: row => String(Number(row?.id || 0) || "—"), allowDeferredPayment: true,
+    };
+    if (window.SharedOrderPayment) window.SharedOrderPayment.prepare(paymentPreparation);
+    else if (order && window.SharedOrderPanel?.ensureAdminAsset) {
+      void window.SharedOrderPanel.ensureAdminAsset("sharedOrderPayment").then(() => {
+        if (getActiveClientOrder() === order) window.SharedOrderPayment.prepare(paymentPreparation);
+      }).catch(error => console.error("Client payment preparation failed:", error));
+    }
     if (!orderInfoEls || !order) {
       showClientOrderInfoEmpty();
       return;

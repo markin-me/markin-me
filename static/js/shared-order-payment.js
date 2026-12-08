@@ -12,6 +12,49 @@
   var paymentMethodsCacheStorageKey = '';
   var paymentMethodsHydrated = false;
   var PAYMENT_METHODS_CACHE_VERSION = 1;
+  var preparedCashPayment = null;
+  var paymentPreparationTimer = null;
+  var paymentPreparationGeneration = 0;
+
+  function cashPaymentPreparationKey(options) {
+    var order = options.order || {};
+    return JSON.stringify([paymentMethodsCacheKey(), order.id, order.public_id, order.order_heading,
+      Number(order.id) > 0 ? order.created_at : null, order.customer_name, order.customer_phone,
+      order.total_price, order.payment_code, order.change_from, options.paymentMethods, !!options.allowDeferredPayment,
+      (options.getOrderNumber || getOrderNumber)(order)]);
+  }
+
+  function prepareCashPayment(options) {
+    var generation = ++paymentPreparationGeneration;
+    clearTimeout(paymentPreparationTimer);
+    ensurePaymentMethodsHydrated();
+    if (!options.order || isPaidOrder(options.order)) { preparedCashPayment = null; return; }
+    var methods = Array.isArray(options.paymentMethods)
+      ? normalizePaymentMethodsPayload(options.paymentMethods).filter(function (item) { return Number(item.is_active) === 1; })
+      : (paymentMethodsHydrated ? getActivePaymentMethods(options.order) : []);
+    if (!methods.length) {
+      preparedCashPayment = null;
+      if (typeof options.apiJson === 'function') ensurePaymentMethodsLoaded(options.apiJson, options.order, {
+        cacheOnly: !!options.cacheOnlyPaymentMethods,
+      }).then(function (items) {
+        if (generation === paymentPreparationGeneration && items.length) prepareCashPayment(Object.assign({}, options, { paymentMethods: items }));
+      }).catch(function (error) { console.error('Payment preparation failed:', error); });
+      return;
+    }
+    var controllerOptions = Object.assign({}, options, {
+      paymentMethods: methods, getOrderNumber: options.getOrderNumber || getOrderNumber,
+    });
+    var key = cashPaymentPreparationKey(controllerOptions);
+    if (preparedCashPayment && preparedCashPayment.key === key && preparedCashPayment.controller
+        && preparedCashPayment.options.money === options.money
+        && preparedCashPayment.options.formatDateTimeNumeric === options.formatDateTimeNumeric) return;
+    preparedCashPayment = null;
+    paymentPreparationTimer = setTimeout(function () {
+      if (generation !== paymentPreparationGeneration) return;
+      var controller = createCashPaymentModalController(controllerOptions);
+      preparedCashPayment = { key: key, options: controllerOptions, controller: controller };
+    }, 0);
+  }
 
   function getTenantIdFromStorage() {
     try {
@@ -675,7 +718,7 @@
     var appModalBodyEl = document.getElementById('appModalBody');
     var appModalBackdropEl = document.getElementById('appModalBackdrop');
     if (appModalEl) {
-      appModalEl.classList.toggle('cash-payment-app-modal', !!enabled);
+      if (enabled) appModalEl.classList.add('cash-payment-app-modal');
       appModalEl.classList.toggle('cash-payment-modal--deferred-action', !!enabled && !!deferredAction);
     }
     if (appModalBodyEl) appModalBodyEl.classList.toggle('cash-payment-app-modal-body', !!enabled);
@@ -712,6 +755,16 @@
   }
 
   function createCashPaymentModalController(options) {
+    var prepared = preparedCashPayment;
+    if (prepared && prepared.key === cashPaymentPreparationKey(options)
+        && prepared.options.money === options.money
+        && prepared.options.formatDateTimeNumeric === options.formatDateTimeNumeric) {
+      preparedCashPayment = null;
+      prepared.options.onDeferredChange = options.onDeferredChange;
+      var subtitle = prepared.controller.host.querySelector('.cash-payment-order-subtitle');
+      if (subtitle) subtitle.textContent = options.formatDateTimeNumeric(options.order.created_at) || '—';
+      return prepared.controller;
+    }
     var order = options && options.order ? options.order : null;
     var paymentMethods = Array.isArray(options && options.paymentMethods) ? options.paymentMethods : [];
     var money = typeof (options && options.money) === 'function'
@@ -1229,6 +1282,7 @@
         }
         toggleCashPaymentModalSkin(true);
         modal.open({
+          presentationClass: 'cash-payment-app-modal',
           title: 'Принять оплату',
           saveText: 'Принять оплату',
           cancelText: 'Отмена',
@@ -1366,9 +1420,11 @@
 
           toggleCashPaymentModalSkin(true, allowDeferredAction);
           modal.open({
+            presentationClass: 'cash-payment-app-modal',
             title: mode === 'refund' ? 'Оформить возврат' : 'Принять оплату',
             saveText: mode === 'refund' ? 'Оформить возврат' : (options.confirmText || (!submitPayload ? 'Сохранить без оплаты' : 'Принять оплату')),
             cancelText: 'Отмена',
+            showCancel: !allowDeferredAction,
             secondarySaveText: allowDeferredAction ? (options.deferredActionText || 'При получении') : undefined,
             content: controller.host,
             onSave: function () {
@@ -1490,6 +1546,7 @@
   }
 
   window.SharedOrderPayment = {
+    prepare: prepareCashPayment,
     mobilePageOptions,
     isEditLocked: function (order) {
       return Boolean(order && (isPaidOrder(order) || Number(order.paymentSummary?.paidAmount) > 0
@@ -1513,6 +1570,9 @@
     },
     getPaymentMethodMeta: getPaymentMethodMeta,
     clearCache: function () {
+      ++paymentPreparationGeneration;
+      clearTimeout(paymentPreparationTimer);
+      preparedCashPayment = null;
       paymentMethodsCache = [];
       paymentMethodsPromise = null;
       paymentMethodsCacheStorageKey = '';

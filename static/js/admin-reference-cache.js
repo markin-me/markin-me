@@ -17,6 +17,7 @@
     "payment-methods": { version: 1, ttlMs: 12 * 60 * 60 * 1000 },
     "order-delivery-types": { version: 1, ttlMs: 7 * 24 * 60 * 60 * 1000 },
     "order-time-options": { version: 1, ttlMs: 7 * 24 * 60 * 60 * 1000 },
+    "order-timing-config": { version: 1, ttlMs: 7 * 24 * 60 * 60 * 1000, refreshAfterMs: 60 * 1000 },
     "order-statuses": { version: 1, ttlMs: 7 * 24 * 60 * 60 * 1000 },
     "production-zones": { version: 1, ttlMs: 7 * 24 * 60 * 60 * 1000 },
     stores: { version: 1, ttlMs: 2 * 60 * 60 * 1000 },
@@ -97,7 +98,7 @@
       if (entry) memory.set(key, entry);
     }
     if (entry) {
-      if (entry.stale && window.navigator.onLine !== false) {
+      if (entry.stale && options.missingOnly !== true && window.navigator.onLine !== false) {
         loadNetwork(name, options, scope, entry.data).catch(error => console.error('Reference refresh failed:', name, error));
       }
       return entry.data;

@@ -451,7 +451,7 @@
     rowPopoverPress=trigger?{trigger:trigger,open:isRowPopoverOpen(trigger._orderRowPopover || trigger.parentElement.querySelector('.order-row-popover'))}:null;
   },true);
   function closeRowStageTooltip() {closeRowPopover(rowStageTooltip);}
-  function openRowPopover(popover,anchor) {
+  function openRowPopover(popover,anchor,position) {
     closeRowPopovers();
     popover._orderPopoverAnchor=anchor;
     anchor._orderRowPopover=popover;
@@ -469,9 +469,9 @@
     popover.style.maxWidth=Math.max(0,viewportWidth-24)+'px';
     popover.style.maxHeight=Math.max(0,viewportHeight-24)+'px';
     var rect=anchor.getBoundingClientRect(),box=popover.getBoundingClientRect();
-    popover.style.left=Math.max(left+12,Math.min(rect.left,left+viewportWidth-box.width-12))+'px';
+    popover.style.left=Math.max(left+12,Math.min(position?.x ?? rect.left,left+viewportWidth-box.width-12))+'px';
     var desiredTop=rect.bottom+box.height+8>top+viewportHeight?rect.top-box.height-8:rect.bottom+8;
-    popover.style.top=Math.max(top+12,Math.min(desiredTop,top+viewportHeight-box.height-12))+'px';
+    popover.style.top=Math.max(top+12,Math.min(position?.y ?? desiredTop,top+viewportHeight-box.height-12))+'px';
   }
   document.addEventListener('click',function(event) {
     var trigger=event.target.closest('[data-order-row-popover]');
