@@ -14622,9 +14622,9 @@
     flushPendingPushChatOpenRequest();
   }
 
-  initChatRuntimeSettings({ fetchRemote: true, force: true, refreshUi: true })
+  window.__shopChatReady = initChatRuntimeSettings({ fetchRemote: true, force: true, refreshUi: true })
     .catch(function () {})
-    .finally(function () {
+    .then(function () {
       startChatRuntime();
     });
 

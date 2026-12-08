@@ -14660,17 +14660,24 @@ async function initAddresses() {
         resolve();
         return;
       }
-      const existing = document.querySelector('script[data-shop-late]');
-      if (existing) {
-        existing.addEventListener('load', () => {
+      const initialize = async () => {
+        try {
+          if (typeof initShopLate !== 'function') throw new Error('SHOP_LATE_INIT_UNAVAILABLE');
+          if (!window.__shopLateInitDone) {
+            await initShopLate();
+            window.__shopLateInitDone = true;
+          }
           window.__shopLateLoaded = true;
           reportShopConnection('load-ready', 'shop-late');
-          if (!window.__shopLateInitDone && typeof initShopLate === "function") {
-            window.__shopLateInitDone = true;
-            initShopLate();
-          }
           resolve();
-        });
+        } catch (error) {
+          reportShopConnection('load-failed', 'shop-late');
+          reject(error);
+        }
+      };
+      const existing = document.querySelector('script[data-shop-late]');
+      if (existing) {
+        existing.addEventListener('load', initialize, { once: true });
         existing.addEventListener('error', () => {
           try { existing.remove(); } catch {}
           __shopLatePromise = null;
@@ -14683,15 +14690,7 @@ async function initAddresses() {
       s.src = window.__shopLateUrl || '/static/js/shop-late.js';
       s.defer = true;
       s.dataset.shopLate = '1';
-      s.onload = () => {
-        window.__shopLateLoaded = true;
-        reportShopConnection('load-ready', 'shop-late');
-        if (!window.__shopLateInitDone && typeof initShopLate === "function") {
-          window.__shopLateInitDone = true;
-          initShopLate();
-        }
-        resolve();
-      };
+      s.onload = initialize;
       s.onerror = () => {
         try { s.remove(); } catch {}
         __shopLatePromise = null;
@@ -21607,6 +21606,27 @@ const __shopSplashStartedAt = Number(window.__SHOP_INLINE_SPLASH_STARTED_AT__) |
 let __shopSplashHideScheduled = false;
 let __shopSplashHidden = false;
 let __shopSplashStockReady = null;
+let __shopSplashInterfaceReady = null;
+let __shopSplashCoreReady = false;
+
+function prepareShopSplashInterface() {
+  if (__shopSplashInterfaceReady) return __shopSplashInterfaceReady;
+  __shopSplashInterfaceReady = (async () => {
+    await ensureShopLateLoaded();
+    if (!window.SharedProductDetails?.ensureDetails) throw new Error('SHOP_PRODUCT_DETAILS_UNAVAILABLE');
+    await window.SharedProductDetails.ensureDetails();
+    const runtime = getSharedShopProductRuntime();
+    if (typeof runtime.renderProductDetailsInto !== 'function' || typeof runtime.renderComboDetailsInto !== 'function') {
+      throw new Error('SHOP_PRODUCT_INTERFACE_INCOMPLETE');
+    }
+    if (window.__shopChatUrl && isStorefrontChatWidgetEnabled() && document.getElementById('shopCompanyChatOverlay')) {
+      await ensureShopChatLoaded();
+      await window.__shopChatReady;
+      if (!window.shopCompanyChatNotifications) throw new Error('SHOP_CHAT_INIT_UNAVAILABLE');
+    }
+  })().catch(error => { __shopSplashInterfaceReady = null; throw error; });
+  return __shopSplashInterfaceReady;
+}
 
 function prepareShopFirstScreenAvailability() {
   if (__shopSplashStockReady) return __shopSplashStockReady;
@@ -21656,19 +21676,26 @@ function scheduleHideShopSplash(minVisibleMs = SHOP_SPLASH_MIN_VISIBLE_MS) {
 
   // Availability continues in the background; the first category already has prepared configs.
   if (!isKsoCatalogCache && document.body.classList.contains('page-shop')) void prepareShopFirstScreenAvailability();
-  const availabilityReady = Promise.resolve();
+  const availabilityReady = !isKsoCatalogCache && document.body.classList.contains('page-shop')
+    ? prepareShopSplashInterface() : Promise.resolve();
   Promise.all([new Promise(resolve => setTimeout(resolve, waitMs)), availabilityReady]).then(() => {
     const el = document.getElementById("shopSplash");
     if (!el) {
       __shopSplashHidden = true;
       return;
     }
+    if (!isKsoCatalogCache && !__shopSplashCoreReady) throw new Error('SHOP_CORE_INIT_INCOMPLETE');
+    reportShopSplashProgress(100, 'Сайт готов');
     el.classList.add("is-done");
     setTimeout(() => {
       el.dispatchEvent(new Event('shop:splash-hidden'));
       try { el.remove(); } catch {}
       __shopSplashHidden = true;
     }, SHOP_SPLASH_FADE_OUT_MS);
+  }).catch(error => {
+    __shopSplashHideScheduled = false;
+    console.error('Shop interface startup failed:', error);
+    window.showShopSplashError?.('Не удалось подготовить интерфейс. Повторите загрузку.');
   });
 }
 
@@ -21736,7 +21763,7 @@ async function initCore() {
       } catch {}
       try { prioritizeAboveFoldCardImages(); } catch {}
       reportShopConnection('saved');
-      reportShopSplashProgress(100, 'Каталог готов');
+      reportShopSplashProgress(20, 'Восстановили каталог. Подготавливаем интерфейс…');
       if (isKsoCatalogCache) {
         void ensureShopLateLoaded().then(() => window.SharedProductDetails.ensureDetails())
           .catch(error => console.error('KSO product interface preload failed:', error));
@@ -21831,7 +21858,7 @@ async function initCore() {
           if (!isKsoCatalogCache) queueVisibleProductStockRefresh("first_paint", 0);
           prioritizeAboveFoldCardImages();
           scheduleAllProductIngredientBatch();
-          reportShopSplashProgress(100, 'Каталог готов');
+          reportShopSplashProgress(90, 'Каталог готов. Подготавливаем интерфейс…');
         } else {
           productsLoadPromise.then((ok) => {
             if (!ok) return;
@@ -21901,6 +21928,7 @@ async function initCore() {
           return;
         }
         console.error('Storefront startup synchronization failed:', error);
+        if (!hasSnapshotPaint) window.showShopSplashError?.('Не удалось загрузить каталог. Повторите загрузку.');
         reportShopConnection('request-error');
         reportShopConnection('load-failed', 'startup');
         clearTimeout(storefrontStartupRetryTimer);
@@ -21951,6 +21979,7 @@ async function initCore() {
     bindShopPullToRefresh();
     syncStorefrontChatWidgetStateOnBoot().catch(function () {});
     if (!isKsoCatalogCache) startStockSync();
+    __shopSplashCoreReady = true;
     if (isKsoCatalogCache) {
       // Do not race startup fetches with change replay, even if the splash timed out.
       void ksoStartupPromise.then(() => productsLoadPromise).then(loaded => {
@@ -21963,7 +21992,7 @@ async function initCore() {
 
   } catch (e) {
     console.error(e);
-    scheduleHideShopSplash();
+    window.showShopSplashError?.('Не удалось запустить сайт. Повторите загрузку.');
   }
 }
 

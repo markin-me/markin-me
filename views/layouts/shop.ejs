@@ -93,16 +93,18 @@
         <div style="position:absolute;left:50%;bottom:calc(24px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);width:min(560px,calc(100% - 48px));color:#fff;box-sizing:border-box;font:600 16px/1.4 var(--font-family,sans-serif);text-shadow:0 1px 4px rgba(0,0,0,.8);-webkit-text-stroke:.3px rgba(0,0,0,.45);">
           <div style="display:flex;align-items:center;gap:10px;">
             <div id="shopSplashPercent" style="flex:0 0 38px;font-variant-numeric:tabular-nums;">0%</div>
-            <div id="shopSplashProgress" role="progressbar" aria-label="Готовность первой категории" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="flex:1;height:6px;background:var(--color-border,#e5e7eb);border-radius:3px;overflow:hidden;">
+            <div id="shopSplashProgress" role="progressbar" aria-label="Загрузка сайта" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="flex:1;height:6px;background:var(--color-border,#e5e7eb);border-radius:3px;overflow:hidden;">
               <div id="shopSplashProgressFill" style="height:100%;background:var(--color-primary,#f60);transform:scaleX(0);transform-origin:left;transition:transform .3s ease;"></div>
             </div>
           </div>
           <div id="shopSplashStatus" role="status" style="display:flex;align-items:center;justify-content:center;text-align:center;height:3em;margin-top:8px;">Загружаем интерфейс…</div>
+          <button id="shopSplashRetry" type="button" hidden style="display:block;margin:8px auto 0;padding:8px 16px;border:1px solid rgba(255,255,255,.7);border-radius:999px;background:transparent;color:#fff;font:inherit;cursor:pointer;">Повторить загрузку</button>
         </div>
       <% } %>
     <style>
       @keyframes splashBar{0%{transform:translateX(-100%)}50%{transform:translateX(150%)}100%{transform:translateX(-100%)}}
       #shopSplash.is-done{opacity:0;pointer-events:none}
+      #shopSplashRetry[hidden]{display:none!important}
       html.shop-splash-photo{
         background-image:var(--shop-splash-photo);
         background-position:var(--shop-splash-photo-position);
@@ -125,8 +127,19 @@
       var tipIndex = 0;
       var showingTip = false;
       var timer;
+      var progressTimer;
+      var progressStartedAt = Date.now();
+      var progressPaused = false;
+      var retry = document.getElementById('shopSplashRetry');
       function stop() { clearInterval(timer); }
+      function stopAll() { stop(); clearInterval(progressTimer); }
       function active() { return splash.isConnected && !splash.classList.contains('is-done'); }
+      function paintProgress(value) {
+        value = Math.max(Number(progress.getAttribute('aria-valuenow')), value);
+        progress.setAttribute('aria-valuenow', String(value));
+        document.getElementById('shopSplashProgressFill').style.transform = 'scaleX(' + (value / 100) + ')';
+        document.getElementById('shopSplashPercent').textContent = value + '%';
+      }
       window.setShopSplashStatus = function (text, attention) {
         stop();
         if (!active()) return;
@@ -142,13 +155,24 @@
       };
       window.updateShopSplashProgress = function (percent, text) {
         if (!active()) return;
-        var value = Math.max(Number(progress.getAttribute('aria-valuenow')), Math.min(100, Math.max(0, Math.round(percent))));
-        progress.setAttribute('aria-valuenow', String(value));
-        document.getElementById('shopSplashProgressFill').style.transform = 'scaleX(' + (value / 100) + ')';
-        document.getElementById('shopSplashPercent').textContent = value + '%';
-        window.setShopSplashStatus(text, value === 100);
+        if (progressPaused && percent < 100) return;
+        progressPaused = false;
+        retry.hidden = true;
+        if (percent >= 100) { clearInterval(progressTimer); paintProgress(100); }
+        window.setShopSplashStatus(text, percent >= 100);
       };
-      splash.addEventListener('shop:splash-hidden', stop, { once: true });
+      window.showShopSplashError = function (text) {
+        if (!active()) return;
+        progressPaused = true;
+        retry.hidden = false;
+        window.setShopSplashStatus(text, true);
+      };
+      retry.addEventListener('click', function () { window.location.reload(); });
+      progressTimer = setInterval(function () {
+        if (!active()) { stopAll(); return; }
+        if (!progressPaused) paintProgress(Math.min(90, Math.round(90 * (1 - Math.exp(-(Date.now() - progressStartedAt) / 3500)))));
+      }, 120);
+      splash.addEventListener('shop:splash-hidden', stopAll, { once: true });
       window.setShopSplashStatus(stage);
     })();
     (function () {
