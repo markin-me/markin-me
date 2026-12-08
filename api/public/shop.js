@@ -18811,6 +18811,13 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           });
         });
       }
+      const optionStockIds = [...new Set([...optionGroupDetailsById.values()].flatMap(group => group.items.map(item => Number(item.target_product_id)))
+        .concat([...targetIngredientsByProductId.values()].flatMap(rows => rows.map(row => Number(row.ingredient_id)))))].filter(id => id > 0);
+      const [optionStockRows] = optionStockIds.length ? await db.query(`SELECT p.id AS productId, ps.qty
+        FROM prod_products p LEFT JOIN prod_product_stocks ps ON ps.tenant_id=p.tenant_id AND ps.product_id=p.id AND ps.store_id=?
+        WHERE p.tenant_id=? AND p.id IN (${optionStockIds.map(() => '?').join(',')})`, [storeId, tenantId, ...optionStockIds]) : [[]];
+      const optionStocksById = new Map(optionStockRows.map(row => [Number(row.productId), { productId: Number(row.productId),
+        qty: row.qty == null ? null : Number(row.qty), isUnlimited: row.qty == null }]));
       await stockContext.preloadProducts([
         ...ids,
         ...Object.values(result).flatMap(config => (config.option_items || []).map(item => Number(item.target_product_id))),
@@ -18983,6 +18990,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
               option_items: entry.option_items,
             }],
           });
+          candidate.stockLevels = check.stockLevels;
           return check.available === true;
         };
 
@@ -19019,6 +19027,11 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           }
         }
 
+        const dependencyStockIds = new Set((assignmentsByProductId.get(Number(pid)) || []).flatMap(assignment =>
+          (optionGroupDetailsById.get(Number(assignment.group_id))?.items || []).flatMap(item => [Number(item.target_product_id),
+            ...(targetIngredientsByProductId.get(Number(item.target_product_id)) || []).map(row => Number(row.ingredient_id))])));
+        entry.stock_levels = [...new Map([...dependencyStockIds].filter(id => optionStocksById.has(id))
+          .map(id => [id, optionStocksById.get(id)]).concat((selectedVariant?.stockLevels || []).map(row => [Number(row.productId), row]))).values()];
         entry.configured_variant_value_index = configuredVariantIndex;
         entry.available_variant_indices = availableVariantIndices;
         const selectedOptionIds = new Set(entry.option_items.map(item => Number(item.id)));

@@ -5924,6 +5924,7 @@
     if (expectedGeneration != null && Number(expectedGeneration) !== currentGeneration) return;
     const product = state.productCache.get(pid) || getProductPassport(pid)?.product || null;
     if (!product) return;
+    if (Array.isArray(config.stock_levels)) mergeStockLevels(config.stock_levels, "effective_stock_config_dependencies");
     product.stock_qty = config.stock_qty;
     product.required_options_unavailable = config.required_options_unavailable === true;
     if (config.prepared_catalog === true) {
@@ -8373,6 +8374,13 @@
   }
 
   function isProductBlockedByIngredientRequirements(productId) {
+    const config = getUpsellDefaultConfigCacheEntry(productId)?.data || getProductPassport(productId)?.defaultConfig;
+    for (const row of config?.stock_levels || []) {
+      if (!(Number(row.requiredQty) > 0)) continue;
+      const dependencyId = Number(row.productId || row.product_id || 0);
+      const remaining = getAvailableStock(dependencyId);
+      if (Number.isFinite(remaining) && remaining + 1e-9 < Number(row.requiredQty)) return true;
+    }
     const requirements = getProductIngredientRequirementsSync(productId);
     // Пока требования не догружены — не блокируем карточку преждевременно.
     if (!(requirements instanceof Map)) return false;
@@ -8833,6 +8841,22 @@
       });
     }
 
+    const config = getUpsellDefaultConfigCacheEntry(pid)?.data || getProductPassport(pid)?.defaultConfig;
+    for (const row of config?.stock_levels || []) {
+      const dependencyId = Number(row.productId || row.product_id || 0);
+      if (dependencyId > 0) ids.add(dependencyId);
+    }
+    for (const item of state.cart) {
+      if (Number(item.product_id) !== pid) continue;
+      for (const option of item.option_items || []) {
+        const dependencyId = resolveOptionTargetProductId(option);
+        if (dependencyId > 0) ids.add(dependencyId);
+        for (const packaging of option.packaging_items || []) {
+          const packagingId = Number(packaging.target_product_id || packaging.product_id || 0);
+          if (packagingId > 0) ids.add(packagingId);
+        }
+      }
+    }
     return Array.from(ids);
   }
 
