@@ -734,7 +734,7 @@ class Printer:
 
         images = self._render_pdf_to_images(pdf_bytes)
         if not images:
-            raise RuntimeError("Failed to render PDF")
+            raise RuntimeError("PDF содержит только пустые страницы")
 
         with self._lock:
             for copy_index in range(max(1, int(copies))):
@@ -759,6 +759,10 @@ class Printer:
                     image = bitmap.to_pil().convert("RGB")
                 finally:
                     bitmap.close()
+                if ImageOps.invert(image).getbbox() is None:
+                    logging.info("Пустая страница PDF пропущена: %s", page_index + 1)
+                    image.close()
+                    continue
                 image = self._trim_whitespace(image)
                 images.append(image)
             finally:
@@ -829,6 +833,9 @@ class Printer:
                     for segment in segments:
                         if should_continue and not should_continue():
                             raise RuntimeError("PRINT_CONNECTION_CHANGED")
+                        if ImageOps.invert(segment.convert("RGB")).getbbox() is None:
+                            logging.info("Пустой фрагмент страницы пропущен: %s", safe_job_name)
+                            continue
                         hdc.StartPage()
                         try:
                             self._draw_image(hdc, segment, printer_w)
