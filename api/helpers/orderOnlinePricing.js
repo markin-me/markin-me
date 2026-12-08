@@ -51,7 +51,7 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
   async function configuredPrice(id,selection,depth=0,includePackaging=true,allowHidden=false,costing=false,respectSources=false,storedConfiguration=false,marginBaseOnly=false) {
     if(depth>4)fail('CONFIGURATION_DEPTH_LIMIT',{product_id:id,depth});const p=await product(id,allowHidden);
     if (storedConfiguration) selection = { ...selection, ...await normalizeProductConfiguration(db, tenantId, id,
-      { ...selection, ingredients: selection.ingredients || [] }, depth, true) };
+      { ...selection, ingredients: selection.ingredients || [] }, depth, true, depth > 0) };
     const config = typeof p.pricing_config_json === 'string' ? JSON.parse(p.pricing_config_json) : p.pricing_config_json;
     if (includePackaging) packagedIds.add(Number(id));
     let price=Number(costing ? (!respectSources || usesProductPriceSource(p, "composition") ? p.cost_price : 0) : p.price || 0);
@@ -115,11 +115,12 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
     const savedBasePrice = price;
     let packagingCost = 0, chargedPackagingCost = 0, chargedPackagingPrice = 0, originalPackagingPrice = 0, hasPackaging = false, packagingAddSeparately = false;
     let extraOptionPrice = 0, extraOptionOriginalPrice = 0;
-    const optionSelections=Array.isArray(selection.option_items)?selection.option_items:[];
+    const optionSelections=depth === 0 && Array.isArray(selection.option_items)?selection.option_items:[];
     const options=new Map();for(const value of optionSelections){const key=Number(value.id);if(options.has(key))fail('DUPLICATE_OPTION',{product_id:id,option_item_id:key});options.set(key,value);}
-    for(const id of selection.option_item_ids || [])if(!options.has(Number(id)))options.set(Number(id),{id:Number(id)});
+    for(const id of (depth === 0 ? selection.option_item_ids || [] : []))if(!options.has(Number(id)))options.set(Number(id),{id:Number(id)});
     const [lockedRows] = await db.query(lockedOptionItemsSql, [tenantId,id]);
-    const effectiveLockedRows = lockedRows.filter(row => includePackaging || Number(row.is_packaging) !== 1);
+    const effectiveLockedRows = lockedRows.filter(row => (depth === 0 || Number(row.is_packaging) === 1)
+      && (includePackaging || Number(row.is_packaging) !== 1));
     for (const row of lockedRows) {
       if (Number(row.is_packaging) !== 1) continue;
       const optionId = Number(row.option_item_id);
@@ -198,7 +199,7 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
         originalPrice+=Math.max(optionPrice,originalOptionPrice)*optionQty;
       }
     }
-    {
+    if (depth === 0) {
       const [groups]=await db.query(`SELECT g.id,g.is_required,COALESCE(a.min_select,g.min_select) AS minimum,
         COALESCE(a.max_select,g.max_select) AS maximum,g.selection_type
         FROM prod_option_assignments a JOIN prod_option_groups g ON g.tenant_id=a.tenant_id AND g.id=a.group_id AND g.is_active=1
@@ -440,7 +441,7 @@ function normalizeStoredIngredientQuantity(row, quantity) {
   return value;
 }
 
-async function normalizeProductConfiguration(conn, tenantId, productId, configuration, depth = 0, storedConfiguration = false) {
+async function normalizeProductConfiguration(conn, tenantId, productId, configuration, depth = 0, storedConfiguration = false, optionProduct = false) {
   if (configuration == null) return null;
   const fail = (reason = 'INVALID_SELECTION', context = {}) => {
     throw Object.assign(new Error('INVALID_PRODUCT_CONFIGURATION'), {
@@ -522,7 +523,11 @@ async function normalizeProductConfiguration(conn, tenantId, productId, configur
     const price = row.price_override != null ? Number(row.price_override) : Number(row.ingredient_price || 0) / Number(row.ingredient_base_qty || 1);
     result.ingredient_price_diff += price * delta * factor;
   }
-  if (configuration.option_items != null || storedConfiguration) {
+  if (optionProduct || depth > 0) {
+    result.option_items = [];
+    result.option_item_ids = [];
+  }
+  if (!optionProduct && depth === 0 && (configuration.option_items != null || storedConfiguration)) {
     const configuredOptions = configuration.option_items ?? [];
     if (!Array.isArray(configuredOptions) || configuredOptions.length > 100) fail();
     result.option_items = [];

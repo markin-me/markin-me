@@ -734,27 +734,31 @@
     }));
   }
 
+  let storefrontCheckpointFailed = false;
   function syncStorefrontCatalogScope() {
     const scope = storefrontCatalogScope();
-    if (storefrontCatalogSocketScope === scope) return;
-    storefrontCatalogSocketScope = scope;
-    storefrontCatalogRevision = "0";
-    preparedCatalogId = "";
-    preparedCatalogAppliedId = "";
-    preparedCatalogUnavailable = false;
-    preparedCatalogVersions = {};
-    storefrontCatalogGeneration++;
-    storefrontStockRevisions.clear();
-    storefrontProductRefreshVersions.clear();
-    storefrontResetRefreshRevision = null;
-    stockAvailabilityBatchPendingIds.clear();
-    stockAvailabilityRetryDelay = 0;
-    storefrontChangedProducts.clear();
-    storefrontStorageFromRevision = null;
-    storefrontDeferredCatalogChanges = null;
-    storefrontCatalogReset = storefrontCatalogRevision === "0";
-    storefrontValidatedScope = '';
-    storefrontValidationTask = null;
+    if (storefrontCatalogSocketScope === scope && !storefrontCheckpointFailed) return;
+    if (storefrontCatalogSocketScope !== scope) {
+      storefrontCatalogSocketScope = scope;
+      storefrontCatalogRevision = "0";
+      preparedCatalogId = "";
+      preparedCatalogAppliedId = "";
+      preparedCatalogUnavailable = false;
+      preparedCatalogVersions = {};
+      storefrontCatalogGeneration++;
+      storefrontStockRevisions.clear();
+      storefrontProductRefreshVersions.clear();
+      storefrontResetRefreshRevision = null;
+      stockAvailabilityBatchPendingIds.clear();
+      stockAvailabilityRetryDelay = 0;
+      storefrontChangedProducts.clear();
+      storefrontStorageFromRevision = null;
+      storefrontDeferredCatalogChanges = null;
+      storefrontCatalogReset = storefrontCatalogRevision === "0";
+      storefrontValidatedScope = '';
+      storefrontValidationTask = null;
+    }
+    storefrontCheckpointFailed = false;
     storefrontCheckpointReady = checkoutSettingsDb().then(db => new Promise((resolve, reject) => {
       const tx = db.transaction('catalog', 'readonly');
       const request = tx.objectStore('catalog').get(scope + 'checkpoint');
@@ -769,7 +773,10 @@
       tx.onabort = tx.onerror = () => reject(tx.error || new Error('CATALOG_CHECKPOINT_READ_FAILED'));
     }));
     // Consumers await the original promise; this handler also covers WebSocket-only starts.
-    void storefrontCheckpointReady.catch(error => console.error('Catalog checkpoint read failed:', error));
+    void storefrontCheckpointReady.catch(error => {
+      if (scope === storefrontCatalogScope()) storefrontCheckpointFailed = true;
+      console.error('Catalog checkpoint read failed:', error);
+    });
   }
 
   async function ensureStorefrontCatalogValidated() {
@@ -1022,14 +1029,39 @@
 
   function checkoutSettingsDb() {
     if(checkoutSettingsDbPromise)return checkoutSettingsDbPromise;
-    checkoutSettingsDbPromise=new Promise((resolve,reject)=>{
-      if(!window.indexedDB){reject(new Error('INDEXEDDB_UNAVAILABLE'));return;}
-      let blocked = false;
-      const request=indexedDB.open('shop-checkout-settings',2);
-      request.onupgradeneeded=()=>{for(const name of ['settings','catalog'])if(!request.result.objectStoreNames.contains(name))request.result.createObjectStore(name);};
-      request.onsuccess=()=>{if(blocked){request.result.close();return;}request.result.onversionchange=()=>{request.result.close();checkoutSettingsDbPromise=null;};resolve(request.result);};
-      request.onerror=()=>{checkoutSettingsDbPromise=null;reject(request.error);};
-      request.onblocked=()=>{blocked=true;checkoutSettingsDbPromise=null;const error=new Error('CHECKOUT_SETTINGS_DB_UPGRADE_BLOCKED');console.error('Checkout settings IndexedDB upgrade blocked:',error);reject(error);};
+    const opening = new Promise((resolve, reject) => {
+      if (!window.indexedDB) { reject(new Error('INDEXEDDB_UNAVAILABLE')); return; }
+      let settled = false;
+      const fail = error => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      };
+      const timer = setTimeout(() => fail(new Error('CHECKOUT_SETTINGS_DB_OPEN_TIMEOUT')), 15000);
+      let request;
+      try { request = indexedDB.open('shop-checkout-settings', 2); }
+      catch (error) { fail(error); return; }
+      request.onupgradeneeded = () => {
+        if (settled) { request.transaction.abort(); return; }
+        for (const name of ['settings', 'catalog']) if (!request.result.objectStoreNames.contains(name)) request.result.createObjectStore(name);
+      };
+      request.onsuccess = () => {
+        if (settled) { request.result.close(); return; }
+        settled = true;
+        clearTimeout(timer);
+        request.result.onversionchange = () => {
+          request.result.close();
+          if (checkoutSettingsDbPromise === opening) checkoutSettingsDbPromise = null;
+        };
+        resolve(request.result);
+      };
+      request.onerror = () => fail(request.error);
+      request.onblocked = () => fail(new Error('CHECKOUT_SETTINGS_DB_UPGRADE_BLOCKED'));
+    });
+    checkoutSettingsDbPromise = opening;
+    void opening.catch(() => {
+      if (checkoutSettingsDbPromise === opening) checkoutSettingsDbPromise = null;
     });
     return checkoutSettingsDbPromise;
   }
@@ -21789,6 +21821,7 @@ async function initCore() {
       const scope = checkoutSettingsScope();
       const previousStructure = isKsoCatalogCache ? null : catalogStructureSignature();
       try {
+        if (!isKsoCatalogCache) syncStorefrontCatalogScope();
         const bootstrapTask = isKsoCatalogCache ? loadShopBootstrap().catch(error => { console.error('Shop bootstrap load failed:', error); return null; }) : Promise.resolve(null);
         const shopBootstrapData = isKsoCatalogCache ? await bootstrapTask : null;
         reportShopSplashProgress(15, 'Проверяем обновления…');

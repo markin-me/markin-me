@@ -964,7 +964,7 @@
       if (variant?.variant_group_id != null) chosen.variant_group_id = variant.variant_group_id;
       if (variant?.variant_value_index != null) chosen.variant_value_index = variant.variant_value_index;
       const target = getProduct(id);
-      if (target && !(configuration?.option_items || []).length) {
+      if (target) {
         const group = (item.variants || []).find(group => Number(group.id || group.variant_group_id) === Number(chosen.variant_group_id)) || item.variants?.[0];
         const index = Number(chosen.variant_value_index ?? group?.default_value_index ?? 0);
         const base = ui.getVariantUnitPrice(target, group ? [group] : [], { selectedIndex: index }) + Number(configuration?.ingredient_price_diff || 0);

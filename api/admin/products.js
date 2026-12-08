@@ -4317,7 +4317,7 @@ router.post('/admin/options/group-bundle', async (req, res) => {
     }
     for (const item of items) {
       const qtyMin = helpers.numOrNull(item.qty_min) ?? 1;
-      item.configuration = await normalizeProductConfiguration(conn, tenantId, Number(item.target_product_id), item.configuration);
+      item.configuration = await normalizeProductConfiguration(conn, tenantId, Number(item.target_product_id), item.configuration, 0, false, true);
       const qtyMax = helpers.numOrNull(item.qty_max) ?? 1;
       if (!Number.isInteger(qtyMin) || !Number.isInteger(qtyMax) || qtyMin < 1 || qtyMax < qtyMin) {
         throw new Error('INVALID_ITEM_LIMITS');
@@ -4661,9 +4661,10 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
         const oldItem = oldItemRows.get(productId);
         const oldConfiguration = typeof oldItem?.configuration_json === 'string'
           ? JSON.parse(oldItem.configuration_json) : oldItem?.configuration_json ?? null;
-        const sameConfiguration = !!oldItem && isDeepStrictEqual(oldConfiguration, item.configuration ?? null);
+        const sameConfiguration = !!oldItem && !oldConfiguration?.option_items?.length
+          && !oldConfiguration?.option_item_ids?.length && isDeepStrictEqual(oldConfiguration, item.configuration ?? null);
         const configuration = sameConfiguration ? oldConfiguration
-          : await normalizeProductConfiguration(conn, tenantId, productId, item.configuration);
+          : await normalizeProductConfiguration(conn, tenantId, productId, item.configuration, 0, false, true);
         const priceMode = item.price_mode === 'fixed' ? 'fixed' : 'from_target';
         const values = [priceMode, priceMode === 'fixed' ? Number(item.price_value) : 0,
           helpers.numOrNull(item.qty_min) ?? 1, helpers.numOrNull(item.qty_max) ?? 1,
@@ -7089,9 +7090,10 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
                   || Number(row.ingredient_id) <= 0 || !Number.isFinite(Number(row.quantity ?? row.qty)) || Number(row.quantity ?? row.qty) < 0))) {
               throw Object.assign(new Error('INVALID_PRODUCT_CONFIGURATION'), { status: 400 });
             }
+            if (config != null) setting.configuration = { ...config, option_items: [], option_item_ids: [] };
           } else {
             setting.configuration = await normalizeProductConfiguration(conn, tenantId,
-              Number(itemById.get(Number(setting.option_item_id)).target_product_id), setting.configuration ?? null);
+              Number(itemById.get(Number(setting.option_item_id)).target_product_id), setting.configuration ?? null, 0, false, true);
           }
           if (setting.default_selected != null && ![0, 1, false, true].includes(setting.default_selected)) {
 

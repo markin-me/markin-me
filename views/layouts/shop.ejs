@@ -155,7 +155,6 @@
       };
       window.updateShopSplashProgress = function (percent, text) {
         if (!active()) return;
-        if (progressPaused && percent < 100) return;
         progressPaused = false;
         retry.hidden = true;
         if (percent >= 100) { clearInterval(progressTimer); paintProgress(100); }

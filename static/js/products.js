@@ -6515,6 +6515,7 @@ function openAutoAddGroupModal({ mode, group } = {}) {
   function readSelectedProductConfiguration(item, normalize = true) {
     const value = item?.configuration_json;
     const configuration = typeof value === 'string' ? JSON.parse(value) : value || null;
+    if (configuration && !normalize) return { ...configuration, option_items: [], option_item_ids: [] };
     const productId = Number(item?.target_product_id || item?.product_id || item?.id);
     if (configuration && selectionRounding && normalize) {
       const selection = window.SharedProductDetails.getSelection(productId, configuration);
