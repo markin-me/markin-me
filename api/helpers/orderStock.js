@@ -1099,29 +1099,95 @@ function collectOrderPackagingItems(item) {
   return [...grouped.values()];
 }
 
-async function annotateOrderPackaging(db, tenantId, items) {
+async function annotateOrderPackaging(db, tenantId, items, { components = false } = {}) {
   const options = [];
   const visit = item => {
-    options.push(...(Array.isArray(item.options) ? item.options : item.option_items || []));
+    for (const option of (Array.isArray(item.options) ? item.options : item.option_items || [])) {
+      options.push({ option, parent: item });
+      if (components) visit(option);
+    }
     for (const selection of item.selections || []) visit(selection);
   };
   (items || []).forEach(visit);
-  const ids = [...new Set(options.filter(option => option.is_packaging == null)
+  const ids = [...new Set(options.map(entry => entry.option).filter(option => components || option.is_packaging == null)
     .map(option => Number(option.id || option.option_item_id)).filter(id => id > 0))];
   if (!ids.length) return;
   const [rows] = await db.query(
-    `SELECT i.id, g.is_packaging FROM prod_option_items i
+    `SELECT i.id, g.is_packaging${components ? ', i.target_product_id, g.id AS group_id, g.is_component_default' : ''} FROM prod_option_items i
      JOIN prod_option_groups g ON g.tenant_id=i.tenant_id AND g.id=i.group_id
      WHERE i.tenant_id=? AND i.id IN (?)`, [tenantId, ids]
   );
-  const flags = new Map(rows.map(row => [Number(row.id), Number(row.is_packaging) === 1]));
-  for (const option of options) {
+  const flags = new Map(rows.map(row => [Number(row.id), row]));
+  const assignments = new Map();
+  if (components && rows.length) {
+    const productIds = [...new Set([...options.map(({ parent }) => Number(parent.target_product_id || parent.product_id || 0)),
+      ...rows.map(row => Number(row.target_product_id))].filter(id => id > 0))];
+    if (productIds.length) {
+      const [links] = await db.query(`SELECT assign_id, group_id, is_component FROM prod_option_assignments
+        WHERE tenant_id=? AND assign_type='product' AND is_active=1 AND assign_id IN (?) AND group_id IN (?)`,
+        [tenantId, productIds, [...new Set(rows.map(row => Number(row.group_id)))]]);
+      links.forEach(row => assignments.set(`${row.assign_id}:${row.group_id}`, row));
+    }
+  }
+  for (const { option, parent } of options) {
     const id = Number(option.id || option.option_item_id);
-    if (option.is_packaging == null && flags.has(id)) option.is_packaging = flags.get(id);
+    const row = flags.get(id);
+    if (!row) continue;
+    if (option.is_packaging == null) option.is_packaging = Number(row.is_packaging) === 1;
+    if (components) {
+      const productId = Number(parent.target_product_id || parent.product_id
+        || flags.get(Number(parent.id || parent.option_item_id))?.target_product_id || 0);
+      if (option.is_component == null) option.is_component = Number(
+        assignments.get(`${productId}:${row.group_id}`)?.is_component ?? row.is_component_default) === 1;
+      if (!Number(option.target_product_id || option.product_id)) option.target_product_id = Number(row.target_product_id);
+    }
   }
 }
 
+function getOrderLabelItems(items) {
+  const labels = [];
+  const splitOptions = (item, quantity) => {
+    const components = [];
+    for (const option of (Array.isArray(item.options) ? item.options : item.option_items || [])) {
+      const qty = Number(option.qty ?? option.quantity ?? 1);
+      if (!(qty > 0) || Number(option.is_packaging) === 1) continue;
+      if (option.is_component == null) throw new Error('PRINT_OPTION_COMPONENT_UNKNOWN');
+      if (Number(option.is_component) === 1) {
+        components.push({ ...option, qty, options: splitOptions(option, quantity * qty) });
+      } else {
+        if (!(Number(option.target_product_id || option.product_id) > 0)) throw new Error('PRINT_OPTION_PRODUCT_UNKNOWN');
+        visit({ ...option, quantity: qty, qty }, quantity);
+      }
+    }
+    return components;
+  };
+  const visit = (item, multiplier = 1) => {
+    const quantity = multiplier * Number(item.quantity ?? item.qty ?? 1);
+    if (!(quantity > 0)) return;
+    if (item.type === 'combo') {
+      for (const selection of item.selections || []) visit(selection, quantity);
+      splitOptions(item, quantity);
+      return;
+    }
+    const label = { ...item, type: 'product', product_id: Number(item.target_product_id || item.product_id),
+      product_name: item.product_name || item.name || item.title,
+      name: item.product_name || item.name || item.title,
+      quantity, qty: quantity,
+      variant_label: item.variant_label || item.variantLabel || '',
+      variants: (item.variant_label || item.variantLabel)
+        ? [{ label: item.variant_label || item.variantLabel, unit: item.variant_unit || item.variantUnit }] : (item.variants || []),
+      ingredients: [], ingredients_display: [], client_composition: '', options: [],
+    };
+    labels.push(label);
+    label.options = splitOptions(item, quantity);
+    return label;
+  };
+  (items || []).forEach(item => visit(item));
+  return labels;
+}
+
 module.exports = {
+  getOrderLabelItems,
   annotateOrderPackaging,
   collectOrderPackagingItems,
   resolveOrderPackaging,

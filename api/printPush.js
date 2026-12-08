@@ -7,6 +7,7 @@ const https = require("https");
 const crypto = require("crypto");
 const { URL } = require("url");
 const {isOrderEligibleForFulfillment} = require("./helpers/orderFulfillment");
+const { annotateOrderPackaging, getOrderLabelItems } = require("./helpers/orderStock");
 
 const CRM_BASE_URL = (process.env.CRM_BASE_URL || "https://markin-me.ru").replace(/\/+$/, "");
 const LOCAL_CRM_BASE_URL = `http://127.0.0.1:${Number(process.env.PORT || 3000)}`;
@@ -234,7 +235,9 @@ async function fetchActivePrintTemplateHtml(db, tenantId, documentType, template
 }
 
 async function buildProductionLabelJobs(db, { tenantId, storeId, order }) {
-  const items = Array.isArray(order?.items) ? order.items : [];
+  const sourceItems = structuredClone(Array.isArray(order?.items) ? order.items : []);
+  await annotateOrderPackaging(db, tenantId, sourceItems, { components: true });
+  const items = getOrderLabelItems(sourceItems);
   if (!items.length) return [];
 
   const productIds = [...new Set(
@@ -335,29 +338,35 @@ async function buildProductionLabelJobs(db, { tenantId, storeId, order }) {
       name: String(item?.name || product?.name || "").trim(),
       total: String(item?.line_total ?? item?.total ?? item?.total_price ?? ""),
       variant_label: String(item?.variant_label || "").trim(),
-      ingredients: Array.isArray(item?.ingredients) ? item.ingredients : [],
+      ingredients: [],
       options: Array.isArray(item?.options) ? item.options : [],
-      client_composition: String(item?.client_composition || "").trim(),
+      client_composition: "",
     };
     const compositionLines = [];
+    const variantText = (variant) => {
+      const label = String(variant.label || variant.value || '').trim();
+      const unit = String(variant.unit || variant.unit_label || '').trim();
+      return unit && label !== unit && !label.toLowerCase().endsWith(` ${unit.toLowerCase()}`)
+        ? [label, unit].filter(Boolean).join(' ') : label;
+    };
     if (itemData.variant_label) compositionLines.push(itemData.variant_label);
-    if (Array.isArray(itemData.ingredients) && itemData.ingredients.length) {
-      itemData.ingredients.forEach((ingredient) => {
-        const ingredientLine = [
-          ingredient?.qty ?? ingredient?.quantity ?? ingredient?.amount ?? "",
-          ingredient?.unit_label || ingredient?.unit || ingredient?.unit_title || "",
-          ingredient?.name || ingredient?.title || "",
-        ].map((part) => String(part || "").trim()).filter(Boolean).join(" ");
-        if (ingredientLine) compositionLines.push(ingredientLine);
-      });
+    else for (const variant of item.variants || []) {
+      const text = variantText(variant);
+      if (text) compositionLines.push(text);
     }
-    if (Array.isArray(itemData.options) && itemData.options.length) {
-      itemData.options.forEach((option) => {
-        const optionLine = [option?.variant_label || option?.variantLabel || "", option?.title || option?.name || ""].map((part) => String(part || "").trim()).filter(Boolean).join(" ");
+    const appendOptions = (options) => {
+      for (const option of options) {
+        const qty = Number(option.qty ?? option.quantity ?? 0);
+        if (!(qty > 0) || Number(option.is_packaging) === 1) continue;
+        const variant = option.variant_label || option.variantLabel || (option.variants || [])
+          .map(variantText).filter(Boolean).join(', ');
+        const optionLine = [qty > 1 ? `${qty} x` : '', variant, option.title || option.product_name || option.name || '']
+          .map(part => String(part || '').trim()).filter(Boolean).join(' ');
         if (optionLine) compositionLines.push(optionLine);
-      });
-    }
-    if (itemData.client_composition) compositionLines.push(itemData.client_composition);
+        appendOptions(option.options || option.option_items || []);
+      }
+    };
+    appendOptions(itemData.options);
     itemData.composition_html = compositionLines.length
       ? compositionLines.map((line) => `<div class="label-composition-item">&bull; ${escapeHtml(line)}</div>`).join("")
       : "";
@@ -535,7 +544,7 @@ async function enqueueSingleLabelPrintJob(db, { tenantId, storeId, tokenId, orde
     selectedItem = items[index];
   }
   if (!Array.isArray(items) || !items.length || !selectedItem) return 0;
-  if (!selectedItem || Number(selectedItem?.product_id || 0) <= 0) return 0;
+  if (selectedItem.type !== 'combo' && Number(selectedItem?.product_id || 0) <= 0) return 0;
   const singleOrder = {
     ...order,
     items: [{

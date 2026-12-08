@@ -1,6 +1,6 @@
 ﻿const express = require("express");
 const { buildOrderRefundState } = require("./helpers/orderRefunds");
-const { annotateOrderPackaging } = require("./helpers/orderStock");
+const { annotateOrderPackaging, getOrderLabelItems } = require("./helpers/orderStock");
 
 function renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName) {
   const rows = [];
@@ -11,16 +11,11 @@ function renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyU
       const qty = Number(option?.qty ?? option?.quantity ?? 0);
       if (!(qty > 0) || Number(option.is_packaging) === 1) continue;
       const variant = mergeVariantUnit(option.variant_label || option.variantLabel, option.variant_unit || option.variantUnit);
+      const variantText = variant || (Array.isArray(option.variants) ? option.variants : [])
+        .map(row => mergeVariantUnit(row.label || row.value, row.unit || row.unit_label)).filter(Boolean).join(', ');
       const title = String(option.title || option.product_name || option.name || '\u041e\u043f\u0446\u0438\u044f').trim();
-      const text = variant ? `${qty > 1 ? qty + ' x ' : ''}${variant} ${title}` : `${qty} ${title}`;
+      const text = variantText ? `${qty > 1 ? qty + ' x ' : ''}${variantText} ${title}` : `${qty} ${title}`;
       rows.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(text)}</div>`);
-      const ingredients = Array.isArray(option.ingredients_display) ? option.ingredients_display : (option.ingredients || []);
-      for (const ingredient of ingredients) {
-        const quantity = Number(ingredient.qty ?? ingredient.quantity ?? 0);
-        if (!(quantity > 0)) continue;
-        const line = formatQtyUnitName(quantity, ingredient.unit_label || ingredient.unit || '', ingredient.name || '');
-        if (line) rows.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(line)}</div>`);
-      }
       visit(option);
     }
   };
@@ -237,7 +232,7 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
     } catch {}
 
     order.items = items;
-    await annotateOrderPackaging(db, tenantId, order.items);
+    await annotateOrderPackaging(db, tenantId, order.items, { components: true });
     order.discounts_json = discountsJson;
     order.created_at = helpers.utcToStoreDateTime(order.created_at, storeTimezone) || order.created_at;
     order.scheduled_at = normalizeScheduledAtForPrint(order, storeTimezone) || order.scheduled_at;
@@ -277,7 +272,9 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
         allowed=new Set(products.map(product=>Number(product.id)));
       }
       if(!allowed)allowed=new Set();
-      order.items = getDisplayOrder(order).items.flatMap(item => {
+      const sourceItems = template.document_type === 'label'
+        ? getOrderLabelItems(getDisplayOrder(order).items) : getDisplayOrder(order).items;
+      order.items = sourceItems.flatMap(item => {
         if (item.type === 'combo') { const selections=(item.selections || []).filter(selection => allowed.has(Number(selection.product_id))); return selections.length ? [{...item,selections}] : []; }
         return allowed.has(Number(item.product_id)) ? [item] : [];
       });
@@ -856,15 +853,6 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
           compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--group">1 x ${escapeHtml(primaryLine)}</div>`);
         }
 
-        const ingredientsDisplay = Array.isArray(sel?.ingredients_display) ? sel.ingredients_display : [];
-        ingredientsDisplay.forEach((ing) => {
-          const ingQty = ing?.qty ?? ing?.quantity;
-          const ingNumQty = Number(ingQty);
-          if (!Number.isFinite(ingNumQty) || ingNumQty <= 0) return;
-          const line = formatQtyUnitName(ingQty, ing?.unit, ing?.name);
-          if (!line) return;
-          compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(line)}</div>`);
-        });
         compositionLines.push(renderPrintOptionDetails(sel, escapeHtml, mergeVariantUnit, formatQtyUnitName));
       });
 
@@ -918,16 +906,6 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
         });
       }
 
-      const ingredients = (Array.isArray(item?.ingredients) ? item.ingredients : [])
-        .filter((ing) => Number(ing?.quantity ?? ing?.qty ?? 0) > 0);
-      ingredients.forEach((ing) => {
-        const line = formatQtyUnitName(
-          ing?.quantity ?? ing?.qty,
-          ing?.unit_label || ing?.unit || ing?.unitLabel || ing?.unit_short_title || ing?.unit_title || "",
-          ing?.name || "Ингредиент"
-        );
-        if (line) compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(line)}</div>`);
-      });
 
       compositionLines.push(renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName));
 
@@ -989,7 +967,6 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
 
     const firstProductItem = productItems[0] || receiptItems[0] || {};
     const firstVariant = Array.isArray(firstProductItem?.variants) ? firstProductItem.variants[0] || {} : {};
-    const firstIngredient = Array.isArray(firstProductItem?.ingredients) ? firstProductItem.ingredients[0] || {} : {};
     const firstOption = Array.isArray(firstProductItem?.options) ? firstProductItem.options[0] || {} : {};
     const giftItem = receiptItems.find((item) => isGiftRewardOrderItem(item)) || {};
     const templateData = {
@@ -1031,12 +1008,12 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
         name: firstProductItem?.product_name || firstProductItem?.name || "",
         total: renderLinePrice(firstProductItem, Number(firstProductItem?.price || 0) * Number(firstProductItem?.quantity || firstProductItem?.qty || 1)),
         variant_label: firstVariant?.label || firstVariant?.value || "",
-        ingredient_quantity: firstIngredient?.quantity ?? firstIngredient?.qty ?? "",
-        ingredient_unit: firstIngredient?.unit_label || firstIngredient?.unit || firstIngredient?.unitLabel || firstIngredient?.unit_short_title || firstIngredient?.unit_title || "",
-        ingredient_name: firstIngredient?.name || "",
+        ingredient_quantity: "",
+        ingredient_unit: "",
+        ingredient_name: "",
         option_variant: firstOption?.variant_label || firstOption?.variantLabel || "",
         option_title: firstOption?.title || "",
-        client_composition: firstProductItem?.client_composition || "",
+        client_composition: "",
       },
       gift: {
         quantity: giftItem?.quantity || giftItem?.qty || "",
@@ -1130,19 +1107,7 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
             (_, boundary, selector) => boundary + selector.replace(/(^|[\s,>+~])body(?=[\s,.#[:>+~]|$)/g, '$1.print-label-page')) + close);
         const pages = [];
         let documentHtml = null;
-        const labelItems = receiptItems.flatMap(item => {
-          if (item.type !== 'combo') return [item];
-          const comboQty = Math.max(1, Number(item.quantity || item.qty || 1));
-          return (item.selections || []).map(selection => ({
-            ...selection, type: 'product',
-            product_name: selection.product_name || selection.name,
-            quantity: comboQty * Math.max(1, Number(selection.quantity || selection.qty || 1)),
-            variants: selection.variant_label ? [{ label: selection.variant_label, unit: selection.variant_unit }]
-              : (Array.isArray(selection.variants) ? selection.variants : []),
-            ingredients: Array.isArray(selection.ingredients_display) ? selection.ingredients_display : (selection.ingredients || []),
-            options: Array.isArray(selection.options) ? selection.options : (selection.option_items || []),
-          }));
-        });
+        const labelItems = getOrderLabelItems(receiptItems);
         for (const item of labelItems) {
           const quantity = Math.max(1, Number(item.quantity || item.qty || 1));
           const unit = { ...item, quantity: 1, qty: 1 };
@@ -3025,15 +2990,6 @@ function makePrintApiRouter({ db, helpers, ordersEvents }) {
           if (primaryLine) {
             compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--group">1 x ${escapeHtml(primaryLine)}</div>`);
           }
-          const ingredientsDisplay = Array.isArray(sel?.ingredients_display) ? sel.ingredients_display : [];
-          ingredientsDisplay.forEach((ing) => {
-            const ingQty = ing?.qty ?? ing?.quantity;
-            const ingNumQty = Number(ingQty);
-            if (!Number.isFinite(ingNumQty) || ingNumQty <= 0) return;
-            const line = formatQtyUnitName(ingQty, ing?.unit, ing?.name);
-            if (!line) return;
-            compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(line)}</div>`);
-          });
           compositionLines.push(renderPrintOptionDetails(sel, escapeHtml, mergeVariantUnit, formatQtyUnitName));
         });
 
@@ -3066,16 +3022,6 @@ function makePrintApiRouter({ db, helpers, ordersEvents }) {
           const value = String(v?.label || v?.value || "").trim();
           const unit = String(v?.unit || v?.unit_short_title || v?.unitLabel || v?.unit_title || "").trim();
           const line = mergeVariantUnit(value, unit);
-          if (line) compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(line)}</div>`);
-        });
-        const ingredients = (Array.isArray(item?.ingredients) ? item.ingredients : [])
-          .filter((ing) => Number(ing?.quantity ?? ing?.qty ?? 0) > 0);
-        ingredients.forEach((ing) => {
-          const line = formatQtyUnitName(
-            ing?.quantity ?? ing?.qty,
-            ing?.unit_label || ing?.unit || ing?.unitLabel || ing?.unit_short_title || ing?.unit_title || "",
-            ing?.name || "Ингредиент"
-          );
           if (line) compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(line)}</div>`);
         });
         compositionLines.push(renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName));
