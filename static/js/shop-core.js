@@ -8374,6 +8374,12 @@
   }
 
   function isProductBlockedByIngredientRequirements(productId) {
+    for (const item of state.cart) {
+      if (item.type === 'combo' || Number(item.product_id) !== Number(productId) || !(Number(item.qty) > 0)) continue;
+      const draft = state.cart.map(row => row === item ? { ...row, qty: Number(row.qty) + 1 } : row);
+      if (!canUseCartDraftForProductIds(draft, collectRegularCartAffectedProductIds(productId))) return true;
+    }
+
     const config = getUpsellDefaultConfigCacheEntry(productId)?.data || getProductPassport(productId)?.defaultConfig;
     for (const row of config?.stock_levels || []) {
       if (!(Number(row.requiredQty) > 0)) continue;
@@ -16231,7 +16237,14 @@ async function initAddresses() {
         variant_unit_price: variantUnitPrice,
       } = item;
       const isUnavailable = item?.is_unavailable === true;
-      const pricing = computeItemPricing(
+      const savedUnitPrice = item.unit_price_override != null ? Number(item.unit_price_override)
+        : Number(item.variant_unit_price || product.display_price || product.price || 0);
+      // Unavailable rows only display their saved price; they are excluded from totals and checkout.
+      const pricing = isUnavailable ? {
+        unitPrice: savedUnitPrice, lineTotal: roundPrice(savedUnitPrice * qty),
+        isAuto: Number(item.auto_add || 0) === 1, freeQty: 0, discountAmount: 0,
+        parts: { baseProductUnit: savedUnitPrice, optionTotal: 0, ingredientDiff: 0 },
+      } : computeItemPricing(
         {
           ...item,
           product,
@@ -16434,7 +16447,7 @@ async function initAddresses() {
       const q = document.createElement("div");
       q.className = "cart-qty";
 
-      const plusBlockedByLimit = allowQty && isCartQtyPlusBlocked(key, qty);
+      const plusBlockedByLimit = allowQty && !canIncreaseRegularCartItemBeforeApply(product.id, 1, key, { showToastOnOut: false }).allowed;
       const { pill, btnMinus, btnPlus, center } = createQtyPill({
         variant: "muted",
         centerText: String(qty),
@@ -16525,7 +16538,7 @@ async function initAddresses() {
           );
         }
 
-        const plusBlockedNow = !allowQty || isCartQtyPlusBlocked(key, newQty);
+        const plusBlockedNow = !allowQty || !canIncreaseRegularCartItemBeforeApply(product.id, 1, key, { showToastOnOut: false }).allowed;
         btnPlus.disabled = plusBlockedNow;
         btnPlus.classList.toggle("is-disabled", plusBlockedNow);
         const minusDisabledNow = newQty <= 0 || (pricing.isAuto && Number(group?.rule_version) === 1 && group.pricing_mode !== 'product'
