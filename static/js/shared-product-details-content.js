@@ -1196,9 +1196,10 @@ function buildProductDetailsContent(
       }
       const pricing = runtime.getOptionItemDisplayPricing(item, variantData);
       const qty = Math.max(1, Number(qtyMultiplier || 1));
-      const currentTotal = runtime.roundPrice(Number(pricing.currentPrice || 0) * qty);
+      const packaging = runtime.getOptionPackagingPricing(item);
+      const currentTotal = runtime.roundPrice((Number(pricing.currentPrice || 0) + packaging.current) * qty);
       const oldTotal = pricing.showOld
-        ? runtime.roundPrice(Number(pricing.originalPrice || 0) * qty)
+        ? runtime.roundPrice((Number(pricing.originalPrice || 0) + packaging.original) * qty)
         : 0;
       center.innerHTML = "";
 

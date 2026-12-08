@@ -248,7 +248,7 @@ function getCatalogMediaPillLabel(product, availableForAdd = true, qty = 0, { co
     }
     if (!runtime.isCatalogProductConfigurable(product)) return "";
     const hasOptions = isCatalogProductBlockVisible(product, "options") && Boolean(Number(product?.has_options || 0) === 1
-      || (Array.isArray(product?.options) && product.options.length));
+      || (Array.isArray(product?.options) && product.options.some(group => Number(group.is_packaging ?? group.group?.is_packaging) !== 1)));
     const hasVariants = isCatalogProductBlockVisible(product, "variants") && Boolean(Number(product?.has_variants) === 1 || product?.default_variant || product?.variants?.length);
     const hasIngredients = showIngredientControls && hasConfigurableCatalogIngredients(product);
     if (!hasOptions && !hasVariants && !hasIngredients) return "";
@@ -376,7 +376,7 @@ function hasConfigurableCatalogIngredients(product) {
 function isCatalogProductConfigurable(product) {
     return Boolean(
       (isCatalogProductBlockVisible(product, "options") && (Number(product?.has_options) === 1 ||
-        (Array.isArray(product?.options) && product.options.length))) ||
+        (Array.isArray(product?.options) && product.options.some(group => Number(group.is_packaging ?? group.group?.is_packaging) !== 1)))) ||
       (isCatalogProductBlockVisible(product, "variants") && (Number(product?.has_variants) === 1 ||
         product?.default_variant || (Array.isArray(product?.variants) && product.variants.length))) ||
       hasConfigurableCatalogIngredients(product)

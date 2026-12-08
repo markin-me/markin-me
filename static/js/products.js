@@ -6512,11 +6512,11 @@ function openAutoAddGroupModal({ mode, group } = {}) {
     return Array.isArray(photos) && photos.length ? String(photos[0] || "") : "";
   }
 
-  function readSelectedProductConfiguration(item) {
+  function readSelectedProductConfiguration(item, normalize = true) {
     const value = item?.configuration_json;
     const configuration = typeof value === 'string' ? JSON.parse(value) : value || null;
     const productId = Number(item?.target_product_id || item?.product_id || item?.id);
-    if (configuration && selectionRounding) {
+    if (configuration && selectionRounding && normalize) {
       const selection = window.SharedProductDetails.getSelection(productId, configuration);
       if (selection) return selection.configuration;
     }
@@ -13080,7 +13080,7 @@ const isViewMode = state.comboPanel.mode === "view";
           default_selected: selectionUi === "packaging" || item.default_selected ? 1 : 0,
           default_variant_group_id: payload.allow_variants ? (item.default_variant_group_id ?? null) : null,
           default_variant_value_index: payload.allow_variants ? (item.default_variant_value_index ?? null) : null,
-          configuration: readSelectedProductConfiguration(item),
+          configuration: readSelectedProductConfiguration(item, false),
           sort_order: idx * 10,
         };
       });
@@ -13141,7 +13141,7 @@ const isViewMode = state.comboPanel.mode === "view";
         default_selected: selectionUi === "packaging" || item.default_selected ? 1 : 0,
         default_variant_group_id: payload.allow_variants ? (item.default_variant_group_id ?? null) : null,
         default_variant_value_index: payload.allow_variants ? (item.default_variant_value_index ?? null) : null,
-        configuration: readSelectedProductConfiguration(item),
+        configuration: readSelectedProductConfiguration(item, false),
         sort_order: item.sort_order ?? index * 10,
       }));
       const assignments = (state.optionDraft?.assignments || []).map((assignment, index) => ({

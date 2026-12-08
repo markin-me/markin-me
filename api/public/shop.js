@@ -5672,7 +5672,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         variant ? { ...variant, discount_tiers: [] } : null, getConversionFactor, roundPrice);
       const optionAssignments = optionAssignmentsByProductId.get(pid) || [];
       const catalogDefaultLines = [...(ingredientLinesByProductId.get(pid) || [])];
-      row.has_options = optionAssignments.length > 0;
+      row.has_options = optionAssignments.some(assignment => !optionGroupDetailsById.get(Number(assignment.group_id))?.group?.is_packaging);
       row.has_variants = Boolean(variant);
       row.has_ingredients = catalogDefaultLines.length > 0;
       row.blocks_config = { ...blocksConfig, variants: row.has_variants, options: row.has_options, ingredients: row.has_ingredients };
