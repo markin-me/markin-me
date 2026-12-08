@@ -1081,7 +1081,7 @@ function buildProductDetailsContent(
     const getOptionGroupSelectedCount = (groupState, groupType) => {
       if (!groupState) return 0;
       if (groupType === "single") return Number(groupState.selectedId || 0) > 0 ? 1 : 0;
-      if (groupType === "multiple_group") return groupState.selectedIds?.size || 0;
+      if (groupType === "multiple_group") return [...(groupState.selectedIds || [])].reduce((sum, id) => sum + Number(groupState.qtyById?.get(id) || 1), 0);
       if (groupType === "multiple_item") {
         let count = 0;
         groupState.qtyById?.forEach((qty) => {
@@ -1105,11 +1105,12 @@ function buildProductDetailsContent(
         }, 0);
         return totalMax || 1;
       }
-      return Math.max(1, (group.items || []).length);
+      return groupType === "multiple_group" ? Infinity : Math.max(1, (group.items || []).length);
     };
 
     const getOptionGroupHint = (group, groupState, groupType) => {
       const maxCount = getOptionGroupMaxCount(group, groupState, groupType);
+      if (!Number.isFinite(maxCount)) return `??????? ${getOptionGroupSelectedCount(groupState, groupType)}`;
       if (group?.is_required || Number(groupState?.minSelect) > 0) {
         const selectedCount = getOptionGroupSelectedCount(groupState, groupType);
         return `Выбрано ${selectedCount} из ${maxCount} ${getOptionWord(maxCount)}`;
@@ -1375,7 +1376,7 @@ function buildProductDetailsContent(
         if (typeof onVariantChange === "function") onVariantChange();
       };
 
-      const useQtyButtons = usePhotoTitleLayout ? groupType === "multiple_item" : groupType !== "multiple_item";
+      const useQtyButtons = groupType === "multiple_group" || (usePhotoTitleLayout ? groupType === "multiple_item" : groupType !== "multiple_item");
       const canRemoveSelection = usePhotoTitleLayout && isSelected && typeof onRemoveSelection === 'function';
       const canDecrease = variantCtx.hasVariants ? hasPrevVariant : (useQtyButtons && canQtyMinus);
       const leftEnabled = canDecrease || canRemoveSelection;
@@ -1397,7 +1398,7 @@ function buildProductDetailsContent(
         item,
         currentVariant,
         variantLabel,
-        groupType === "multiple_item" ? selectedQty : 1,
+        groupType === "multiple_item" || groupType === "multiple_group" ? selectedQty : 1,
         hidePrice
       );
       if (usePhotoTitleLayout) {
@@ -1505,10 +1506,38 @@ function buildProductDetailsContent(
           if (unavailable) return;
         } else if (groupType === "multiple_group") {
           selected = groupState.selectedIds.has(itemId);
-          unavailable = !selected && hasOptionProductId && !canApplyDraftMutation(() => {
-            groupState.selectedIds.add(itemId);
-          });
+          const currentQty = selected ? Number(groupState.qtyById.get(itemId) || 1) : 0;
+          const total = getOptionGroupSelectedCount(groupState, groupType);
+          const setQuantity = quantity => {
+            if (quantity > 0) {
+              groupState.selectedIds.add(itemId);
+              groupState.qtyById.set(itemId, quantity);
+            } else {
+              groupState.selectedIds.delete(itemId);
+              groupState.qtyById.delete(itemId);
+            }
+          };
+          const canAdd = maxSelect == null || total < Number(maxSelect);
+          unavailable = !selected && hasOptionProductId && !canApplyDraftMutation(() => setQuantity(1));
           if (unavailable) return;
+          qtyText = currentQty > 0 ? `${currentQty} ??` : "";
+          canQtyMinus = !item.is_locked && currentQty > 0 && total > Number(minSelect);
+          canQtyPlus = !item.is_locked && canAdd && (!hasOptionProductId || canApplyDraftMutation(() => setQuantity(currentQty + 1)));
+          onQtyMinus = () => {
+            if (!canQtyMinus) return;
+            setQuantity(currentQty - 1);
+            rerender();
+            notifyChanged();
+          };
+          onQtyPlus = () => {
+            if (!canQtyPlus) return;
+            if (!runGuardedMutation(() => {
+              setQuantity(currentQty + 1);
+              if (allowVariants && typeof setDefaultVariantForOptionItem === "function") setDefaultVariantForOptionItem(item, groupState.variantByItemId);
+            }, { showToastOnOut: true })) return;
+            rerender();
+            notifyChanged();
+          };
         } else if (groupType === "multiple_item") {
           const itemMin = Number(item.qty_min ?? 1);
           const itemMax = Number(item.qty_max ?? 1);
@@ -1563,7 +1592,7 @@ function buildProductDetailsContent(
           isSelected: selected,
           isUnavailable: unavailable,
           qtyText,
-          selectedQty: groupType === "multiple_item"
+          selectedQty: groupType === "multiple_item" || groupType === "multiple_group"
             ? Number(groupState.qtyById.get(itemId) || 0)
             : (selected ? 1 : 0),
           canQtyMinus,
@@ -1572,11 +1601,11 @@ function buildProductDetailsContent(
           onQtyPlus,
           onRemoveSelection: !item.is_locked && (
             groupType === 'single' ? !group?.is_required && minSelect <= 0 :
-            groupType === 'multiple_group' ? groupState.selectedIds.size > minSelect :
+            groupType === 'multiple_group' ? getOptionGroupSelectedCount(groupState, groupType) - Number(groupState.qtyById.get(itemId) || 1) >= minSelect :
             groupState.qtyById.size > minSelect
           ) ? () => {
             if (groupType === 'single') groupState.selectedId = 0;
-            else if (groupType === 'multiple_group') groupState.selectedIds.delete(itemId);
+            else if (groupType === 'multiple_group') { groupState.selectedIds.delete(itemId); groupState.qtyById.delete(itemId); }
             else groupState.qtyById.delete(itemId);
             rerender();
             notifyChanged();
@@ -1594,9 +1623,10 @@ function buildProductDetailsContent(
               return true;
             }
             if (groupType === "multiple_group") {
-              const count = groupState.selectedIds.size;
+              const count = getOptionGroupSelectedCount(groupState, groupType);
               if (maxSelect != null && count >= maxSelect) return false;
               groupState.selectedIds.add(itemId);
+              groupState.qtyById.set(itemId, 1);
               return true;
             }
             if (groupType === "multiple_item") {
@@ -1625,20 +1655,8 @@ function buildProductDetailsContent(
                 if (!applied) return;
               }
             } else if (groupType === "multiple_group") {
-              const count = groupState.selectedIds.size;
-              if (selected) {
-                if (minSelect > 0 && count <= minSelect) return;
-                groupState.selectedIds.delete(itemId);
-              } else {
-                if (maxSelect != null && count >= maxSelect) return;
-                const applied = runGuardedMutation(() => {
-                  groupState.selectedIds.add(itemId);
-                  if (allowVariants && typeof setDefaultVariantForOptionItem === "function") {
-                    setDefaultVariantForOptionItem(item, groupState.variantByItemId);
-                  }
-                }, { showToastOnOut: true });
-                if (!applied) return;
-              }
+              onQtyPlus?.();
+              return;
             } else if (groupType === "multiple_item") {
               const current = Number(groupState.qtyById.get(itemId) || 0);
               const itemMin = Number(item.qty_min ?? 1);

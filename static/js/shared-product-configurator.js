@@ -378,12 +378,19 @@ optionGroups.forEach((group) => {
     stateEntry.selectedId = preselected || fallback || null;
   } else if (type === "multiple_group") {
     group.items.forEach((item) => {
-      if (editOptionIds.has(Number(item.id))) stateEntry.selectedIds.add(Number(item.id));
-    });
-    if (stateEntry.selectedIds.size < minSelect) {
-      for (const item of group.items) {
-        if (stateEntry.selectedIds.size >= minSelect) break;
+      if (editOptionIds.has(Number(item.id))) {
         stateEntry.selectedIds.add(Number(item.id));
+        stateEntry.qtyById.set(Number(item.id), editOptionQty.get(Number(item.id)) || 1);
+      }
+    });
+    let selectedQuantity = [...stateEntry.qtyById.values()].reduce((sum, qty) => sum + Number(qty), 0);
+    if (selectedQuantity < minSelect) {
+      for (const item of group.items) {
+        if (selectedQuantity >= minSelect) break;
+        if (stateEntry.selectedIds.has(Number(item.id))) continue;
+        stateEntry.selectedIds.add(Number(item.id));
+        stateEntry.qtyById.set(Number(item.id), 1);
+        selectedQuantity += 1;
       }
     }
   } else if (type === "multiple_item") {
@@ -902,7 +909,7 @@ optionGroups.forEach((group) => {
         if (gState.type === "single" && Number(gState.selectedId || 0) === iid) {
           optQty = item.is_locked ? Math.max(1, Number(item.qty_min || 1)) : 1;
         }
-        else if (gState.type === "multiple_group" && gState.selectedIds && gState.selectedIds.has(iid)) optQty = 1;
+        else if (gState.type === "multiple_group" && gState.selectedIds && gState.selectedIds.has(iid)) optQty = Number(gState.qtyById.get(iid) || 1);
         else if (gState.type === "multiple_item" && gState.qtyById) optQty = Number(gState.qtyById.get(iid) || 0);
         if (optQty <= 0) continue;
 
@@ -1637,7 +1644,7 @@ optionGroups.forEach((group) => {
       const selection = selectionState.get(group.id);
       if (!selection?.minSelect) return false;
       if (selection.type === "single") return !selection.selectedId;
-      const count = selection.type === "multiple_group" ? selection.selectedIds.size : selection.qtyById.size;
+      const count = selection.type === "multiple_group" ? [...selection.selectedIds].reduce((sum, id) => sum + Number(selection.qtyById.get(id) || 1), 0) : selection.qtyById.size;
       return count < selection.minSelect;
     });
     if (missingRequiredGroup) {

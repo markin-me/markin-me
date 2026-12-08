@@ -597,6 +597,7 @@ body.page-kso .app-modal .textarea{
    РїСЂРё 2-3 РІ СЂСЏРґ вЂ” С‡СѓС‚СЊ РєСЂСѓРїРЅРµРµ. */
 /* container query: С€РёСЂРёРЅР° РїР°РЅРµР»Рё С‚РѕРІР°СЂРѕРІ */
 /* РєР°СЂС‚РѕС‡РєР° */
+body.page-shop:not(.page-kso) .sp-card[hidden]{display:none;}
 .sp-card{
   border: 0;
   background: #fff;

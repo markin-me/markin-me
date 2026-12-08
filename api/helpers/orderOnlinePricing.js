@@ -115,6 +115,11 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
     const savedBasePrice = price;
     let packagingCost = 0, chargedPackagingCost = 0, chargedPackagingPrice = 0, originalPackagingPrice = 0, hasPackaging = false, packagingAddSeparately = false;
     let extraOptionPrice = 0, extraOptionOriginalPrice = 0;
+    const [quantityGroups] = depth === 0 ? await db.query(`SELECT g.id,g.selection_type,
+      EXISTS(SELECT 1 FROM prod_option_items qi WHERE qi.tenant_id=g.tenant_id AND qi.group_id=g.id AND qi.is_active=1 AND qi.qty_max>1) AS has_item_limits
+      FROM prod_option_assignments a JOIN prod_option_groups g ON g.tenant_id=a.tenant_id AND g.id=a.group_id
+      WHERE a.tenant_id=? AND a.assign_type='product' AND a.assign_id=? AND a.is_active=1 AND g.is_active=1 AND g.is_packaging=0`, [tenantId,id]) : [[]];
+    const groupQuantityIds = new Set(quantityGroups.filter(group => group.selection_type === 'multiple' && !Number(group.has_item_limits)).map(group => Number(group.id)));
     const optionSelections=depth === 0 && Array.isArray(selection.option_items)?selection.option_items:[];
     const options=new Map();for(const value of optionSelections){const key=Number(value.id);if(options.has(key))fail('DUPLICATE_OPTION',{product_id:id,option_item_id:key});options.set(key,value);}
     for(const id of (depth === 0 ? selection.option_item_ids || [] : []))if(!options.has(Number(id)))options.set(Number(id),{id:Number(id)});
@@ -144,7 +149,7 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
         LEFT JOIN prod_option_item_product_settings s ON s.tenant_id=oi.tenant_id AND s.option_item_id=oi.id AND s.product_id=oa.assign_id AND s.group_id=oi.group_id
         WHERE oi.tenant_id=? AND oi.id=? AND oi.is_active=1 AND oa.assign_type='product' AND oa.assign_id=?`,[tenantId,optionId,id]);
       if(!rows.length)fail('OPTION_NOT_ASSIGNED',{product_id:id,option_item_id:optionId});const option=rows[0];let optionPrice=Number(option.price_value || 0), originalOptionPrice=optionPrice;
-      if (!lockedIds.has(optionId)) groupCounts.set(Number(option.group_id),(groupCounts.get(Number(option.group_id)) || 0)+1);
+      if (!lockedIds.has(optionId)) groupCounts.set(Number(option.group_id),(groupCounts.get(Number(option.group_id)) || 0)+(groupQuantityIds.has(Number(option.group_id)) ? quantity(value.qty ?? value.quantity) : 1));
       const [excluded]=await db.query("SELECT id FROM prod_option_item_exclusions WHERE tenant_id=? AND product_id=? AND group_id=? AND option_item_id=? LIMIT 1",[tenantId,id,option.group_id,optionId]);
       if(excluded.length && !Number(option.is_packaging))fail('OPTION_EXCLUDED',{product_id:id,group_id:option.group_id,option_item_id:optionId});
       if (Number(option.is_packaging) && option.default_variant_group_id != null
@@ -152,7 +157,7 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
             || Number(value.variant_value_index ?? -1) !== Number(option.default_variant_value_index))) fail('PACKAGING_VARIANT_MISMATCH',{product_id:id,option_item_id:optionId});
       const optionQty=quantity(value.qty ?? value.quantity);
       if (lockedIds.has(optionId) && optionQty !== Math.max(1, Number(option.qty_min || 1))) fail('LOCKED_OPTION_QUANTITY',{product_id:id,option_item_id:optionId,quantity:optionQty,expected_quantity:Math.max(1,Number(option.qty_min||1))});
-      if(optionQty<Number(option.qty_min || 0) || optionQty>Number(option.qty_max))fail('OPTION_QUANTITY_LIMIT',{product_id:id,option_item_id:optionId,quantity:optionQty,minimum:option.qty_min,maximum:option.qty_max});
+      if(optionQty<Number(option.qty_min || 0) || (!groupQuantityIds.has(Number(option.group_id)) && optionQty>Number(option.qty_max)))fail('OPTION_QUANTITY_LIMIT',{product_id:id,option_item_id:optionId,quantity:optionQty,minimum:option.qty_min,maximum:option.qty_max});
       let targetId=option.target_product_id;
       if(option.target_type==='category_pick'){
         targetId=Number(value.target_product_id || value.product_id);
@@ -534,11 +539,14 @@ async function normalizeProductConfiguration(conn, tenantId, productId, configur
     const [lockedRows] = await conn.query(lockedOptionItemsSql, [tenantId,productId]);
     const lockedIds = new Set(lockedRows.map(row => Number(row.option_item_id)));
     const lockedGroupIds = new Set(lockedRows.map(row => Number(row.group_id)));
-    const [groups] = await conn.query(`SELECT g.id,g.is_required,g.is_packaging,COALESCE(a.min_select,g.min_select) AS minimum,
+    const [groups] = await conn.query(`SELECT g.id,g.is_required,g.is_packaging,
+      EXISTS(SELECT 1 FROM prod_option_items qi WHERE qi.tenant_id=g.tenant_id AND qi.group_id=g.id AND qi.is_active=1 AND qi.qty_max>1) AS has_item_limits,
+      COALESCE(a.min_select,g.min_select) AS minimum,
       COALESCE(a.max_select,g.max_select) AS maximum,g.selection_type
       FROM prod_option_assignments a JOIN prod_option_groups g ON g.tenant_id=a.tenant_id AND g.id=a.group_id AND g.is_active=1
       WHERE a.tenant_id=? AND a.assign_type='product' AND a.assign_id=? AND a.is_active=1`, [tenantId, productId]);
     const assignedGroupIds = new Set(groups.map(group => Number(group.id)));
+    const groupQuantityIds = new Set(groups.filter(group => !Number(group.is_packaging) && group.selection_type === 'multiple' && !Number(group.has_item_limits)).map(group => Number(group.id)));
     // Older saved selections do not carry group_id. Resolve their current
     // membership by item ID, rather than trusting optional snapshot metadata.
     const optionIds = [...new Set([...configuredOptions.map(value => Number(value?.id)),
@@ -575,7 +583,7 @@ async function normalizeProductConfiguration(conn, tenantId, productId, configur
       selectedIds.add(id);
       const option = optionById.get(id);
       if (!option) fail('OPTION_NOT_ASSIGNED', { option_item_id: id });
-      if (qty < Number(option.qty_min ?? 1) || qty > Number(option.qty_max ?? 1)) fail('OPTION_QUANTITY_LIMIT', { option_item_id: id, quantity: qty });
+      if (qty < Number(option.qty_min ?? 1) || (!groupQuantityIds.has(Number(option.group_id)) && qty > Number(option.qty_max ?? 1))) fail('OPTION_QUANTITY_LIMIT', { option_item_id: id, quantity: qty });
       if (lockedIds.has(id) && qty !== Math.max(1, Number(option.qty_min || 1))) fail('LOCKED_OPTION_QUANTITY', { option_item_id: id, quantity: qty });
       if (Number(option.is_packaging) && option.default_variant_group_id != null
           && ((value.variant_group_id != null && Number(value.variant_group_id) !== Number(option.default_variant_group_id))
@@ -592,7 +600,7 @@ async function normalizeProductConfiguration(conn, tenantId, productId, configur
         title: option.product_name, name: option.product_name, target_product_id: Number(option.target_product_id),
         product_id: Number(option.target_product_id), ...selected,
         unit_id: selected.variant_group?.unit_id ?? null });
-      if (!lockedIds.has(id)) counts.set(Number(option.group_id), (counts.get(Number(option.group_id)) || 0) + 1);
+      if (!lockedIds.has(id)) counts.set(Number(option.group_id), (counts.get(Number(option.group_id)) || 0) + (groupQuantityIds.has(Number(option.group_id)) ? qty : 1));
     }
     if (lockedRows.some(row => Number(row.is_packaging) !== 1 && !selectedIds.has(Number(row.option_item_id)))) fail();
     for (const group of groups.filter(group => Number(group.is_packaging) !== 1)) {

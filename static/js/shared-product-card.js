@@ -114,6 +114,7 @@ function applyCardState(card, product, qty, dir, context = {}) {
     const btnPlus = runtime.$(".qty-pill__btn--plus", card);
     const center = runtime.$(".qty-pill__center", card);
     let mediaPill = media ? runtime.$("[data-media-pill]", media) : null;
+    card.hidden = product?.required_options_unavailable === true;
     const stockAvailable = (context.isAvailable || runtime.isProductAvailable)(product);
     const pid = Number(product?.id || 0);
     const remaining = Number.isFinite(pid) && pid > 0 ? (context.getRemaining || runtime.getAvailableStock)(pid) : Infinity;

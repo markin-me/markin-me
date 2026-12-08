@@ -1154,7 +1154,7 @@ function collectSelectedOptionItems(optionGroups, selectionState) {
               id: item.id,
               title: item.title,
               price: getPriceWithVariant(item, itemId),
-              qty: 1,
+              qty: Number(state.qtyById?.get(itemId) || 1),
               target_product_id: Number.isFinite(targetProductId) && targetProductId > 0 ? targetProductId : null,
               product_id: Number.isFinite(targetProductId) && targetProductId > 0 ? targetProductId : null,
               nutrition_per_100g: item.nutrition_per_100g || null,

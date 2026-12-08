@@ -5925,6 +5925,7 @@
     const product = state.productCache.get(pid) || getProductPassport(pid)?.product || null;
     if (!product) return;
     product.stock_qty = config.stock_qty;
+    product.required_options_unavailable = config.required_options_unavailable === true;
     if (config.prepared_catalog === true) {
       product.discount = config.discount || null;
       product.discounted_price = config.discounted_price ?? null;
@@ -9671,14 +9672,14 @@
       : { ...product };
     if (!isKsoCatalogCache && current && (stockSource === "passport_dependency"
         || (expectedStockGeneration != null && expectedStockGeneration !== getStockConfigGeneration(pid)))) {
-      for (const field of ['stock_qty', 'is_available', 'display_price', 'catalog_original_price', 'default_variant', 'catalog_default_lines']) {
+      for (const field of ['stock_qty', 'is_available', 'required_options_unavailable', 'display_price', 'catalog_original_price', 'default_variant', 'catalog_default_lines']) {
         if (Object.prototype.hasOwnProperty.call(current, field)) merged[field] = current[field];
         else delete merged[field];
       }
     }
     if (!isKsoCatalogCache && current && storefrontStockRevisions.has(pid)
         && ["product_passport_batch", "passport_background_refresh"].includes(stockSource)) {
-      for (const field of ["stock_qty", "is_available"]) {
+      for (const field of ["stock_qty", "is_available", "required_options_unavailable"]) {
         if (Object.prototype.hasOwnProperty.call(current, field)) merged[field] = current[field];
         else delete merged[field];
       }
@@ -14589,6 +14590,7 @@ async function initAddresses() {
 
   function isProductAvailable(product) {
     if (!product) return true;
+    if (product.required_options_unavailable === true) return false;
     const explicitAvailability =
       product.is_available !== undefined && product.is_available !== null
         ? Number(product.is_available) === 1 || product.is_available === true

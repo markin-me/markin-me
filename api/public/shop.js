@@ -17258,6 +17258,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const original = Number(state.original_price);
       const price = Number(state.display_price);
       const product = { ...row.payload.product, stock_qty: state.stock_qty,
+        required_options_unavailable: state.required_options_unavailable === true,
         is_available: state.is_fulfillable === true || state.is_available === true,
         display_price: price, catalog_original_price: original > price ? original : null,
         original_price: state.discount ? price : (original > price ? original : null),
@@ -19020,6 +19021,29 @@ window.location.replace(${JSON.stringify(redirectUrl)});
 
         entry.configured_variant_value_index = configuredVariantIndex;
         entry.available_variant_indices = availableVariantIndices;
+        const selectedOptionIds = new Set(entry.option_items.map(item => Number(item.id)));
+        let requiredOptionsMissing = false;
+        let hasRequiredOptions = false;
+        for (const assignment of assignmentsByProductId.get(Number(pid)) || []) {
+          const groupId = Number(assignment.group_id);
+          const details = optionGroupDetailsById.get(groupId);
+          const minimum = Math.max(Number(assignment.min_select || 0), assignment.is_required ? 1 : 0);
+          const lockedIds = [...optionItemSettingsByScope.entries()]
+            .filter(([key, setting]) => key.startsWith(`${pid}:${groupId}:`) && Number(setting.is_locked) === 1)
+            .map(([, setting]) => Number(setting.option_item_id));
+          if (lockedIds.length || minimum > 0) hasRequiredOptions = true;
+          if (lockedIds.some(id => !selectedOptionIds.has(id))) requiredOptionsMissing = true;
+          const selectedChoices = entry.option_items.filter(item => !lockedIds.includes(Number(item.id))
+            && details?.items.some(candidate => Number(candidate.id) === Number(item.id)));
+          const itemLimits = details?.items.some(item => Number(item.qty_max ?? 1) > 1);
+          const count = assignment.selection_type === 'multiple' && !itemLimits
+            ? selectedChoices.reduce((sum, item) => sum + Number(item.qty ?? item.quantity ?? 1), 0)
+            : selectedChoices.length;
+          const requiredMinimum = lockedIds.length ? Number(assignment.min_select || 0) : minimum;
+          if (count < requiredMinimum) requiredOptionsMissing = true;
+        }
+        fulfilled = fulfilled && !requiredOptionsMissing;
+        entry.required_options_unavailable = requiredOptionsMissing || (hasRequiredOptions && !fulfilled);
         entry.is_fulfillable = fulfilled;
         entry.selection_mode = fulfilled && selectedVariant?.index === configuredVariantIndex
           && selectedIngredientIndexes.every((index) => index === 0)
@@ -19121,6 +19145,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const pricedIds = ids.filter(id => {
         const product = productsById.get(Number(id));
         if (!product || Number(product.is_active) !== 1 || Number(product.site_visibility) !== 1) return false;
+        if (result[id]?.required_options_unavailable) return false;
         const config = typeof product.pricing_config_json === 'string' ? JSON.parse(product.pricing_config_json) : product.pricing_config_json;
         return config?.mode === 'auto' || (config?.mode !== 'manual' && product.price_source === 'auto');
       });
