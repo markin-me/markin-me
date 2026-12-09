@@ -32878,7 +32878,6 @@ function setBottomNavActive(tab) {
     }
     if (elMobileCheckoutSubmitBtn) {
       setCheckoutSubmitLabel();
-      if (actions?.submitBtn) elMobileCheckoutSubmitBtn.onclick = () => actions.submitBtn.click();
     }
     syncMobileCheckoutActionBar({
       hidden: false,
@@ -34736,6 +34735,7 @@ function setBottomNavActive(tab) {
       setCheckoutSubmitLabel(nextTotal);
       if (actions?.submitBtn) {
         actions.submitBtn.disabled = checkoutSubmitting || checkoutSubmitInProgress || (nextIsDelivery && orderDeliveryBaseTotal < Number(deliveryRules.minOrder || 0));
+        if (elMobileCheckoutSubmitBtn) elMobileCheckoutSubmitBtn.disabled = actions.submitBtn.disabled;
       }
       if (container && container.classList?.contains("shop-checkout-content--overlay")) {
         requestAnimationFrame(() => {
@@ -34849,6 +34849,7 @@ function setBottomNavActive(tab) {
       if (actions?.submitBtn) {
         const shouldBlock = isDelivery && deliveryRules.minOrder > 0 && orderTotal < deliveryRules.minOrder;
         actions.submitBtn.disabled = checkoutSubmitting || checkoutSubmitInProgress || shouldBlock;
+        if (elMobileCheckoutSubmitBtn) elMobileCheckoutSubmitBtn.disabled = actions.submitBtn.disabled;
       }
     }
 
@@ -35279,7 +35280,7 @@ function setBottomNavActive(tab) {
     }
 
     if (actions?.submitBtn) {
-      actions.submitBtn.onclick = async () => {
+      const submitCheckout = async () => {
         if (checkoutSubmitInProgress || !isCheckoutViewCurrent()) return;
         if (!requirePaymentSelection()) return;
         checkoutSubmitInProgress = true;
@@ -35943,6 +35944,8 @@ function setBottomNavActive(tab) {
           }
         }
       };
+      actions.submitBtn.onclick = submitCheckout;
+      if (elMobileCheckoutSubmitBtn) elMobileCheckoutSubmitBtn.onclick = submitCheckout;
     }
   }
 
