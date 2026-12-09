@@ -505,6 +505,11 @@ async function upsertPushSubscription(tenantId, storeId, clientId, actorKey, sub
       [Number(tenantId), Number(storeId), Number(clientId)]
     );
     previousPreferences = previous || null;
+    const [[customer]] = await queryable.query('SELECT JSON_EXTRACT(notification_preferences_json, ?) preferences FROM cust_customers WHERE tenant_id=? AND id=?', [`$."${Number(storeId)}"`,Number(tenantId),Number(clientId)]);
+    if (customer?.preferences != null) {
+      const saved = typeof customer.preferences === 'string' ? JSON.parse(customer.preferences) : customer.preferences;
+      previousPreferences = {push_chat_enabled:saved.chat ? 1 : 0,push_important_enabled:saved.important ? 1 : 0,push_orders_enabled:saved.orders ? 1 : 0,push_order_status_ids_json:JSON.stringify(saved.orderStatusIds)};
+    }
   }
 
   // For customer chat subscriptions keep one active endpoint per browser profile.
@@ -1052,10 +1057,11 @@ async function sendOrderStatusPush(tenantId, storeId, order, options={}) {
   const statusText = statusTitle
     ? statusTitle.charAt(0).toLocaleLowerCase("ru-RU") + statusTitle.slice(1)
     : "обновлён";
-  await require('./telegramNotifications').sendCustomerOrderStatus(tenantId,storeId,order,{db}).catch(error=>{
-    console.error('CUSTOMER_TELEGRAM_STATUS_FAILED:', /^[A-Z0-9_]+$/.test(String(error.code))?error.code:'DELIVERY_ERROR');
-  });
-  await sendPushToSubscriptions(rows, Object.assign({
+  const messengerDelivery = Promise.all(['telegramNotifications','maxNotifications'].map(moduleName =>
+    require('./'+moduleName).sendCustomerOrderStatus(tenantId,storeId,order,{db}).catch(error=>{
+      console.error('CUSTOMER_MESSENGER_STATUS_FAILED:',moduleName,/^[A-Z0-9_]+$/.test(String(error.code))?error.code:'DELIVERY_ERROR');
+    })));
+  await Promise.all([messengerDelivery, sendPushToSubscriptions(rows, Object.assign({
     type: "order_status",
     tenant_id: Number(tenantId),
     store_id: Number(storeId),
@@ -1065,7 +1071,7 @@ async function sendOrderStatusPush(tenantId, storeId, order, options={}) {
   }, {
     title: `\u0412\u0430\u0448 \u0437\u0430\u043a\u0430\u0437 \u2116${orderNumber} ${statusText}.`,
     body: "",
-  }),options);
+  }),options)]);
 }
 
 async function notifyPushPeerAboutMessage(tenantId, clientId, senderActor, message) {
@@ -1434,11 +1440,16 @@ async function requireCurrentChatOwner(req,res) {
 }
 
 async function resolveStrongChatSession(tenantId, token, conn=db, lock=false) {
-  const [[session]]=await conn.query(`SELECT s.id,s.customer_id,c.phone FROM cust_customer_sessions s
+  const [[session]]=await conn.query(`SELECT s.id,s.customer_id,c.phone,s.store_id session_store_id,
+    (SELECT r.mini_app_context FROM auth_browser_requests r WHERE r.tenant_id=s.tenant_id
+      AND r.result_session_id=s.id AND r.mini_app_context IS NOT NULL LIMIT 1) mini_app_context
+    FROM cust_customer_sessions s
     JOIN cust_customers c ON c.tenant_id=s.tenant_id AND c.id=s.customer_id AND c.is_active=1
     WHERE s.tenant_id=? AND s.token=? AND s.auth_strength='strong' AND s.is_active=1 AND s.revoked_at IS NULL
       AND (s.expires_at IS NULL OR s.expires_at>UTC_TIMESTAMP())
     LIMIT 1${lock?' FOR UPDATE':''}`,[tenantId,token]);
+  if (session?.mini_app_context && !await require('./helpers/miniAppAuth').validSession(conn,tenantId,session)) return null;
+  if (String(token).startsWith('ma_') && !session?.mini_app_context) return null;
   return session || null;
 }
 
@@ -1446,7 +1457,9 @@ async function resolveCustomerClientIdByToken(tenantId, customerToken) {
   const token = String(customerToken || "").trim();
   if (!token) return null;
   const [rows] = await db.query(
-    `SELECT c.id AS customer_id
+    `SELECT c.id AS customer_id,s.store_id session_store_id,
+       (SELECT r.mini_app_context FROM auth_browser_requests r WHERE r.tenant_id=s.tenant_id
+         AND r.result_session_id=s.id AND r.mini_app_context IS NOT NULL LIMIT 1) mini_app_context
        FROM cust_customer_sessions s
        JOIN cust_customers c
          ON c.tenant_id = s.tenant_id
@@ -1461,6 +1474,8 @@ async function resolveCustomerClientIdByToken(tenantId, customerToken) {
     [Number(tenantId), token]
   );
   const customerId = normalizeClientId(rows?.[0]?.customer_id);
+  if (token.startsWith('ma_') && !rows[0]?.mini_app_context) return null;
+  if (rows[0]?.mini_app_context && !await require('./helpers/miniAppAuth').validSession(db,tenantId,rows[0])) return null;
   return customerId || null;
 }
 
@@ -4964,6 +4979,11 @@ function makeChatTempRouter() {
            FROM chat_push_subscriptions WHERE tenant_id=? AND store_id=? AND client_id=? AND actor='in' ORDER BY updated_at DESC LIMIT 1`,
         [Number(tenantId), Number(storeId), Number(clientId)]
       );
+      const [[customerPreferences]] = await db.query('SELECT JSON_EXTRACT(notification_preferences_json, ?) preferences FROM cust_customers WHERE tenant_id=? AND id=?', [`$."${Number(storeId)}"`,Number(tenantId),Number(clientId)]);
+      if (customerPreferences?.preferences != null) {
+        const saved = typeof customerPreferences.preferences === 'string' ? JSON.parse(customerPreferences.preferences) : customerPreferences.preferences;
+        return res.json({ok:true,data:{statuses,preferences:normalizePushPreferences(saved,statuses)}});
+      }
       const row = rows?.[0] || {};
       let ids;
       if(row.push_order_status_ids_json!=null)ids=JSON.parse(row.push_order_status_ids_json);
@@ -4983,11 +5003,13 @@ function makeChatTempRouter() {
       const statuses = await listOrderStatuses(tenantId, storeId);
       const preferences = normalizePushPreferences(req.body?.preferences, statuses);
       await ensurePushSubscriptionsTable();
+      const [savedCustomer] = await db.query(`UPDATE cust_customers SET notification_preferences_json=JSON_SET(COALESCE(notification_preferences_json,JSON_OBJECT()),?,CAST(? AS JSON)) WHERE tenant_id=? AND id=?`,
+        [`$."${Number(storeId)}"`,JSON.stringify(preferences),Number(tenantId),Number(clientId)]);
       const [updated] = await db.query(
         `UPDATE chat_push_subscriptions SET push_chat_enabled=?, push_important_enabled=?, push_orders_enabled=?, push_order_status_ids_json=? WHERE tenant_id=? AND store_id=? AND client_id=? AND actor='in'`,
         [preferences.chat ? 1 : 0, preferences.important ? 1 : 0, preferences.orders ? 1 : 0, JSON.stringify(preferences.orderStatusIds), Number(tenantId), Number(storeId), Number(clientId)]
       );
-      if(!updated.affectedRows){
+      if(!updated.affectedRows && !savedCustomer.affectedRows){
         const [[subscription]]=await db.query("SELECT id FROM chat_push_subscriptions WHERE tenant_id=? AND store_id=? AND client_id=? AND actor='in' LIMIT 1",[Number(tenantId),Number(storeId),Number(clientId)]);
         if(!subscription)return res.status(409).json({ok:false,error:'PUSH_SUBSCRIPTION_REQUIRED'});
       }

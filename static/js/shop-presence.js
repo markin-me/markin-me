@@ -41,6 +41,7 @@
   }
 
   function getCustomerToken() {
+    if (window.ShopMiniApp?.active) return window.ShopMiniApp.token;
     return String(window.localStorage.getItem(`shop_customer_token_t${tenantId}`)
       || window.localStorage.getItem('shop_customer_token') || '').trim();
   }

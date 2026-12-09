@@ -47,6 +47,12 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
         });
       }
     }) || null;
+    room.unsubscribeCustomerAuth = ordersEvents?.subscribe?.(tenantId, 0, event => {
+      if (event?.event !== 'customer.messengers.changed') return;
+      room.sockets.forEach(client => {
+        if (client.customerId && Number(client.customerId) === Number(event.data?.customer_id)) void client.notifyOrder(event);
+      });
+    }) || null;
     room.unsubscribeSettings = catalogSync.subscribe(tenantId, storeId, change => {
       if (BigInt(change.revision || 0) > BigInt(room.revision || 0)) room.revision = change.revision;
       if (change.entity_type === 'checkout_settings') {
@@ -63,6 +69,7 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
   function destroyRoom(room) {
     if (room.sockets.size) return;
     try { room.unsubscribe?.(); } catch (_) {}
+    room.unsubscribeCustomerAuth?.();
     room.unsubscribeSettings?.();
     rooms.delete(roomKey(room.tenantId, room.storeId));
   }
@@ -113,7 +120,8 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
           send(socket, { type: "customer.expired" });
           return;
         }
-        send(socket, { type: "order.updated", order_id: Number(event.data.id), cursor: event.id });
+        if (event.event === 'customer.messengers.changed') send(socket, {type:'customer.messengers.changed'});
+        else send(socket, { type: "order.updated", order_id: Number(event.data.id), cursor: event.id });
       } catch (error) {
         console.error("Shop WebSocket session validation failed:", error.message);
         socket.close(1011, "Session validation failed");

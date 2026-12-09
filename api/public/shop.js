@@ -76,8 +76,20 @@ const customerAuth=require('../helpers/customerAuth');
 const customerBonus=require('../helpers/customerBonus');
 const { setMarketingConsent } = require('../messengerMarketingConsent');
 
-module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, presenceService, paymentServiceClient }) {
+module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, presenceService, paymentServiceClient, telegramPollingReady }) {
   const router = express.Router();
+  router.use(async(req,res,next)=>{
+    const token=String(req.headers['x-customer-token'] || '');
+    if(!token.startsWith('ma_'))return next();
+    try{
+      const [[session]]=await db.query(`SELECT s.id FROM cust_customer_sessions s
+        JOIN auth_browser_requests r ON r.tenant_id=s.tenant_id AND r.result_session_id=s.id AND r.mini_app_context IS NOT NULL
+        WHERE s.tenant_id=? AND s.token=? AND s.store_id=? AND s.is_active=1 AND s.revoked_at IS NULL LIMIT 1`,
+      [helpers.getTenantId(req),token,helpers.getStoreId(req)]);
+      if(!session)return res.status(401).json({ok:false,error:'UNAUTHORIZED'});
+      next();
+    }catch(error){next(error);}
+  });
   const phoneAttempts=new Map();
   const customerSessionHasChannel=`EXISTS(SELECT 1 FROM auth_account_links a
     JOIN auth_account_messenger_links l ON l.account_link_id=a.id
@@ -93,6 +105,11 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
   router.use('/auth/messenger-browser',(req,res,next)=>{res.set('Cache-Control','no-store');next();});
   router.use('/orders',(req,res,next)=>{res.set('Cache-Control','no-store');next();});
   const browserCustomerTenant=req=>Number(req._resolvedTenant?.id || (['localhost','127.0.0.1','::1'].includes(req.hostname)&&process.env.DB_NAME==='a1186497_test'?1:0));
+  // Shared Mini App entry URLs also send the storefront's tenant candidate.
+  // The Mini App router verifies initData with that tenant's bot before using it.
+  router.use('/auth/mini-app', require('./miniAppAuth')({db,helpers,
+    tenantFromRequest:req=>Number(req._resolvedTenant?.id || req.headers['x-tenant-id']),
+    sendError:(res,error)=>sendCustomerMessengerError(res,error),telegramPollingReady}));
   router.use(['/bonus','/checkout/benefits'],async(req,res,next)=>{
     const token=str(req.headers['x-customer-token']);
     const path=req.originalUrl.split('?')[0];
@@ -6030,6 +6047,8 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
          (s.expires_at IS NULL OR s.expires_at>UTC_TIMESTAMP()) AS session_valid,
          ${customerSessionHasChannel} AS has_channel,
          s.auth_strength,
+         (SELECT br.mini_app_context FROM auth_browser_requests br
+           WHERE br.tenant_id=s.tenant_id AND br.result_session_id=s.id AND br.mini_app_context IS NOT NULL LIMIT 1) AS mini_app_context,
          s.is_active AS session_active,
          c.id AS customer_id,
          c.name,
@@ -6050,6 +6069,8 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     if (!rows.length) return null;
 
     const r = rows[0];
+    if (token.startsWith('ma_') && !r.mini_app_context) return null;
+    if (r.mini_app_context && !await require('../helpers/miniAppAuth').validSession(db,tenantId,r)) return null;
     if (Number(r.is_active || 0) !== 1) return null;
     if(r.auth_strength!=='strong'&&(r.phone_verified_at||!(await customerAuth.settings(db,tenantId)).birthday))return null;
 
