@@ -30333,6 +30333,15 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active):not(.page-kso) .sho
 .shop-combo-presentation-content .shop-combo-detail--picker{
   padding: calc(80px + var(--product-safe-top,0px)) 2px calc(116px + env(safe-area-inset-bottom,0px));
 }
+.shop-combo-picker-category{
+  grid-column: 1 / -1;
+  width: 100%;
+  padding: 16px 12px 8px;
+  color: #fff;
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1.25;
+}
 .shop-combo-presentation-content .shop-combo-picker-list{
   display: grid;
   grid-template-columns: repeat(3,minmax(0,1fr));

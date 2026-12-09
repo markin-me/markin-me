@@ -3607,14 +3607,13 @@
         const maxQty = rule?.max_qty != null ? Math.max(0, Number(rule.max_qty)) : null;
         const isNewRule = Number(group.rule_version) === 1;
         rule.current_free_limit = null;
-        if (isNewRule) rule.current_free_limit = Math.min(window.SharedProductRuntime.autoAddFreeQty(rule, baseTotal), freeBudget, selected?.auto_add_customer_qty ?? Infinity);
+        if (isNewRule) rule.current_free_limit = Math.min(window.SharedProductRuntime.autoAddFreeQty(rule, baseTotal), freeBudget);
         const paidDesired = isNewRule ? window.SharedProductRuntime.autoAddDesiredQty(rule, baseTotal, Number(selected?.qty || 0)) : null;
         const desiredQty = paidDesired ?? (isNewRule
           ? (Number(group.add_automatically ?? 1) === 0
             ? Math.min(rule.current_free_limit, Math.max(Number(group.first_free) === 1 ? 1 : 0, Number(selected?.qty || 0)))
-            : rule.current_free_limit)
+            : Math.min(rule.current_free_limit, selected?.auto_add_customer_qty == null ? Infinity : Math.max(0, Number(selected.auto_add_customer_qty))))
           : Math.max(minQty, defaultQty));
-        if (isNewRule && group.pricing_mode !== 'product') freeBudget -= desiredQty;
 
         if (!selected && desiredQty > 0) {
           const created = buildPlainAutoAddCartItem(pid, desiredQty, Boolean(rule.configuration_json && rule.configuration_available));
@@ -3666,6 +3665,7 @@
         if (maxQty != null && nextQty > maxQty) nextQty = maxQty;
 
         selected.auto_add_pricing_mode = group.pricing_mode || 'free';
+        if (isNewRule && group.pricing_mode !== 'product') freeBudget -= Math.min(nextQty, Math.max(0, Number(rule.current_free_limit || 0)));
         selected.qty = nextQty;
         if (nextQty <= 0) {
           cartItems = cartItems.filter((entry) => entry !== selected);

@@ -7984,15 +7984,13 @@
         const maxQty = rule.max_qty != null ? Math.max(0, Number(rule.max_qty)) : null;
         const isNewRule = Number(group.rule_version) === 1;
         rule.current_free_limit = null;
-        if (isNewRule) rule.current_free_limit = Math.min(window.SharedProductRuntime.autoAddFreeQty(rule, baseTotal), freeBudget,
-          item?.auto_add_customer_qty == null ? Infinity : Math.max(0, Number(item.auto_add_customer_qty)));
+        if (isNewRule) rule.current_free_limit = Math.min(window.SharedProductRuntime.autoAddFreeQty(rule, baseTotal), freeBudget);
         const paidDesired = isNewRule ? window.SharedProductRuntime.autoAddDesiredQty(rule, baseTotal, Number(item?.qty || 0)) : null;
         const desired = paidDesired ?? (isNewRule
           ? (Number(group.add_automatically ?? 1) === 0
             ? Math.min(rule.current_free_limit, Math.max(Number(group.first_free) === 1 ? 1 : 0, Number(item?.qty || 0)))
-            : rule.current_free_limit)
+            : Math.min(rule.current_free_limit, item?.auto_add_customer_qty == null ? Infinity : Math.max(0, Number(item.auto_add_customer_qty))))
           : Math.max(minQty, defaultQty));
-        if (isNewRule && group.pricing_mode !== 'product') freeBudget -= desired;
         const keepDormantZeroQty = Number(group.allow_customer_remove) !== 0 && Number(item?.auto_add || 0) === 1 && Math.max(0, Number(item?.qty || 0)) <= 0;
 
         if (!item && desired > 0) {
@@ -8059,7 +8057,10 @@
         }
         if (maxQty != null && nextQty > maxQty) nextQty = maxQty;
 
-        if (isNewRule) item.auto_add_free_qty = Math.min(nextQty, Math.max(0, Number(rule.current_free_limit || 0)));
+        if (isNewRule) {
+          item.auto_add_free_qty = Math.min(nextQty, Math.max(0, Number(rule.current_free_limit || 0)));
+          if (group.pricing_mode !== 'product') freeBudget -= item.auto_add_free_qty;
+        }
         if (nextQty !== item.qty) {
           item.qty = nextQty;
           changed = true;

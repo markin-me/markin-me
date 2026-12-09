@@ -622,6 +622,7 @@
           unit_label: ingredient.unit_short_title || ingredient.unit_title || ingredient.unit_code || selected?.unit_label || '' };
       });
       rows.push({ rowKind: 'option', optionIndex, sectionIndex: 0,
+        isPackaging: Number(optionGroup?.is_packaging ?? optionGroup?.group?.is_packaging) === 1,
         isLocked: Boolean(item.is_locked),
         productName: item.title || item.name || option.title || '',
         unitLabel: variantValues[index] || option.variant_label || '', variantValues, selectedVariantIndex: index,

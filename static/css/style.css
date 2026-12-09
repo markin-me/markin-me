@@ -20104,7 +20104,7 @@ body.page-chat #chatRightTabsHeader .chat-mobile-right-back{
   padding: 0;
   margin: 0;
 }
-#comboSetBlocksList .combo-set-block-panel-inner .combo-block-product-row-wrapper {
+#comboSetBlocksList .combo-set-block-panel-inner .combo-block-product-row-wrapper:not(.combo-block-cart-row) {
   border-radius: 10px;
   border: none;
   background: #fff;
@@ -37115,11 +37115,11 @@ body.page-products #newOrderProductOverlay{z-index:2002;}
 body.page-products [data-view-content="products"]{overflow-x:auto;padding-left:28px}
 body.page-products [data-view-content="products"] #productsList{min-width:900px;gap:0}
 body.page-products [data-view-content="products"] .product-list-header,
-body.page-products [data-view-content="products"] .order-row.product-row{grid-template-columns:44px minmax(160px,1fr) 120px 78px repeat(5,74px) 20px;gap:6px;box-sizing:border-box}
+body.page-products [data-view-content="products"] .order-row:is(.product-row,.combo-row){grid-template-columns:44px minmax(160px,1fr) 120px 78px repeat(5,74px) 20px;gap:6px;box-sizing:border-box}
 body.page-products [data-view-content="products"] .product-list-header{min-width:900px;min-height:34px;height:auto;margin:0;padding:8px;top:0;font-size:11px;line-height:1.3;border-bottom:1px solid var(--color-border,#e0e2e5)}
 body.page-products [data-view-content="products"] .product-list-header>span{display:block!important;text-align:center;white-space:normal}
 body.page-products [data-view-content="products"] .product-list-header>span:nth-child(2){text-align:left}
-body.page-products [data-view-content="products"] .order-row.product-row{width:100%;min-height:54px;margin:0;padding:6px 8px;border:0;border-bottom:1px solid var(--color-border,#e0e2e5);border-radius:0;box-shadow:none}
+body.page-products [data-view-content="products"] .order-row:is(.product-row,.combo-row){width:100%;min-height:54px;margin:0;padding:6px 8px;border:0;border-bottom:1px solid var(--color-border,#e0e2e5);border-radius:0;box-shadow:none}
 body.page-products [data-view-content="products"] .product-row-photo-select{width:40px;height:40px;border:0;border-radius:6px;background:var(--color-surface-2,#f3f4f6)}
 body.page-products [data-view-content="products"] .product-row.is-catalog-hidden .product-row-photo-select::before{content:"";position:absolute;inset:0;background:rgba(225,228,232,.78);z-index:1;pointer-events:none}
 body.page-products [data-view-content="products"] .product-row.is-catalog-inactive .product-row-photo-select::after{content:"";position:absolute;left:-21%;top:calc(50% - 1px);width:142%;height:2px;background:#e5484d;transform:rotate(-45deg);z-index:2;pointer-events:none}
@@ -37156,3 +37156,58 @@ body.page-products .product-publication-error{
   margin:12px;padding:12px;border:1px solid #fecaca;border-radius:12px;
   background:#fef2f2;color:#991b1b;font-size:13px;
 }
+
+#variantsGroupsList .options-row,#comboBlocksList .options-row{grid-template-columns:minmax(0,2fr) minmax(0,2fr) repeat(2,minmax(0,1fr));}
+#variantsGroupsList .modification-table-head,#comboBlocksList .modification-table-head{color:var(--color-text-muted);font-size:12px;padding-block:5px;border:0;background:transparent;cursor:default;transform:none;box-shadow:none;}
+
+#variantGroupForm > .option-group-section{display:grid;gap:12px;background:transparent;border:0;padding:0;margin:0}
+#variantGroupForm .option-group-select-field{width:auto;min-width:0}
+#variantGroupForm .option-group-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#variantGroupForm .option-group-title-field{min-width:0}
+#variantAssignmentsList{gap:0}
+#variantAssignmentsList .variant-assignments-head,#variantAssignmentsList .option-assignment-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:6px;align-items:center;padding:5px 22px 5px 0}
+#variantAssignmentsList .variant-assignments-head{font-size:11px;color:var(--color-text-muted);border-bottom:1px solid var(--color-border)}
+#variantAssignmentsList .option-assignment-row{min-height:0;border:0;border-bottom:1px solid var(--color-border);border-radius:0;background:transparent}
+#variantAssignmentsList .option-assignment-title{display:flex;align-items:center;gap:6px;min-width:0}
+#variantAssignmentsList .option-assignment-title .options-row-title{font-size:12px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#variantAssignmentsList .option-product-photo{width:24px;height:24px;flex:0 0 24px}
+#variantAssignmentsList .option-product-variants{flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-x:contain;gap:4px;scrollbar-width:none}
+#variantAssignmentsList .option-product-variants::-webkit-scrollbar{display:none}
+#variantAssignmentsList .option-product-variant{flex:0 0 auto}
+#variantAssignmentsList .option-row-remove{right:0;top:50%;width:20px;height:24px;padding:0;background:transparent;border:0;transform:translateY(-50%)}
+
+#variantItemsList{gap:0}
+#variantItemsList .variant-item-row{padding:6px 24px 6px 0;border:0;border-bottom:1px solid var(--color-border);border-radius:0;background:transparent;gap:6px}
+#variantItemsList .option-row-remove{right:0;top:50%;width:20px;height:24px;padding:0;background:transparent;border:0;transform:translateY(-50%)}
+
+#comboBlockForm > .option-group-section{display:grid;gap:12px;background:transparent;border:0;padding:0;margin:0}
+#comboBlockForm .option-group-row{display:block}
+#comboBlockProductsList{gap:0}
+:is(#comboBlockProductsList,#comboSetBlocksList) .combo-block-cart-row{display:grid;grid-template-columns:82px minmax(0,1fr);gap:12px;padding:16px 22px 16px 0;border:0;border-bottom:1px solid var(--color-border);border-radius:0;background:transparent;position:relative}
+:is(#comboBlockProductsList,#comboSetBlocksList) .combo-block-cart-photo{align-self:start;width:82px;height:82px;padding:0;border:0;border-radius:16px;overflow:hidden;background:var(--color-surface)}
+:is(#comboBlockProductsList,#comboSetBlocksList) .combo-block-cart-photo img{width:100%;height:100%;object-fit:cover}
+:is(#comboBlockProductsList,#comboSetBlocksList) .combo-block-cart-content{min-width:0}
+:is(#comboBlockProductsList,#comboSetBlocksList) .combo-block-cart-title{font-size:15px;line-height:1.35}
+:is(#comboBlockProductsList,#comboSetBlocksList) .product-selection-rows{margin-top:6px}
+:is(#comboBlockProductsList,#comboSetBlocksList) .combo-block-cart-price{display:flex;justify-content:flex-end;align-items:baseline;gap:6px;margin-top:10px;font-size:20px;font-weight:800}
+:is(#comboBlockProductsList,#comboSetBlocksList) .combo-block-cart-price s{font-size:12px;font-weight:400;color:var(--color-text-muted)}
+:is(#comboBlockProductsList,#comboSetBlocksList) .option-row-remove{top:16px;right:0;width:20px;height:24px;padding:0;background:transparent;border:0}
+
+#comboSetBlocksList .combo-set-block-products-list{gap:0}
+#comboSetBlocksList .combo-set-price-cell{display:flex;align-items:baseline;gap:6px}
+#comboSetBlocksList .combo-set-price-wrap{display:flex;align-items:baseline;gap:6px}
+#comboSetBlocksList .combo-set-price-old{font-size:12px;font-weight:400;color:var(--color-text-muted);text-decoration:line-through}
+#comboSetBlocksList .combo-block-cart-price .combo-block-product-price{font-size:20px;font-weight:800;color:inherit}
+
+body.page-products [data-view-content="products"] .combo-row-content{display:contents}
+body.page-products [data-view-content="products"] .combo-row .combo-row-photo-grid{grid-column:1;width:40px;height:40px;border:0;border-radius:6px}
+body.page-products [data-view-content="products"] .combo-row .product-title{grid-column:2;font-size:13px;font-weight:600}
+body.page-products [data-view-content="products"] .combo-row .combo-row-pill{grid-column:3;justify-self:center}
+body.page-products [data-view-content="products"] .combo-row .combo-row-muted{display:none}
+body.page-products [data-view-content="products"] .combo-row .product-right{grid-column:4 / -1}
+#comboSetInfo .combo-set-editor-top{display:grid;gap:12px}
+#comboSetInfo .product-photo-main{width:150px;max-width:100%;aspect-ratio:1}
+#comboSetInfo .combo-set-data-card{display:grid;gap:12px}
+#comboSetInfo .combo-set-blocks-header-card{border:0;background:transparent;box-shadow:none;padding:0}
+#comboSetInfo .combo-set-blocks-header{padding:10px 12px;border:1px solid var(--color-border);border-radius:12px;background:var(--color-surface)}
+#comboSetInfo #comboSetBlocksAddBtn{order:2;margin-left:auto}

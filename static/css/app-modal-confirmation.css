@@ -65,3 +65,10 @@
   .app-modal-confirmation-choices{gap:8px;margin-bottom:16px}
   .app-modal-confirmation-choices button{font-size:14px;padding:10px}
 }
+
+.app-modal-confirmation[data-appearance="option-delete"] .app-modal-confirmation-actions button:first-child{
+  background:var(--color-primary,#ff6600);color:#fff;
+}
+.app-modal-confirmation[data-appearance="option-delete"] .app-modal-confirmation-actions button:last-child{
+  background:var(--color-surface-2,#f3f4f6);color:var(--color-text,#111827);
+}

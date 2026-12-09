@@ -554,7 +554,8 @@ function computeNonAutoTotal(items) {
   }
 
 function getOptionItemDisplayPricing(item, variantData = null) {
-    if (Number(item?.is_component ?? item?.is_component_default) === 1 && item.price_mode !== "fixed") {
+    // Option base pricing excludes target options; its own packaging is added once by the caller.
+    if (item?.price_mode !== "fixed") {
       return window.SharedProductDetails.getOptionItemDisplayPricing(item, variantData, false);
     }
     const product = runtime.getOptionItemTargetProduct(item);
