@@ -1,8 +1,8 @@
 'use strict';
 
-module.exports = async function migrateCustomerMessengerNotifications(db) {
+module.exports = async function migrateCustomerMessengerNotifications(db, {database = 'a1186497_test'} = {}) {
   const [[scope]] = await db.query('SELECT DATABASE() name');
-  if (scope.name!=='a1186497_test') throw new Error('CUSTOMER_MESSENGER_NOTIFICATIONS_DB_SCOPE_REFUSED');
+  if (!['a1186497_test','a1186497_markin_me'].includes(database) || scope.name!==database) throw new Error('CUSTOMER_MESSENGER_NOTIFICATIONS_DB_SCOPE_REFUSED');
   const [columns] = await db.query('SHOW COLUMNS FROM telegram_customer_notifications');
   if (!columns.some(column=>column.Field==='provider')) {
     await db.query("ALTER TABLE telegram_customer_notifications ADD COLUMN provider ENUM('tg','max') NOT NULL DEFAULT 'tg'");
