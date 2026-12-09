@@ -26814,7 +26814,7 @@ function renderSheetAddressList() {
       };
       photo.addEventListener("click",toggleProfileCover);
       photo.addEventListener("keydown",event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();toggleProfileCover();}});
-      syncSettingsSummary=()=>{photoPlaceholder.textContent=(nameText.textContent.match(/\S+/g)||[]).slice(0,2).map(word=>word[0]).join("").toUpperCase();};
+      syncSettingsSummary=()=>{photoPlaceholder.textContent=(nameText.textContent.match(/\S+/g)||[]).slice(0,2).map(word=>word[0]).join("").toUpperCase();syncCoverText();};
       settingsSaved=()=>{syncSettingsSummary();showSettingsScreen("main","edit");};
       for(const [label,icon,action]of [["Изменить фотографию","fa-camera",()=>{}],["Имя","fa-user",()=>nameEditBtn.click()],["Дата рождения","fa-calendar",()=>birthdayEditBtn.click()]]){
         const button=document.createElement("button");button.type="button";button.className="shop-profile-settings-row shop-profile-settings-nav";
@@ -28613,7 +28613,7 @@ function renderSheetAddressList() {
 
   async function openProfileSettingsPage(meOverride, { confirmNumber = false, preserveBackground = false, confirmationOptions = {} } = {}) {
     const me = meOverride?.is_guest && !getCustomerToken().startsWith('g_')
-      ? await fetchMeSafe() : meOverride || await fetchMeSafe();
+      ? await fetchMeSafe() : getCustomerCache() || meOverride || await fetchMeSafe();
     if(confirmNumber&&preserveBackground){
       if(!me)return;
       let context=window._profileContext;

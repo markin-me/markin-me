@@ -5022,6 +5022,32 @@
   }
   function syncHeaderProfilePhoto(customer) {
     const photoUrl = str((customer?.is_guest ? customer.restricted_photo : customer?.photo) || "").trim();
+    const customerName = customer?.is_guest ? '••••••' : String(customer?.name || customer?.full_name || customer?.phone || "Профиль").trim() || "Профиль";
+    document.querySelectorAll('.shop-bonus-level-progress-card').forEach(card => {
+      const avatar = card.querySelector('.shop-bonus-level-progress-avatar');
+      if (avatar) {
+        let image = avatar.querySelector('img');
+        if (photoUrl) {
+          if (!image) {
+            image = document.createElement('img');
+            image.alt = '';
+            image.loading = 'lazy';
+            avatar.replaceChildren(image);
+          }
+          if (image.getAttribute('src') !== photoUrl) image.src = photoUrl;
+        } else if (image) {
+          const icon = document.createElement('i');
+          icon.className = 'fas fa-user';
+          avatar.replaceChildren(icon);
+        }
+      }
+      const name = card.querySelector('.shop-bonus-level-progress-name');
+      if (name) {
+        name.classList.toggle('shop-private-value', !!customer?.is_guest);
+        const text = name.firstChild;
+        if (text?.nodeType === Node.TEXT_NODE && text.nodeValue !== customerName + ' • ') text.nodeValue = customerName + ' • ';
+      }
+    });
     const image = document.getElementById("shopHeaderProfileImg");
     const fallback = document.querySelector("#shopProfileBtn .shop-header-profile-fallback");
     const navImage = document.getElementById("shopNavProfileImg");
