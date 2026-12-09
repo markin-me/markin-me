@@ -21231,6 +21231,7 @@ function renderSheetAddressList() {
   let fetchMeSafeVerifiedToken = "";
 
   async function fetchMeSafe(opts = {}) {
+    if (window.ShopMiniApp?.active) await window.ShopMiniApp.bootstrap(apiJson,Number(getActiveStoreId()));
     const force = !!opts?.force;
     const token = getCustomerToken();
     if (!token) return null;
@@ -21481,7 +21482,40 @@ function renderSheetAddressList() {
     });
   }
 
+  async function authorizeMiniApp(action) {
+    try {
+      const customer = await window.ShopMiniApp.authorize(action,apiJson,Number(getActiveStoreId()));
+      if (customer) {
+        setCustomerCache(customer);
+        fetchMeSafeVerifiedToken = getCustomerToken();
+        if (state._homeBonusToken !== getCustomerToken()) {
+          await window.refreshShopHomeBonusConfigUi({skipPendingModal:true});
+        }
+      }
+      return customer;
+    } catch (error) {
+      const code = String(error?.error?.code || error?.message || '');
+      if (code === 'LOGIN_RATE_LIMITED') {
+        const retryAfter = Number(error?.payload?.retry_after || 0);
+        const wait = retryAfter < 60 ? `${Math.ceil(retryAfter)} сек.` : `${Math.ceil(retryAfter/60)} мин.`;
+        showToast(retryAfter > 0 ? `Частые попытки входа. Повторите через ${wait}` : 'Частые попытки входа. Повторите позже.');
+        return null;
+      }
+      if (!/user_refused_provide_phone_number/.test(code)) {
+        const diagnosticCode = /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code
+          : /^[A-Za-z]{1,60}$/.test(error?.name || '') ? error.name : 'MINI_APP_CLIENT_ERROR';
+        showToast(`Ошибка входа: ${diagnosticCode}`);
+      }
+      return null;
+    }
+  }
+
   function openLoginSheet({ onSuccess, fromCheckout = false, onCancel = null, phone, skipSheetHistory = false, overCheckout = false, activeNav = null, returnNav = null } = {}) {
+    if (window.ShopMiniApp?.active) {
+      if (fromCheckout) void authorizeMiniApp('checkout').then(customer => customer ? onSuccess?.(customer) : onCancel?.());
+      else showToast('Для подтверждения номера откройте профиль.');
+      return;
+    }
     if (!window.AppModal) return;
     const previousNav = activeNav ? returnNav || document.querySelector('.shop-nav-btn.is-active')?.dataset.tab || "menu" : null;
     const previousNavigation = overCheckout || activeNav ? { ...sheetNavigationState } : null;
@@ -22957,6 +22991,7 @@ function renderSheetAddressList() {
   }
 
   async function startCheckoutFlow({ isSheet, forceAddressRefresh = true } = {}) {
+    if (window.ShopMiniApp?.active && !await requireAuthForCheckout({isSheet})) return false;
     if (document.body?.classList.contains("page-kso") && document.body.classList.contains("shop-cart-page-active")) isSheet = true;
     const runId = ++checkoutFlowRunId;
     try { void preloadCartEnhancers(); } catch {}
@@ -25227,7 +25262,7 @@ function renderSheetAddressList() {
       wrap.appendChild(profileSiteMenu);
     }
 
-    if (!ordersOnly && !settingsPage && typeof onLogout === "function") {
+    if (!window.ShopMiniApp?.active && !ordersOnly && !settingsPage && typeof onLogout === "function") {
       const profileLogoutBtn = document.createElement("button");
       profileLogoutBtn.type = "button";
       profileLogoutBtn.className = "btn shop-profile-logout-btn";
@@ -25691,11 +25726,12 @@ function renderSheetAddressList() {
     async function savePushPreferences(nextPreferences) {
       const notificationsApi = window.shopCompanyChatNotifications;
       if (!notificationsApi?.savePreferences || pushPreferencesSaving) return;
+      const preferencesToken = getCustomerToken();
       pushPreferencesSaving = true;
       setPushInputsDisabled(true);
       try {
         const enablingChannel = ['chat','important','orders'].some(key => nextPreferences[key] === true && pushPreferences[key] !== true);
-        if (enablingChannel) {
+        if (enablingChannel && !window.ShopMiniApp?.active) {
           const enabled = await notificationsApi.setEnabled(true);
           if (!enabled) {
             await showProfileWarning('Браузер не разрешил push-уведомления. Разрешите уведомления для сайта в настройках браузера.');
@@ -25704,6 +25740,7 @@ function renderSheetAddressList() {
         }
         pushPreferences = await notificationsApi.savePreferences(nextPreferences);
       } catch (error) {
+        if (preferencesToken !== getCustomerToken()) return;
         console.error('PUSH_PREFERENCES_SAVE_FAILED',error);
         await showProfileWarning(String(error?.message||'')==='PUSH_SUBSCRIPTION_REQUIRED'
           ?'Push-подписка ещё не зарегистрирована. Разрешите уведомления для сайта и повторите попытку после подключения подписки.'
@@ -25886,8 +25923,10 @@ function renderSheetAddressList() {
     async function loadPushPreferences() {
       const notificationsApi = window.shopCompanyChatNotifications;
       if (!notificationsApi?.getPreferences) return;
+      const preferencesToken = getCustomerToken();
       try {
         const payload = await notificationsApi.getPreferences();
+        if (preferencesToken !== getCustomerToken()) return;
         pushPreferences = payload.preferences;
         let statuses = Array.isArray(payload.statuses) ? payload.statuses : [];
         if (!statuses.length && typeof notificationsApi.getOrderStatuses === "function") {
@@ -25911,28 +25950,12 @@ function renderSheetAddressList() {
         });
         syncOrderStatusRowsVisibility();
         setPushInputsDisabled(false);
-      } catch {
-        // Список этапов не должен зависеть от уже созданной push-подписки.
-        // Если профиль push ещё не зарегистрирован, показываем этапы из публичной конфигурации.
-        try {
-          const fallbackApi = window.shopCompanyChatNotifications;
-          let fallbackStatuses = fallbackApi?.getOrderStatuses
-            ? await fallbackApi.getOrderStatuses()
-            : [];
-          if ((!Array.isArray(fallbackStatuses) || !fallbackStatuses.length) && typeof apiJson === "function") {
-            const configJson = await apiJson("/api/public/order-config");
-            fallbackStatuses = Array.isArray(configJson?.data?.statuses) ? configJson.data.statuses : [];
-          }
-          if (Array.isArray(fallbackStatuses)) {
-            renderOrderStatusPushRows(fallbackStatuses);
-            syncOrderStatusRowsVisibility();
-          }
-        } catch {}
+      } catch (error) {
+        if (preferencesToken !== getCustomerToken()) return;
+        console.error('NOTIFICATION_PREFERENCES_LOAD_FAILED',error);
+        setPushInputsDisabled(true);
+        await showProfileWarning('Не удалось загрузить настройки уведомлений. Откройте настройки повторно.');
       }
-    }
-    if (window.shopCompanyChatNotifications) void loadPushPreferences();
-    else if (typeof window.ensureShopChatLoaded === "function") {
-      void window.ensureShopChatLoaded().then(loadPushPreferences).catch(() => {});
     }
 
     const updateRow = document.createElement("div");
@@ -26008,7 +26031,7 @@ function renderSheetAddressList() {
       }
     }
 
-    async function loadSettingsBootstrap({ force = false } = {}) {
+    async function loadSettingsBootstrap({ force = false, revalidate = false } = {}) {
       if(me?.is_guest&&guestConfirmation&&!guestConfirmationTimer){
         guestConfirmationTimer=setInterval(pollGuestConfirmation,2500);
         void pollGuestConfirmation();
@@ -26020,7 +26043,7 @@ function renderSheetAddressList() {
         phoneVerifyStatusLoaded = false;
         setPhoneVerifyUi();
       }
-      if (settingsBootstrapLoaded) return true;
+      if (settingsBootstrapLoaded && !revalidate) return true;
       if (settingsBootstrapPromise) return settingsBootstrapPromise;
 
       const requestToken=getCustomerToken();
@@ -26028,7 +26051,7 @@ function renderSheetAddressList() {
         try {
           let cacheKey,cached;
           try{cacheKey=await settingsCacheKey();cached=JSON.parse(sessionStorage.getItem(cacheKey)||'null');}catch(error){console.warn('AUTH_STATUS_CACHE_UNAVAILABLE');}
-          const json = cached || await apiJson("/api/public/me/settings-bootstrap");
+          const json = !revalidate && cached ? cached : await apiJson("/api/public/me/settings-bootstrap");
           if (requestToken!==getCustomerToken()) return false;
           const data = (json && json.data) || {};
           const auth = data.auth_options || {};
@@ -26190,7 +26213,7 @@ function renderSheetAddressList() {
 
     maxLinkRow.appendChild(maxLinkLeft);
     maxLinkRow.appendChild(maxLinkBtn);
-    settingsWrap.appendChild(maxLinkRow);
+    if (!window.ShopMiniApp?.active) settingsWrap.appendChild(maxLinkRow);
 
     const tgLinkRow = document.createElement("div");
     tgLinkRow.className = "shop-profile-settings-row";
@@ -26328,7 +26351,7 @@ function renderSheetAddressList() {
 
     tgLinkRow.appendChild(tgLinkLeft);
     tgLinkRow.appendChild(tgLinkBtn);
-    settingsWrap.appendChild(tgLinkRow);
+    if (!window.ShopMiniApp?.active) settingsWrap.appendChild(tgLinkRow);
 
     const phoneVerifyRow = document.createElement("div");
     phoneVerifyRow.className = "shop-profile-settings-row shop-profile-phone-verification hidden";
@@ -26551,7 +26574,7 @@ function renderSheetAddressList() {
 
     phoneVerifyRow.appendChild(phoneVerifyLeft);
     phoneVerifyRow.appendChild(phoneVerifyAction);
-    settingsWrap.appendChild(phoneVerifyRow);
+    if (!window.ShopMiniApp?.active) settingsWrap.appendChild(phoneVerifyRow);
 
     const logoutRow = document.createElement("div");
     logoutRow.className = "shop-profile-settings-row";
@@ -26563,7 +26586,7 @@ function renderSheetAddressList() {
       if (typeof onLogout === "function") onLogout();
     });
     logoutRow.appendChild(logoutBtn);
-    settingsWrap.appendChild(logoutRow);
+    if (!window.ShopMiniApp?.active) settingsWrap.appendChild(logoutRow);
 
     settingsPanel.appendChild(settingsWrap);
 
@@ -26630,6 +26653,16 @@ function renderSheetAddressList() {
       let currentSettingsScreen = "main";
       const showSettingsScreen = (screen, trigger = null) => {
         if (screen === 'edit' && me?.is_guest) { void requestGuestProfileAuthorization(); return false; }
+        if (screen === 'messengers') void loadSettingsBootstrap({revalidate:true});
+        if (screen === 'notifications') {
+          if (window.shopCompanyChatNotifications) void loadPushPreferences();
+          else if (typeof window.ensureShopChatLoaded === 'function') {
+            void window.ensureShopChatLoaded().then(loadPushPreferences).catch(error => {
+              console.error('NOTIFICATION_MODULE_LOAD_FAILED',error);
+              void showProfileWarning('Не удалось загрузить настройки уведомлений. Откройте настройки повторно.');
+            });
+          }
+        }
         top.classList.remove("is-photo-expanded");photo.setAttribute("aria-expanded","false");
         const wasMain=currentSettingsScreen==="main";
         currentSettingsScreen = screen;
@@ -26798,7 +26831,7 @@ function renderSheetAddressList() {
         button.addEventListener("click", () => showSettingsScreen(screen));
         menu.append(button);
       }
-      if(typeof onLogout==="function"){
+      if(!window.ShopMiniApp?.active && typeof onLogout==="function"){
         const logoutButton=document.createElement("button");
         logoutButton.type="button";
         logoutButton.className="shop-profile-settings-logout";
@@ -26813,12 +26846,21 @@ function renderSheetAddressList() {
         });
         menu.append(logoutButton);
       }
-      settingsWrap.append(menu, notifications, messengers);
+      settingsWrap.append(menu, notifications);
+      if (!window.ShopMiniApp?.active) settingsWrap.append(messengers);
       settingsPanel.classList.add("is-active");
       wrap.append(screenHeader, settingsPanel);
     }
 
     host.appendChild(wrap);
+
+    const messengerStatusToken = getCustomerToken();
+    wrap.__refreshMessengerStatus = () => {
+      if (messengerStatusToken !== getCustomerToken() || !settingsPanel.getClientRects().length) return;
+      void loadMessengerMarketingConsents();
+      if (wrap.dataset.settingsView === 'notifications') void loadPushPreferences();
+      return loadSettingsBootstrap({revalidate:true});
+    };
 
     // Функция загрузки скидок клиента
     async function loadCustomerDiscounts() {
@@ -27231,7 +27273,7 @@ function renderSheetAddressList() {
       }
 
       if (normalizedTab === "settings") {
-        loadSettingsBootstrap().then((ok) => {
+        loadSettingsBootstrap({revalidate:true}).then((ok) => {
           if (ok) return;
           if (!authOptionsLoaded) {
             loadAuthSettingsVisibility().then(() => {
@@ -28372,6 +28414,16 @@ function renderSheetAddressList() {
   }
 
   let profileMenuListenerAttached = false;
+  window.addEventListener('shop:mini-app-expired', () => {
+    clearCheckoutPromoAuthResume();
+    saveCheckoutDraft({});
+    closeShopSheetIfOpen();
+    elNavMenu?.click();
+  });
+  window.shopRealtime.subscribe(message => {
+    if (!['customer.messengers.changed','customer.ready'].includes(message.type)) return;
+    document.querySelectorAll('.shop-profile').forEach(profile => void profile.__refreshMessengerStatus?.());
+  });
 
   function attachProfileMenuOutsideClose(menuEl, toggleBtn) {
     if (profileMenuListenerAttached) return;
@@ -28391,6 +28443,7 @@ function renderSheetAddressList() {
   }
 
   async function handleProfileLogout({ closeModal } = {}) {
+    if (window.ShopMiniApp?.active) return false;
     const cleared = await clearCartAll();
     if (cleared === false) {
       alert("Не удалось очистить корзину и вернуть подарки. Попробуйте еще раз.");
@@ -28408,6 +28461,10 @@ function renderSheetAddressList() {
   }
 
   async function openProfilePanel(meOverride, { forceOpen = false, initialTab, onLoginSuccess, onLoginCancel } = {}) {
+    if (window.ShopMiniApp?.active) {
+      meOverride = await authorizeMiniApp('profile');
+      if (!meOverride) { onLoginCancel?.(); return; }
+    }
     const isMobileProfile = window.matchMedia?.("(max-width: 768px)").matches === true;
     if (!isMobileProfile) {
       await openProfileSheet({ initialTab, onLoginSuccess });
@@ -28628,6 +28685,7 @@ function renderSheetAddressList() {
           actions.insertBefore(logoutBtn, actions.lastElementChild);
         }
         logoutBtn.onclick = () => void handleProfileLogout({ closeModal: true });
+        if (window.ShopMiniApp?.active) logoutBtn.remove();
       }
       if(confirmNumber)void settingsUi.confirmPhone();
       return;
@@ -28691,7 +28749,7 @@ function renderSheetAddressList() {
       menu.className = "shop-profile-menu hidden";
       menu.innerHTML = `
         <button class="shop-profile-menu-item" data-role="edit" type="button">Редактировать профиль</button>
-        <button class="shop-profile-menu-item" data-role="logout" type="button">Выйти</button>
+        ${window.ShopMiniApp?.active ? '' : '<button class="shop-profile-menu-item" data-role="logout" type="button">Выйти</button>'}
       `;
       actionsWrap.appendChild(menu);
     }
@@ -28736,9 +28794,10 @@ function renderSheetAddressList() {
     const navigationGeneration = shopNavigationGeneration;
     const returnNav = document.querySelector('.shop-nav-btn.is-active')?.dataset.tab || "menu";
     const isMobile = window.matchMedia("(max-width: 768px)").matches;
-    const me=await fetchMeSafe();
+    const me=window.ShopMiniApp?.active ? await authorizeMiniApp('profile') : await fetchMeSafe();
     if(navigationGeneration!==shopNavigationGeneration)return;
     if(!me){
+      if (window.ShopMiniApp?.active) return;
       openLoginSheet({returnNav, activeNav: ordersOnly && !returnToProfile && sourceScreen !== "profile" ? "orders" : "profile", onSuccess:customer=>{
         if(typeof onLoginSuccess==='function')onLoginSuccess(customer);
         else void openProfileSheet({initialTab,ordersOnly,sourceScreen,returnToProfile,forceModal});
@@ -29165,7 +29224,8 @@ function renderSheetAddressList() {
   }
 
   async function requireAuthForCheckout({ isSheet }) {
-    const me = await fetchMeSafe();
+    const me = window.ShopMiniApp?.active ? await authorizeMiniApp('checkout') : await fetchMeSafe();
+    if (window.ShopMiniApp?.active && !me) return false;
     if (me) {
       if (document.body?.classList?.contains("page-kso")) return true;
       if (hasCompletedCustomerName(me)) return true;
@@ -35272,7 +35332,7 @@ function setBottomNavActive(tab) {
           : null;
         const finalPricing = buildFinalCheckoutPricingSnapshotForSubmit();
         if (!finalPricing.ok || !finalPricing.snapshot || finalPricing.snapshot.visible === false) {
-          alert("Заказ пересчитывается. Попробуйте оформить ещё раз.");
+          showCheckoutToast("Заказ пересчитывается. Попробуйте оформить ещё раз.");
           queueCartPricingSummaryUi("submit-final-snapshot-mismatch");
           return;
         }
@@ -35605,7 +35665,9 @@ function setBottomNavActive(tab) {
       if (!isAuthed && !isKsoCheckout) {
         const authorized = await requireAuthForCheckout({ isSheet: !!isSheet });
         if (!authorized) return;
-        return;
+        if (!window.ShopMiniApp?.active || !isCheckoutViewCurrent()) return;
+        me = getCustomerCache();
+        if (!me || !getCustomerToken()) return;
       }
 
       if (!isKsoCheckout && !hasCompletedCustomerName(me)) {
@@ -35849,13 +35911,13 @@ function setBottomNavActive(tab) {
       } catch (e) {
         console.error(e);
         if (!(e.message === "MIN_ORDER" && deliveryRules.minOrder > 0)) {
-          alert(getCheckoutOrderErrorMessage(e));
+          showCheckoutToast(getCheckoutOrderErrorMessage(e));
           setCheckoutSubmitting(false);
           setCheckoutSubmitLabel();
           return;
         }
         if (e.message === "MIN_ORDER" && deliveryRules.minOrder > 0) {
-          alert(`Минимальная сумма заказа ${money(deliveryRules.minOrder)}.`);
+          showCheckoutToast(`Минимальная сумма заказа ${money(deliveryRules.minOrder)}.`);
           setCheckoutSubmitting(false);
           setCheckoutSubmitLabel();
           return;
@@ -35863,6 +35925,12 @@ function setBottomNavActive(tab) {
         setCheckoutSubmitting(false);
         setCheckoutSubmitLabel();
       }
+        } catch (error) {
+          console.error('CHECKOUT_PREPARATION_FAILED',error);
+          if (isCheckoutViewCurrent() && getCustomerToken()) {
+            const code = /^[A-Z][A-Z0-9_]{0,79}$/.test(error?.message || '') ? ` (${error.message})` : '';
+            showCheckoutToast(`Не удалось подготовить заказ. Повторите попытку.${code}`);
+          }
         } finally {
           checkoutSubmitInProgress = false;
           if (checkoutSubmitting) setCheckoutSubmitting(false);

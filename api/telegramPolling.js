@@ -160,7 +160,7 @@ function createTelegramPolling(db, handleUpdate, options = {}) {
       locked = Number(lock.acquired) === 1;
       if (!locked || signal.aborted) return;
       await conn.query('INSERT IGNORE INTO auth_telegram_polling (bot_key) VALUES (?)', [key]);
-      const [claim] = await conn.query(`UPDATE auth_telegram_polling SET owner=?,lease_until=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL ? SECOND)
+      const [claim] = await conn.query(`UPDATE auth_telegram_polling SET owner=?,ready_at=NULL,lease_until=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL ? SECOND)
         WHERE bot_key=? AND (lease_until IS NULL OR lease_until<UTC_TIMESTAMP(6))`, [owner, LEASE_SECONDS, key]);
       if (!claim.affectedRows) return;
       claimed = true;
@@ -182,16 +182,21 @@ function createTelegramPolling(db, handleUpdate, options = {}) {
                 signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
               });
             }
+            await conn.query('UPDATE auth_telegram_polling SET ready_at=UTC_TIMESTAMP(6) WHERE bot_key=? AND owner=?',[key,owner]);
             worker.ready = true;
           }
           const [renewed] = await conn.query(`UPDATE auth_telegram_polling SET lease_until=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL ? SECOND)
             WHERE bot_key=? AND owner=? AND lease_until>UTC_TIMESTAMP(6)`, [LEASE_SECONDS, key, owner]);
           if (!renewed.affectedRows) throw new Error('TELEGRAM_POLLING_LEASE_LOST');
           worker.requestStarted = Date.now();
-          const data = await request(base, 'getUpdates', {
-            offset, timeout: LONG_POLL_SECONDS, limit: 100, allowed_updates: ['message', 'callback_query', 'my_chat_member'],
-          }, { signal: AbortSignal.any([signal, AbortSignal.timeout(35000)]) });
-          worker.requestStarted = null;
+          let data;
+          worker.polling = true;
+          try {
+            data = await request(base, 'getUpdates', {
+              offset, timeout: LONG_POLL_SECONDS, limit: 100, allowed_updates: ['message', 'callback_query', 'my_chat_member'],
+            }, { signal: AbortSignal.any([signal, AbortSignal.timeout(35000)]) });
+            worker.requestStarted = null;
+          } finally { worker.polling = false; }
           for (const update of [...data.result].sort((a, b) => a.update_id - b.update_id)) {
             if (signal.aborted) break;
             if (!Number.isSafeInteger(update.update_id) || update.update_id < 0) throw new Error('TELEGRAM_UPDATE_INVALID');
@@ -250,7 +255,10 @@ function createTelegramPolling(db, handleUpdate, options = {}) {
       if (pollingOwnsToken(row.bot_token, env)) desired.set(botIdentity(row.bot_token), row.bot_token);
     }
     for (const [id, worker] of workers) {
-      if ((!desired.has(id) && !worker.handlingUpdate) || (desired.has(id) && desired.get(id) !== worker.token)) worker.controller.abort();
+      // Let an idle in-flight poll finish normally. A new operation can reuse it
+      // immediately, without the orphan-request fence required after an abort.
+      if ((!desired.has(id) && !worker.handlingUpdate && !worker.polling)
+          || (desired.has(id) && desired.get(id) !== worker.token)) worker.controller.abort();
       else if (worker.claimed && !worker.controller.signal.aborted) {
         try {
           const [renewed] = await worker.conn.query(`UPDATE auth_telegram_polling SET lease_until=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL ? SECOND)
@@ -296,6 +304,13 @@ function createTelegramPolling(db, handleUpdate, options = {}) {
       await Promise.all([...workers.values()].map(worker => worker.done));
     },
     activeBotIds() { return [...workers.values()].filter(w => w.ready && !w.controller.signal.aborted).map(w => w.id); },
+    async isReady(token) {
+      const key = botKey(token), lockName = `tg-poll:${key.toString('hex').slice(0,48)}`;
+      const [[row]] = await db.query(`SELECT owner IS NOT NULL AND ready_at IS NOT NULL
+        AND lease_until>UTC_TIMESTAMP(6) AND IS_USED_LOCK(?) IS NOT NULL AS ready
+        FROM auth_telegram_polling WHERE bot_key=?`,[lockName,key]);
+      return Number(row?.ready)===1;
+    },
   };
 }
 

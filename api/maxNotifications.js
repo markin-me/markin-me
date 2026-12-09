@@ -31,4 +31,8 @@ async function sendNewOrderMaxNotification(tenantId, storeId, orderPayload, { db
   }
 }
 
-module.exports = { sendNewOrderMaxNotification };
+async function sendCustomerOrderStatus(tenantId,storeId,order,{db}) {
+  return require('./helpers/customerOrderNotifications').sendCustomerOrderStatus(tenantId,storeId,order,{db,provider:'max'});
+}
+
+module.exports = { sendNewOrderMaxNotification, sendCustomerOrderStatus };

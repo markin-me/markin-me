@@ -5003,6 +5003,7 @@
   // Customer token/cache
   // -----------------------------
   function getCustomerToken() {
+    if (window.ShopMiniApp?.active) return window.ShopMiniApp.token;
     try { return localStorage.getItem(CUSTOMER_TOKEN_KEY) || ""; } catch { return ""; }
   }
   function dispatchCustomerProfileChanged(reason) {
@@ -5041,6 +5042,11 @@
   }
 
   function setCustomerToken(t) {
+    if (window.ShopMiniApp?.active) {
+      window.ShopMiniApp.token = t;
+      dispatchCustomerProfileChanged("token");
+      return;
+    }
     try {
       if (getCustomerToken() !== String(t || "")) {
         localStorage.removeItem(CUSTOMER_CACHE_KEY);
@@ -5053,6 +5059,12 @@
     dispatchCustomerProfileChanged("token");
   }
   function setCustomerCache(c) {
+    if (window.ShopMiniApp?.active) {
+      window.ShopMiniApp.customer = c;
+      syncHeaderProfilePhoto(c);
+      dispatchCustomerProfileChanged("cache");
+      return;
+    }
     try {
       if (!c) localStorage.removeItem(CUSTOMER_CACHE_KEY);
       else localStorage.setItem(CUSTOMER_CACHE_KEY, JSON.stringify(c));
@@ -5061,6 +5073,7 @@
     dispatchCustomerProfileChanged("cache");
   }
   function getCustomerCache() {
+    if (window.ShopMiniApp?.active) return window.ShopMiniApp.customer;
     try {
       const raw = localStorage.getItem(CUSTOMER_CACHE_KEY);
       const cached = raw ? JSON.parse(raw) : null;
@@ -5142,6 +5155,12 @@
     if (typeof window.syncBenefitsBadgesUi === "function") {
       window.syncBenefitsBadgesUi(0);
     }
+  }
+  function expireMiniAppSession() {
+    if (!window.ShopMiniApp?.active || !getCustomerToken()) return;
+    window.ShopMiniApp.invalidate();
+    clearCustomer({fullReset:true});
+    window.dispatchEvent(new CustomEvent('shop:mini-app-expired'));
   }
   captureReferralCodeFromUrl();
 
@@ -5278,6 +5297,9 @@
   }
 
   async function fetchShopJsonAttempt(url, opts = {}) {
+    if (window.ShopMiniApp?.active && !url.startsWith('/api/public/auth/mini-app/')) {
+      await window.ShopMiniApp.bootstrap(apiJson,Number(getActiveStoreId()));
+    }
     const requestScope = checkoutSettingsScope();
     const catalogRequestGeneration = catalogGeneration;
     const token = getCustomerToken();
@@ -5327,6 +5349,7 @@
       const e = new Error(err);
       e.httpStatus = res.status;
       e.payload = json || null;
+      if (res.status === 401 && err === 'UNAUTHORIZED' && token && token === getCustomerToken()) expireMiniAppSession();
       throw e;
     }
     return json;
@@ -6361,7 +6384,10 @@
           }
         }
         if (payload.type === "customer.ready") shopRealtimeCustomerReady = true;
-        if (payload.type === "customer.expired") shopRealtimeCustomerReady = false;
+        if (payload.type === "customer.expired") {
+          shopRealtimeCustomerReady = false;
+          if (token === getCustomerToken()) expireMiniAppSession();
+        }
         if (payload.type === "order.result") {
           const job = shopRealtimeRequests.get(payload.request_id);
           if (job) {
@@ -12904,6 +12930,19 @@ function showProductView() {
     return request;
   }
   window.loadShopMeBootstrap = loadMeBootstrap;
+  if (window.ShopMiniApp?.active) {
+    let addressSessionToken = null;
+    window.addEventListener('shop:mini-app-authorized', () => {
+      syncHeaderProfilePhoto(window.ShopMiniApp.customer);
+      dispatchCustomerProfileChanged('mini-app');
+      const token = getCustomerToken();
+      if (token !== addressSessionToken) {
+        addressSessionToken = token;
+        void refreshAddressState({force:true}).catch(error => console.error('MINI_APP_ADDRESS_REFRESH_FAILED',error.name));
+      }
+    });
+    void window.ShopMiniApp.bootstrap(apiJson,Number(getActiveStoreId()));
+  }
 
   function pickDefaultAddress(list) {
     const arr = Array.isArray(list) ? list : [];

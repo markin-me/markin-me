@@ -3543,10 +3543,12 @@
   }
 
   function getCustomerToken() {
+    if (window.ShopMiniApp?.active) return window.ShopMiniApp.token;
     try { return String(localStorage.getItem(customerTokenKey) || ""); } catch { return ""; }
   }
 
   function getCustomerCache() {
+    if (window.ShopMiniApp?.active) return window.ShopMiniApp.customer;
     try {
       const raw = localStorage.getItem(customerCacheKey);
       const cached = raw ? JSON.parse(raw) : null;
@@ -3671,7 +3673,8 @@
   function syncServerChatIdentity() {
     if (isAdminClientChatMode) return;
     const token = getCustomerToken();
-    if (chatIdentity?.token === token || chatIdentityRequest?.token === token) return;
+    if (chatIdentity?.token === token) return;
+    if (chatIdentityRequest?.token === token) return chatIdentityRequest.pending;
     const generation = ++chatIdentityGeneration;
     const previous = chatIdentity;
     const pendingSourceId=Number(chatClientProfile?.id || 0);
@@ -3717,6 +3720,7 @@
     }).finally(() => {
       if (chatIdentityRequest?.pending === pending) chatIdentityRequest = null;
     });
+    return pending;
   }
 
   async function lockChatIdentityBootstrap(request) {
@@ -4346,11 +4350,12 @@
     if (!isChatSettingsRequest && !isPushSettingsRequest && chatRuntimeSettings.isEnabled === false) {
       throw createChatDisabledAbortError();
     }
-    const customerToken = options.customerToken ?? (isAdminClientChatMode ? getCustomerToken() : chatIdentity?.token);
+    const accountPreferencesRequest = isPushSettingsRequest && requestUrl.split('?')[0].endsWith('/preferences') && !!getCustomerToken() && !getCustomerToken().startsWith('g_');
+    const customerToken = options.customerToken ?? (isAdminClientChatMode || accountPreferencesRequest ? getCustomerToken() : chatIdentity?.token);
     if (customerToken) headers["x-customer-token"] = customerToken;
     const clientId = getActiveChatClientId();
     const isIdentityRequest = requestUrl.startsWith(CHAT_TEMP_API_BASE + "/identity");
-    if (!isAdminClientChatMode && !isIdentityRequest && requestUrl.startsWith(CHAT_TEMP_API_BASE) && !clientId) {
+    if (!isAdminClientChatMode && !accountPreferencesRequest && !isIdentityRequest && requestUrl.startsWith(CHAT_TEMP_API_BASE) && !clientId) {
       throw new DOMException("Chat identity is not loaded", "AbortError");
     }
 
@@ -4365,7 +4370,8 @@
     });
 
     const json = await res.json().catch(function () { return null; });
-    if (!isAdminClientChatMode && !isIdentityRequest && requestUrl.startsWith(CHAT_TEMP_API_BASE)) {
+    if (accountPreferencesRequest && customerToken !== getCustomerToken()) throw new DOMException('Customer identity changed', 'AbortError');
+    if (!isAdminClientChatMode && !accountPreferencesRequest && !isIdentityRequest && requestUrl.startsWith(CHAT_TEMP_API_BASE)) {
       if (clientId !== getActiveChatClientId() || customerToken !== chatIdentity?.token) {
         throw new DOMException("Chat identity changed", "AbortError");
       }
@@ -7557,6 +7563,7 @@
   }
 
   async function getWebPushPreferences() {
+    if (!getCustomerToken() || getCustomerToken().startsWith('g_')) await syncServerChatIdentity();
     const json = await chatApiJson(CHAT_TEMP_API_BASE + "/push/preferences");
     const data = json && json.data ? json.data : {};
     let statuses = Array.isArray(data.statuses) ? data.statuses : [];
@@ -7577,6 +7584,7 @@
   }
 
   async function saveWebPushPreferences(preferences) {
+    if (!getCustomerToken() || getCustomerToken().startsWith('g_')) await syncServerChatIdentity();
     const json = await chatApiJson(CHAT_TEMP_API_BASE + "/push/preferences", {
       method: "PUT",
       body: { preferences: normalizeWebPushPreferences(preferences) },

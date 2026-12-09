@@ -18,9 +18,15 @@ const MAX_CODE_ATTEMPTS = 5;
 const MAX_ACCOUNT_REQUESTS_PER_WINDOW = 5;
 const MAX_IP_REQUESTS_PER_WINDOW = 20;
 const REQUEST_WINDOW_MINUTES = 15;
+const MINI_APP_CONTACT_COOLDOWN_SECONDS = 3;
 const ACCOUNT_TYPES = new Set(['customer', 'employee']);
 const PROVIDERS = new Set(['max', 'tg']);
 const CODE_PURPOSES = new Set(['login', 'password_reset', 'phone_verify']);
+let eventsHub = null;
+function setEventsHub(hub) { eventsHub = hub; }
+function publishCustomerMessengerChanged(tenantId, customerId) {
+  eventsHub?.publish(tenantId, 0, 'customer.messengers.changed', {customer_id:Number(customerId)});
+}
 
 class MessengerAuthError extends Error {
   constructor(code, status = 400, details = null) {
@@ -664,6 +670,7 @@ async function completeLinkChallenge(db, rawProvider, providerUserId, rawToken, 
       provider, providerUserId: normalizedProviderUserId, phone: confirmedPhone,
     });
     await conn.commit();
+    if (scope.accountType === 'customer') publishCustomerMessengerChanged(scope.tenantId,scope.accountId);
     return { matched: true, ok: true, context, scope, provider, customer, phoneConflict: Boolean(customer?.conflict) };
   } catch (error) {
     try { await conn.rollback(); } catch (_) {}
@@ -728,6 +735,11 @@ async function unlinkAccountChannel(db, rawScope, rawProvider, options = {}) {
       await conn.query('DELETE FROM auth_account_links WHERE id=?', [Number(account.id)]);
     }
     if (scope.accountType === 'customer') {
+      await conn.query(`UPDATE cust_customer_sessions s JOIN auth_browser_requests r
+        ON r.tenant_id=s.tenant_id AND r.result_session_id=s.id AND r.mini_app_context IS NOT NULL
+        SET s.is_active=0,s.revoked_at=UTC_TIMESTAMP()
+        WHERE r.tenant_id=? AND r.account_type='customer' AND r.account_id=? AND r.provider=?`,
+      [scope.tenantId,scope.accountId,provider]);
       await conn.query("UPDATE auth_browser_requests SET state='cancelled' WHERE tenant_id=? AND account_type='customer' AND (account_id=? OR provider_user_id=?) AND provider=? AND state IN ('pending','started','confirmed')",[scope.tenantId,scope.accountId,unlinkedChannels[0]?.provider_user_id || null,provider]);
       await conn.query(`UPDATE auth_browser_requests SET result_session_id=NULL
         WHERE tenant_id=? AND account_type='customer' AND account_id=? AND provider=? AND state='consumed' AND result_session_id IS NOT NULL`,
@@ -764,6 +776,7 @@ async function unlinkAccountChannel(db, rawScope, rawProvider, options = {}) {
     }
     await conn.commit();
     if(scope.accountType==='customer')console.info('CUSTOMER_MESSENGER_UNLINKED',{tenantId:scope.tenantId,provider,accountRef:crypto.createHash('sha256').update(`${scope.tenantId}:${scope.accountId}`).digest('hex').slice(0,16)});
+    if(scope.accountType==='customer')publishCustomerMessengerChanged(scope.tenantId,scope.accountId);
     return { ok: true, linked: false };
   } catch (error) {
     try { await conn.rollback(); } catch (_) {}
@@ -1143,13 +1156,16 @@ async function processWebhookEvent(db, rawProvider, update, handler, namespace =
   }
 }
 
-function browserBinding(req, res, accountType = 'employee') {
-  let binding = String(req.cookies?.messenger_browser || '');
+function browserBinding(req, res, accountType = 'employee', options = {}) {
+  const miniApp = accountType === 'customer' && options.miniApp === true;
+  const cookieName = miniApp ? 'messenger_mini_app' : 'messenger_browser';
+  let binding = String(req.cookies?.[cookieName] || '');
   if (!/^[A-Za-z0-9_-]{43}$/.test(binding)) {
     binding = randomPublicId();
   }
-  res.cookie('messenger_browser', binding, { httpOnly: true, sameSite: 'strict', secure: req.secure,
-    path: '/api', maxAge: (accountType === 'customer' ? 30 : 10) * 60 * 1000 });
+  res.cookie(cookieName, binding, { httpOnly: true, sameSite: miniApp ? 'none' : 'strict', secure: miniApp || req.secure,
+    ...(miniApp ? { partitioned: true } : {}),
+    path: '/api', maxAge: (miniApp ? 60 : accountType === 'customer' ? 30 : 10) * 60 * 1000 });
   return binding;
 }
 
@@ -1219,7 +1235,7 @@ async function restoreVerifiedBrowserContact(conn, request, uid) {
   request.contact_verified_at = true;
 }
 
-async function createBrowserRequest(db, { tenantId, accountType, provider, binding, ipAddress, purpose='login', guestSessionHash=null, requestedPhone=null, completionContext=null }) {
+async function createBrowserRequest(db, { tenantId, accountType, provider, binding, ipAddress, purpose='login', guestSessionHash=null, requestedPhone=null, completionContext=null, miniAppContext=null }) {
   await assertBrowserSchema(db);
   if (!['customer','employee'].includes(accountType)) throw new MessengerAuthError('INVALID_ACCOUNT_SCOPE');
   if(!['login','password_reset','profile_link'].includes(purpose)||(accountType==='customer'&&purpose==='password_reset')
@@ -1227,14 +1243,38 @@ async function createBrowserRequest(db, { tenantId, accountType, provider, bindi
     || (guestSessionHash&&(accountType!=='customer'||!['profile_link','login'].includes(purpose)||!Buffer.isBuffer(guestSessionHash)||guestSessionHash.length!==32)))throw new MessengerAuthError('INVALID_AUTH_PURPOSE');
   normalizeProvider(provider);
   const hash = ipHash(ipAddress);
-  const [[rate]] = await db.query('SELECT COUNT(*) n FROM auth_browser_requests WHERE ip_hash=? AND created_at>DATE_SUB(NOW(),INTERVAL 15 MINUTE)', [hash]);
-  if (Number(rate.n) >= 20) throw new MessengerAuthError('LOGIN_RATE_LIMITED', 429);
+  if (miniAppContext) {
+    // Supplied only by the Mini App route after server-side initData verification,
+    // under its tenant lock, so checking the cooldown and creating the request are serialized.
+    if (accountType !== 'customer' || purpose !== 'login' || miniAppContext.provider !== provider
+        || !/^[1-9][0-9]{0,19}$/.test(miniAppContext.uid || '')
+        || !Number.isSafeInteger(miniAppContext.storeId) || miniAppContext.storeId <= 0
+        || !/^[a-f0-9]{64}$/.test(miniAppContext.botHash || '')
+        || !/^[A-Za-z0-9_-]{43}$/.test(miniAppContext.launchId || ''))
+      throw new MessengerAuthError('INVALID_MINI_APP_CONTEXT');
+    const [[rate]] = await db.query(`SELECT
+      GREATEST(0,TIMESTAMPDIFF(SECOND,NOW(),DATE_ADD(MAX(created_at),INTERVAL ? SECOND))) retry_after
+      FROM auth_browser_requests WHERE tenant_id=? AND account_type='customer' AND provider=? AND provider_user_id=?
+        AND mini_app_context IS NOT NULL AND mini_app_launch_hash IS NULL
+        AND created_at>DATE_SUB(NOW(),INTERVAL ? SECOND)`,
+    [MINI_APP_CONTACT_COOLDOWN_SECONDS,tenantId,provider,miniAppContext.uid,MINI_APP_CONTACT_COOLDOWN_SECONDS]);
+    if (Number(rate.retry_after) > 0) throw new MessengerAuthError('LOGIN_RATE_LIMITED',429,{retryAfter:Number(rate.retry_after)});
+  } else {
+    const [[rate]] = await db.query(`SELECT COUNT(*) n,
+      GREATEST(1,TIMESTAMPDIFF(SECOND,NOW(),DATE_ADD(MIN(created_at),INTERVAL 15 MINUTE))) retry_after
+      FROM auth_browser_requests WHERE ip_hash=? AND mini_app_context IS NULL
+        AND created_at>DATE_SUB(NOW(),INTERVAL 15 MINUTE)`, [hash]);
+    if (Number(rate.n) >= 20) throw new MessengerAuthError('LOGIN_RATE_LIMITED', 429, {retryAfter:Number(rate.retry_after)});
+  }
   const publicId = randomPublicId(), token = `b_${crypto.randomBytes(30).toString('base64url')}`;
   const expiresMinutes = purpose === 'profile_link' ? 10 : 3;
   await db.query(`INSERT INTO auth_browser_requests
     (public_id,token_hash,browser_hash,ip_hash,tenant_id,account_type,provider,purpose,guest_session_hash,requested_phone,expires_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,DATE_ADD(NOW(),INTERVAL ? MINUTE))`,
   [publicId,tokenHash(token),tokenHash(binding),hash,tenantId,accountType,provider,purpose,guestSessionHash,requestedPhone,expiresMinutes]);
+  if (miniAppContext) await db.query(
+    'UPDATE auth_browser_requests SET provider_user_id=?,mini_app_context=? WHERE public_id=?',
+    [miniAppContext.uid,JSON.stringify(miniAppContext),publicId]);
   if(accountType==='customer' && completionContext)await db.query(
     'UPDATE auth_browser_requests SET completion_context=? WHERE public_id=? AND tenant_id=? AND account_type=\'customer\'',
     [JSON.stringify(completionContext),publicId,tenantId]);
@@ -1265,6 +1305,12 @@ async function browserBotAction(db, { tenantId, provider, token, providerUserId,
     if (contact && !rows.length) { await conn.rollback(); return {ok:false,matched:false}; }
     if (contact && rows.length !== 1) throw new MessengerAuthError('CONTACT_REQUEST_AMBIGUOUS');
     const r = rows[0], uid = String(providerUserId);
+    if (r?.mini_app_context) {
+      const mini = require('./helpers/miniAppAuth'), meta = mini.context(r);
+      const config = await require('./messengerDelivery').getTenantBotConfig(conn,tenantId,provider,{customer:true});
+      if (meta.uid!==uid || meta.provider!==provider || meta.botHash!==mini.hash(config.token).toString('hex'))
+        throw new MessengerAuthError('BOT_SCOPE_MISMATCH',403);
+    }
     customerAction=r?.account_type==='customer';
     if (customerAction && contact && !contactTarget) {
       await conn.rollback();return {ok:true,silent:true,accountType:'customer'};
@@ -1489,7 +1535,8 @@ async function browserBotAction(db, { tenantId, provider, token, providerUserId,
     await conn.query("UPDATE auth_browser_requests SET state='confirmed',account_id=?,expires_at=IF(account_type='customer',DATE_ADD(NOW(),INTERVAL 10 MINUTE),expires_at) WHERE public_id=?",[accountId,r.public_id]);
     if(customerAction)await syncBrowserCleanupDeadline(conn,r.public_id);
     await conn.commit();
-    return { ok:true,confirmed:true,purpose:r.purpose,accountType:r.account_type,context:r.purpose==='profile_link'?'PROFILE_LINK':r.account_type==='customer'?'LOGIN':undefined,guestConfirmed:r.purpose==='profile_link',autoConfirmed:Boolean(contact) };
+    if(customerAction)publishCustomerMessengerChanged(tenantId,accountId);
+    return { ok:true,confirmed:true,purpose:r.purpose,accountType:r.account_type,context:r.purpose==='profile_link'?'PROFILE_LINK':r.account_type==='customer'?'LOGIN':undefined,guestConfirmed:r.purpose==='profile_link',autoConfirmed:Boolean(contact),...(r.mini_app_context?{silent:true}:{}) };
   } catch (error) {
     await conn.rollback();
     if (error instanceof MessengerAuthError) {
@@ -1594,7 +1641,7 @@ async function finalizeCustomerBrowserRequest(db,{tenantId,requestId}) {
   return completed;
 }
 
-async function consumeBrowserRequest(db, { tenantId, accountType, requestId, binding, guestToken, storeId=1, cancel, onVerified }) {
+async function consumeBrowserRequest(db, { tenantId, accountType, requestId, binding, guestToken, storeId=1, cancel, onVerified, miniAppContext }) {
   const conn=await db.getConnection();
   let cleanupOutcome = null;
   try {
@@ -1603,6 +1650,12 @@ async function consumeBrowserRequest(db, { tenantId, accountType, requestId, bin
     const [rows]=await conn.query('SELECT *, (expires_at>NOW()) AS valid FROM auth_browser_requests WHERE public_id=? AND tenant_id=? AND account_type=? FOR UPDATE',[requestId,tenantId,accountType]);
     const r=rows[0];
     if (!r || !safeEqual(r.browser_hash,tokenHash(binding || ''))) throw new MessengerAuthError('REQUEST_INVALID',403);
+    if(r.mini_app_context){
+      const meta=require('./helpers/miniAppAuth').context(r);
+      if(!miniAppContext || meta.launchId!==miniAppContext.launchId || meta.uid!==miniAppContext.uid
+          || meta.provider!==miniAppContext.provider || meta.storeId!==storeId)
+        throw new MessengerAuthError('MINI_APP_CONTEXT_REQUIRED',403);
+    }
     if(r.guest_session_hash){
       if(accountType==='customer' && r.state==='consumed' && r.result_session_id){
         const [[session]]=await conn.query('SELECT id FROM cust_customer_sessions WHERE tenant_id=? AND customer_id=? AND id=? AND token=? AND is_active=1 AND revoked_at IS NULL',[tenantId,r.account_id,r.result_session_id,guestToken]);
@@ -1710,6 +1763,7 @@ async function verifyEmployeeBrowserCode(db,options){
 }
 
 module.exports = {
+  setEventsHub,
   finalizeCustomerBrowserRequest,
   verifyCustomerBrowserCode,
   verifyEmployeeBrowserCode,

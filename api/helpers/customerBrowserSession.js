@@ -29,12 +29,18 @@ function requestFromCompletionContext(context) {
   async function customerBrowserSession(conn,r,req,afterCommit){
     const tenantId=Number(r.tenant_id);
     let token=crypto.randomUUID?crypto.randomUUID().replaceAll('-',''):crypto.randomBytes(16).toString('hex');
+    if(r.mini_app_context)token='ma_'+token;
     if(r.result_session_id){
       const [[session]]=await conn.query("SELECT token FROM cust_customer_sessions WHERE tenant_id=? AND customer_id=? AND id=? AND store_id=? AND auth_strength='strong' AND is_active=1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>UTC_TIMESTAMP()) FOR UPDATE",[tenantId,r.account_id,r.result_session_id,helpers.getStoreId(req)]);
       if(!session)throw new MessengerAuthError('REQUEST_EXPIRED',409);
       token=session.token;
     }else{
       await dualWriteSession(conn,{tenantId,storeId:helpers.getStoreId(req),customerId:r.account_id,token,expiresAt:null,isActive:1,authStrength:'strong',userAgent:String(req.headers['user-agent']||'').slice(0,500),ipAddress:String(req.ip||'').slice(0,64)});
+      if(r.mini_app_context){
+        await conn.query(`UPDATE auth_browser_requests r JOIN cust_customer_sessions s
+          ON s.tenant_id=r.tenant_id AND s.token=? SET r.result_session_id=s.id,r.account_id=?
+          WHERE r.public_id=? AND r.tenant_id=?`,[token,r.account_id,r.public_id,tenantId]);
+      }
       if(r.guest_session_hash){
         await require('../chatTemp').bindGuestChatForAuthorization(conn,tenantId,r.guest_session_hash,req);
         await customerAuth.promoteGuest(conn,tenantId,str(req.headers['x-customer-token']),r,helpers.getStoreId(req));

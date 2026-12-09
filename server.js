@@ -673,6 +673,7 @@ process.on('uncaughtException', (err) => {
 let ordersEvents;
 try {
   ordersEvents = createOrdersEventsHub();
+  require('./api/messengerAuth').setEventsHub(ordersEvents);
 } catch (err) {
   console.error('Ошибка инициализации ordersEvents:', err);
   process.exit(1);
@@ -2197,7 +2198,8 @@ app.post('/api/max/bots/:botKey/webhook', (req,res) => {
 // ------------------------------
 // API: Public (публичные роуты должны быть ПЕРЕД админскими)
 // ------------------------------
-const publicShopRouter = makePublicShopRouter({ db, helpers, ordersEvents, presenceService, paymentServiceClient: app.get('paymentServiceClient') });
+const publicShopRouter = makePublicShopRouter({ db, helpers, ordersEvents, presenceService, paymentServiceClient: app.get('paymentServiceClient'),
+  telegramPollingReady: token => telegramPolling.isReady(token) });
 app.set('synchronizeOrderOnlinePayment',publicShopRouter.synchronizeOnlinePayment);
 publicShopRouter.startPaymentReleaseWorker();
 app.use('/api/public', publicShopRouter);
@@ -2218,8 +2220,13 @@ function requireChatPermission(req, res, next) {
     return (async () => {
       const localTest = process.env.DB_NAME==='a1186497_test'
         && ['localhost','127.0.0.1','::1'].includes(getRequestRoutingHost(req));
-      if (!localTest && !await isTenantHost(req)) return res.status(404).json({ok:false,error:'TENANT_NOT_FOUND'});
-      const tenantId = Number(req._resolvedTenant?.id || 1);
+      const tenantHost = !localTest && await isTenantHost(req);
+      const accountPreferences = req.path === '/push/preferences' && ['GET','PUT'].includes(req.method)
+        && isTrustedAdminHost(getRequestRoutingHost(req)) && !isManagedTenantDomainRequest(req)
+        && Boolean(String(req.headers['x-customer-token'] || '').trim());
+      if (!localTest && !tenantHost && !accountPreferences) return res.status(404).json({ok:false,error:'TENANT_NOT_FOUND'});
+      const tenantId = Number(req._resolvedTenant?.id || (accountPreferences ? req.headers['x-tenant-id'] : 1));
+      if (!Number.isSafeInteger(tenantId) || tenantId <= 0) return res.status(400).json({ok:false,error:'INVALID_TENANT'});
       const requestedTenant = req.headers['x-tenant-id'] ?? req.query?.tenant_id;
       if (requestedTenant!=null && Number(requestedTenant)!==tenantId) {
         return res.status(403).json({ok:false,error:'TENANT_SCOPE_MISMATCH'});
