@@ -463,7 +463,16 @@ async function normalizeProductConfiguration(conn, tenantId, productId, configur
       WHERE va.tenant_id=? AND va.product_id=? AND (? OR va.variant_group_id=?) AND va.is_active=1 AND vg.is_active=1
       ORDER BY (va.variant_group_id=?) DESC, va.sort_order, vg.sort_order, vg.id`,
       [tenantId, productId, storedConfiguration, configuration.variant_group_id, configuration.variant_group_id]);
-    if (!groups.length && !storedConfiguration) fail();
+    if (!groups.length && !storedConfiguration) {
+      if (!optionProduct && depth === 0) fail('VARIANT_NOT_ASSIGNED');
+      const [activeVariants] = await conn.query(`SELECT va.variant_group_id
+        FROM prod_variant_assignments va
+        JOIN prod_variant_groups vg ON vg.tenant_id=va.tenant_id AND vg.id=va.variant_group_id
+        WHERE va.tenant_id=? AND va.product_id=? AND va.is_active=1 AND vg.is_active=1 LIMIT 1`,
+        [tenantId, productId]);
+      // An option product without variants is sold by quantity; discard its obsolete variant reference.
+      if (activeVariants.length) fail('VARIANT_NOT_ASSIGNED');
+    }
     // Stored selections follow the product's current variant assignment, as recipe rows do below.
     if (groups.length) {
       const values = typeof groups[0].values === 'string' ? JSON.parse(groups[0].values) : groups[0].values;
@@ -589,13 +598,17 @@ async function normalizeProductConfiguration(conn, tenantId, productId, configur
           && ((value.variant_group_id != null && Number(value.variant_group_id) !== Number(option.default_variant_group_id))
             || (value.variant_value_index != null && Number(value.variant_value_index) !== Number(option.default_variant_value_index)))) fail();
       const fixed = typeof option.configuration_json === 'string' ? JSON.parse(option.configuration_json) : option.configuration_json;
+      // The option's saved default may still reference a variant group that was replaced.
+      // Reconcile that trusted reference with the current assignment, as other stored selections do.
+      const usesStoredVariant = option.default_variant_group_id != null
+        && Number(value.variant_group_id ?? option.default_variant_group_id) === Number(option.default_variant_group_id);
       const selected = await normalizeProductConfiguration(conn, tenantId, Number(option.target_product_id), {
         variant_group_id: value.variant_group_id ?? fixed?.variant_group_id ?? option.default_variant_group_id ?? null,
         variant_value_index: value.variant_value_index ?? fixed?.variant_value_index ?? option.default_variant_value_index ?? null,
         ingredients: fixed?.ingredients || value.ingredients || [],
         ...((fixed?.option_items ?? value.option_items) != null
           ? { option_items: fixed?.option_items ?? value.option_items } : {}),
-      }, depth + 1, storedConfiguration || Boolean(fixed));
+      }, depth + 1, storedConfiguration || Boolean(fixed) || usesStoredVariant);
       result.option_items.push({ id, group_id: Number(option.group_id), qty, quantity: qty,
         title: option.product_name, name: option.product_name, target_product_id: Number(option.target_product_id),
         product_id: Number(option.target_product_id), ...selected,

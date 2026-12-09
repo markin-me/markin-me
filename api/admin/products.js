@@ -3210,6 +3210,76 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       [tenantId, productId, ...(seen.size ? [[...seen]] : [])]);
   }
 
+  async function syncProductVariantReferences(conn, tenantId, productId) {
+    const [options] = await conn.query("SELECT id,default_variant_group_id,default_variant_value_index,configuration_json FROM prod_option_items WHERE tenant_id=? AND target_type='product' AND target_product_id=?", [tenantId, productId]);
+    const optionIds = options.map(row => Number(row.id));
+    const optionIdSet = new Set(optionIds);
+    const [[assignment]] = await conn.query(`SELECT va.variant_group_id FROM prod_variant_assignments va
+      JOIN prod_variant_groups vg ON vg.tenant_id=va.tenant_id AND vg.id=va.variant_group_id
+      WHERE va.tenant_id=? AND va.product_id=? AND va.is_active=1 AND vg.is_active=1
+      ORDER BY va.sort_order,vg.sort_order,vg.id LIMIT 1`, [tenantId, productId]);
+    const variants = new Map();
+    async function selection(groupId, index) {
+      const key = JSON.stringify([groupId ?? null, index ?? null]);
+      if (!variants.has(key)) variants.set(key, normalizeProductConfiguration(conn, tenantId, productId, {
+        variant_group_id: groupId ?? assignment?.variant_group_id ?? null,
+        variant_value_index: index ?? null, ingredients: [],
+      }, 0, true, true).then(value => Object.fromEntries(
+        ['variant_group_id', 'variant_value_index', 'variant_label', 'variant_group', 'variants'].map(field => [field, value[field]]))));
+      return variants.get(key);
+    }
+    function parse(value) { return typeof value === 'string' ? JSON.parse(value) : value; }
+    async function reconcile(value, target) {
+      if (!value) return value;
+      if (target) Object.assign(value, await selection(value.variant_group_id, value.variant_value_index));
+      for (const item of value.option_items || []) {
+        if (Number(item.target_product_id ?? item.product_id) === productId || optionIdSet.has(Number(item.id))) {
+          await reconcile(item, true);
+          if (Object.prototype.hasOwnProperty.call(item, 'unit_id')) item.unit_id = item.variant_group?.unit_id ?? null;
+        }
+      }
+      return value;
+    }
+    for (const option of options) {
+      const chosen = await selection(option.default_variant_group_id, option.default_variant_value_index);
+      const config = parse(option.configuration_json);
+      const next = await reconcile(config && structuredClone(config), true);
+      if (Number(option.default_variant_group_id) !== Number(chosen.variant_group_id)
+          || option.default_variant_value_index !== chosen.variant_value_index || !isDeepStrictEqual(config, next)) {
+        await conn.query('UPDATE prod_option_items SET default_variant_group_id=?,default_variant_value_index=?,configuration_json=? WHERE tenant_id=? AND id=?',
+          [chosen.variant_group_id, chosen.variant_value_index, next == null ? null : JSON.stringify(next), tenantId, option.id]);
+      }
+    }
+    if (optionIds.length) {
+      const [settings] = await conn.query('SELECT * FROM prod_option_item_product_settings WHERE tenant_id=? AND option_item_id IN (?)', [tenantId, optionIds]);
+      for (const row of settings) {
+        const chosen = await selection(row.default_variant_group_id, row.default_variant_value_index);
+        const config = parse(row.configuration_json);
+        const next = await reconcile(config && structuredClone(config), true);
+        if ((Number(row.variant_override_enabled) === 1 && (Number(row.default_variant_group_id) !== Number(chosen.variant_group_id)
+            || row.default_variant_value_index !== chosen.variant_value_index)) || !isDeepStrictEqual(config, next)) {
+          await conn.query(`UPDATE prod_option_item_product_settings SET default_variant_group_id=?,default_variant_value_index=?,configuration_json=?
+            WHERE tenant_id=? AND option_item_id=? AND product_id=? AND group_id=?`,
+          [Number(row.variant_override_enabled) === 1 ? chosen.variant_group_id : row.default_variant_group_id,
+            Number(row.variant_override_enabled) === 1 ? chosen.variant_value_index : row.default_variant_value_index,
+            next == null ? null : JSON.stringify(next), tenantId, row.option_item_id, row.product_id, row.group_id]);
+        }
+      }
+    }
+    const [parents] = optionIds.length ? await conn.query(`SELECT DISTINCT a.assign_id AS product_id FROM prod_option_assignments a
+      JOIN prod_option_items oi ON oi.tenant_id=a.tenant_id AND oi.group_id=a.group_id
+      WHERE a.tenant_id=? AND a.assign_type='product' AND oi.id IN (?)`, [tenantId, optionIds]) : [[]];
+    const productIds = [...new Set([productId, ...parents.map(row => Number(row.product_id))])];
+    for (const table of ['prod_combo_block_products', 'prod_auto_add_items']) {
+      const [rows] = await conn.query(`SELECT id,product_id,configuration_json FROM ${table} WHERE tenant_id=? AND product_id IN (?) AND configuration_json IS NOT NULL`, [tenantId, productIds]);
+      for (const row of rows) {
+        const config = parse(row.configuration_json);
+        const next = await reconcile(structuredClone(config), Number(row.product_id) === productId);
+        if (!isDeepStrictEqual(config, next)) await conn.query(`UPDATE ${table} SET configuration_json=? WHERE tenant_id=? AND id=?`, [JSON.stringify(next), tenantId, row.id]);
+      }
+    }
+  }
+
   async function saveEditorConfiguration(conn, tenantId, productId, config) {
     const invalid = code => { throw Object.assign(new Error(code), { status: 400 }); };
     if (!config || typeof config !== 'object' || !Array.isArray(config.option_group_ids)) invalid('BAD_EDITOR_CONFIGURATION');
@@ -3288,6 +3358,7 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
         else await conn.query('INSERT INTO prod_product_unit_links (tenant_id,product_id,unit_id,base_unit_id,factor) VALUES (?,?,?,?,?)', [tenantId, productId, unitId, baseUnitId, factor]);
       }
     }
+    await syncProductVariantReferences(conn, tenantId, productId);
   }
 
   router.post('/prod_products', async (req, res) => {
@@ -5179,7 +5250,7 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
       }
 
       const [assignments] = await db.query(
-        `SELECT a.*, p.name AS product_name
+        `SELECT a.*, p.name AS product_name, p.photos_json AS product_photos_json
          FROM prod_variant_assignments a
          JOIN prod_products p ON p.tenant_id=a.tenant_id AND p.id=a.product_id
          WHERE a.tenant_id=? AND a.variant_group_id=?
@@ -6487,9 +6558,20 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
         [tenantId, id]
       );
       if (!existing) return res.status(404).json({ ok: false, error: 'NOT_FOUND' });
-      const configuredProducts = Array.isArray(req.body.products) ? await Promise.all(req.body.products.map(async (product) => ({
-        ...product, configuration: await normalizeProductConfiguration(db, tenantId, Number(product.product_id), product.configuration ?? null),
-      }))) : null;
+      const [storedProducts] = Array.isArray(req.body.products) ? await db.query(
+        'SELECT product_id, configuration_json FROM prod_combo_block_products WHERE tenant_id=? AND block_id=?',
+        [tenantId, id]
+      ) : [[]];
+      const storedConfigurations = new Map(storedProducts.map(product => [Number(product.product_id),
+        typeof product.configuration_json === 'string' ? JSON.parse(product.configuration_json) : product.configuration_json ?? null]));
+      const configuredProducts = Array.isArray(req.body.products) ? await Promise.all(req.body.products.map(async product => {
+        const productId = Number(product.product_id);
+        const configuration = product.configuration ?? null;
+        const unchanged = storedConfigurations.has(productId)
+          && isDeepStrictEqual(storedConfigurations.get(productId), configuration);
+        return { ...product, configuration: unchanged ? storedConfigurations.get(productId)
+          : await normalizeProductConfiguration(db, tenantId, productId, configuration) };
+      })) : null;
       const title = helpers.strOrNull(req.body.title);
       const sortOrder = helpers.numOrNull(req.body.sort_order);
       const minSelect = req.body.min_select !== undefined ? Math.max(0, parseInt(req.body.min_select, 10) || 1) : null;
@@ -7063,25 +7145,33 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
 
           throw Object.assign(new Error('INVALID_LOCKED_OPTION'), { status: 400, response: { ok: false, error: 'INVALID_LOCKED_OPTION' } });
         }
-        const variantGroupIds = [...new Set(itemSettings.map((setting) => Number(setting.default_variant_group_id))
-          .filter((id) => Number.isInteger(id) && id > 0))];
         const allowedVariants = new Map();
-        if (variantGroupIds.length) {
+        if (itemSettings.length) {
           const productIds = [...new Set(groupItemRows.map((item) => Number(item.target_product_id)))];
           const [variantRows] = await conn.query(
             `SELECT va.product_id, va.variant_group_id, vg.\`values\` AS variant_values
              FROM prod_variant_assignments va
              JOIN prod_variant_groups vg ON vg.tenant_id=va.tenant_id AND vg.id=va.variant_group_id
              WHERE va.tenant_id=? AND va.is_active=1 AND vg.is_active=1
-               AND va.product_id IN (${productIds.map(() => '?').join(',')})
-               AND va.variant_group_id IN (${variantGroupIds.map(() => '?').join(',')})`,
-            [tenantId, ...productIds, ...variantGroupIds]
+               AND va.product_id IN (${productIds.map(() => '?').join(',')})`,
+            [tenantId, ...productIds]
           );
           variantRows.forEach((row) => allowedVariants.set(
             `${row.product_id}:${row.variant_group_id}`, helpers.safeJsonArray(row.variant_values)
           ));
         }
         for (const setting of itemSettings) {
+          const targetProductId = Number(itemById.get(Number(setting.option_item_id)).target_product_id);
+          const hasActiveVariants = [...allowedVariants.keys()].some(key => key.startsWith(`${targetProductId}:`));
+          if (!group?.allow_variants || !hasActiveVariants) {
+            setting.variant_override_enabled = false;
+            setting.default_variant_group_id = null;
+            setting.default_variant_value_index = null;
+            if (setting.configuration && typeof setting.configuration === 'object' && !Array.isArray(setting.configuration)) {
+              setting.configuration = { ...setting.configuration, variant_group_id: null,
+                variant_value_index: null, variant_label: '', variant_group: null, variants: [] };
+            }
+          }
           if (prepared) {
             const config = setting.configuration;
             if (config != null && (typeof config !== 'object' || Array.isArray(config)

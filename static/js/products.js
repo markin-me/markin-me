@@ -3282,17 +3282,21 @@
     if (!comboBlocksList || !comboBlocksEmptyHint) return;
     const blocks = state.comboBlocks || [];
     if (blocks.length === 0) {
-      comboBlocksList.innerHTML = "";
-      comboBlocksEmptyHint.classList.remove("hidden");
+      comboBlocksList.innerHTML = '';
+      comboBlocksEmptyHint.classList.remove('hidden');
       return;
     }
-    comboBlocksEmptyHint.classList.add("hidden");
-    comboBlocksList.innerHTML = blocks.map((b) => `
-      <div class="stage-item order-row ${Number(b.id) === Number(state.selectedComboBlockId) ? "is-active" : ""}" data-block-id="${b.id}" type="button">
-        <span class="stage-meta stage-text"><b>${escapeHtml(b.title || "")}</b><small>${(b.products_count ?? 0)} т.</small></span>
-        <span class="acc-spacer"></span>
-      </div>
-    `).join("");
+    comboBlocksEmptyHint.classList.add('hidden');
+    comboBlocksList.innerHTML = '<div class="options-row modification-table-head"><span>Блок</span><span>Товары</span><span>Минимум</span><span>Максимум</span></div>' +
+      blocks.slice().sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.id - b.id).map(block => `
+        <div class="options-row ${Number(block.id) === Number(state.selectedComboBlockId) ? 'is-active' : ''}" data-block-id="${block.id}" draggable="true">
+          <div class="options-row-title">${escapeHtml(block.title || '')}</div>
+          <div class="options-row-meta">${block.products_count ?? 0}</div>
+          <div class="options-row-meta">${block.min_select ?? 1}</div>
+          <div class="options-row-meta">${block.max_select ?? 1}</div>
+        </div>`).join('');
+    bindModificationListSorting(comboBlocksList, '[data-block-id]', 'blockId',
+      () => state.comboBlocks, apiPatchComboBlock, async () => { await loadComboBlocks(); renderComboBlocksList(); });
     comboBlocksList.querySelectorAll("[data-block-id]").forEach((row) => {
       row.addEventListener("click", () => {
         const blockId = Number(row.dataset.blockId);
@@ -3304,6 +3308,10 @@
   }
 
   async function openComboBlock(blockId) {
+    if (tabsState.activeKey === buildTabKey('combo', `combo-block-${blockId}`)) {
+      const tab = tabsState.tabs.find(tab => tab.key === tabsState.activeKey);
+      if (tab) saveCurrentTabEditingStateBeforeSwitch(tab);
+    }
     const block = state.comboBlocks.find((b) => Number(b.id) === blockId);
     if (!block) return;
     const activeTabKey = tabsState.activeKey;
@@ -3324,20 +3332,16 @@
       id: tabId,
       title: blockData.title || "Блок",
       onActivate: () => {
+        state.comboPanel.tabKey = buildTabKey('combo', tabId);
         state.selectedComboBlockId = blockId;
-        state.comboBlockDraft = { title: blockData.title, sort_order: blockData.sort_order ?? 0, min_select: blockData.min_select ?? 1, max_select: blockData.max_select ?? 1 };
-        state.comboBlockProducts = products;
-        showComboBlockDetails({ block: state.comboBlockDraft, products: state.comboBlockProducts }, { mode: "view" });
-        showProductFooterView();
+        const saved = editingCombos.get(tabId);
+        state.comboBlockDraft = saved ? deepClone(saved.blockDraft) : { title: blockData.title,
+          sort_order: blockData.sort_order ?? 0, min_select: blockData.min_select ?? 1, max_select: blockData.max_select ?? 1 };
+        state.comboBlockProducts = deepClone(saved ? saved.products : products);
+        showComboBlockDetails({ block: state.comboBlockDraft, products: state.comboBlockProducts }, { mode: 'edit' });
       },
       activate: true,
     });
-    state.comboPanel.tabKey = buildTabKey("combo", tabId);
-    state.selectedComboBlockId = blockId;
-    state.comboBlockDraft = { title: blockData.title, sort_order: blockData.sort_order ?? 0, min_select: blockData.min_select ?? 1, max_select: blockData.max_select ?? 1 };
-    state.comboBlockProducts = products;
-    showComboBlockDetails({ block: state.comboBlockDraft, products: state.comboBlockProducts }, { mode: "view" });
-    showProductFooterView();
   }
 
   async function saveComboBlock() {
@@ -3352,7 +3356,7 @@
     const maxSelect = Math.max(1, parseInt(comboBlockMaxSelectInput?.value, 10) || 1);
     const products = (state.comboBlockProducts || []).map((p, i) => ({
       product_id: p.product_id,
-      configuration: readSelectedProductConfiguration(p),
+      configuration: typeof p.configuration_json === 'string' ? JSON.parse(p.configuration_json) : p.configuration_json ?? null,
       sort_order: p.sort_order ?? i,
       is_default: p.is_default ? 1 : 0,
     }));
@@ -3364,20 +3368,18 @@
         const block = res?.data;
         if (!block || !block.id) throw new Error("Нет ответа от сервера");
         const oldKey = tabKey;
+        const savedProducts = deepClone(state.comboBlockProducts);
         replaceTabKey(oldKey, {
           type: "combo",
           id: `combo-block-${block.id}`,
           title: block.title || title,
           onActivate: () => {
+            state.comboPanel.tabKey = buildTabKey('combo', `combo-block-${block.id}`);
             state.selectedComboBlockId = block.id;
-            state.comboBlockDraft = { title: block.title, sort_order: block.sort_order ?? 0, min_select: block.min_select ?? 1, max_select: block.max_select ?? 1 };
-            state.comboBlockProducts = [];
-            showComboBlockDetails({ block: state.comboBlockDraft, products: [] }, { mode: "view" });
-            apiGetComboBlock(block.id).then((r) => {
-              if (r?.data?.products) state.comboBlockProducts = r.data.products.map((p) => ({ product_id: p.product_id, name: p.product_name, sort_order: p.sort_order, is_default: p.is_default ? 1 : 0, photo: p.product_photo || null, price: p.product_price ?? 0, has_variants: p.has_variants ? 1 : 0, configuration_json: p.configuration_json ?? null, has_changeable_composition: p.has_changeable_composition ? 1 : 0 }));
-              renderComboBlockProductsList();
-            });
-            showProductFooterView();
+            const saved = editingCombos.get(`combo-block-${block.id}`);
+            state.comboBlockDraft = deepClone(saved?.blockDraft || block);
+            state.comboBlockProducts = deepClone(saved?.products || savedProducts);
+            showComboBlockDetails({ block: state.comboBlockDraft, products: state.comboBlockProducts }, { mode: 'edit' });
           },
         });
         state.comboPanel.tabKey = buildTabKey("combo", `combo-block-${block.id}`);
@@ -3386,8 +3388,8 @@
         editingCombos.delete(String(tabKey).split(":")[1]);
         await loadComboBlocks();
         renderComboBlocksList();
-        showComboBlockDetails({ block: state.comboBlockDraft, products: state.comboBlockProducts }, { mode: "view" });
-        showProductFooterView();
+        editingCombos.delete(`combo-block-${state.selectedComboBlockId}`);
+        await openComboBlock(Number(state.selectedComboBlockId));
       } else {
         const id = state.selectedComboBlockId;
         if (!id) throw new Error("Блок не выбран");
@@ -3401,8 +3403,8 @@
           renderTabs();
         }
         state.comboBlockDraft = { title, sort_order: sortOrder, min_select: minSelect, max_select: Math.max(minSelect, maxSelect) };
-        showComboBlockDetails({ block: state.comboBlockDraft, products: state.comboBlockProducts }, { mode: "view" });
-        showProductFooterView();
+        editingCombos.delete(`combo-block-${state.selectedComboBlockId}`);
+        await openComboBlock(Number(state.selectedComboBlockId));
       }
     } catch (e) {
       console.error("saveComboBlock", e);
@@ -4868,7 +4870,7 @@ function buildOptionGroupPayload(formValues) {
       const isActive = group.id === state.selectedOptionGroupId;
       const disableSwitch = state.optionPanel.mode !== "view" || state.optionPanel.activeToggleBusy;
       return `
-        <div class="options-row ${isActive ? "is-active" : ""}" data-option-group-id="${group.id}">
+        <div class="options-row ${isActive ? "is-active" : ""}" data-option-group-id="${group.id}" draggable="true">
           <div>
             <div class="options-row-title">${escapeHtml(group.title || "")}</div>
           </div>
@@ -4885,6 +4887,26 @@ function buildOptionGroupPayload(formValues) {
         </div>
       `;
     }).join("");
+
+    makeSortable(listEl, '[data-option-group-id]', async () => {
+      const visibleIds = [...listEl.querySelectorAll('[data-option-group-id]')].map(row => Number(row.dataset.optionGroupId));
+      const visible = new Set(visibleIds);
+      const ordered = state.optionGroups.slice().sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.id - b.id);
+      let index = 0;
+      const nextIds = ordered.map(group => visible.has(Number(group.id)) ? visibleIds[index++] : Number(group.id));
+      if (nextIds.every((id, i) => id === Number(ordered[i].id))) return;
+      try {
+        for (const [position, id] of nextIds.entries()) {
+          const group = state.optionGroups.find(row => Number(row.id) === id);
+          if (Number(group.sort_order ?? 0) !== position * 10) await apiPatchOptionGroup(id, { sort_order: position * 10 });
+        }
+        await loadOptionGroups();
+        renderAllOptionGroupsLists();
+      } catch (error) {
+        showToast(error.message || 'Не удалось сохранить порядок опций.');
+        throw error;
+      }
+    });
 
     listEl.querySelectorAll("[data-option-group-id]").forEach((row) => {
       row.addEventListener("click", (event) => {
@@ -6332,37 +6354,41 @@ function openAutoAddGroupModal({ mode, group } = {}) {
     if (!emptyEl) emptyEl = variantsGroupsEmpty;
     if (!listEl) return;
 
-    const groups = getFilteredVariantGroups();
+    const groups = getFilteredVariantGroups().slice().sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.id - b.id);
     const disableSwitch = state.variantPanel.mode === "edit";
 
     emptyEl?.classList.toggle("hidden", groups.length > 0);
     listEl.classList.toggle("hidden", groups.length === 0);
 
-    listEl.innerHTML = groups.map((group) => {
+    listEl.innerHTML = '<div class="options-row modification-table-head"><span>Группа</span><span>Значения</span><span>Назначения</span><span>Активна</span></div>' + groups.map((group) => {
       const isActive = Number(group.id) === Number(state.selectedVariantGroupId);
+      const activeDraft = editingVariants.get(Number(group.id))?.variantDraft?.group;
+      const isActiveValue = activeDraft ? activeDraft.is_active : group.is_active;
       const values = Array.isArray(group.values) ? group.values : [];
       const valuesText = values.length > 0 ? values.join(", ") : "нет значений";
 
       return `
-        <div class="options-row ${isActive ? "is-active" : ""}" data-variant-group-id="${group.id}">
+        <div class="options-row ${isActive ? "is-active" : ""}" data-variant-group-id="${group.id}" draggable="true">
           <div>
             <div class="options-row-title">${escapeHtml(group.title || "")}</div>
-            <div class="options-row-meta">Значения: ${escapeHtml(valuesText)}</div>
           </div>
-          <div class="options-row-meta">Назначения: ${group.assignments_count ?? 0}</div>
+          <div class="options-row-meta">${escapeHtml(valuesText)}</div>
+          <div class="options-row-meta">${group.assignments_count ?? 0}</div>
           <div class="options-row-meta">
-            <label class="switch switch-compact options-row-active">
-              <input class="switch-input" type="checkbox" data-variant-active-id="${group.id}" ${group.is_active ? "checked" : ""} ${disableSwitch ? "disabled" : ""} />
-              <span class="switch-ui" aria-hidden="true"></span>
-              <span class="switch-text">Активна</span>
+            <label class="auto-add-condition-check">
+              <input class="products-bulk-toggle-all-input" type="checkbox" data-variant-active-id="${group.id}" ${isActiveValue ? "checked" : ""} ${disableSwitch ? "disabled" : ""} />
+              <span class="products-bulk-toggle-all-box" aria-hidden="true"></span>
             </label>
           </div>
         </div>
       `;
     }).join("");
 
+    bindModificationListSorting(listEl, '[data-variant-group-id]', 'variantGroupId',
+      () => state.variantGroups, apiPatchVariantGroup, async () => { await loadVariantGroups(); renderVariantGroupsList(); });
     listEl.querySelectorAll("[data-variant-group-id]").forEach((row) => {
-      row.addEventListener("click", async () => {
+      row.addEventListener("click", async (event) => {
+        if (event.target.closest(".auto-add-condition-check")) return;
         const id = Number(row.dataset.variantGroupId);
         if (!Number.isFinite(id)) return;
         const group = state.variantGroups.find((g) => Number(g.id) === id);
@@ -6376,8 +6402,8 @@ function openAutoAddGroupModal({ mode, group } = {}) {
         event.stopPropagation();
         const id = Number(input.dataset.variantActiveId);
         if (!Number.isFinite(id)) return;
-        // TODO: Реализовать переключение активности варианта
-        showToast("Переключение активности вариантов пока не реализовано");
+        const group = state.variantGroups.find(group => Number(group.id) === id);
+        openVariantGroupTab(id, group?.title || 'Вариант', { activeValue: input.checked });
       });
     });
   }
@@ -6604,15 +6630,15 @@ function openAutoAddGroupModal({ mode, group } = {}) {
     return { row, key, inPicker, item, autoItem, comboItem, productId, selection, onApply: row.__productOptionSelection?.onApply };
   }
 
-  function renderSelectionRows(productId, configuration, editable) {
+  function renderSelectionRows(productId, configuration, editable, { excludePackaging = false, hideVariants = false } = {}) {
     const selection = window.SharedProductDetails.getSelection(productId, configuration);
     if (!selection) return '';
     const rows = editable ? selection.rows : selection.rows.map(row => ({
       ...row, ingredients: row.ingredients.filter(ingredient => Number(ingredient.qty) !== 0),
     })).filter(row => row.rowKind === 'option' || row.unitLabel || row.ingredients.length || row.hasOptions);
-    return rows.map(row => window.SharedProductDetails.renderCompositionRow(row, {
+    return rows.filter(row => !excludePackaging || !row.isPackaging).map(row => window.SharedProductDetails.renderCompositionRow(row, {
       item: { type: 'product' }, active: null, isGiftReward: !editable, fixedGiftComposition: !editable,
-      getCartItemCheckoutRequireAll: () => true, escapeHtml, selectionMode: true, hideOptionConfiguration: true,
+      getCartItemCheckoutRequireAll: () => true, escapeHtml, selectionMode: true, hideOptionConfiguration: true, hideVariants, bulletRelated: excludePackaging,
     })).join('');
   }
 
@@ -6709,8 +6735,11 @@ function openAutoAddGroupModal({ mode, group } = {}) {
 
   document.addEventListener('click', event => {
     const optionProduct = event.target.closest("[data-option-open-product]");
-    if (optionProduct && optionGroupInfo?.contains(optionProduct)) {
-      openProductTab({ id: Number(optionProduct.dataset.optionOpenProduct), name: optionProduct.textContent.trim() });
+    if (optionProduct && (optionGroupInfo?.contains(optionProduct) || variantAssignmentsList?.contains(optionProduct) || comboBlockProductsList?.contains(optionProduct) || document.getElementById('comboSetBlocksList')?.contains(optionProduct))) {
+      event.preventDefault();
+      const productId = Number(optionProduct.dataset.optionOpenProduct);
+      const product = window.CatalogRepository?.getProduct(productId);
+      openProductTab({ id: productId, name: product?.name || optionProduct.textContent.trim() });
       return;
     }
     const row = event.target.closest('.option-product-line[data-selection-product-id]');
@@ -10230,11 +10259,7 @@ function updateOptionGroupSelectionUi() {
     renderOptionHeader();
 
     // Show footer based on mode
-    if (state.optionPanel.mode === "view") {
-      showProductFooterView();
-    } else {
-      showProductFooterEdit();
-    }
+    showProductFooterEdit();
   }
 
   function renderVariantGroupLevel() {
@@ -10469,6 +10494,7 @@ function updateOptionGroupSelectionUi() {
         if (!state.variantDraft.group.values) state.variantDraft.group.values = [];
         state.variantDraft.group.values[idx] = input.value;
       });
+      input.addEventListener('change', () => renderVariantAssignments(getVariantAssignmentsSource()));
     });
     
     variantItemsList.querySelectorAll("[data-variant-discount-type]").forEach((select) => {
@@ -10628,6 +10654,7 @@ function updateOptionGroupSelectionUi() {
           state.variantDraft.group.default_value_index = currentDefaultIdx;
           // Перерисовываем для восстановления состояния
           renderVariantItems(getVariantItemsSource());
+          renderVariantAssignments(getVariantAssignmentsSource());
           isSavingDefaultIndex = false;
           btn.style.opacity = "1";
           btn.style.pointerEvents = "auto";
@@ -10642,6 +10669,7 @@ function updateOptionGroupSelectionUi() {
       
       // Перерисовываем варианты для обновления звездочек
       renderVariantItems(getVariantItemsSource());
+      renderVariantAssignments(getVariantAssignmentsSource());
       
       // Сбрасываем флаг сохранения
       isSavingDefaultIndex = false;
@@ -10685,6 +10713,7 @@ function updateOptionGroupSelectionUi() {
         }
         
         renderVariantItems(getVariantItemsSource());
+        renderVariantAssignments(getVariantAssignmentsSource());
       });
     });
     refreshOpenAccordions();
@@ -10692,60 +10721,69 @@ function updateOptionGroupSelectionUi() {
 
   function renderVariantAssignments(assignments) {
     if (!variantAssignmentsList) return;
-    const values = (state.variantDraft?.group?.values || state.variantGroupDetails?.group?.values || []);
-    const groupDefaultIdx = (state.variantDraft?.group?.default_value_index != null ? state.variantDraft.group.default_value_index : 
-                            (state.variantGroupDetails?.group?.default_value_index != null ? state.variantGroupDetails.group.default_value_index : null));
-    
-    variantAssignmentsList.innerHTML = assignments.map((assignment) => {
-      const productName = assignment.product_name || "Товар";
-      const assignmentDefaultIdx = assignment.default_value_index != null ? Number(assignment.default_value_index) : null;
-      const currentDefaultIdx = assignmentDefaultIdx != null ? assignmentDefaultIdx : groupDefaultIdx;
-      return `
-        <div class="option-assignment-row" data-variant-assignment-id="${assignment.id}">
-          <div class="option-assignment-col">${escapeHtml(productName)}</div>
-          ${isVariantEditable() ? `
-            <div class="option-assignment-col">
-              <select class="control control-sm" data-variant-assignment-default="${assignment.id}" style="min-width: 120px;">
-                <option value="" ${currentDefaultIdx == null ? "selected" : ""}>Как у группы</option>
-                ${values.map((val, idx) => `<option value="${idx}" ${currentDefaultIdx === idx ? "selected" : ""}>${escapeHtml(String(val))}</option>`).join("")}
-              </select>
-            </div>
-          ` : ""}
-          ${isVariantEditable() ? `<button class="btn btn-icon" type="button" data-variant-assignment-remove="${assignment.id}" title="Удалить"><i class="fas fa-times"></i></button>` : ""}
-        </div>
-      `;
-    }).join("");
-    
-    // Bind events for default value index changes
-    if (isVariantEditable()) {
-      variantAssignmentsList.querySelectorAll("[data-variant-assignment-default]").forEach((select) => {
-        select.addEventListener("change", async () => {
-          const assignmentId = Number(select.dataset.variantAssignmentDefault);
-          const defaultIdxValue = select.value || "";
-          const defaultIdx = defaultIdxValue === "" ? null : Number(defaultIdxValue);
-          try {
-            await apiPatchVariantAssignment(assignmentId, { default_value_index: defaultIdx });
-            // Find assignment to get variant_group_id
-            const assignment = state.variantGroupDetails?.assignments?.find(a => Number(a.id) === assignmentId);
-            if (assignment) {
-              // Update assignment in state
-              assignment.default_value_index = defaultIdx;
-            }
-            // Reload variant group details to get updated assignments
-            if (state.selectedVariantGroupId) {
-              await loadVariantGroupDetails(state.selectedVariantGroupId);
-              renderVariantAssignments(state.variantGroupDetails?.assignments || []);
-            }
-            // Note: Stars in product variants list will be updated when product is opened/refreshed
-            // or when variant accordion is expanded (it reads from draft.productVariants)
-          } catch (e) {
-            console.error("Failed to update variant assignment default", e);
-            showToast("Не удалось обновить вариант по умолчанию");
-          }
+    const group = state.variantDraft?.group || state.variantGroupDetails?.group || {};
+    const values = Array.isArray(group.values) ? group.values : [];
+    const groupDefaultIdx = group.default_value_index == null ? null : Number(group.default_value_index);
+    const unit = (state.units || []).find(unit => Number(unit.id) === Number(group.unit_id));
+    const unitLabel = unit?.short_title || unit?.code || unit?.title || '';
+    const editable = isVariantEditable();
+    const getProductId = assignment => Number(assignment.product_id ?? assignment.assign_id ?? assignment.id);
+    const label = value => {
+      const text = String(value ?? '');
+      return unitLabel && !/[a-zа-яё]/i.test(text) ? `${text} ${unitLabel}` : text;
+    };
+    if (!assignments.length) {
+      variantAssignmentsList.innerHTML = '<div class="empty-hint">Пока нет назначений...</div>';
+      refreshOpenAccordions();
+      return;
+    }
+    variantAssignmentsList.innerHTML = '<div class="variant-assignments-head"><span>Товар</span><span>По умолчанию</span></div>' +
+      renderOptionCatalogRows(assignments, getProductId, assignment => {
+        const productId = getProductId(assignment);
+        const product = state.products.find(product => Number(product.id) === productId)
+          || window.CatalogRepository?.getProduct(productId);
+        const photo = getOptionProductPhoto({ product_photos_json: assignment.product_photos_json ?? product?.photos_json ?? product?.photos });
+        const selected = assignment.default_value_index == null ? groupDefaultIdx : Number(assignment.default_value_index);
+        return `<div class="option-assignment-row" data-variant-assignment-product="${productId}">
+          <button class="option-assignment-title option-catalog-product-link" type="button" data-option-open-product="${productId}">
+            <div class="option-product-photo">${photo ? `<img src="${escapeHtml(photo)}" alt="" loading="lazy" />` : ''}</div>
+            <div class="options-row-title">${escapeHtml(assignment.product_name || assignment.name || product?.name || 'Товар')}</div>
+          </button>
+          <div class="option-product-variants">${values.map((value, index) =>
+            `<button class="option-product-variant${selected === index ? ' is-active' : ''}" type="button"
+              data-variant-assignment-index="${index}" aria-pressed="${selected === index}" ${editable ? '' : 'disabled'}>${escapeHtml(label(value))}</button>`
+          ).join('')}</div>
+          ${editable ? '<button class="option-row-remove" type="button" data-variant-assignment-remove title="Удалить назначение" aria-label="Удалить назначение"><i class="fas fa-times"></i></button>' : ''}
+        </div>`;
+      });
+    if (editable) {
+      variantAssignmentsList.querySelectorAll('[data-variant-assignment-index]').forEach(button => {
+        button.addEventListener('click', () => {
+          const row = button.closest('[data-variant-assignment-product]');
+          const productId = Number(row.dataset.variantAssignmentProduct);
+          const assignment = state.variantDraft?.assignments?.find(assignment => getProductId(assignment) === productId);
+          if (!assignment) return;
+          const index = Number(button.dataset.variantAssignmentIndex);
+          assignment.default_value_index = assignment.default_value_index != null && Number(assignment.default_value_index) === index ? null : index;
+          const selected = assignment.default_value_index ?? groupDefaultIdx;
+          row.querySelectorAll('[data-variant-assignment-index]').forEach(chip => {
+            const active = Number(chip.dataset.variantAssignmentIndex) === selected;
+            chip.classList.toggle('is-active', active);
+            chip.setAttribute('aria-pressed', String(active));
+          });
+        });
+      });
+      variantAssignmentsList.querySelectorAll('[data-variant-assignment-remove]').forEach(button => {
+        button.addEventListener('click', () => {
+          const row = button.closest('[data-variant-assignment-product]');
+          const productId = Number(row.dataset.variantAssignmentProduct);
+          if (!state.variantDraft) return;
+          state.variantDraft.assignments = state.variantDraft.assignments.filter(assignment => getProductId(assignment) !== productId);
+          state.variantPanel.itemsDirty = true;
+          renderVariantAssignments(state.variantDraft.assignments);
         });
       });
     }
-    
     refreshOpenAccordions();
   }
 
@@ -11008,7 +11046,7 @@ function updateOptionGroupSelectionUi() {
 
   function renderOptionPickerList() {
     if (!optionPickerList) return;
-    const supportsConfiguration = optionPickerContext && optionPickerContext.kind !== "ingredient";
+    const supportsConfiguration = optionPickerContext && !["ingredient", "variant-assignments"].includes(optionPickerContext.kind);
     closeAutoAddPickerBadges?.();
     const assignments = buildAutoAddPickerAssignments();
     optionPickerList.innerHTML = state.optionPanel.pickerProducts.map((product) => {
@@ -11137,6 +11175,20 @@ function updateOptionGroupSelectionUi() {
   function finishAutoAddCatalogSelection(apply = false) {
     if (!optionPickerContext) return;
     closeAutoAddPickerBadges?.();
+    if (apply && optionPickerContext.kind === 'variant-assignments') {
+      const panel = state.optionPanel;
+      const existing = new Map(getVariantAssignmentsSource().map(assignment => [
+        Number(assignment.product_id ?? assignment.assign_id ?? assignment.id), assignment]));
+      state.variantDraft.assignments = [...panel.pickerSelection].map(value => {
+        const id = Number(value);
+        if (existing.has(id)) return existing.get(id);
+        const product = panel.pickerProductMap.get(id);
+        if (!product) throw new Error('VARIANT_ASSIGNMENT_PRODUCT_UNAVAILABLE');
+        return { assign_id: id, product_name: product.name, name: product.name,
+          product_photos_json: product.photos_json ?? product.photos ?? [], priority: 0, sort_order: 0, isNew: true };
+      });
+      state.variantPanel.itemsDirty = true;
+    }
     if (apply && optionPickerContext.kind === "combo-block") {
       const panel = state.optionPanel;
       const existing = new Map((state.comboBlockProducts || []).map(item => [Number(item.product_id), item]));
@@ -11186,7 +11238,11 @@ function updateOptionGroupSelectionUi() {
     if (footerSaveBtn) delete footerSaveBtn.dataset.pickerType;
     delete window._closeOptionPickerFn;
     delete window._saveOptionPickerFn;
-    if (kind === "combo-block") {
+    if (kind === 'variant-assignments') {
+      state.variantPanel.level = 'group';
+      variantLevelGroup.classList.remove('hidden');
+      renderVariantGroupLevel();
+    } else if (kind === "combo-block") {
       state.comboPanel.level = "group";
       comboBlockLevelGroup.classList.remove("hidden");
       renderComboBlockProductsList();
@@ -11207,7 +11263,8 @@ function updateOptionGroupSelectionUi() {
     }
     if (tabsState.activeKey !== activeTabKey) return;
     if (context === "ingredient" && (!editor?.isConnected || editor.classList.contains("hidden") || optionPickerContext)) return;
-    if (context === "auto-add" || context === "combo-block" || context === "ingredient") {
+    if (context === 'variant-assignments' && optionPickerContext) return;
+    if (context === "auto-add" || context === "combo-block" || context === "ingredient" || context === "variant-assignments") {
       if (context === "auto-add") syncAutoAddDraftGroupFromForm();
       optionPickerContext = { kind: context, panel: state.optionPanel, parent: optionLevelPicker.parentElement, nextSibling: optionLevelPicker.nextSibling };
       state.optionPanel = { ...state.optionPanel };
@@ -11217,6 +11274,10 @@ function updateOptionGroupSelectionUi() {
           headerHidden: productInfoHeader?.classList.contains("hidden"), scrollTop: productInfoBody?.scrollTop || 0,
         });
         editor.after(optionLevelPicker);
+      } else if (context === 'variant-assignments') {
+        state.variantPanel.level = 'picker';
+        variantLevelGroup.classList.add('hidden');
+        variantGroupInfo.appendChild(optionLevelPicker);
       } else if (context === "combo-block") {
         state.comboPanel.level = "picker";
         comboBlockLevelGroup.classList.add("hidden");
@@ -11232,7 +11293,9 @@ function updateOptionGroupSelectionUi() {
     state.optionPanel.level = "picker";
     state.optionPanel.pickerMode = mode;
     const existingSelection = new Set();
-    if (context === "ingredient") {
+    if (context === 'variant-assignments') {
+      getVariantAssignmentsSource().forEach(assignment => existingSelection.add(Number(assignment.product_id ?? assignment.assign_id ?? assignment.id)));
+    } else if (context === "ingredient") {
       ingredientIds.forEach(id => existingSelection.add(Number(id)));
     } else if (optionPickerContext) {
       (optionPickerContext.kind === "combo-block" ? state.comboBlockProducts : getAutoAddItemsSource()).forEach(item => { if (Number(item.product_id) > 0) existingSelection.add(Number(item.product_id)); });
@@ -11253,7 +11316,7 @@ function updateOptionGroupSelectionUi() {
     state.optionPanel.pickerProductMap = new Map();
     state.optionPanel.pickerVariantSelection = new Map();
     state.optionPanel.pickerConfigurationSelection = new Map();
-    (context === "ingredient" ? [] : optionPickerContext ? (optionPickerContext.kind === "combo-block" ? state.comboBlockProducts : getAutoAddItemsSource()) : getOptionItemsSource()).forEach(item => {
+    (["ingredient", "variant-assignments"].includes(context) ? [] : optionPickerContext ? (optionPickerContext.kind === "combo-block" ? state.comboBlockProducts : getAutoAddItemsSource()) : getOptionItemsSource()).forEach(item => {
       const id = Number(item.product_id || item.target_product_id || item.id);
       const configuration = readSelectedProductConfiguration(item);
       if (configuration) state.optionPanel.pickerConfigurationSelection.set(id, configuration);
@@ -11301,6 +11364,11 @@ function updateOptionGroupSelectionUi() {
   }
 
   async function applyOptionPickerSelection() {
+    if (optionPickerContext?.kind === 'variant-assignments') {
+      finishAutoAddCatalogSelection(true);
+      return;
+    }
+
     if (optionPickerContext?.kind === "ingredient") {
       const context = optionPickerContext;
       if (context.saving) return;
@@ -11495,6 +11563,7 @@ function updateOptionGroupSelectionUi() {
       footerCancelBtn.setAttribute("aria-label", "Отменить");
     }
     if (footerCancelBtn) {
+      footerCancelBtn.classList.remove("hidden");
       footerCancelBtn.dataset.pickerType = "option";
     }
     if (footerSaveBtn) {
@@ -11555,6 +11624,14 @@ function updateOptionGroupSelectionUi() {
 
   function showVariantGroupDetails(details, { mode }) {
     if (!details && mode !== "create") return;
+    if (mode === 'view' && details?.group) {
+      state.variantDraft = deepClone({ group: details.group, tiers: details.tiers || [], assignments: details.assignments || [] });
+      state.variantPanel.snapshotData = deepClone(state.variantDraft);
+      mode = 'edit';
+      editingVariants.set(Number(details.group.id), { mode, variantDraft: deepClone(state.variantDraft),
+        snapshotData: deepClone(state.variantPanel.snapshotData) });
+    }
+
     state.variantPanel.level = "group";
     state.variantPanel.mode = mode || "view";
     state.variantPanel.itemsDirty = false;
@@ -11607,6 +11684,13 @@ function updateOptionGroupSelectionUi() {
     }
 
     renderVariantGroupLevel();
+    const variantsAccordion = variantItemsList?.closest('.acc-item');
+    const variantsPanel = variantsAccordion?.querySelector('[data-acc-panel]');
+    if (variantsPanel) {
+      variantsAccordion.querySelector('[data-acc-trigger]')?.classList.add('is-open');
+      variantsPanel.classList.add('is-open');
+      variantsPanel.style.maxHeight = variantsPanel.scrollHeight + 'px';
+    }
   }
 
   function showComboBlockDetails(details, { mode }) {
@@ -11668,33 +11752,59 @@ function updateOptionGroupSelectionUi() {
     }
   }
 
-  function renderComboBlockProductsList() {
+  function renderComboBlockProductCard(item, index, { editable = false, comboSet = false } = {}) {
+        const productId = Number(item.product_id);
+        const passport = window.CatalogRepository.getProductPassport(productId);
+        const photo = getOptionProductPhoto({ product_photos_json: passport.product.photos_json ?? passport.product.photos ?? [] });
+        const configuration = readSelectedProductConfiguration(item);
+        const presentation = window.SharedProductDetails.getSelectionPresentation(productId, configuration);
+        if (!presentation) throw new Error('PRODUCT_CONFIGURATION_UNAVAILABLE');
+        return `<div class="combo-block-product-row-wrapper combo-block-cart-row" data-idx="${index}">
+          <button class="combo-block-cart-photo" type="button" data-option-open-product="${productId}" aria-label="Редактировать товар">
+            <img src="${escapeHtml(photo || '/static/img/placeholder.png')}" alt="" loading="lazy" />
+          </button>
+          <div class="combo-block-cart-content">
+            <strong class="combo-block-cart-title">${escapeHtml(presentation.title || item.name || '')}</strong>
+            <div class="product-selection-rows">${renderSelectionRows(productId, configuration, false, { excludePackaging: true, hideVariants: true })}</div>
+            <div class="combo-block-cart-price">${comboSet
+              ? `<span class="combo-set-price-cell"><span class="combo-block-product-price" data-product-id="${productId}" data-base-price="${presentation.price}">${escapeHtml(presentation.priceText)}</span></span>`
+              : renderSelectionPrice(presentation)}</div>
+          </div>
+          ${editable ? '<button type="button" class="option-row-remove" data-remove aria-label="Удалить товар"><i class="fas fa-times"></i></button>' : ''}
+        </div>`;
+  }
+
+  async function renderComboBlockProductsList() {
     if (!comboBlockProductsList) return;
+    const generation = (renderComboBlockProductsList.generation || 0) + 1;
+    renderComboBlockProductsList.generation = generation;
     const items = state.comboBlockProducts || [];
-    if (items.length === 0) {
-      comboBlockProductsList.innerHTML = "<div class=\"muted\" style=\"padding:8px;\">Товаров пока нет. Нажмите «Добавить товар».</div>";
+    if (!items.length) {
+      comboBlockProductsList.innerHTML = '<div class="empty-hint">Товаров пока нет. Нажмите «+», чтобы добавить.</div>';
       return;
     }
-const isViewMode = state.comboPanel.mode === "view";
-    comboBlockProductsList.classList.toggle("is-view-mode", isViewMode);
-    comboBlockProductsList.innerHTML = items.map((item, idx) => `
-      <div class="combo-block-product-row-wrapper" data-idx="${idx}">
-        ${renderOptionProductCard({ ...item, product_name: item.name, product_price: item.price,
-          product_photos_json: item.photo ? [item.photo] : [] }, {
-          editable: !isViewMode, itemKey: String(item.product_id), showCheckbox: false, allowConfiguration: true,
-        })}
-        ${isViewMode ? '' : `<button type="button" class="option-row-remove" data-remove aria-label="Удалить товар"><i class="fas fa-times"></i></button>`}
-      </div>`).join("");
-    comboBlockProductsList.querySelectorAll("[data-remove]").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const row = btn.closest(".combo-block-product-row-wrapper");
-        const idx = parseInt(row?.dataset?.idx, 10);
-        if (!Number.isFinite(idx)) return;
-        state.comboBlockProducts.splice(idx, 1);
-        renderComboBlockProductsList();
+    const tabKey = tabsState.activeKey;
+    try {
+      await ensureSelectionProducts(items.map(item => Number(item.product_id)));
+      if (generation !== renderComboBlockProductsList.generation || tabsState.activeKey !== tabKey
+          || state.comboPanel.level !== 'group') return;
+      const editable = state.comboPanel.mode !== 'view';
+      comboBlockProductsList.innerHTML = renderOptionCatalogRows(items.map((item, index) => ({ item, index })),
+        row => row.item.product_id, row => renderComboBlockProductCard(row.item, row.index, { editable }));
+      comboBlockProductsList.querySelectorAll('[data-remove]').forEach(button => {
+        button.addEventListener('click', event => {
+          event.stopPropagation();
+          const index = Number(button.closest('[data-idx]').dataset.idx);
+          state.comboBlockProducts.splice(index, 1);
+          void renderComboBlockProductsList();
+        });
       });
-    });
+      refreshOpenAccordions();
+    } catch (error) {
+      if (generation !== renderComboBlockProductsList.generation || tabsState.activeKey !== tabKey) return;
+      comboBlockProductsList.innerHTML = '<div class="empty-hint">Не удалось загрузить товары блока.</div>';
+      showToast(error.message);
+    }
   }
 
   async function loadComboBlockProductDetails(wrapper, { scrollIntoView = false } = {}) {
@@ -12246,6 +12356,10 @@ const isViewMode = state.comboPanel.mode === "view";
 
   async function openVariantPicker(mode) {
     if (!state.variantDraft) state.variantDraft = { group: {}, tiers: [], assignments: [] };
+    if (mode === 'assignments') {
+      await openOptionPicker('assignments', { context: 'variant-assignments' });
+      return;
+    }
     if (!state.catalogCategories.length) {
       await loadCatalogCategories();
     }
@@ -12253,7 +12367,7 @@ const isViewMode = state.comboPanel.mode === "view";
     state.variantPanel.pickerMode = mode;
     const existingSelection = new Set();
     getVariantAssignmentsSource().forEach((assignment) => {
-      const id = Number(assignment.assign_id ?? assignment.id);
+      const id = Number(assignment.product_id ?? assignment.assign_id ?? assignment.id);
       if (Number.isFinite(id)) existingSelection.add(id);
     });
     // keep selection on reopen
@@ -12382,7 +12496,7 @@ const isViewMode = state.comboPanel.mode === "view";
       footerCancelBtn.title = "Отменить";
       footerCancelBtn.setAttribute("aria-label", "Отменить");
     }
-    if (footerCancelBtn) footerCancelBtn.dataset.pickerType = "variant";
+    if (footerCancelBtn) { footerCancelBtn.classList.remove("hidden"); footerCancelBtn.dataset.pickerType = "variant"; }
     if (footerSaveBtn) footerSaveBtn.dataset.pickerType = "variant";
     window._closeVariantPickerFn = () => {
       // Clear picker footer data attributes
@@ -12422,11 +12536,17 @@ const isViewMode = state.comboPanel.mode === "view";
     }
     const selectedIds = Array.from(state.variantPanel.pickerSelection);
     if (!selectedIds.length) {
+      if (state.variantDraft) {
+        state.variantDraft.assignments = [];
+        state.variantPanel.itemsDirty = true;
+      }
       state.variantPanel.level = "group";
       renderVariantGroupLevel();
       return;
     }
 
+    if (state.variantDraft) state.variantDraft.assignments = state.variantDraft.assignments.filter(assignment =>
+      state.variantPanel.pickerSelection.has(Number(assignment.product_id ?? assignment.assign_id ?? assignment.id)));
     if (state.variantPanel.mode === "create") {
       const existing = new Set(state.variantDraft.assignments.map((x) => x.id));
       state.variantPanel.pickerProducts.forEach((product) => {
@@ -12437,6 +12557,7 @@ const isViewMode = state.comboPanel.mode === "view";
           id: product.id,
           name: product.name,
           product_name: product.name,
+          product_photos_json: product.photos_json ?? product.photos ?? [],
           priority: 0,
           sort_order: 0,
         });
@@ -12444,7 +12565,7 @@ const isViewMode = state.comboPanel.mode === "view";
       state.variantPanel.itemsDirty = true;
     } else if (state.variantPanel.mode === "edit") {
       const existing = new Set(
-        state.variantDraft.assignments.map((x) => Number(x.assign_id ?? x.id)).filter(Number.isFinite)
+        state.variantDraft.assignments.map((x) => Number(x.product_id ?? x.assign_id ?? x.id)).filter(Number.isFinite)
       );
       state.variantPanel.pickerProducts.forEach((product) => {
         if (!state.variantPanel.pickerSelection.has(product.id)) return;
@@ -12454,6 +12575,7 @@ const isViewMode = state.comboPanel.mode === "view";
           assign_id: product.id,
           name: product.name,
           product_name: product.name,
+          product_photos_json: product.photos_json ?? product.photos ?? [],
           priority: 0,
           sort_order: 0,
           isNew: true,
@@ -12496,6 +12618,19 @@ const isViewMode = state.comboPanel.mode === "view";
       }
     }
     return true;
+  }
+
+  async function saveVariantAssignmentDefaults(drafts, assignments) {
+    let changed = false;
+    for (const draft of drafts || []) {
+      if (!Object.prototype.hasOwnProperty.call(draft, 'default_value_index')) continue;
+      const productId = Number(draft.product_id ?? draft.assign_id ?? draft.id);
+      const assignment = (assignments || []).find(row => Number(row.product_id ?? row.assign_id ?? row.id) === productId);
+      if (!assignment?.id || (assignment.default_value_index ?? null) === (draft.default_value_index ?? null)) continue;
+      await apiPatchVariantAssignment(assignment.id, { default_value_index: draft.default_value_index ?? null });
+      changed = true;
+    }
+    return changed;
   }
 
   async function saveVariantGroup() {
@@ -12558,6 +12693,9 @@ const isViewMode = state.comboPanel.mode === "view";
         state.selectedVariantGroupId = res.id;
         await loadVariantGroups();
         await loadVariantGroupDetails(res.id);
+        if (await saveVariantAssignmentDefaults(state.variantDraft?.assignments, state.variantGroupDetails?.assignments)) {
+          await loadVariantGroupDetails(res.id);
+        }
         renderVariantGroupsList();
         
         // Replace temporary tab with real one
@@ -12570,7 +12708,13 @@ const isViewMode = state.comboPanel.mode === "view";
             state.selectedVariantGroupId = res.id;
             await loadVariantGroupDetails(res.id);
             renderVariantGroupsList();
-            showVariantGroupDetails(state.variantGroupDetails, { mode: state.variantPanel.mode || "view" });
+            if (tabsState.activeKey !== buildTabKey('variant', res.id)) return;
+            const saved = editingVariants.get(Number(res.id));
+            if (saved) {
+              state.variantDraft = deepClone(saved.variantDraft);
+              state.variantPanel.snapshotData = deepClone(saved.snapshotData);
+            }
+            showVariantGroupDetails(state.variantGroupDetails, { mode: saved ? 'edit' : 'view' });
           },
         });
         state.variantPanel.tabKey = null;
@@ -12640,6 +12784,9 @@ const isViewMode = state.comboPanel.mode === "view";
           }
         }
 
+        const assignments = toAdd.length ? (await apiGetVariantGroup(groupId)).data?.assignments : existingAssignments;
+        await saveVariantAssignmentDefaults(state.variantDraft?.assignments, assignments);
+        state.variantGroupCache.delete(groupId);
         await loadVariantGroups();
         await loadVariantGroupDetails(groupId);
         renderVariantGroupsList();
@@ -12708,6 +12855,9 @@ const isViewMode = state.comboPanel.mode === "view";
   }
 
   function startVariantCreate() {
+    const currentTab = tabsState.tabs.find(tab => tab.key === tabsState.activeKey);
+    if (currentTab) saveCurrentTabEditingStateBeforeSwitch(currentTab);
+    state.variantPanel.tabKey = null;
     state.selectedVariantGroupId = null;
     state.variantGroupDetails = null;
     state.variantDraft = {
@@ -12731,6 +12881,8 @@ const isViewMode = state.comboPanel.mode === "view";
       id: tabId,
       title: "Новый вариант",
       onActivate: () => {
+        state.variantPanel.tabKey = buildTabKey('variant', tabId);
+        state.selectedVariantGroupId = null;
         if (editingVariants.has(tabId)) {
           const es = editingVariants.get(tabId);
           state.variantDraft = es.variantDraft ? deepClone(es.variantDraft) : state.variantDraft;
@@ -12750,6 +12902,10 @@ const isViewMode = state.comboPanel.mode === "view";
   }
 
   function startComboBlockCreate() {
+    const currentTab = tabsState.tabs.find(tab => tab.key === tabsState.activeKey);
+    if (currentTab) saveCurrentTabEditingStateBeforeSwitch(currentTab);
+    state.comboPanel.tabKey = null;
+    state.selectedComboBlockId = null;
     state.comboBlockDraft = { title: "", sort_order: 0, min_select: 1, max_select: 1 };
     state.comboBlockProducts = [];
     state.comboPanel.mode = "create";
@@ -12760,6 +12916,8 @@ const isViewMode = state.comboPanel.mode === "view";
       id: tabId,
       title: "Новый блок комбо",
       onActivate: () => {
+        state.comboPanel.tabKey = buildTabKey('combo', tabId);
+        state.selectedComboBlockId = null;
         if (editingCombos.has(tabId)) {
           const es = editingCombos.get(tabId);
           state.comboBlockDraft = es.blockDraft ? deepClone(es.blockDraft) : state.comboBlockDraft;
@@ -13292,28 +13450,54 @@ const isViewMode = state.comboPanel.mode === "view";
     }
   }
 
-  function confirmOptionGroupDelete() {
-    if (!state.selectedOptionGroupId || !window.AppModal) return;
-    const groupId = state.selectedOptionGroupId;
-    window.AppModal.open({
-      title: "Удалить опцию?",
-      content: `<div class="modal-text">Опция будет удалена без возможности восстановления.</div>`,
-      saveText: "Удалить",
-      cancelText: "Отмена",
-      onSave: async () => {
-        try {
-          await apiDeleteOptionGroup(groupId);
-          state.optionGroupCache.delete(groupId);
-          await loadOptionGroups();
-          closeOptionDetails();
-          return true;
-        } catch (e) {
-          const message = e && e.message ? e.message : "Не удалось удалить опцию.";
-          alert(message);
-          return false;
+  async function confirmOptionGroupDelete(kind = 'option') {
+    if (!window.AppModal) return;
+    const groupId = Number(kind === 'variant' ? state.selectedVariantGroupId : kind === 'combo-block' ? state.selectedComboBlockId : state.selectedOptionGroupId);
+    if (!(groupId > 0)) return;
+    const name = kind === 'variant' ? 'вариант' : kind === 'combo-block' ? 'блок комбо' : 'опцию';
+    if (!await window.AppModal.confirm({ title: `Удалить ${name}?`,
+      message: 'Удаление нельзя отменить.',
+      saveText: 'Удалить', cancelText: 'Отмена', appearance: 'option-delete' })) return;
+    try {
+      if (kind === 'variant') {
+        await apiDeleteVariantGroup(groupId);
+        state.variantGroupCache.delete(groupId);
+        editingVariants.delete(groupId);
+        state.variantPanel.mode = 'view';
+        state.variantDraft = null;
+      } else if (kind === 'combo-block') {
+        await apiDeleteComboBlock(groupId);
+        editingCombos.delete(`combo-block-${groupId}`);
+        state.comboPanel.mode = 'view';
+      } else {
+        await apiDeleteOptionGroup(groupId);
+        optionCacheGeneration++;
+        for (const key of state.optionGroupCache.keys()) {
+          if (Number(String(key).split(':')[0]) === groupId) state.optionGroupCache.delete(key);
         }
-      },
-    });
+        await optionPersistentCache()?.removeMany(['groups', `group:${groupId}`]);
+        editingOptions.delete(groupId);
+        if (Number(state.selectedOptionGroupId) === groupId) {
+          state.optionPanel.mode = 'view';
+          state.optionDraft = null;
+          state.optionPanel.snapshotData = null;
+        }
+      }
+      const tabKey = kind === 'combo-block' ? buildTabKey('combo', `combo-block-${groupId}`) : buildTabKey(kind, groupId);
+      if (tabsState.tabs.some(tab => tab.key === tabKey)) await closeTab(tabKey);
+      else if (kind === 'option') closeOptionDetails();
+      else showDetailsEmpty();
+      if (kind === 'variant') {
+        if (Number(state.selectedVariantGroupId) === groupId) state.selectedVariantGroupId = null;
+        await loadVariantGroups(); renderVariantGroupsList();
+      } else if (kind === 'combo-block') {
+        if (Number(state.selectedComboBlockId) === groupId) state.selectedComboBlockId = null;
+        await loadComboBlocks(); renderComboBlocksList();
+      } else {
+        if (Number(state.selectedOptionGroupId) === groupId) { state.selectedOptionGroupId = null; state.optionGroupDetails = null; }
+        await loadOptionGroups(); renderAllOptionGroupsLists();
+      }
+    } catch (error) { showToast(error.message || 'Не удалось удалить запись.'); }
   }
 
   function confirmCategoryDelete() {
@@ -13488,7 +13672,10 @@ const isViewMode = state.comboPanel.mode === "view";
     if (comboSetInfo) comboSetInfo.classList.toggle("combo-set-view-mode", readOnly);
   }
 
-  function activateComboSetTab() {
+  function activateComboSetTab(panel = state.comboSetPanel) {
+    const tab = tabsState.tabs.find(tab => tab.key === tabsState.activeKey);
+    state.comboSetPanel = tab?.comboSetDraft || panel;
+    state.comboSetPanel.tabKey = tabsState.activeKey;
     hideAllDetailPanels();
     if (productInfoHeader) productInfoHeader.classList.add("hidden");
     if (productEmpty) productEmpty.classList.add("hidden");
@@ -13523,14 +13710,20 @@ const isViewMode = state.comboPanel.mode === "view";
       }
       if (footerSaveBtn) {
         footerSaveBtn.textContent = "Сохранить";
-        footerSaveBtn.onclick = saveComboSet;
+        footerSaveBtn.onclick = null;
       }
-      if (footerDeleteBtn) footerDeleteBtn.classList.remove("hidden");
+      if (footerDeleteBtn) footerDeleteBtn.classList.toggle('hidden', !state.comboSetPanel.comboId);
+      document.getElementById('productFooterMoreEditBtn')?.classList.add('hidden');
+      document.getElementById('productFooterCancelBtn')?.classList.add('hidden');
     }
+    if (tab) tab.comboSetDraft = state.comboSetPanel;
   }
 
   function openComboSetCreate() {
-    state.comboSetPanel = state.comboSetPanel || {
+    const previousTab = tabsState.tabs.find(tab => tab.key === tabsState.activeKey);
+    if (previousTab?.type === 'combo-set') saveCurrentTabEditingStateBeforeSwitch(previousTab);
+
+    state.comboSetPanel = {
       mode: "create",
       comboId: null,
       blocks: [],
@@ -13552,83 +13745,30 @@ const isViewMode = state.comboPanel.mode === "view";
     }
     state.comboSetPanel.formInitialized = false;
     const tabId = "new-combo-set-" + Date.now();
+    const panel = state.comboSetPanel;
+    panel.tabKey = buildTabKey('combo-set', tabId);
     ensureTab({
       type: "combo-set",
       id: tabId,
       title: "Новый комбо-набор",
-      onActivate: activateComboSetTab,
+      onActivate: () => activateComboSetTab(panel),
       activate: true,
     });
   }
 
-  async function openComboSetView(comboId, { forceReload = false } = {}) {
-    const id = Number(comboId);
-    if (!Number.isFinite(id)) return;
-    if (forceReload) {
-      clearCachedComboSetDetails(id);
-      clearCachedComboRowPhotos(id);
-    }
-    const tabKey = buildTabKey("combo-set", String(id));
-    if (
-      !forceReload &&
-      tabsState.activeKey === tabKey &&
-      state.comboSetPanel?.mode === "view" &&
-      Number(state.comboSetPanel?.comboId) === id
-    ) {
-      return;
-    }
-    try {
-      let combo = null;
-      let blocks = [];
-      const cached = !forceReload ? getCachedComboSetDetails(id) : null;
-      if (cached?.combo) {
-        combo = cached.combo;
-        blocks = Array.isArray(cached.blocks) ? cached.blocks : [];
-      } else {
-        const [comboRes, blocksRes] = await Promise.all([
-          apiGetCombo(id),
-          apiGetComboSetBlocks(id),
-        ]);
-        combo = comboRes?.data;
-        if (!combo) return;
-        const blocksRows = Array.isArray(blocksRes?.data) ? blocksRes.data : [];
-        blocks = blocksRows.map((r) => ({
-          block_id: r.block_id,
-          block_title: r.block_title,
-          sort_order: r.sort_order ?? 0,
-        }));
-        setCachedComboSetDetails(id, { combo, blocks });
-      }
-      if (!combo) return;
-      state.comboSetPanel = state.comboSetPanel || {};
-      state.comboSetPanel.mode = "view";
-      state.comboSetPanel.comboId = id;
-      state.comboSetPanel.combo = combo;
-      state.comboSetPanel.blocks = blocks;
-      state.comboSetPanel.blockPickerOpen = false;
-      state.comboSetPanel.blockPickerSelection = new Set();
-      state.comboSetPanel.photos = combo.image_url ? [{ kind: "url", url: String(combo.image_url).trim() }] : [];
-      state.comboSetPanel.activePhotoIdx = state.comboSetPanel.photos.length ? 0 : -1;
-      const code = (combo.category_code || "").trim();
-      const catByCode = state.categories.find((c) => String(c.code || "").trim() === code);
-      state.comboSetPanel.categoryIds = catByCode ? [Number(catByCode.id)] : [];
-      state.comboSetPanel.formInitialized = true;
-      ensureTab({
-        type: "combo-set",
-        id: String(id),
-        title: (combo.title || "").trim() || "Комбо",
-        onActivate: activateComboSetTab,
-        activate: true,
-      });
-    } catch (e) {
-      console.error("openComboSetView", e);
-      if (typeof toast !== "undefined") toast("Ошибка загрузки комбо-набора");
-    }
+  async function openComboSetView(comboId, options = {}) {
+    return openComboSetEdit(comboId, options);
   }
 
   async function openComboSetEdit(comboId, { forceReload = false } = {}) {
+    const previousTab = tabsState.tabs.find(tab => tab.key === tabsState.activeKey);
+    if (previousTab?.type === 'combo-set') saveCurrentTabEditingStateBeforeSwitch(previousTab);
+
     const id = Number(comboId);
     if (!Number.isFinite(id)) return;
+    const key = buildTabKey('combo-set', String(id));
+    if (!forceReload && tabsState.tabs.some(tab => tab.key === key)) { await setActiveTabKey(key); return; }
+    const originTab = tabsState.activeKey;
     if (forceReload) {
       clearCachedComboSetDetails(id);
       clearCachedComboRowPhotos(id);
@@ -13656,7 +13796,8 @@ const isViewMode = state.comboPanel.mode === "view";
         setCachedComboSetDetails(id, { combo, blocks });
       }
       if (!combo) return;
-      state.comboSetPanel = state.comboSetPanel || {};
+      if (tabsState.activeKey !== originTab) return;
+      state.comboSetPanel = {};
       state.comboSetPanel.mode = "edit";
       state.comboSetPanel.comboId = id;
       state.comboSetPanel.combo = combo;
@@ -13669,11 +13810,17 @@ const isViewMode = state.comboPanel.mode === "view";
       const catByCode = state.categories.find((c) => String(c.code || "").trim() === code);
       state.comboSetPanel.categoryIds = catByCode ? [Number(catByCode.id)] : [];
       state.comboSetPanel.formInitialized = true;
+      if (forceReload) {
+        const previous = tabsState.tabs.find(tab => tab.key === key);
+        if (previous) delete previous.comboSetDraft;
+      }
+      const panel = state.comboSetPanel;
+      panel.tabKey = key;
       ensureTab({
         type: "combo-set",
         id: String(id),
         title: (combo.title || "").trim() || "Комбо",
-        onActivate: activateComboSetTab,
+        onActivate: () => activateComboSetTab(panel),
         activate: true,
       });
     } catch (e) {
@@ -13688,6 +13835,16 @@ const isViewMode = state.comboPanel.mode === "view";
     const discountEl = document.getElementById("comboSetDiscount");
     const sortEl = document.getElementById("comboSetSortOrder");
     const activeEl = document.getElementById("comboSetIsActive");
+    const draft = state.comboSetPanel.draftForm;
+    if (draft) {
+      if (titleEl) titleEl.value = draft.title || '';
+      if (descEl) descEl.value = draft.description || '';
+      if (discountEl) discountEl.value = draft.discount_percent ?? 0;
+      if (sortEl) sortEl.value = draft.sort_order ?? 0;
+      if (activeEl) activeEl.checked = Number(draft.is_active) === 1;
+      renderComboSetPhotos(); renderComboSetCategoryChips();
+      return;
+    }
     if (state.comboSetPanel.mode === "create" || !state.comboSetPanel.comboId) {
       if (!state.comboSetPanel.formInitialized) {
         if (titleEl) titleEl.value = "";
@@ -14552,144 +14709,27 @@ const isViewMode = state.comboPanel.mode === "view";
   }
 
   async function renderComboSetBlockPanelContent(panelInner, blockId) {
-    if (!panelInner || !Number.isFinite(blockId)) return;
-    if (panelInner.dataset.loaded === "1") return;
-    panelInner.dataset.loaded = "1";
-    panelInner.innerHTML = "<div class=\"muted\" style=\"padding:8px;\">Загрузка…</div>";
-    let blockData;
+    if (!panelInner || !Number.isFinite(blockId) || panelInner.dataset.loaded === '1') return;
+    const panel = state.comboSetPanel;
+    panelInner.textContent = 'Загрузка…';
     try {
-      const res = await apiGetComboBlock(blockId);
-      blockData = res?.data || null;
-    } catch (e) {
-      panelInner.innerHTML = "<div class=\"muted\" style=\"padding:8px;\">Ошибка загрузки блока</div>";
-      return;
+      const response = await apiGetComboBlock(blockId);
+      const items = (response.data?.products || []).map(product => ({
+        product_id: product.product_id, name: product.product_name, photo: product.product_photo,
+        configuration_json: product.configuration_json ?? null,
+      }));
+      await ensureSelectionProducts(items.map(item => Number(item.product_id)));
+      if (!panelInner.isConnected || state.comboSetPanel !== panel) return;
+      panelInner.innerHTML = '<div class="option-items-table combo-set-block-products-list">' +
+        renderOptionCatalogRows(items.map((item, index) => ({ item, index })),
+          row => row.item.product_id, row => renderComboBlockProductCard(row.item, row.index, { comboSet: true })) + '</div>';
+      panelInner.dataset.loaded = '1';
+      refreshComboSetBlockCardPrices();
+    } catch (error) {
+      if (!panelInner.isConnected || state.comboSetPanel !== panel) return;
+      panelInner.textContent = 'Не удалось загрузить товары блока.';
+      showToast(error.message);
     }
-    const products = Array.isArray(blockData?.products) ? blockData.products : [];
-    const items = products.map((p) => ({
-      product_id: p.product_id,
-      name: p.product_name || `Товар #${p.product_id}`,
-      sort_order: p.sort_order ?? 0,
-      is_default: p.is_default ? 1 : 0,
-      photo: p.product_photo || null,
-      price: p.product_price ?? 0,
-      has_variants: p.has_variants ? 1 : 0,
-      configuration_json: p.configuration_json ?? null, has_changeable_composition: p.has_changeable_composition ? 1 : 0,
-    }));
-    if (items.length === 0) {
-      panelInner.innerHTML = "<div class=\"muted\" style=\"padding:8px;\">В блоке пока нет товаров</div>";
-      return;
-    }
-    const isViewMode = true;
-    panelInner.innerHTML = "<div class=\"option-items-table combo-set-block-products-list is-view-mode\"></div>";
-    const table = panelInner.querySelector(".combo-set-block-products-list");
-    const discountEl = document.getElementById("comboSetDiscount");
-    const discountPercent = Number(discountEl?.value) || 0;
-    const getPriceHtml = (basePrice, productId) => {
-      const oldNum = Number(basePrice);
-      if (!Number.isFinite(oldNum)) return `<span class="combo-block-product-price" data-product-id="${productId}" data-base-price="">—</span>`;
-      const newNum = discountPercent > 0 ? oldNum * (1 - discountPercent / 100) : oldNum;
-      const oldStr = formatPriceInteger(oldNum) + " Р";
-      const newStr = formatPriceInteger(Math.round(newNum)) + " Р";
-      if (discountPercent > 0) {
-        return `<span class="combo-set-price-wrap"><span class="combo-set-price-old" data-base-price="${oldNum}">${oldStr}</span> <span class="combo-block-product-price" data-product-id="${productId}" data-base-price="${oldNum}">${newStr}</span></span>`;
-      }
-      return `<span class="combo-block-product-price" data-product-id="${productId}" data-base-price="${oldNum}">${oldStr}</span>`;
-    };
-    table.innerHTML = items.map((item, idx) => {
-      const name = item.name || `Товар #${item.product_id}`;
-      const defaultBadge = item.is_default ? " <span class=\"muted\">(по умолчанию)</span>" : "";
-      const photoUrl = item.photo || "";
-      const thumb = photoUrl ? `<img class="combo-block-product-thumb" src="${escapeHtml(photoUrl)}" alt="" />` : "<span class=\"combo-block-product-thumb combo-block-product-thumb-placeholder\"><i class=\"fas fa-image\"></i></span>";
-      const basePrice = Number(item.price);
-      const priceHtml = getPriceHtml(basePrice, item.product_id);
-      const starBtn = isViewMode ? "" : "";
-      const removeBtn = "";
-      return `
-        <div class="combo-block-product-row-wrapper" data-idx="${idx}">
-          <div class="option-item-row combo-block-product-row" data-product-id="${item.product_id}" data-idx="${idx}">
-            <button class="combo-block-product-chevron" type="button" data-combo-chevron aria-expanded="false" title="Подробнее"><i class="fas fa-chevron-down"></i></button>
-            ${thumb}
-            <span class="option-item-title">${escapeHtml(name)}${defaultBadge}</span>
-            <span class="combo-set-price-cell">${priceHtml}</span>
-            ${starBtn}
-            ${removeBtn}
-          </div>
-          <div class="combo-block-product-details" hidden data-product-id="${item.product_id}">
-            <div class="combo-block-product-details-inner"></div>
-          </div>
-        </div>
-      `;
-    }).join("");
-    table.querySelectorAll("[data-combo-chevron]").forEach((btn) => {
-      btn.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        const wrapper = btn.closest(".combo-block-product-row-wrapper");
-        const details = wrapper?.querySelector(".combo-block-product-details");
-        const inner = details?.querySelector(".combo-block-product-details-inner");
-        const productId = details?.dataset?.productId ? Number(details.dataset.productId) : null;
-        const wasExpanded = details?.getAttribute("hidden") == null;
-        if (details) details.hidden = wasExpanded;
-        if (btn) {
-          btn.setAttribute("aria-expanded", wasExpanded ? "false" : "true");
-          const icon = btn.querySelector("i");
-          if (icon) icon.className = wasExpanded ? "fas fa-chevron-down" : "fas fa-chevron-up";
-        }
-        if (!wasExpanded && details) {
-          requestAnimationFrame(() => {
-            details.scrollIntoView({ behavior: "smooth", block: "nearest" });
-          });
-        }
-        if (!wasExpanded && inner && Number.isFinite(productId)) {
-          if (!inner.dataset.loaded) {
-            inner.dataset.loaded = "1";
-            inner.innerHTML = "<div class=\"muted\" style=\"padding:8px;\">Загрузка…</div>";
-            try {
-              const localPassport = window.CatalogRepository?.isProductPersistedEditorReady(productId)
-                ? window.CatalogRepository.getProductPassport(productId)
-                : null;
-              if (localPassport) {
-                const product = localPassport.product || window.CatalogRepository.getProduct(productId);
-                const variants = Array.isArray(localPassport.variants) ? localPassport.variants : [];
-                const ingredients = Array.isArray(localPassport.ingredients) ? localPassport.ingredients : [];
-                const references = window.CatalogRepository.getEditorReferences?.();
-                if ((!state.unitConversions || state.unitConversions.length === 0) && Array.isArray(references?.unitConversions)) {
-                  state.unitConversions = references.unitConversions;
-                }
-                inner.innerHTML = buildComboBlockProductDetailsHtml(product, variants, ingredients);
-                attachComboBlockProductDetailsHandlers(inner, wrapper, productId, product, variants, ingredients);
-                requestAnimationFrame(() => {
-                  if (details) details.scrollIntoView({ behavior: "smooth", block: "nearest" });
-                  const accPanel = panelInner.closest("[data-acc-panel]");
-                  if (accPanel && accPanel.classList.contains("is-open")) accPanel.style.maxHeight = accPanel.scrollHeight + "px";
-                });
-                return;
-              }
-              if (!state.unitConversions || state.unitConversions.length === 0) {
-                const convRes = await apiGetUnitConversions();
-                state.unitConversions = Array.isArray(convRes?.data) ? convRes.data : [];
-              }
-              const [productRes, variantsRes, ingredientsRes] = await Promise.all([
-                apiGetProduct(productId),
-                apiGetProductVariants(productId),
-                apiGetProductIngredients(productId),
-              ]);
-              const product = productRes?.data || null;
-              const variants = (variantsRes?.data && Array.isArray(variantsRes.data)) ? variantsRes.data : [];
-              const ingredients = (ingredientsRes?.data && Array.isArray(ingredientsRes.data)) ? ingredientsRes.data : [];
-              inner.innerHTML = buildComboBlockProductDetailsHtml(product, variants, ingredients);
-              attachComboBlockProductDetailsHandlers(inner, wrapper, productId, product, variants, ingredients);
-              requestAnimationFrame(() => {
-                if (details) details.scrollIntoView({ behavior: "smooth", block: "nearest" });
-                const accPanel = panelInner.closest("[data-acc-panel]");
-                if (accPanel && accPanel.classList.contains("is-open")) accPanel.style.maxHeight = accPanel.scrollHeight + "px";
-              });
-            } catch (err) {
-              inner.innerHTML = "<div class=\"muted\" style=\"padding:8px;\">Ошибка загрузки</div>";
-            }
-          }
-        }
-      });
-    });
   }
 
   function renderComboSetBlocksList() {
@@ -14752,6 +14792,7 @@ const isViewMode = state.comboPanel.mode === "view";
   async function openComboSetBlockPicker() {
     state.comboSetPanel.blockPickerOpen = true;
     state.comboSetPanel.blockPickerSelection = new Set();
+    state.comboSetPanel.blockPickerSelectedId = null;
     let res;
     try {
       res = await apiGetComboBlocks();
@@ -14842,6 +14883,7 @@ const isViewMode = state.comboPanel.mode === "view";
           editHidden: footerEditMode.classList.contains("hidden"),
           deleteBtnHidden: deleteBtn ? deleteBtn.classList.contains("hidden") : false,
           moreBtnHidden: moreBtn ? moreBtn.classList.contains("hidden") : false,
+          cancelBtnHidden: cancelBtn.classList.contains("hidden"),
           cancelBtnIsConfirm: cancelBtn.classList.contains("is-confirm"),
           cancelBtnIsFullwidth: cancelBtn.classList.contains("is-fullwidth"),
           cancelHtml: cancelBtn.innerHTML,
@@ -14857,7 +14899,7 @@ const isViewMode = state.comboPanel.mode === "view";
         footerEditMode.classList.remove("hidden");
         if (deleteBtn) deleteBtn.classList.add("hidden");
         if (moreBtn) moreBtn.classList.add("hidden");
-        cancelBtn.classList.remove("is-confirm");
+        cancelBtn.classList.remove("hidden", "is-confirm");
         cancelBtn.classList.add("is-fullwidth");
         cancelBtn.textContent = "Отменить";
         cancelBtn.title = "Отменить";
@@ -14900,6 +14942,7 @@ const isViewMode = state.comboPanel.mode === "view";
       else if (moreBtn) moreBtn.classList.remove("hidden");
       if (comboSetBlockPickerSavedFooterState.cancelBtnIsFullwidth) cancelBtn.classList.add("is-fullwidth");
       else cancelBtn.classList.remove("is-fullwidth");
+      cancelBtn.classList.toggle("hidden", comboSetBlockPickerSavedFooterState.cancelBtnHidden);
       cancelBtn.innerHTML = comboSetBlockPickerSavedFooterState.cancelHtml || "×";
       cancelBtn.title = comboSetBlockPickerSavedFooterState.cancelTitle || "";
       cancelBtn.setAttribute("aria-label", comboSetBlockPickerSavedFooterState.cancelAria || "");
@@ -14921,7 +14964,7 @@ const isViewMode = state.comboPanel.mode === "view";
     const blocks = state.comboSetPanel?.blockPickerBlocks ?? [];
     const block = blocks.find((b) => Number(b.id) === selectedId);
     if (!block) return;
-    const list = state.comboSetPanel.blocks || [];
+    const list = state.comboSetPanel.blocks ||= [];
     const nextOrder = list.length;
     list.push({
       block_id: Number(block.id),
@@ -14933,6 +14976,8 @@ const isViewMode = state.comboPanel.mode === "view";
   }
 
   async function saveComboSet() {
+    const panel = state.comboSetPanel;
+    const savingTabKey = tabsState.activeKey;
     if (comboSetPreorderEditor.loadError || comboSetPreorderEditor.hasUnconfirmedInterval()) {
       showToast('\u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0443\u0441\u043b\u043e\u0432\u0438\u044f \u043f\u0440\u0435\u0434\u0437\u0430\u043a\u0430\u0437\u0430');
       return;
@@ -14942,23 +14987,26 @@ const isViewMode = state.comboPanel.mode === "view";
       if (typeof toast !== "undefined") toast("Укажите название комбо-набора");
       return;
     }
-    const blocksPayload = (state.comboSetPanel?.blocks ?? []).map((b, i) => ({ block_id: b.block_id, sort_order: i }));
-    if (state.comboSetPanel.mode === "create") {
+    const blocksPayload = (panel?.blocks ?? []).map((b, i) => ({ block_id: b.block_id, sort_order: i }));
+    if (panel.mode === "create") {
       try {
         const res = await apiPostCombo({ ...payload, blocks: blocksPayload });
         if (res && res.ok === true && res.data) {
           if (typeof toast !== "undefined") toast("Комбо-набор создан");
           const newComboId = res.data.id;
-          const activeKey = tabsState?.activeKey;
-          if (activeKey && activeKey.startsWith("combo-set:")) {
-            closeTab(activeKey);
-          }
-          if (state.mode === "products") upsertSavedComboInList(res.data);
-          if (Number.isFinite(newComboId)) {
-            clearCachedComboSetDetails(newComboId);
-            clearCachedComboRowPhotos(newComboId);
-            await openComboSetView(newComboId, { forceReload: true });
-          }
+          panel.mode = 'edit';
+          panel.comboId = newComboId;
+          panel.combo = res.data;
+          panel.tabKey = buildTabKey('combo-set', String(newComboId));
+          delete panel.draftForm;
+          replaceTabKey(savingTabKey, { type: 'combo-set', id: String(newComboId), title: res.data.title || payload.title,
+            onActivate: () => activateComboSetTab(panel) });
+          const tab = tabsState.tabs.find(tab => tab.key === panel.tabKey);
+          if (tab) tab.comboSetDraft = panel;
+          setCachedComboSetDetails(newComboId, { combo: panel.combo, blocks: panel.blocks });
+          clearCachedComboRowPhotos(newComboId);
+          if (state.mode === 'products') upsertSavedComboInList(res.data);
+          if (tabsState.activeKey === panel.tabKey) activateComboSetTab(panel);
           return;
         }
         if (typeof toast !== "undefined") toast("Ошибка сохранения");
@@ -14968,7 +15016,7 @@ const isViewMode = state.comboPanel.mode === "view";
       }
       return;
     }
-    const comboId = state.comboSetPanel?.comboId;
+    const comboId = panel?.comboId;
     if (!Number.isFinite(comboId)) {
       if (typeof toast !== "undefined") toast("Ошибка: набор не найден");
       return;
@@ -14987,22 +15035,24 @@ const isViewMode = state.comboPanel.mode === "view";
         block_title: r.block_title,
         sort_order: r.sort_order ?? 0,
       }));
-      state.comboSetPanel.mode = "view";
-      state.comboSetPanel.combo = combo || state.comboSetPanel.combo;
-      state.comboSetPanel.blocks = blocks;
-      state.comboSetPanel.photos = combo?.image_url ? [{ kind: "url", url: String(combo.image_url).trim() }] : state.comboSetPanel.photos ?? [];
-      state.comboSetPanel.activePhotoIdx = state.comboSetPanel.photos.length ? 0 : -1;
+      panel.mode = "edit";
+      delete panel.draftForm;
+      panel.combo = combo || panel.combo;
+      panel.blocks = blocks;
+      panel.photos = combo?.image_url ? [{ kind: "url", url: String(combo.image_url).trim() }] : panel.photos ?? [];
+      panel.activePhotoIdx = panel.photos.length ? 0 : -1;
       const code = (combo?.category_code || "").trim();
       const catByCode = state.categories.find((c) => String(c.code || "").trim() === code);
-      state.comboSetPanel.categoryIds = catByCode ? [Number(catByCode.id)] : [];
+      panel.categoryIds = catByCode ? [Number(catByCode.id)] : [];
       setCachedComboSetDetails(comboId, {
-        combo: state.comboSetPanel.combo,
-        blocks: state.comboSetPanel.blocks,
+        combo: panel.combo,
+        blocks: panel.blocks,
       });
       clearCachedComboRowPhotos(comboId);
       const tab = tabsState.tabs.find((t) => t.key === `combo-set:${comboId}`);
       if (tab && combo?.title) tab.title = (combo.title || "").trim() || "Комбо";
-      activateComboSetTab();
+      if (tab) tab.comboSetDraft = panel;
+      if (tabsState.activeKey === savingTabKey) activateComboSetTab(panel);
       if (state.mode === "products" && combo) upsertSavedComboInList(combo);
     } catch (e) {
       console.error("saveComboSet update", e);
@@ -15040,6 +15090,14 @@ const isViewMode = state.comboPanel.mode === "view";
     const isTempTab = idStr.startsWith("new-");
     const id = isTempTab ? idStr : (type === "option" ? Number(idStr) : Number(idStr));
 
+    if (type === 'combo-set') {
+      if (state.comboSetPanel?.tabKey !== currentTab.key) return;
+      const panel = state.comboSetPanel;
+      const form = getComboSetFormPayload();
+      Object.assign(panel, { combo: { ...panel.combo, ...form }, draftForm: form });
+      currentTab.comboSetDraft = panel;
+      return;
+    }
     if (type === "product") {
       if (currentNavigationState?.type === "product-edit" && currentNavigationState?.product?.id) {
         const productId = currentNavigationState.product.id;
@@ -15201,6 +15259,21 @@ const isViewMode = state.comboPanel.mode === "view";
     editMode.classList.remove("hidden");
     
     // Обновляем состояние футера активного таба
+    const optionEditor = (optionGroupInfo && !optionGroupInfo.classList.contains('hidden') && state.optionPanel.level === 'group')
+      || (variantGroupInfo && !variantGroupInfo.classList.contains('hidden') && state.variantPanel.level === 'group')
+      || (comboInfo && !comboInfo.classList.contains('hidden') && state.comboPanel.level === 'group');
+    const modificationId = optionGroupInfo && !optionGroupInfo.classList.contains('hidden') ? state.selectedOptionGroupId
+      : variantGroupInfo && !variantGroupInfo.classList.contains('hidden') ? state.selectedVariantGroupId : state.selectedComboBlockId;
+    $('#productFooterCancelBtn')?.classList.toggle('hidden', Boolean(optionEditor));
+    $('#productFooterMoreEditBtn')?.classList.toggle('hidden', Boolean(optionEditor));
+    const optionDeleteButton = $('#productFooterDeleteEditBtn');
+    if (optionEditor && optionDeleteButton) {
+      optionDeleteButton.classList.toggle('hidden', !modificationId);
+      optionDeleteButton.dataset.optionCreateHidden = modificationId ? '' : '1';
+    } else if (optionDeleteButton?.dataset.optionCreateHidden) {
+      optionDeleteButton.classList.remove('hidden');
+      delete optionDeleteButton.dataset.optionCreateHidden;
+    }
     updateActiveTabFooterState();
   }
 
@@ -15304,6 +15377,10 @@ const isViewMode = state.comboPanel.mode === "view";
     if (!tab) return;
     window.__adminMobilePages?.rememberRightView('products:' + key, () => setActiveTabKey(key));
     if (tabsState.activeKey === key) {
+      if (activate && tab.type === 'combo-set' && tab.comboSetDraft === state.comboSetPanel) {
+        saveCurrentTabEditingStateBeforeSwitch(tab);
+      }
+
       renderTabs();
       if (activate && typeof tab.onActivate === "function") await tab.onActivate();
       return;
@@ -15311,6 +15388,7 @@ const isViewMode = state.comboPanel.mode === "view";
     if (optionPickerContext || state.optionPanel.level === "picker") closeOptionPicker();
     
     // Сохраняем состояние редактирования и футера текущего активного таба перед переключением
+    if (tabsState.activeKey !== key && state.comboSetPanel?.blockPickerOpen) closeComboSetBlockPicker();
     if (tabsState.activeKey && tabsState.activeKey !== key) {
       const currentTab = tabsState.tabs.find((t) => t.key === tabsState.activeKey);
       if (currentTab) {
@@ -16539,7 +16617,11 @@ const isViewMode = state.comboPanel.mode === "view";
     });
   }
 
-  function openVariantGroupTab(groupId, title, { activate = true } = {}) {
+  function openVariantGroupTab(groupId, title, { activate = true, activeValue } = {}) {
+    if (tabsState.activeKey === buildTabKey('variant', groupId)) {
+      const tab = tabsState.tabs.find(tab => tab.key === tabsState.activeKey);
+      if (tab) saveCurrentTabEditingStateBeforeSwitch(tab);
+    }
     if (!Number.isFinite(groupId)) return;
     ensureTab({
       type: "variant",
@@ -16569,8 +16651,16 @@ const isViewMode = state.comboPanel.mode === "view";
           state.variantPanel.snapshotData = editingState.snapshotData ? deepClone(editingState.snapshotData) : null;
           showVariantGroupDetails(state.variantGroupDetails, { mode: editingState.mode });
         } else {
-          showVariantGroupDetails(state.variantGroupDetails, { mode: state.variantPanel.mode || "view" });
+          showVariantGroupDetails(state.variantGroupDetails, { mode: "view" });
         }
+        if (activeValue !== undefined && state.variantDraft?.group) {
+          state.variantDraft.group.is_active = activeValue ? 1 : 0;
+          activeValue = undefined;
+          editingVariants.set(groupId, { mode: 'edit', variantDraft: deepClone(state.variantDraft),
+            snapshotData: deepClone(state.variantPanel.snapshotData) });
+          renderVariantGroupLevel();
+        }
+        renderVariantGroupsList();
       },
       activate,
     });
@@ -16661,6 +16751,12 @@ const isViewMode = state.comboPanel.mode === "view";
     };
 
     btn.addEventListener("click", () => {
+      if (['productFooterDeleteBtn', 'productFooterDeleteEditBtn'].includes(btn.id)) {
+        const kind = optionGroupInfo && !optionGroupInfo.classList.contains('hidden') ? 'option'
+          : variantGroupInfo && !variantGroupInfo.classList.contains('hidden') ? 'variant'
+          : comboInfo && !comboInfo.classList.contains('hidden') && state.comboPanel.level === 'group' ? 'combo-block' : null;
+        if (kind) { reset(); void confirmOptionGroupDelete(kind); return; }
+      }
       // If picker is open, bypass two-step and call onConfirm immediately
       if (btn.dataset.pickerType || (btn.id === 'productFooterCancelBtn' && currentNavigationState?.type === 'product-edit')) {
         if (onConfirm) onConfirm();
@@ -17673,6 +17769,19 @@ const isViewMode = state.comboPanel.mode === "view";
             }
             initialIngredientsSnapshot.clear();
             ingredientsToSave.forEach((ingredient, id) => initialIngredientsSnapshot.set(id, deepClone(ingredient)));
+            window.SharedProductDetails?.prepare({ [productId]: confirmedPassport });
+            const savedProduct = confirmedPassport.product;
+            const refreshBlockItems = items => {
+              for (const item of items || []) {
+                if (Number(item.product_id) !== Number(productId)) continue;
+                item.name = savedProduct.name;
+                item.photo = getOptionProductPhoto({ product_photos_json: savedProduct.photos_json ?? savedProduct.photos ?? [] });
+                item.price = savedProduct.price;
+                item.has_variants = Boolean(confirmedPassport.variants?.length);
+              }
+            };
+            refreshBlockItems(state.comboBlockProducts);
+            for (const draft of editingCombos.values()) refreshBlockItems(draft.products);
             savedEditorPassport = confirmedPassport;
             editorPassport = confirmedPassport;
             return savedEditorPassport;
@@ -25981,6 +26090,40 @@ const isViewMode = state.comboPanel.mode === "view";
 
   // ---------------- Sortable (HTML5) ----------------
 
+  function bindModificationListSorting(container, selector, dataKey, getRows, patch, reload) {
+    makeSortable(container, selector, async () => {
+      const visibleIds = [...container.querySelectorAll(selector)].map(row => Number(row.dataset[dataKey]));
+      const visible = new Set(visibleIds);
+      const rows = getRows().slice().sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.id - b.id);
+      let cursor = 0;
+      const nextIds = rows.map(row => visible.has(Number(row.id)) ? visibleIds[cursor++] : Number(row.id));
+      if (nextIds.every((id, index) => id === Number(rows[index].id))) return;
+      try {
+        for (const [index, id] of nextIds.entries()) {
+          const row = rows.find(row => Number(row.id) === id);
+          if (Number(row.sort_order ?? 0) !== index * 10) await patch(id, { sort_order: index * 10 });
+          row.sort_order = index * 10;
+          if (dataKey === 'variantGroupId') {
+            const draft = editingVariants.get(id)?.variantDraft;
+            if (draft?.group) draft.group.sort_order = index * 10;
+            if (Number(state.selectedVariantGroupId) === id && state.variantDraft?.group) {
+              state.variantDraft.group.sort_order = index * 10;
+              if (variantGroupSortInput) variantGroupSortInput.value = index * 10;
+            }
+          } else {
+            const draft = editingCombos.get(`combo-block-${id}`)?.blockDraft;
+            if (draft) draft.sort_order = index * 10;
+            if (Number(state.selectedComboBlockId) === id && state.comboBlockDraft) {
+              state.comboBlockDraft.sort_order = index * 10;
+              if (comboBlockSortOrderInput) comboBlockSortOrderInput.value = index * 10;
+            }
+          }
+        }
+        await reload();
+      } catch (error) { showToast(error.message || 'Не удалось сохранить порядок.'); throw error; }
+    });
+  }
+
   function makeSortable(container, itemSelector, onDropPersist) {
     if (!container || container.__sortableBound) return;
     container.__sortableBound = true;
@@ -26910,19 +27053,7 @@ const isViewMode = state.comboPanel.mode === "view";
         if (state.mode === "categories" && state.selectedCategoryId) {
           confirmCategoryDelete();
         } else if (state.mode === "options" && state.selectedOptionGroupId) {
-          // Delete option immediately without modal (two-step already confirmed)
-          const groupId = state.selectedOptionGroupId;
-          (async () => {
-            try {
-              await apiDeleteOptionGroup(groupId);
-              state.optionGroupCache.delete(groupId);
-              await loadOptionGroups();
-              closeOptionDetails();
-            } catch (e) {
-              const message = e && e.message ? e.message : "Не удалось удалить опцию.";
-              alert(message);
-            }
-          })();
+          void confirmOptionGroupDelete();
         } else if (state.mode === "variants" && state.selectedVariantGroupId) {
           // Delete variant group immediately without modal (two-step already confirmed)
           const groupId = state.selectedVariantGroupId;
@@ -27057,6 +27188,10 @@ const isViewMode = state.comboPanel.mode === "view";
     // Edit mode buttons
     if (footerDeleteEditBtn) {
       attachTwoStepButton(footerDeleteEditBtn, () => {
+        if (optionGroupInfo && !optionGroupInfo.classList.contains('hidden') && state.selectedOptionGroupId) {
+          void confirmOptionGroupDelete();
+          return;
+        }
         if ((state.mode === "stock-in" || state.mode === "stock-out") && state.stockDocDetail) {
           const docId = state.stockDocDetail.id;
           (async () => {
@@ -27251,6 +27386,12 @@ const isViewMode = state.comboPanel.mode === "view";
 
     if (footerSaveBtn) {
       footerSaveBtn.addEventListener("click", async (e) => {
+        if (state.comboSetPanel?.blockPickerOpen && comboSetBlockPickerOverlay?.isConnected) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          applyComboSetBlockPickerSelection();
+          return;
+        }
         // ВАЖНО: Пикер категорий комбо — обрабатываем ПЕРВЫМ. stopImmediatePropagation
         // обязателен, иначе closeComboSetCategoryPicker восстановит onclick=saveComboSet
         // и тот же клик вызовет saveComboSet → закроет всю карточку комбо. НЕ МЕНЯТЬ порядок.
@@ -27340,10 +27481,14 @@ const isViewMode = state.comboPanel.mode === "view";
           await saveStockPickerSelection();
           return;
         }
+        if (tabsState.activeKey?.startsWith('combo-set:') && !document.getElementById('comboSetInfo')?.classList.contains('hidden')) {
+          await withProductFooterSaving(saveComboSet, state.comboSetPanel);
+          return;
+        }
         // Combo block edit/create save
-        if (state.mode === "combo-blocks" && (state.comboPanel.mode === "edit" || state.comboPanel.mode === "create")) {
+        if (comboInfo && !comboInfo.classList.contains("hidden") && state.comboPanel.level === "group" && (state.comboPanel.mode === "edit" || state.comboPanel.mode === "create")) {
           try {
-            await saveComboBlock();
+            await withProductFooterSaving(saveComboBlock, { isSaving: false });
           } catch (e) {
             console.error("Error saving combo block", e);
             alert("Ошибка при сохранении блока: " + (e && e.message ? e.message : "Неизвестная ошибка"));
@@ -27351,7 +27496,7 @@ const isViewMode = state.comboPanel.mode === "view";
           return;
         }
         // Variant edit/create save
-        if (state.mode === "variants" && (state.variantPanel.mode === "edit" || state.variantPanel.mode === "create")) {
+        if (variantGroupInfo && !variantGroupInfo.classList.contains("hidden") && state.variantPanel.level === "group" && (state.variantPanel.mode === "edit" || state.variantPanel.mode === "create")) {
           try {
             await saveVariantGroup();
           } catch (e) {
@@ -27362,12 +27507,12 @@ const isViewMode = state.comboPanel.mode === "view";
           return;
         }
         // Option edit/create save
-        if (state.mode === "options" && (state.optionPanel.mode === "edit" || state.optionPanel.mode === "create")) {
+        if (optionGroupInfo && !optionGroupInfo.classList.contains("hidden") && state.optionPanel.level === "group" && (state.optionPanel.mode === "edit" || state.optionPanel.mode === "create")) {
           await submitOptionGroup();
           return;
         }
         // Auto-add edit/create save
-        if (state.mode === "auto-add" && (state.autoAddPanel.mode === "edit" || state.autoAddPanel.mode === "create")) {
+        if (autoAddGroupInfo && !autoAddGroupInfo.classList.contains("hidden") && state.autoAddPanel.level === "group" && (state.autoAddPanel.mode === "edit" || state.autoAddPanel.mode === "create")) {
           try {
             await withProductFooterSaving(saveAutoAddGroup);
           } catch (e) {
@@ -27542,6 +27687,7 @@ const isViewMode = state.comboPanel.mode === "view";
           }
           
           renderVariantItems(getVariantItemsSource());
+          renderVariantAssignments(getVariantAssignmentsSource());
         }
       });
     }

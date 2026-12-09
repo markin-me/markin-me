@@ -5796,6 +5796,48 @@ function buildProductDetailsContent(
         ? [selectedPickerEntry].concat(pickerProducts.filter((entry) => entry.originalIndex !== currentSelected))
         : pickerProducts;
 
+      const categories = (context.state.categories || window.CatalogRepository?.getAllCategories?.() || [])
+        .filter(category => category.code !== 'all' && Number(category.active ?? category.is_active ?? 1) === 1)
+        .slice().sort((a, b) => Number(a.sort_order ?? a.sortOrder ?? 0) - Number(b.sort_order ?? b.sortOrder ?? 0) || Number(a.id) - Number(b.id));
+      const categoryMap = new Map(categories.map((category, rank) => [Number(category.id), { category, rank }]));
+      for (const entry of orderedPickerProducts) {
+        const id = Number(entry.prod.product_id);
+        const product = context.state.productCache?.get(id) || context.getProductPassport?.(id)?.product;
+        const ids = [...new Set([...(product?.category_ids || product?.categoryIds || []),
+          product?.category_id ?? product?.categoryId].map(Number).filter(id => id > 0))];
+        const paths = ids.map(id => {
+          const path = [], visited = new Set();
+          let current = categoryMap.get(id);
+          while (current && !visited.has(Number(current.category.id))) {
+            visited.add(Number(current.category.id));
+            path.unshift(current);
+            current = categoryMap.get(Number(current.category.parent_id ?? current.category.parentId));
+          }
+          return path;
+        }).filter(path => path.length);
+        entry.categoryPath = paths.sort((a, b) => b.length - a.length || a[a.length - 1].rank - b[b.length - 1].rank)[0] || [];
+      }
+      orderedPickerProducts.sort((a, b) => {
+        const left = a.categoryPath, right = b.categoryPath;
+        if (!left.length || !right.length) return right.length - left.length;
+        for (let index = 0; index < Math.min(left.length, right.length); index += 1) {
+          if (left[index].rank !== right[index].rank) return left[index].rank - right[index].rank;
+        }
+        return left.length - right.length;
+      });
+      let lastCategoryId = null;
+      const appendPickerCard = (card, path) => {
+        const categoryId = Number(path[path.length - 1]?.category.id || 0);
+        if (lastCategoryId !== categoryId) {
+          const heading = document.createElement('div');
+          heading.className = 'shop-combo-picker-category';
+          heading.textContent = path.map(entry => entry.category.name || entry.category.title).join(' \u203a ') || '\u0411\u0435\u0437 \u043a\u0430\u0442\u0435\u0433\u043e\u0440\u0438\u0438';
+          listWrap.appendChild(heading);
+          lastCategoryId = categoryId;
+        }
+        listWrap.appendChild(card);
+      };
+
       const animateOpenPickerCardCollapse = () => {
         const expandEl = container.querySelector(".shop-combo-picker-expand");
         if (!expandEl || expandEl.dataset.closing === "1") return false;
@@ -5815,7 +5857,7 @@ function buildProductDetailsContent(
         return true;
       };
 
-      orderedPickerProducts.forEach(({ prod, originalIndex }) => {
+      orderedPickerProducts.forEach(({ prod, originalIndex, categoryPath }) => {
         const idx = originalIndex;
         if (!isComboPickerProductAvailable(prod)) return;
         const pickerProductId = Number(prod.product_id || 0);
@@ -5864,7 +5906,7 @@ function buildProductDetailsContent(
           candidate.addEventListener('keydown', event => {
             if (event.target === candidate && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); configure(); }
           });
-          listWrap.appendChild(candidate);
+          appendPickerCard(candidate, categoryPath);
           return;
         }
 
@@ -6208,7 +6250,7 @@ function buildProductDetailsContent(
           }
         }
 
-        listWrap.appendChild(card);
+        appendPickerCard(card, categoryPath);
 
         if (expandedPickerProductIndex === idx) {
           const expandWrap = document.createElement("div");

@@ -509,17 +509,17 @@
             </div>
           </div>
 
-          <div class="form-row-2 option-group-switches">
-            <label class="switch">
-              <input class="switch-input" type="checkbox" id="variantGroupIsActive" />
-              <span class="switch-ui" aria-hidden="true"></span>
-              <span class="switch-text">Активна</span>
+          <div class="auto-add-condition-checks">
+            <label class="auto-add-condition-check">
+              <input class="products-bulk-toggle-all-input" type="checkbox" id="variantGroupIsActive" />
+              <span class="products-bulk-toggle-all-box" aria-hidden="true"></span>
+              <span>Активна</span>
             </label>
           </div>
         </div>
       </form>
 
-      <div class="info-card info-accordion">
+      <div class="info-accordion option-points-section">
         <div class="acc-item">
           <div class="acc-header">
             <button class="stage-item acc-trigger" type="button" data-acc-trigger>
@@ -540,7 +540,7 @@
         </div>
       </div>
 
-      <div class="info-card info-accordion">
+      <div class="info-accordion option-assignments-section">
         <div class="acc-item">
           <div class="acc-header">
             <button class="stage-item acc-trigger" type="button" data-acc-trigger>
@@ -640,9 +640,8 @@
               <input class="control" id="comboBlockTitle" name="title" type="text" placeholder="Напр. Второе, Суп или салат" required />
             </div>
 
-            <div class="option-group-select-field">
-              <label class="field-label" for="comboBlockSortOrder">Порядок сортировки</label>
-              <input class="control" id="comboBlockSortOrder" name="sort_order" type="number" min="0" value="0" />
+            <div class="hidden">
+              <input id="comboBlockSortOrder" name="sort_order" type="hidden" value="0" />
             </div>
 
             <div class="hidden" aria-hidden="true">
@@ -659,7 +658,7 @@
         </div>
       </form>
 
-      <div class="info-card info-accordion">
+      <div class="info-accordion option-points-section">
         <div class="acc-item">
           <div class="acc-header">
             <div class="stage-item acc-trigger">
@@ -703,7 +702,7 @@
   <div id="comboSetInfo" class="hidden">
     <form id="comboSetForm" class="form-grid" autocomplete="off">
       <!-- Верхний блок: как у товара — фото слева, название и категории справа -->
-      <div class="product-editor-top">
+      <div class="combo-set-editor-top">
         <div>
           <div class="product-photo-main" id="comboSetPhotoMainContainer">
             <div class="photo-main-wrapper">
@@ -716,7 +715,8 @@
             <input id="comboSetPhotosInput" type="file" accept="image/*" multiple class="hidden" />
           </div>
         </div>
-        <div class="product-editor-meta">
+        <div class="product-editor-meta info-card combo-set-data-card">
+          <div class="section-title">Данные набора</div>
           <div class="field-wrap">
             <label class="field-label" for="comboSetTitle">Название *</label>
             <input class="control" id="comboSetTitle" name="title" type="text" placeholder="Напр. Второе + суп или салат" required />
@@ -725,8 +725,6 @@
             <label class="field-label">Категории</label>
             <div class="chips" id="comboSetCategoryChips"></div>
           </div>
-        </div>
-      </div>
       <!-- Подпись, скидка %, свитч Активен -->
       <div class="field-wrap">
         <label class="field-label" for="comboSetDescription">Подпись</label>
@@ -742,6 +740,8 @@
           <span class="switch-ui" aria-hidden="true"></span>
           <span class="switch-text">Активен</span>
         </label>
+      </div>
+        </div>
       </div>
       <input type="hidden" id="comboSetSortOrder" name="sort_order" value="0" />
     </form>
