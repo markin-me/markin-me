@@ -8,17 +8,31 @@
   let token = '', customer = null, scope = null, boot = null, failure = null, operation = null;
   let generation = 0, lastApi = null;
   let initData = hash.get(tg ? 'tgWebAppData' : 'WebAppData') || '';
-  const bridgeReady = new Promise((resolve,reject) => {
-    const timer = setTimeout(() => reject(new Error('MINI_APP_BRIDGE_UNAVAILABLE')),15000);
-    const script = document.createElement('script');
-    script.src = tg ? 'https://telegram.org/js/telegram-web-app.js' : 'https://st.max.ru/js/max-web-app.js';
-    script.onload = () => { clearTimeout(timer); resolve(); };
-    script.onerror = () => { clearTimeout(timer); reject(new Error('MINI_APP_BRIDGE_UNAVAILABLE')); };
-    document.head.appendChild(script);
-  });
-  // Consume the rejection even if no protected action has been attempted yet.
-  bridgeReady.catch(() => {});
   const bridge = () => tg ? window.Telegram?.WebApp : window.WebApp;
+  let bridgeLoading = null;
+  function ensureBridge() {
+    if (bridge()) return Promise.resolve();
+    if (bridgeLoading) return bridgeLoading;
+    bridgeLoading = new Promise((resolve,reject) => {
+      const script = document.createElement('script');
+      const finish = () => {
+        clearTimeout(timer);
+        script.onload = script.onerror = null;
+        if (bridge()) resolve();
+        else {
+          script.remove();
+          reject(new Error('MINI_APP_BRIDGE_UNAVAILABLE'));
+        }
+      };
+      const timer = setTimeout(finish,15000);
+      script.src = tg ? 'https://telegram.org/js/telegram-web-app.js' : 'https://st.max.ru/js/max-web-app.js';
+      script.onload = script.onerror = finish;
+      document.head.appendChild(script);
+    }).finally(() => { bridgeLoading = null; });
+    return bridgeLoading;
+  }
+  // Start loading early; a protected action can retry a failed load.
+  ensureBridge().catch(() => {});
   const body = extra => ({provider,init_data:initData,...extra});
   const apply = value => {
     token = value.token || '';
@@ -48,10 +62,14 @@
     lastApi = api;
     checkIdentity();
     resetStore(storeId);
+    if (failure?.message === 'MINI_APP_BRIDGE_UNAVAILABLE') {
+      boot = null;
+      failure = null;
+    }
     const run = generation;
     if (!boot) boot = (async () => {
       try {
-        await bridgeReady;
+        await ensureBridge();
         initData = bridge()?.initData || initData;
         if (!initData) throw new Error('MINI_APP_DATA_REQUIRED');
         bridge()?.ready?.();
@@ -135,12 +153,15 @@
   window.ShopMiniApp = {active:true,provider,bootstrap,authorize,invalidate,
     get token() { checkIdentity(); return token; }, set token(value) { token = String(value || ''); },
     get customer() { return customer; }, set customer(value) { customer = value; }};
-  document.addEventListener('visibilitychange',() => {
-    if (document.visibilityState==='visible' && lastApi) {
-      if (token) void lastApi('/api/public/me/bootstrap').catch(error => {
+  let profileRefresh = null;
+  function refreshVisibleProfile() {
+    if (document.visibilityState==='visible' && lastApi && !profileRefresh) {
+      if (token) profileRefresh = window.loadShopMeBootstrap({force:true}).catch(error => {
         if (error.httpStatus !== 401) console.error('MINI_APP_SESSION_CHECK_FAILED',error);
-      });
+      }).finally(() => { profileRefresh = null; });
       else void bootstrap(lastApi,scope);
     }
-  });
+  }
+  document.addEventListener('visibilitychange',refreshVisibleProfile);
+  window.addEventListener('focus',refreshVisibleProfile);
 })();

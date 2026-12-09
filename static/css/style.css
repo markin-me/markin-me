@@ -21676,6 +21676,10 @@ body.page-clients.admin-mobile-pages .center-stack > .clients-panel > .panel-bod
   align-items:start;
 }
 
+#filterEditorForm .custom-select .cs-dropdown{
+  background:var(--color-surface);
+}
+
 .client-info-panel #filterRulesContainer{
   display:grid;
   gap:12px;

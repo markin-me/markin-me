@@ -48,7 +48,7 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
       }
     }) || null;
     room.unsubscribeCustomerAuth = ordersEvents?.subscribe?.(tenantId, 0, event => {
-      if (event?.event !== 'customer.messengers.changed') return;
+      if (!['customer.messengers.changed', 'customer.profile.changed'].includes(event?.event)) return;
       room.sockets.forEach(client => {
         if (client.customerId && Number(client.customerId) === Number(event.data?.customer_id)) void client.notifyOrder(event);
       });
@@ -120,7 +120,7 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
           send(socket, { type: "customer.expired" });
           return;
         }
-        if (event.event === 'customer.messengers.changed') send(socket, {type:'customer.messengers.changed'});
+        if (['customer.messengers.changed', 'customer.profile.changed'].includes(event.event)) send(socket, {type:event.event});
         else send(socket, { type: "order.updated", order_id: Number(event.data.id), cursor: event.id });
       } catch (error) {
         console.error("Shop WebSocket session validation failed:", error.message);

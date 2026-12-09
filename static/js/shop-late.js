@@ -25976,6 +25976,7 @@ function renderSheetAddressList() {
     updateRow.appendChild(updateBtn);
     settingsWrap.appendChild(updateRow);
 
+    const messengerLinksReadOnly = window.ShopMiniApp?.active === true;
     const maxLinkRow = document.createElement("div");
     maxLinkRow.className = "shop-profile-settings-row";
     const maxLinkLeft = document.createElement("div");
@@ -25993,6 +25994,7 @@ function renderSheetAddressList() {
     const maxLinkBtn = document.createElement("button");
     maxLinkBtn.type = "button";
     maxLinkBtn.className = "btn btn-sm";
+    maxLinkBtn.disabled = messengerLinksReadOnly;
     maxLinkBtn.textContent = "\u041f\u0440\u0438\u0432\u044f\u0437\u0430\u0442\u044c";
 
     let authOptionsLoaded = false;
@@ -26009,11 +26011,11 @@ function renderSheetAddressList() {
     };
 
     function applyAuthSettingsVisibility() {
-      maxLinkRow.style.display = settingsPage || maxLoginEnabled ? "" : "none";
-      tgLinkRow.style.display = settingsPage || tgLoginEnabled ? "" : "none";
+      maxLinkRow.style.display = messengerLinksReadOnly || settingsPage || maxLoginEnabled ? "" : "none";
+      tgLinkRow.style.display = messengerLinksReadOnly || settingsPage || tgLoginEnabled ? "" : "none";
       phoneVerifyRow.style.display = me?.is_guest || settingsPage || maxLoginEnabled || tgLoginEnabled ? "" : "none";
-      if(settingsPage&&!maxLoginEnabled){maxLinkHint.textContent="Недоступен: отключён магазином";maxLinkBtn.disabled=true;}
-      if(settingsPage&&!tgLoginEnabled){tgLinkHint.textContent="Недоступен: отключён магазином";tgLinkBtn.disabled=true;}
+      if(!messengerLinksReadOnly&&settingsPage&&!maxLoginEnabled){maxLinkHint.textContent="Недоступен: отключён магазином";maxLinkBtn.disabled=true;}
+      if(!messengerLinksReadOnly&&settingsPage&&!tgLoginEnabled){tgLinkHint.textContent="Недоступен: отключён магазином";tgLinkBtn.disabled=true;}
     }
 
     async function loadAuthSettingsVisibility() {
@@ -26101,10 +26103,16 @@ function renderSheetAddressList() {
     let maxLinkRequestId='',maxLinkFailed=false;
 
     function setMaxLinkUi(state) {
-      if(settingsPage&&authOptionsLoaded&&!maxLoginEnabled){applyAuthSettingsVisibility();return;}
+      if(!messengerLinksReadOnly&&settingsPage&&authOptionsLoaded&&!maxLoginEnabled){applyAuthSettingsVisibility();return;}
       const linked = Boolean(state && state.linked);
       const destination = state && state.destination ? String(state.destination) : "";
       maxLinkBtn.dataset.linked = linked ? "1" : "0";
+      if (messengerLinksReadOnly) {
+        maxLinkBtn.disabled = true;
+        maxLinkBtn.textContent = linked ? "Отвязать" : "Привязать";
+        maxLinkHint.textContent = linked ? (destination ? `Привязан профиль ${destination}` : "Привязан") : "Не привязан";
+        return;
+      }
       if (linked) {
         maxPendingLink="";
         maxLinkBtn.disabled = false;
@@ -26144,6 +26152,7 @@ function renderSheetAddressList() {
     }
 
     async function openMaxProfileLink() {
+      if (messengerLinksReadOnly) return;
       if (maxLinkBusy) return;
       await invalidateSettingsCache();
       if(maxLinkBtn.dataset.linked!=="1"&&maxPendingLink&&Date.now()<maxPendingLinkExpires){window.AuthCard.openProviderWindow(maxPendingLink);return;}
@@ -26232,6 +26241,7 @@ function renderSheetAddressList() {
     const tgLinkBtn = document.createElement("button");
     tgLinkBtn.type = "button";
     tgLinkBtn.className = "btn btn-sm";
+    tgLinkBtn.disabled = messengerLinksReadOnly;
     tgLinkBtn.textContent = "\u041f\u0440\u0438\u0432\u044f\u0437\u0430\u0442\u044c";
 
     let tgLinkBusy = false;
@@ -26240,10 +26250,16 @@ function renderSheetAddressList() {
     let tgLinkRequestId='',tgLinkFailed=false;
 
     function setTgLinkUi(state) {
-      if(settingsPage&&authOptionsLoaded&&!tgLoginEnabled){applyAuthSettingsVisibility();return;}
+      if(!messengerLinksReadOnly&&settingsPage&&authOptionsLoaded&&!tgLoginEnabled){applyAuthSettingsVisibility();return;}
       const linked = Boolean(state && state.linked);
       const destination = state && state.destination ? String(state.destination) : "";
       tgLinkBtn.dataset.linked = linked ? "1" : "0";
+      if (messengerLinksReadOnly) {
+        tgLinkBtn.disabled = true;
+        tgLinkBtn.textContent = linked ? "Отвязать" : "Привязать";
+        tgLinkHint.textContent = linked ? (destination ? `Привязан профиль ${destination}` : "Привязан") : "Не привязан";
+        return;
+      }
       if (linked) {
         tgPendingLink="";
         tgLinkBtn.disabled = false;
@@ -26283,6 +26299,7 @@ function renderSheetAddressList() {
     }
 
     async function openTelegramProfileLink() {
+      if (messengerLinksReadOnly) return;
       if (tgLinkBusy) return;
       await invalidateSettingsCache();
       if(tgLinkBtn.dataset.linked!=="1"&&tgPendingLink&&Date.now()<tgPendingLinkExpires){window.AuthCard.openProviderWindow(tgPendingLink);return;}
@@ -26846,8 +26863,7 @@ function renderSheetAddressList() {
         });
         menu.append(logoutButton);
       }
-      settingsWrap.append(menu, notifications);
-      if (!window.ShopMiniApp?.active) settingsWrap.append(messengers);
+      settingsWrap.append(menu, notifications, messengers);
       settingsPanel.classList.add("is-active");
       wrap.append(screenHeader, settingsPanel);
     }
@@ -28022,6 +28038,26 @@ function renderSheetAddressList() {
     }
 
     setProfilePhoto((me?.privacy_restricted ? me?.restricted_photo : me?.photo) || "");
+    const profileSessionToken = getCustomerToken();
+    wrap.__syncCustomerProfile = (fresh) => {
+      if (!fresh || profileSessionToken !== getCustomerToken() || Number(fresh.id) !== Number(me?.id)) return;
+      const previous = (me?.privacy_restricted ? me?.restricted_photo : me?.photo) || "";
+      const next = (fresh.privacy_restricted ? fresh.restricted_photo : fresh.photo) || "";
+      me = { ...me, name: fresh.name, birthday: fresh.birthday, photo: fresh.photo, restricted_photo: fresh.restricted_photo, privacy_restricted: fresh.privacy_restricted };
+      if (previous !== next) setProfilePhoto(next);
+      currentName = str(fresh.name || "");
+      currentBirthday = settingsPage && !fresh.birthday ? "" : formatBirthdayDisplay(fresh.birthday || "");
+      const displayName = fresh.privacy_restricted ? "••••••" : (currentName || "—");
+      const displayBirthday = fresh.privacy_restricted ? "••.••.••••" : formatBirthdayDisplay(fresh.birthday || "");
+      if (nameText.textContent !== displayName) nameText.textContent = displayName;
+      if (birthdayText.textContent !== displayBirthday) birthdayText.textContent = displayBirthday;
+      if (!isEditing && document.activeElement !== nameInput && !nameInput.disabled) nameInput.value = currentName;
+      if (!isBirthdayEditing && document.activeElement !== birthdayInput && !birthdayInput.disabled) {
+        birthdayInput.value = currentBirthday;
+        if (settingsPage) birthdayLine.classList.toggle("is-birthday-empty", !fresh.birthday);
+      }
+      if (settingsPage) syncSettingsSummary();
+    };
 
     nameEditBtn.addEventListener("click", () => setEditingMode(true));
     if(settingsPage)nameInput.addEventListener("focus",()=>{if(!isEditing)setEditingMode(true);});
@@ -28420,7 +28456,13 @@ function renderSheetAddressList() {
     closeShopSheetIfOpen();
     elNavMenu?.click();
   });
+  window.addEventListener('shop:customer-profile-changed', event => {
+    document.querySelectorAll('.shop-profile').forEach(profile => profile.__syncCustomerProfile?.(event.detail?.customer));
+  });
   window.shopRealtime.subscribe(message => {
+    if (['customer.profile.changed', 'customer.ready'].includes(message.type) && getCustomerToken()) {
+      void window.loadShopMeBootstrap({force:true}).catch(error => console.error('PROFILE_REFRESH_FAILED', error));
+    }
     if (!['customer.messengers.changed','customer.ready'].includes(message.type)) return;
     document.querySelectorAll('.shop-profile').forEach(profile => void profile.__refreshMessengerStatus?.());
   });

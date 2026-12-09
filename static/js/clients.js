@@ -4110,7 +4110,7 @@
           ? tabsState.tabs.filter((tab) => ['subscription-history', 'subscription-plan', 'subscription-global-settings', 'subscription-info'].includes(tab.type))
         : tabsState.tabs;
     const hasVisibleTabs = visibleTabs.length > 0;
-    clientTabsHeader.classList.toggle("hidden", !hasVisibleTabs);
+    clientTabsHeader.classList.toggle("hidden", !hasVisibleTabs || state.currentView === 'important-messages');
     if (clientTabsHomeBtn) {
       clientTabsHomeBtn.classList.toggle('hidden', !isHomeBtnView);
       clientTabsHomeBtn.classList.toggle('is-active', isHomeBtnView && !hasVisibleTabs);
@@ -23466,6 +23466,7 @@
   // Custom Filters (Marketing)
   // -----------------------------
   const filterFieldDefinitions = {
+    audience: { value: 'audience', label: 'Аудитория', kind: 'enum' },
     total_orders: { value: 'total_orders', label: 'Количество заказов', kind: 'number' },
     total_spent: { value: 'total_spent', label: 'Сумма покупок', kind: 'number' },
     last_order_date: { value: 'last_order_date', label: 'Последний заказ', kind: 'date' },
@@ -23628,7 +23629,12 @@
       `;
     }
     if (definition.kind === 'enum') {
-      return createCustomSelect(filterGenderOptions, String(rule.value ?? ''), 'rule-value-select');
+      return createCustomSelect(rule.field === 'audience' ? [
+        { value: '', label: 'Выберите аудиторию' },
+        { value: 'storefront', label: 'Аудитория сайта' },
+        { value: 'max', label: 'Аудитория MAX' },
+        { value: 'telegram', label: 'Аудитория Telegram' },
+      ] : filterGenderOptions, String(rule.value ?? ''), 'rule-value-select');
     }
     if (definition.kind === 'event') {
       return createCustomSelect(
@@ -25771,7 +25777,7 @@
     const isHomeBtnView = isBonusReferralsView || isBonusSettingsView;
     const hasVisibleHomeBtnTab = isBonusReferralsView ? hasBonusReferralCardTab : isBonusSettingsView ? (hasBonusSettingsBrandTab || hasBonusSettingsCoinTab || hasBonusSettingsFavoriteCategoriesTab || hasBonusSettingsModalsTab) : false;
     if (clientTabsHeader) {
-      clientTabsHeader.classList.toggle('hidden', isHomeBtnView ? !hasVisibleHomeBtnTab : tabsState.tabs.length === 0);
+      clientTabsHeader.classList.toggle('hidden', state.currentView === 'important-messages' || (isHomeBtnView ? !hasVisibleHomeBtnTab : tabsState.tabs.length === 0));
     }
     if (clientTabsHomeBtn) {
       clientTabsHomeBtn.classList.toggle('hidden', !isHomeBtnView);
@@ -25856,7 +25862,7 @@
       && hasClientId
       && state.currentView === 'clients';
 
-    if (isBonusCardsView || isBonusReferralsView || isBonusSettingsView || isSubscriptionHistoryView || isSubscriptionSettingsView || isSubscriptionInfoView) {
+    if (state.currentView === 'important-messages' || isBonusCardsView || isBonusReferralsView || isBonusSettingsView || isSubscriptionHistoryView || isSubscriptionSettingsView || isSubscriptionInfoView) {
       if (clientEmpty) clientEmpty.classList.add('hidden');
       if (clientInfoWrap) clientInfoWrap.classList.add('hidden');
       if (clientOrderInfoWrap) clientOrderInfoWrap.classList.add('hidden');
@@ -25868,9 +25874,11 @@
       if (elDiscountEditorFooter) elDiscountEditorFooter.classList.add('hidden');
       if (elDiscountInfoWrap) elDiscountInfoWrap.classList.add('hidden');
       if (elDiscountInfoFooter) elDiscountInfoFooter.classList.add('hidden');
-      if (elDiscountProductPicker) elDiscountProductPicker.classList.add('hidden');
-      if (elDiscountCustomerPicker) elDiscountCustomerPicker.classList.add('hidden');
-      if (elDiscountPickerFooter) elDiscountPickerFooter.classList.add('hidden');
+      if (state.currentView !== 'important-messages') {
+        if (elDiscountProductPicker) elDiscountProductPicker.classList.add('hidden');
+        if (elDiscountCustomerPicker) elDiscountCustomerPicker.classList.add('hidden');
+        if (elDiscountPickerFooter) elDiscountPickerFooter.classList.add('hidden');
+      }
       if (bannerEmpty) bannerEmpty.classList.add('hidden');
       if (bannerInfoWrap) bannerInfoWrap.classList.add('hidden');
       if (bannerInfoFooter) bannerInfoFooter.classList.add('hidden');
