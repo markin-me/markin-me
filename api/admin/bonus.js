@@ -549,6 +549,7 @@ function mapBonusTransactionRow(row) {
     id: `bonus_tx_${row.id}`,
     type,
     clientName: row.customer_name || `Клиент #${row.customer_id}`,
+    clientPhoto: row.customer_photo || '',
     phone: row.customer_phone || '',
     action: row.reason || actionByType[type] || 'Операция с бонусами',
     status: row.level_title || formatBonusAmount(row.amount),
@@ -568,8 +569,10 @@ function mapReferralEventRow(row) {
   return {
     id: `referral_${row.id}`,
     inviterName,
+    inviterPhoto: row.inviter_photo || '',
     inviterPhone: row.inviter_phone || '—',
     referralName: row.referral_name || `Клиент #${row.referral_customer_id}`,
+    referralPhoto: row.referral_photo || '',
     referralPhone: row.referral_phone || '',
     relation: row.inviter_name ? `Реферал ${row.inviter_name}` : 'Самостоятельная регистрация',
     status: statusByCode[String(row.status || '')] || String(row.status || ''),
@@ -654,7 +657,7 @@ async function loadConfig(db, tenantId) {
   );
   const [bonusEventRows] = await db.query(
     `SELECT t.id, t.customer_id, t.type, t.amount, t.balance_after, t.reason, t.created_at,
-            c.name AS customer_name, c.phone AS customer_phone,
+            c.name AS customer_name, c.phone AS customer_phone, c.photo AS customer_photo,
             l.title AS level_title
        FROM mkt_customer_bonus_transactions t
        LEFT JOIN cust_customers c ON c.tenant_id = t.tenant_id AND c.id = t.customer_id
@@ -667,8 +670,8 @@ async function loadConfig(db, tenantId) {
   const [referralEventRows] = await db.query(
     `SELECT r.id, r.inviter_customer_id, r.referral_customer_id, r.status,
             r.registered_at, r.first_purchase_paid_at, r.created_at,
-            inviter.name AS inviter_name, inviter.phone AS inviter_phone,
-            referral.name AS referral_name, referral.phone AS referral_phone,
+            inviter.name AS inviter_name, inviter.phone AS inviter_phone, inviter.photo AS inviter_photo,
+            referral.name AS referral_name, referral.phone AS referral_phone, referral.photo AS referral_photo,
             rewards.reward_amount
        FROM mkt_customer_referrals r
        LEFT JOIN cust_customers inviter ON inviter.tenant_id = r.tenant_id AND inviter.id = r.inviter_customer_id

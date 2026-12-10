@@ -774,6 +774,7 @@
         id: String(item?.id || `event_${idx + 1}`),
         type: String(item?.type || 'status').trim(),
         clientName: String(item?.clientName || '').trim() || `Клиент #${idx + 1}`,
+        clientPhoto: String(item?.clientPhoto || '').trim(),
         phone: String(item?.phone || '').trim() || '—',
         action: String(item?.action || '').trim() || 'Изменение статуса',
         status: String(item?.status || '').trim() || '—',
@@ -790,8 +791,10 @@
       .map((item, idx) => ({
         id: String(item?.id || `referral_event_${idx + 1}`),
         inviterName: String(item?.inviterName || '').trim() || 'Без приглашения',
+        inviterPhoto: String(item?.inviterPhoto || '').trim(),
         inviterPhone: String(item?.inviterPhone || '').trim() || '—',
         referralName: String(item?.referralName || '').trim() || `Клиент #${idx + 1}`,
+        referralPhoto: String(item?.referralPhoto || '').trim(),
         referralPhone: String(item?.referralPhone || '').trim() || '—',
         relation: String(item?.relation || '').trim() || '—',
         status: String(item?.status || '').trim() || '—',
@@ -2720,6 +2723,37 @@
   // profile header
   const clientPhoto = right$("#clientPhoto");
   const clientPhotoPlaceholder = right$("#clientPhotoPlaceholder");
+  const clientProfileTop = clientPhoto?.closest('#clientProfileTop');
+  const clientPhotoButton = clientPhoto?.closest('.shop-profile-photo');
+  const clientPhotoWrap = clientPhoto?.closest('.shop-profile-photo-wrap');
+  function collapseClientPhoto() {
+    clientProfileTop?.classList.remove('is-photo-expanded');
+    clientPhotoButton?.setAttribute('aria-expanded', 'false');
+  }
+  function toggleClientPhoto() {
+    if (!clientPhoto || clientPhoto.classList.contains('hidden') || !clientProfileTop || !clientPhotoWrap) return;
+    const before = clientPhotoWrap.getBoundingClientRect();
+    clientProfileTop.style.setProperty('--client-photo-cover-size', clientProfileTop.clientWidth + 'px');
+    const expanded = clientProfileTop.classList.toggle('is-photo-expanded');
+    clientPhotoButton.setAttribute('aria-expanded', String(expanded));
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const after = clientPhotoWrap.getBoundingClientRect();
+    clientPhotoWrap.animate([
+      { transformOrigin: 'top left', transform: `translate(${before.left-after.left}px,${before.top-after.top}px) scale(${before.width/after.width},${before.height/after.height})` },
+      { transformOrigin: 'top left', transform: 'none' },
+    ], { duration: 320, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  }
+  if (clientPhotoButton) {
+    clientPhotoButton.setAttribute('role', 'button');
+    clientPhotoButton.setAttribute('aria-label', 'Развернуть или свернуть фото клиента');
+    clientPhotoButton.setAttribute('aria-expanded', 'false');
+    clientPhotoButton.tabIndex = -1;
+    clientPhotoButton.addEventListener('click', toggleClientPhoto);
+    clientPhotoButton.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleClientPhoto(); }
+      else if (event.key === 'Escape') collapseClientPhoto();
+    });
+  }
 
   // info fields
   const infoName = right$("#clientInfoName");
@@ -13630,7 +13664,7 @@
       row.innerHTML = `
         <div class="order-icon"><i class="fas ${escapeHtml(icon)}"></i></div>
         <div class="order-mid">
-          <strong>${escapeHtml(eventItem.clientName)}</strong>
+          <strong class="customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(eventItem.clientPhoto)}${escapeHtml(eventItem.clientName)}</strong>
           <div class="muted">${escapeHtml(eventItem.action)} • ${escapeHtml(eventItem.status)}</div>
           <div class="muted">${escapeHtml(metaParts.join(' • '))}</div>
         </div>
@@ -13925,11 +13959,11 @@
         <div class="order-icon"><i class="fas fa-user-friends"></i></div>
         <div class="order-mid bonus-referral-row-grid">
           <div>
-            <strong>${escapeHtml(eventItem.inviterName || 'Без приглашения')}</strong>
+            <strong class="customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(eventItem.inviterPhoto)}${escapeHtml(eventItem.inviterName || 'Без приглашения')}</strong>
             <div class="muted">${escapeHtml(eventItem.inviterPhone || '—')}</div>
           </div>
           <div>
-            <strong>${escapeHtml(eventItem.referralName || 'Клиент')}</strong>
+            <strong class="customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(eventItem.referralPhoto)}${escapeHtml(eventItem.referralName || 'Клиент')}</strong>
             <div class="muted">${escapeHtml(eventItem.referralPhone || '—')}</div>
           </div>
           <div>
@@ -14845,6 +14879,7 @@
       state.discountSelectedCustomers = discount.customers.map(c => ({
         type: c.entity_type || 'customer',
         id: c.entity_id,
+        photo: c.photo || '',
         title: c.title || `#${c.entity_id}`
       }));
     } else {
@@ -14900,7 +14935,7 @@
 
       row.innerHTML = `
         <div class="order-row-info">
-          <div class="order-row-title">${escapeHtml(order.customer_name || order.customer_phone || 'Без имени')}</div>
+          <div class="order-row-title customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(order.customer_photo)}${escapeHtml(order.customer_name || order.customer_phone || 'Без имени')}</div>
           <div class="order-row-meta">${date}</div>
         </div>
         <div class="order-row-right">
@@ -15309,6 +15344,7 @@
       state.discountSelectedCustomers = discount.customers.map((c) => ({
         type: c.entity_type || 'customer',
         id: c.entity_id,
+        photo: c.photo || '',
         title: c.title || `#${c.entity_id}`,
       }));
     } else {
@@ -15779,6 +15815,7 @@
       state.discountSelectedCustomers = discount.customers.map((c) => ({
         type: c.entity_type || 'customer',
         id: c.entity_id,
+        photo: c.photo || '',
         title: c.title || `#${c.entity_id}`,
       }));
     } else {
@@ -19400,6 +19437,7 @@
       state.discountSelectedCustomers = discount.customers.map((c) => ({
         type: c.entity_type || 'customer',
         id: c.entity_id,
+        photo: c.photo || '',
         title: c.title || `#${c.entity_id}`,
       }));
     } else {
@@ -19836,6 +19874,7 @@
       ? discount.customers.map((c) => ({
           type: c.entity_type || 'customer',
           id: c.entity_id,
+          photo: c.photo || '',
           title: c.title || `#${c.entity_id}`,
           phone: c.phone || '',
           count: c.count ?? c.customer_count ?? null,
@@ -21084,7 +21123,7 @@
       customerMeta.className = 'discount-progress-customer-meta';
       const nameEl = document.createElement('div');
       nameEl.className = 'discount-progress-customer-name';
-      nameEl.textContent = customer.name || customer.phone || (Number(customer.id || 0) > 0 ? `Клиент #${customer.id}` : 'Клиент');
+      window.SharedOrderPanel.setCustomerNameWithPhoto(nameEl, customer.name || customer.phone || (Number(customer.id || 0) > 0 ? `Клиент #${customer.id}` : 'Клиент'), customer.photo);
       customerMeta.appendChild(nameEl);
 
       if (customer.phone) {
@@ -21223,7 +21262,7 @@
 
       row.innerHTML = `
         <div class="order-row-info">
-          <div class="order-row-title">${escapeHtml(order.customer_name || order.customer_phone || 'Без имени')}</div>
+          <div class="order-row-title customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(order.customer_photo)}${escapeHtml(order.customer_name || order.customer_phone || 'Без имени')}</div>
           <div class="order-row-meta">${date}</div>
         </div>
         <div class="order-row-right">
@@ -22853,6 +22892,7 @@
         if (audienceMode === 'specific' && type === 'category') return;
         let title = '';
         let phone = '';
+        let photo = '';
         let count = null;
         if (type === 'category') {
           const cat = state.customerCategories.find(c => Number(c?.id || 0) === id);
@@ -22862,8 +22902,9 @@
           const cust = state.customersById.get(id) || state.customersList.find(c => Number(c?.id || 0) === id);
           title = cust?.name || cust?.phone || `Клиент #${id}`;
           phone = String(cust?.phone || '').trim();
+          photo = String(cust?.photo || '').trim();
         }
-        newSelection.push({ type, id, title, phone, count });
+        newSelection.push({ type, id, title, phone, photo, count });
       });
       state.discountSelectedCustomers = newSelection;
       state.discountAudienceAccordionExpanded = newSelection.length > 0;
@@ -23255,7 +23296,7 @@
       return `
         <label class="option-picker-row${isChecked ? ' is-selected' : ''}">
           <input type="checkbox" data-key="${key}" ${isChecked ? 'checked' : ''} />
-          <span class="option-picker-title">${escapeHtml(cust.name || 'Без имени')}</span>
+          <span class="option-picker-title customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(cust.photo)}${escapeHtml(cust.name || 'Без имени')}</span>
           <span class="option-picker-price">${escapeHtml(cust.phone || '')}</span>
         </label>
       `;
@@ -23412,7 +23453,7 @@
       return `
         <div class="discount-chip discount-audience-item${item.type === 'category' ? ' is-category' : ''}" data-type="${escapeHtml(item.type)}" data-id="${Number(item.id || 0)}">
           <div class="discount-audience-item-meta">
-            <span class="discount-audience-item-title">${escapeHtml(title)}</span>
+            <span class="discount-audience-item-title customer-name-with-photo">${item.type !== 'category' ? window.SharedOrderPanel.buildCustomerPhotoHtml(item.photo) : ''}${escapeHtml(title)}</span>
             ${secondaryText ? `<span class="discount-audience-item-secondary">${escapeHtml(secondaryText)}</span>` : ''}
           </div>
           <span class="discount-chip-remove"><i class="fas fa-times"></i></span>
@@ -23817,7 +23858,7 @@
           <span>${escapeHtml(subscriptionStatusText(item.status))}</span>
         </div>
         <div class="order-mid">
-          <strong>${escapeHtml(item.customer_name || 'Клиент')}</strong>
+          <strong class="customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(item.customer_photo)}${escapeHtml(item.customer_name || 'Клиент')}</strong>
           <div><i class="fas fa-phone"></i> ${escapeHtml(item.customer_phone || '')}</div>
           <div>${escapeHtml(item.plan_title || 'Подписка')}</div>
           <div>${escapeHtml(subscriptionProgressText(item))}</div>
@@ -24003,7 +24044,7 @@
           <div class="bonus-tariff-settings-head">
             <div class="bonus-tariff-settings-icon"><i class="fas fa-user"></i></div>
             <div class="bonus-tariff-settings-info">
-              <div class="bonus-tariff-settings-title">${escapeHtml(item.customer_name || 'Клиент')}</div>
+              <div class="bonus-tariff-settings-title customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(item.customer_photo)}${escapeHtml(item.customer_name || 'Клиент')}</div>
               <div class="bonus-tariff-settings-subtitle">${escapeHtml(item.customer_phone || '')}</div>
             </div>
           </div>
@@ -26514,8 +26555,8 @@
     if (state.activeClientId && Number(state.activeClientId) === Number(c.id)) {
       row.classList.add("is-active");
     }
-    row.style.gridTemplateColumns = '64px minmax(200px, 1fr) 126px';
     row.innerHTML = `
+      <div class="product-avatar client-list-avatar">${window.SharedOrderPanel.buildCustomerPhotoHtml(c.photo)}</div>
       <div class="order-main">
         <div class="order-num">${escapeHtml(c.id)}</div>
         <div class="order-time">${escapeHtml(c.is_active ? "Активен" : "Неактивен")}</div>
@@ -26687,7 +26728,13 @@
   // Client info (profile header)
   // -----------------------------
   function setClient(client) {
+    if (Number(state.activeClient?.id) !== Number(client?.id) || (clientPhoto?.getAttribute('src') || '') !== (client?.photo || '')) collapseClientPhoto();
     state.activeClient = client;
+    clientProfileTop?.classList.toggle('has-profile-photo', !!client?.photo);
+    if (clientPhotoButton) {
+      clientPhotoButton.tabIndex = client?.photo ? 0 : -1;
+      clientPhotoButton.setAttribute('aria-disabled', String(!client?.photo));
+    }
 
     if (!client) {
       if (infoName) infoName.textContent = "—";

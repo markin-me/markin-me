@@ -806,7 +806,7 @@ module.exports = function makeAdminImportantMessagesRouter({
       const like = `%${query}%`;
       const phone = /^[+\d\s()-]+$/.test(query) ? helpers.normalizePhone(query) : '';
       const [rows] = await db.query(
-        `SELECT c.id,c.name,c.phone,
+        `SELECT c.id,c.name,c.phone,c.photo,
                 MAX(tg.bot_id IS NOT NULL AND tg.reachable=1 AND COALESCE(tg_consent.consented,1)=1) telegram_available,
                 MAX(mx.bot_id IS NOT NULL AND mx.reachable=1 AND COALESCE(max_consent.consented,1)=1) max_available
            FROM cust_customers c
@@ -827,7 +827,7 @@ module.exports = function makeAdminImportantMessagesRouter({
           WHERE c.tenant_id=? AND c.store_id=? AND COALESCE(c.is_active,1)=1
             ${customerIds.length ? 'AND c.id IN (?)' : ''}
             AND (?='' OR c.name LIKE ? OR c.phone LIKE ? OR (?<>'' AND c.phone LIKE ?))
-          GROUP BY c.id,c.name,c.phone
+          GROUP BY c.id,c.name,c.phone,c.photo
           ${availabilityFilter}
           ORDER BY c.name,c.id LIMIT 200`,
         [bots.tg.id, bots.max.id, tenantId, storeId, ...(customerIds.length ? [customerIds] : []), query, like, like, phone, `%${phone}%`]

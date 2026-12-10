@@ -1,6 +1,7 @@
 const express = require('express');
 const productPassportSnapshots = require('../../services/product-passport-snapshots');
 const { buildAdminLoyaltyProgressCustomersPage } = require('../helpers/admin-loyalty-progress');
+const { orderCustomerDisplayPhotoSql } = require('../helpers/orderCustomerDisplay');
 
 const DISCOUNT_COLUMNS = `
   id, title, description, discount_type, discount_value,
@@ -1318,6 +1319,7 @@ function mapDiscountCustomerRow(row) {
       entity_id: Number(row.customer_id || 0),
       title: row.customer_name || row.customer_phone || `Клиент #${row.customer_id}`,
       phone: row.customer_phone || '',
+      photo: row.customer_photo || '',
     };
   }
   if (row.customer_category_id) {
@@ -1960,7 +1962,7 @@ async function loadDiscountResponsePayload(db, tenantId, storeId, discountId) {
 
   const [customerRows] = await db.query(
     `SELECT dc.*, 
-            c.name AS customer_name, c.phone AS customer_phone,
+            c.name AS customer_name, c.phone AS customer_phone, c.photo AS customer_photo,
             cc.title AS category_title
      FROM mkt_discount_customers dc
      LEFT JOIN cust_customers c ON c.id = dc.customer_id
@@ -1991,6 +1993,7 @@ async function loadDiscountResponsePayload(db, tenantId, storeId, discountId) {
         entity_id: row.customer_id,
         title: row.customer_name || row.customer_phone || `Клиент #${row.customer_id}`,
         phone: row.customer_phone || '',
+        photo: row.customer_photo || '',
       };
     }
     if (row.customer_category_id) {
@@ -2399,6 +2402,7 @@ module.exports = function makeAdminDiscountsRouter({ db, helpers, ordersEvents }
                     dc.customer_category_id,
                     c.name AS customer_name,
                     c.phone AS customer_phone,
+                    c.photo AS customer_photo,
                     cc.title AS category_title
              FROM mkt_discount_customers dc
              LEFT JOIN cust_customers c ON c.id = dc.customer_id
@@ -3491,6 +3495,7 @@ module.exports = function makeAdminDiscountsRouter({ db, helpers, ordersEvents }
           u.used_at,
           o.public_id,
           o.customer_name,
+          ${orderCustomerDisplayPhotoSql} AS customer_photo,
           o.customer_phone,
           o.total_price,
           o.created_at AS order_created_at,
