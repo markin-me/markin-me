@@ -99,7 +99,7 @@ function deliveryError(diagnostic) {
 }
 
 async function requestTelegramApi(apiBase, method, body, options = {}) {
-  if (!['sendMessage', 'answerCallbackQuery', 'getUpdates', 'getWebhookInfo', 'getMe', 'deleteWebhook', 'editMessageReplyMarkup', 'getMyDescription', 'setMyDescription'].includes(method)) throw new Error('TELEGRAM_METHOD_NOT_SUPPORTED');
+  if (!['sendMessage', 'answerCallbackQuery', 'getUpdates', 'getWebhookInfo', 'getMe', 'deleteWebhook', 'editMessageReplyMarkup', 'getMyDescription', 'setMyDescription', 'getUserProfilePhotos', 'getFile'].includes(method)) throw new Error('TELEGRAM_METHOD_NOT_SUPPORTED');
   const signal = options.signal || AbortSignal.timeout(10000);
   const startedAtMonoMs = nowMs();
   let stage = 'prepare_request';
@@ -139,6 +139,8 @@ async function requestTelegramApi(apiBase, method, body, options = {}) {
         && data.result.is_bot === true && typeof data.result.username === 'string' && data.result.username.length > 0
       : method === 'getMyDescription' ? typeof data?.result?.description === 'string'
       : method === 'setMyDescription' ? data?.result === true
+      : method === 'getUserProfilePhotos' ? Number.isSafeInteger(data?.result?.total_count) && Array.isArray(data.result.photos)
+      : method === 'getFile' ? typeof data?.result?.file_path === 'string' && data.result.file_path.length > 0
       : method === 'editMessageReplyMarkup' ? data?.result === true || Number.isSafeInteger(data?.result?.message_id)
       : Number.isSafeInteger(data?.result?.message_id) && data.result.message_id >= 0;
     if (data?.ok !== true || !validResult) {

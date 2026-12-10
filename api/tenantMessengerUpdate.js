@@ -239,6 +239,10 @@ async function handleTenantMessengerUpdate(eventDb, helpers, ingressConfig, upda
         tenantId: config.tenantId, storeId: config.storeId, token: config.token,
       }, update, options);
     }
+    await require('./helpers/customerMessengerPhoto').syncCustomerMessengerPhoto(eventDb, {
+      config, providerUserId: uid,
+      chatId: update?.chat_id || update?.message?.recipient?.chat_id || update?.callback?.message?.recipient?.chat_id,
+    });
     });
   }finally{
     if(promptLock)await eventDb.query('SELECT RELEASE_LOCK(?)',[promptLock]);

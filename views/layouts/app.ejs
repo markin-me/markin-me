@@ -619,7 +619,10 @@
             if (localStorage.getItem('authToken') !== requestToken) return null;
             if (!response.ok || context.ok !== true) throw new Error(context.error || 'AUTH_CONTEXT_FAILED');
             if (context.user) localStorage.setItem('user', JSON.stringify(context.user));
-            if (context.tenant) localStorage.setItem('tenant', JSON.stringify(context.tenant));
+            if (context.tenant) {
+              localStorage.setItem('tenant', JSON.stringify(context.tenant));
+              document.dispatchEvent(new CustomEvent('tenantDataChanged', { detail: { tenant: context.tenant } }));
+            }
             window.AdminAccessContext = context;
             updateUserInfo();
             renderProfilePhoto(context.user);

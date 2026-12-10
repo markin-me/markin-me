@@ -220,6 +220,10 @@
   const initial = saved || 'light';
   applyTheme(initial);
 
+  document.addEventListener('tenantDataChanged', function () {
+    applyBrand(root.getAttribute('data-theme') || 'light');
+  });
+
   const btn = document.getElementById('theme-toggle');
   if (btn) {
     btn.addEventListener('click', function () {
