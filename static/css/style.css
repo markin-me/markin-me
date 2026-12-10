@@ -19495,7 +19495,7 @@ body.page-chat #chatRightTabsHeader .chat-mobile-right-back{
 }
 
 /* РЅР° РІСЃСЏРєРёР№ СЃР»СѓС‡Р°Р№: РµСЃР»Рё РіРґРµ-С‚Рѕ РїРѕРїР°РґС‘С‚ img РІ row Р±РµР· РєР»Р°СЃСЃР° */
-.order-row img{
+.order-row img:not(.order-client-photo){
   max-width:100%;
   height:auto;
 }
