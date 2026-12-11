@@ -388,6 +388,22 @@ body[data-admin-active-page] > header{
   grid-template-columns: 64px minmax(200px, 1fr) 126px !important;
 }
 
+.clients-panel .order-row.js-client{
+  grid-template-columns: 44px 64px minmax(200px, 1fr) 126px !important;
+}
+
+.client-list-avatar{
+  overflow:hidden;
+}
+
+.client-list-avatar .order-client-photo,
+.client-list-avatar .customer-photo-placeholder{
+  width:100%;
+  height:100%;
+  border-radius:inherit;
+  font-size:18px;
+}
+
 .clients-panel .order-main{ /* compact left */
   display:flex;
   flex-direction:column;
@@ -475,6 +491,9 @@ body[data-admin-active-page] > header{
 @media (max-width:768px){
   .clients-panel .order-row{
     grid-template-columns: 56px minmax(160px, 1fr) 108px !important;
+  }
+  .clients-panel .order-row.js-client{
+    grid-template-columns: 44px 56px minmax(160px, 1fr) 108px !important;
   }
   .clients-panel .pill{
     font-size:12px;
@@ -4917,6 +4936,8 @@ body.page-clients .shop-chip-btn.important-recipient-mode-btn.is-active{
 .order-client-name{font-weight:700;display:flex;align-items:center;gap:6px}
 .order-client-name i{color:var(--color-text-muted);font-size:14px}
 .order-client-photo{width:18px;height:18px;border-radius:50%;object-fit:cover;flex-shrink:0;}
+.customer-photo-placeholder{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;flex-shrink:0;color:var(--color-text-muted);font-size:14px;}
+.customer-name-with-photo{display:inline-flex;align-items:center;gap:6px;min-width:0;vertical-align:middle;}
 .order-client-phone i,.order-client-telegram i,.order-address-line i,.order-address-comment i,.order-address-courier i{margin-right:6px;color:var(--color-text-muted)}
 
 body.page-orders .orders-list .order-col.order-client,
@@ -19474,7 +19495,7 @@ body.page-chat #chatRightTabsHeader .chat-mobile-right-back{
 }
 
 /* РЅР° РІСЃСЏРєРёР№ СЃР»СѓС‡Р°Р№: РµСЃР»Рё РіРґРµ-С‚Рѕ РїРѕРїР°РґС‘С‚ img РІ row Р±РµР· РєР»Р°СЃСЃР° */
-.order-row img{
+.order-row img:not(.order-client-photo){
   max-width:100%;
   height:auto;
 }
@@ -20463,6 +20484,15 @@ body.page-chat #chatRightTabsHeader .chat-mobile-right-back{
 }
 
 /* ================= Admin Client Profile (shop-style) ================= */
+
+#clientProfileTop.has-profile-photo .shop-profile-photo{cursor:pointer;}
+#clientProfileTop.is-photo-expanded{position:relative;isolation:isolate;display:flex;align-items:flex-end;min-height:var(--client-photo-cover-size);border-radius:16px;overflow:hidden;padding:20px;}
+#clientProfileTop.is-photo-expanded .shop-profile-photo-wrap{position:absolute;inset:0;z-index:-1;}
+#clientProfileTop.is-photo-expanded .shop-profile-photo{width:100%;height:100%;border:0;border-radius:16px;}
+#clientProfileTop.is-photo-expanded .shop-profile-photo::after{content:"";position:absolute;inset:0;background:linear-gradient(transparent 35%,rgba(0,0,0,.7));pointer-events:none;}
+#clientProfileTop.is-photo-expanded .shop-profile-info{pointer-events:none;}
+#clientProfileTop.is-photo-expanded :is(.shop-profile-line-title,.shop-profile-line-value){color:#fff;}
+#clientProfileTop.is-photo-expanded :is(.client-phone,.shop-profile-name-edit){pointer-events:auto;}
 :is(.page-clients, .page-orders, .page-courier-screen, .page-chat, .page-cash) .shop-profile-top{
   display:grid;
   grid-template-columns:120px 1fr;
@@ -21674,6 +21704,10 @@ body.page-clients.admin-mobile-pages .center-stack > .clients-panel > .panel-bod
 .client-info-panel #filterEditorForm .form-row-2,
 .client-info-panel #discountEditorForm .form-row-2{
   align-items:start;
+}
+
+#filterEditorForm .custom-select .cs-dropdown{
+  background:var(--color-surface);
 }
 
 .client-info-panel #filterRulesContainer{

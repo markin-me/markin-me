@@ -727,7 +727,7 @@ module.exports = function makeAuthRouter({ db, helpers }) {
       if (!token) return res.status(401).json({ ok: false, error: 'NO_TOKEN' });
       const decoded = jwt.verify(token, JWT_SECRET);
       if (!decoded.userId && (decoded.loginType === 'tenant' || decoded.role === 'owner')) {
-        const [tenants] = await db.query('SELECT id, name, slug, email FROM ten_tenants WHERE id=? AND is_active=1 LIMIT 1', [decoded.tenantId]);
+        const [tenants] = await db.query('SELECT id, name, slug, email, logo_light_url, logo_dark_url, favicon_light_url, favicon_dark_url, apple_touch_icon_url, android_icon_url, site_name FROM ten_tenants WHERE id=? AND is_active=1 LIMIT 1', [decoded.tenantId]);
         const tenant = tenants[0];
         if (!tenant) return res.status(404).json({ ok: false, error: 'TENANT_NOT_FOUND' });
         const legacyOwner = await loadLegacyOwner(db, tenant.id, tenant.email);
@@ -737,11 +737,11 @@ module.exports = function makeAuthRouter({ db, helpers }) {
         }
         const [stores] = await db.query('SELECT id, name FROM ten_stores WHERE tenant_id=? AND is_active=1 ORDER BY name, id', [tenant.id]);
         const notificationSettings = legacyOwner ? await require('./helpers/employeeOrderNotifications').available(db, tenant.id, legacyOwner.id) : null;
-        return res.json({ ok: true, notifications_available: Boolean(notificationSettings?.available), user: { id: null, email: tenant.email, name: `${tenant.name} (Магазин)`, profile_name: legacyOwner?.name || null, last_name: legacyOwner?.last_name || null, first_name: legacyOwner?.first_name || null, patronymic: legacyOwner?.patronymic || null, photo_revision: legacyOwner?.photo_revision || null, phone: legacyOwner?.phone || null, phone_verified: await employeePhoneVerified(tenant.id, legacyOwner?.id, legacyOwner?.phone), tenant_id: Number(tenant.id) }, tenant: { id: Number(tenant.id), name: tenant.name, slug: tenant.slug }, roles: [], permissions: ['*'], stores });
+        return res.json({ ok: true, notifications_available: Boolean(notificationSettings?.available), user: { id: null, email: tenant.email, name: `${tenant.name} (Магазин)`, profile_name: legacyOwner?.name || null, last_name: legacyOwner?.last_name || null, first_name: legacyOwner?.first_name || null, patronymic: legacyOwner?.patronymic || null, photo_revision: legacyOwner?.photo_revision || null, phone: legacyOwner?.phone || null, phone_verified: await employeePhoneVerified(tenant.id, legacyOwner?.id, legacyOwner?.phone), tenant_id: Number(tenant.id) }, tenant: { id: Number(tenant.id), name: tenant.name, slug: tenant.slug, logo_light_url: tenant.logo_light_url, logo_dark_url: tenant.logo_dark_url, favicon_light_url: tenant.favicon_light_url, favicon_dark_url: tenant.favicon_dark_url, apple_touch_icon_url: tenant.apple_touch_icon_url, android_icon_url: tenant.android_icon_url, site_name: tenant.site_name }, roles: [], permissions: ['*'], stores });
       }
       const [users] = await db.query(
         `SELECT u.id, u.tenant_id, u.email, u.login, u.name, u.last_name, u.first_name, u.patronymic, u.phone, u.photo_revision, u.role, u.is_active, u.employee_status, u.auth_version, u.must_change_password,
-                t.name AS tenant_name, t.slug AS tenant_slug
+                t.name AS tenant_name, t.slug AS tenant_slug, t.logo_light_url, t.logo_dark_url, t.favicon_light_url, t.favicon_dark_url, t.apple_touch_icon_url, t.android_icon_url, t.site_name
          FROM app_users u JOIN ten_tenants t ON t.id=u.tenant_id
          WHERE u.id=? AND u.tenant_id=? AND u.is_active=1 AND t.is_active=1 LIMIT 1`,
         [decoded.userId, decoded.tenantId]
@@ -773,7 +773,7 @@ module.exports = function makeAuthRouter({ db, helpers }) {
         ok: true,
         user: { ...publicUser(user, activeRole && activeRole.id),
           phone_verified: await employeePhoneVerified(user.tenant_id, user.id, user.phone) },
-        tenant: { id: Number(user.tenant_id), name: user.tenant_name, slug: user.tenant_slug },
+        tenant: { id: Number(user.tenant_id), name: user.tenant_name, slug: user.tenant_slug, logo_light_url: user.logo_light_url, logo_dark_url: user.logo_dark_url, favicon_light_url: user.favicon_light_url, favicon_dark_url: user.favicon_dark_url, apple_touch_icon_url: user.apple_touch_icon_url, android_icon_url: user.android_icon_url, site_name: user.site_name },
         roles: roles.map(publicRole),
         active_role: activeRole ? publicRole(activeRole) : null,
         notifications_available: Boolean((await require('./helpers/employeeOrderNotifications').available(db, user.tenant_id, user.id))?.available),

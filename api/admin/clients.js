@@ -725,6 +725,7 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
     ['favorite_category', 'entity'],
     ['subscription_event', 'text'],
     ['notification_consent', 'text'],
+    ['audience', 'audience'],
   ]);
 
   function toPositiveInt(value) {
@@ -825,7 +826,9 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
     if (!kind) return null;
 
     let value = rawRule.value;
-    if (kind === 'number') {
+    if (kind === 'audience') {
+      if (!['=', '!='].includes(operator) || !['storefront', 'telegram', 'max'].includes(value)) return null;
+    } else if (kind === 'number') {
       value = Number(value);
       if (!Number.isFinite(value)) return null;
       if (!['=', '!=', '>=', '<=', '>', '<'].includes(operator)) return null;
@@ -899,6 +902,11 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
       const left = leftDate.getTime();
       const right = rightDate.getTime();
       return compareValues(left, rule.operator, right);
+    }
+
+    if (kind === 'audience') {
+      const matched = rule.value === 'storefront' || Number(client?.[`audience_${rule.value}`]) === 1;
+      return rule.operator === '!=' ? !matched : matched;
     }
 
     if (kind === 'enum') {
@@ -998,9 +1006,27 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
     return `${year}-${month}-${day}`;
   }
 
+  function buildAudienceMatchSql(audience) {
+    if (audience === 'storefront') return '1=1';
+    const provider = audience === 'telegram' ? 'tg' : 'max';
+    return `EXISTS (
+      SELECT 1 FROM auth_account_links audience_account
+      JOIN auth_account_messenger_links audience_link ON audience_link.account_link_id=audience_account.id
+      JOIN auth_messenger_channels audience_channel ON audience_channel.id=audience_link.channel_id
+      WHERE audience_account.tenant_id=clients.tenant_id
+        AND audience_account.account_type='customer' AND audience_account.account_id=clients.id
+        AND audience_link.provider='${provider}' AND audience_channel.revoked_at IS NULL
+    )`;
+  }
+
   function buildSqlFilterRule(rule, options = {}) {
     const kind = getRuleFieldKind(rule?.field, options);
     if (!kind) return null;
+
+    if (kind === 'audience') {
+      const matchSql = buildAudienceMatchSql(rule.value);
+      return { clause: rule.operator === '!=' ? `NOT (${matchSql})` : matchSql, params: [], requiresOrderMetrics: false };
+    }
 
     if (rule.field === 'subscription_event' || rule.field === 'notification_consent') {
       const matchColumn = rule.field === 'subscription_event' ? 'button_text' : 'source_key';
@@ -1367,6 +1393,7 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
          registration_date, is_active,
          created_at, updated_at
          ${includeGender ? ', gender' : ''}
+         ${options.needAudience ? `, (${buildAudienceMatchSql('telegram')}) AS audience_telegram, (${buildAudienceMatchSql('max')}) AS audience_max` : ''}
        FROM (${clientsDatasetSql}) clients
        WHERE 1=1${outerWhereClause}`,
       [...baseParams, ...outerParams]
@@ -1462,6 +1489,7 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
         filterSupport,
         storeId: options.storeId,
         needFavorites: nodeConditions.rules.some((rule) => rule.field === 'favorite_product' || rule.field === 'favorite_category'),
+        needAudience: nodeConditions.rules.some((rule) => rule.field === 'audience'),
         needSubscriptionEvents: nodeConditions.rules.some((rule) => rule.field === 'subscription_event'),
         needNotificationConsents: nodeConditions.rules.some((rule) => rule.field === 'notification_consent'),
         includeOrderMetrics: nodeNeedsOrderMetrics,
@@ -1598,6 +1626,7 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
             filterSupport,
             storeId,
             needFavorites: customFilterNodeConditions.rules.some((rule) => rule.field === 'favorite_product' || rule.field === 'favorite_category'),
+            needAudience: customFilterNodeConditions.rules.some((rule) => rule.field === 'audience'),
             needSubscriptionEvents: customFilterNodeConditions.rules.some((rule) => rule.field === 'subscription_event'),
             needNotificationConsents: customFilterNodeConditions.rules.some((rule) => rule.field === 'notification_consent'),
             postWhereClause: customFilterClause,

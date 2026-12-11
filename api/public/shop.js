@@ -8768,6 +8768,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         await require('../helpers/orderCustomerDisplay').publishCustomerNameChanged({db,ordersEvents,tenantId,customerId:customer.id});
       }
 
+      ordersEvents?.publish(tenantId, 0, 'customer.profile.changed', { customer_id: Number(customer.id) });
       res.json({ ok: true });
     } catch (e) {
       console.error(e);
@@ -8833,6 +8834,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           [photoUrl, tenantId, customer.id]
         );
 
+        ordersEvents?.publish(tenantId, 0, 'customer.profile.changed', { customer_id: Number(customer.id) });
         res.json({ ok: true, photoUrl });
       } catch (e) {
         console.error(e);
@@ -8856,6 +8858,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         [tenantId, customer.id]
       );
 
+      ordersEvents?.publish(tenantId, 0, 'customer.profile.changed', { customer_id: Number(customer.id) });
       res.json({ ok: true });
     } catch (e) {
       console.error(e);

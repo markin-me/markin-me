@@ -27,6 +27,9 @@ function setEventsHub(hub) { eventsHub = hub; }
 function publishCustomerMessengerChanged(tenantId, customerId) {
   eventsHub?.publish(tenantId, 0, 'customer.messengers.changed', {customer_id:Number(customerId)});
 }
+function publishCustomerProfileChanged(tenantId, customerId) {
+  eventsHub?.publish(tenantId, 0, 'customer.profile.changed', {customer_id:Number(customerId)});
+}
 
 class MessengerAuthError extends Error {
   constructor(code, status = 400, details = null) {
@@ -1764,6 +1767,7 @@ async function verifyEmployeeBrowserCode(db,options){
 
 module.exports = {
   setEventsHub,
+  publishCustomerProfileChanged,
   finalizeCustomerBrowserRequest,
   verifyCustomerBrowserCode,
   verifyEmployeeBrowserCode,

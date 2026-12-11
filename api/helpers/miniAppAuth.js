@@ -24,8 +24,14 @@ function verifyInitData(raw, token) {
   let user;
   try { user = JSON.parse(params.get('user')); } catch { reject('MINI_APP_USER_INVALID'); }
   if (!Number.isSafeInteger(user?.id) || user.id <= 0) reject('MINI_APP_USER_INVALID');
+  let chat = null;
+  if (params.has('chat')) {
+    try { chat = JSON.parse(params.get('chat')); } catch { reject('MINI_APP_DATA_INVALID'); }
+  }
   // Canonical signed content, rather than URL encoding, is the replay key.
-  return { uid: String(user.id), launchHash: hash(`${hash(token).toString('hex')}:${signature.toLowerCase()}`) };
+  return { uid: String(user.id), launchHash: hash(`${hash(token).toString('hex')}:${signature.toLowerCase()}`),
+    photoUrl: typeof user.photo_url === 'string' ? user.photo_url : null,
+    chatId: Number.isSafeInteger(chat?.id) && ['private', 'dialog', 'DIALOG'].includes(chat.type) ? String(chat.id) : null };
 }
 
 function verifyMaxContact(value, uid, token, startedAtSeconds) {

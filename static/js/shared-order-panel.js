@@ -522,6 +522,47 @@
       '<div class="order-row-popover-wrap"><button type="button" class="order-row-text-action" data-order-row-popover aria-haspopup="dialog"><i class="fas fa-user" aria-hidden="true"></i><span>'+escapeHtml(courier)+'</span></button><div class="order-row-popover" aria-hidden="true" role="dialog" aria-label="Назначение курьера"><strong>Назначение курьера</strong><p>Будет реализовано позже.</p></div></div></div>';
   }
 
+  function buildCustomerPhotoHtml(photo) {
+    var src = String(photo || '').trim();
+    return src ? '<img class="order-client-photo" src="' + escapeHtml(src) + '" alt="" loading="lazy" decoding="async">'
+      : '<span class="customer-photo-placeholder" aria-hidden="true"><i class="fas fa-user"></i></span>';
+  }
+
+  function setCustomerNameWithPhoto(element, name, photo) {
+    var text = element.querySelector('[data-customer-name-text]');
+    if (!text) {
+      text = document.createElement('span');
+      text.setAttribute('data-customer-name-text', '');
+      element.replaceChildren(text);
+    }
+    if (text.textContent !== String(name || '')) text.textContent = String(name || '');
+    var src = String(photo || '').trim();
+    var image = element.querySelector('.order-client-photo');
+    var placeholder = element.querySelector('.customer-photo-placeholder');
+    if (src) {
+      if (placeholder) placeholder.remove();
+      if (!image) {
+        image = document.createElement('img');
+        image.className = 'order-client-photo';
+        image.alt = '';
+        image.loading = 'lazy';
+        image.decoding = 'async';
+        element.insertBefore(image, text);
+      }
+      if (image.getAttribute('src') !== src) image.src = src;
+    } else {
+      if (image) image.remove();
+      if (!placeholder) {
+        placeholder = document.createElement('span');
+        placeholder.className = 'customer-photo-placeholder';
+        placeholder.setAttribute('aria-hidden', 'true');
+        placeholder.innerHTML = '<i class="fas fa-user"></i>';
+        element.insertBefore(placeholder, text);
+      }
+    }
+    element.classList.add('customer-name-with-photo');
+  }
+
   function buildOrderListRowInnerHtml(options) {
     var config = options && typeof options === "object" ? options : {};
     var orderId = Number(config.orderId || 0);
@@ -561,7 +602,7 @@
         '</' + orderIdHitTag + '>' +
       '</div>' +
       '<div class="order-col order-client">' +
-        '<div class="order-client-name"><i class="fas fa-user"></i>' +
+        '<div class="order-client-name">' + buildCustomerPhotoHtml(config.order && config.order.customer_photo) +
           (customerNameHtml || ('<span class="order-client-name-text">' + escapeHtml(customerName) + '</span>')) +
         '</div>' +
         customerPhoneHtml +
@@ -1217,7 +1258,7 @@
 
       var clientName = order.customer_name || "—";
       var clientPhone = order.customer_phone || "—";
-      setTextAll(infoEls.clientName, clientName);
+      infoEls.clientName.forEach(function (element) { setCustomerNameWithPhoto(element, clientName, order.customer_photo); });
       setTextAll(infoEls.clientPhone, clientPhone);
 
       var clientId = Number(order.customer_id || 0);
@@ -1619,6 +1660,8 @@
   }
 
   window.SharedOrderPanel = {
+    buildCustomerPhotoHtml: buildCustomerPhotoHtml,
+    setCustomerNameWithPhoto: setCustomerNameWithPhoto,
     openRowPopover: openRowPopover,
     closeRowPopover: closeRowPopover,
     isRowPopoverOpen: isRowPopoverOpen,

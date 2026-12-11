@@ -956,6 +956,7 @@ async function loadAudienceCustomersPage(db, {
             c.id,
             c.name,
             c.phone,
+            c.photo,
             COALESCE(p.progress_value, 0) AS progress_value,
             COALESCE(p.pending_reward_count, 0) AS pending_reward_count,
             COALESCE(p.claimed_reward_count, 0) AS claimed_reward_count,
@@ -1181,6 +1182,7 @@ async function buildAdminLoyaltyProgressCustomersPage({
         id: customerId,
         name: toText(row?.name),
         phone: toText(row?.phone),
+        photo: toText(row?.photo),
       },
       progress_card: buildProgressCard(
         discount,

@@ -2659,7 +2659,7 @@
         var metaParts = [getMoneyEntryPaymentTitle(entry), isRefund ? 'Возврат' : 'Оплата'];
         if(isRefund && getEntryDayKey(entry)!==getEntryDayKey(entryOrder))metaParts.push('По заказу от '+formatDateTime(entryOrder && entryOrder.created_at));
         if (isRefund && String(refund && refund.comment || '').trim()) metaParts.push(String(refund.comment).trim());
-        return '<div class="cash-journal-entry cash-journal-entry--static js-order' + (isRefund ? ' cash-journal-entry--refund' : '') + '" role="button" tabindex="0" data-order-id="'+String(entry.order_id)+'"><div class="cash-journal-entry-icon"><i class="fas ' + (isRefund ? 'fa-rotate-left' : 'fa-arrow-down') + '"></i></div><div class="cash-journal-entry-main"><div class="cash-journal-entry-top"><strong>' + escapeHtml(moneyTitle) + '</strong><span>' + escapeHtml(formatDateTime(getMoneyEntryCreatedAt(entry))) + '</span></div><div class="cash-journal-entry-sub">' + escapeHtml(moneyCustomer) + '</div><div class="cash-journal-entry-meta">' + escapeHtml(metaParts.join(' · ')) + '</div></div><div class="cash-journal-entry-amount' + (isRefund ? ' is-negative' : '') + '">' + escapeHtml((isRefund ? '−' : '+') + money(getMoneyEntryAmount(entry))) + '</div></div>';
+        return '<div class="cash-journal-entry cash-journal-entry--static js-order' + (isRefund ? ' cash-journal-entry--refund' : '') + '" role="button" tabindex="0" data-order-id="'+String(entry.order_id)+'"><div class="cash-journal-entry-icon"><i class="fas ' + (isRefund ? 'fa-rotate-left' : 'fa-arrow-down') + '"></i></div><div class="cash-journal-entry-main"><div class="cash-journal-entry-top"><strong>' + escapeHtml(moneyTitle) + '</strong><span>' + escapeHtml(formatDateTime(getMoneyEntryCreatedAt(entry))) + '</span></div><div class="cash-journal-entry-sub customer-name-with-photo">' + sharedOrderPanel.buildCustomerPhotoHtml(entryOrder && entryOrder.customer_photo) + escapeHtml(moneyCustomer) + '</div><div class="cash-journal-entry-meta">' + escapeHtml(metaParts.join(' · ')) + '</div></div><div class="cash-journal-entry-amount' + (isRefund ? ' is-negative' : '') + '">' + escapeHtml((isRefund ? '−' : '+') + money(getMoneyEntryAmount(entry))) + '</div></div>';
       }
       var isActive = getOrderId(order) === Number(state.activeOrderId || 0);
       var title = 'Заказ #' + getOrderNumber(order);
@@ -2739,7 +2739,7 @@
       metaParts.push(getPaymentLabel(order));
       metaParts.push(isPaidOrder(order) ? 'Оплачен' : 'Не оплачен');
       if (refundTitle) metaParts.push(refundTitle);
-      return '<button class="cash-journal-entry ' + (isActive ? 'is-active' : '') + '" type="button" data-order-id="' + String(getOrderId(order)) + '"><div class="cash-journal-entry-icon"><i class="fas ' + (isPaidOrder(order) ? 'fa-circle-check' : 'fa-bag-shopping') + '"></i></div><div class="cash-journal-entry-main"><div class="cash-journal-entry-top"><strong>' + escapeHtml(title) + '</strong><span>' + escapeHtml(formatTime(order && order.created_at)) + '</span></div><div class="cash-journal-entry-sub">' + escapeHtml(customer) + '</div><div class="cash-journal-entry-meta">' + escapeHtml(metaParts.join(' · ')) + '</div></div><div class="cash-journal-entry-amount">' + escapeHtml(money(getOrderDisplayTotal(order))) + '</div></button>';
+      return '<button class="cash-journal-entry ' + (isActive ? 'is-active' : '') + '" type="button" data-order-id="' + String(getOrderId(order)) + '"><div class="cash-journal-entry-icon"><i class="fas ' + (isPaidOrder(order) ? 'fa-circle-check' : 'fa-bag-shopping') + '"></i></div><div class="cash-journal-entry-main"><div class="cash-journal-entry-top"><strong>' + escapeHtml(title) + '</strong><span>' + escapeHtml(formatTime(order && order.created_at)) + '</span></div><div class="cash-journal-entry-sub customer-name-with-photo">' + sharedOrderPanel.buildCustomerPhotoHtml(order && order.customer_photo) + escapeHtml(customer) + '</div><div class="cash-journal-entry-meta">' + escapeHtml(metaParts.join(' · ')) + '</div></div><div class="cash-journal-entry-amount">' + escapeHtml(money(getOrderDisplayTotal(order))) + '</div></button>';
     }
 
     function renderJournal() {
@@ -3623,7 +3623,7 @@
           '<div class="cash-payment-section">' +
             '<div class="cash-payment-section-title">Клиент</div>' +
             '<div class="cash-payment-customer-card">' +
-              '<div class="cash-payment-customer-row"><span>Имя</span><strong>' + escapeHtml(customerName) + '</strong></div>' +
+              '<div class="cash-payment-customer-row"><span>Имя</span><strong class="customer-name-with-photo">' + sharedOrderPanel.buildCustomerPhotoHtml(order && order.customer_photo) + escapeHtml(customerName) + '</strong></div>' +
               '<div class="cash-payment-customer-row"><span>Телефон</span><strong>' + escapeHtml(customerPhone) + '</strong></div>' +
             '</div>' +
           '</div>' +
