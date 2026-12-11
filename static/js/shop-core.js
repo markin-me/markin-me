@@ -14212,6 +14212,23 @@ async function initAddresses() {
     const isMobile = window.matchMedia("(max-width: 768px)").matches;
     const scroller = isMobile ? window : (elProductsScroller || window);
     if (!scroller || !scroller.addEventListener) return;
+    const scrollTopButton = document.getElementById('shopScrollTopBtn');
+    const getCatalogScrollTarget = () => window.matchMedia('(max-width: 768px)').matches ? window : (elProductsScroller || window);
+    const updateScrollTopButton = () => {
+      if (!scrollTopButton) return;
+      const target = getCatalogScrollTarget();
+      const top = target === window ? window.scrollY : target.scrollTop;
+      const height = target === window ? window.innerHeight : target.clientHeight;
+      const hidden = !(height > 0 && top >= height);
+      if (scrollTopButton.hidden !== hidden) scrollTopButton.hidden = hidden;
+    };
+    scrollTopButton?.addEventListener('click', () => {
+      getCatalogScrollTarget().scrollTo({ top: 0, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    });
+    window.addEventListener('resize', updateScrollTopButton, { passive: true });
+    window.addEventListener('scroll', updateScrollTopButton, { passive: true });
+    elProductsScroller?.addEventListener('scroll', updateScrollTopButton, { passive: true });
+    updateScrollTopButton();
     let settledTimer = null;
     let ksoKineticMoving = false;
     const hasNativeScrollEnd = 'onscrollend' in scroller;

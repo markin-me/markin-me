@@ -11863,7 +11863,11 @@ body.page-shop:not(.shop-main) .center-stack > .panel:first-child{
   }
 
   body.page-shop:not(.page-kso) .page-col-center{
-    padding-top: calc(var(--header-height) + var(--shop-desktop-gap));
+    padding-top: 0;
+  }
+
+  body.page-shop:not(.page-kso) .shop-products-panel .panel-body{
+    padding-top: calc(var(--header-height) + var(--shop-desktop-gap) + 12px);
   }
 
   body.page-shop:not(.page-kso) .page-col-center .center-stack > .panel:first-child{
@@ -11907,6 +11911,44 @@ body.page-shop:not(.shop-main) .center-stack > .panel:first-child{
 body.page-shop .shop-products-panel,
 body.page-shop .shop-products-panel .panel-body{
   background: #fff;
+}
+
+body.page-shop:not(.page-kso) .shop-products-panel{
+  position: relative;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+body.page-shop:not(.page-kso) .shop-products-panel .panel-body{background:transparent}
+.shop-scroll-top{
+  position:absolute;
+  left:16px;
+  bottom:16px;
+  z-index:20;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  width:46px;
+  height:46px;
+  padding:0;
+  border:1px solid rgba(255,255,255,.8);
+  border-radius:999px;
+  background:rgba(255,255,255,.28);
+  -webkit-backdrop-filter:blur(12px) saturate(140%);
+  backdrop-filter:blur(12px) saturate(140%);
+  box-shadow:0 3px 14px rgba(0,0,0,.16),inset 0 1px 0 rgba(255,255,255,.55);
+  color:var(--color-text);
+  cursor:pointer;
+  transition:background .18s ease,color .18s ease,transform .15s ease;
+}
+.shop-scroll-top[hidden]{display:none}
+@media(hover:hover){.shop-scroll-top:hover{background:#fff;color:#1f2937}}
+.shop-scroll-top:active{transform:scale(.9);background:#fff;color:#1f2937}
+.shop-scroll-top:focus-visible{outline:2px solid var(--color-primary);outline-offset:3px}
+body:is(.shop-details-page-active,.shop-cart-page-active,.shop-orders-page-active,.shop-profile-page-active,.shop-profile-settings-page-active,.shop-company-messages-root-active) .shop-scroll-top{display:none}
+@media(max-width:768px){
+  .shop-scroll-top{position:fixed;left:16px;bottom:calc(var(--shop-bottomnav-h,68px) + env(safe-area-inset-bottom,0px) + 16px)}
 }
 
 
