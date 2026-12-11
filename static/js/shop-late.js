@@ -2517,17 +2517,35 @@ async function mountProductDetails(options = {}) {
     return true;
   }
 
-  async function openProductDetails(productId, { cartKey, prefillItem, onBack, readOnly, giftQuantity } = {}) {
+  async function openProductDetails(productId, { cartKey, prefillItem, onBack, readOnly, giftQuantity, presentationContent, presentationTitle } = {}) {
     const isMobile = window.matchMedia("(max-width: 768px)").matches;
     const isKsoPage = Boolean(document.body && document.body.classList.contains("page-kso"));
     const loadSeq = ++standaloneComboLoadSeq;
     if (loadSeq !== null) standaloneComboLoadingId = null;
-    const p = await ensureProduct(productId);
+    const p = presentationContent ? null : await ensureProduct(productId);
     if (loadSeq !== null && loadSeq !== standaloneComboLoadSeq) return;
     const hasCustomOnBack = typeof onBack === "function";
     const resolvedOnBack = hasCustomOnBack ? onBack : showCartView;
 
     if (isMobile || isKsoPage) {
+      if (presentationContent) {
+        const favoriteButton = prepareStandaloneDetailsPage({ title: presentationTitle, onBack, returnTarget: 'catalog' });
+        const favoriteWasHidden = favoriteButton?.classList.contains('hidden');
+        favoriteButton?.classList.add('hidden');
+        standaloneDetailsPage.classList.add('shop-product-immersive');
+        elMobileProductActions?.classList.add('hidden');
+        standaloneDetailsContent.replaceChildren(presentationContent);
+        standaloneDetailsPage.style.setProperty('--product-header-progress', '0');
+        presentationContent.addEventListener('scroll', () => {
+          standaloneDetailsPage.style.setProperty('--product-header-progress', String(Math.min(1, presentationContent.scrollTop / 80)));
+        }, { passive: true });
+        standaloneDetailsContent.__shopProductPresentationCleanup = () => {
+          standaloneDetailsPage.style.removeProperty('--product-header-progress');
+          favoriteButton?.classList.toggle('hidden', favoriteWasHidden);
+        };
+        window.syncShopMobileUiState?.('bannerDetails.open');
+        return;
+      }
       await openStandaloneProductPage(p, {
         cartKey,
         prefillItem,
@@ -2573,7 +2591,7 @@ async function mountProductDetails(options = {}) {
       const content = document.createElement('div');
       content.className = 'shop-product-immersive-content';
       window.AppModal.open({
-        title: p.name, content, presentationClass: 'shop-product-immersive', showCancel: false, showSave: false,
+        title: presentationContent ? presentationTitle : p.name, content, presentationClass: 'shop-product-immersive', showCancel: false, showSave: false,
         closeOnBackdrop: true, closeOnEsc: true,
         onClose: () => {
           content.__shopProductPresentationCleanup?.();
@@ -2583,6 +2601,15 @@ async function mountProductDetails(options = {}) {
           if (hasCustomOnBack) onBack();
         },
       });
+      if (presentationContent) {
+        content.replaceChildren(presentationContent);
+        modal.style.setProperty('--product-header-progress', '0');
+        presentationContent.addEventListener('scroll', () => {
+          modal.style.setProperty('--product-header-progress', String(Math.min(1, presentationContent.scrollTop / 80)));
+        }, { passive: true });
+        content.__shopProductPresentationCleanup = () => modal.style.removeProperty('--product-header-progress');
+        return;
+      }
       const current = () => loadSeq === standaloneComboLoadSeq && content.isConnected && window.AppModal.isOpen();
       try {
         await mountProductDetails({ container: content, product: p, productId: p.id,

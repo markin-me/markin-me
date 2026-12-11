@@ -48,6 +48,11 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
       }
     }) || null;
     room.unsubscribeCustomerAuth = ordersEvents?.subscribe?.(tenantId, 0, event => {
+      if (event?.event === 'reference.changed' && event.data?.names?.includes('marketing-banners')
+          && Number(event.data.store_id) === Number(storeId)) {
+        broadcast(room, { type: 'marketing.banners.changed' });
+        return;
+      }
       if (!['customer.messengers.changed', 'customer.profile.changed'].includes(event?.event)) return;
       room.sockets.forEach(client => {
         if (client.customerId && Number(client.customerId) === Number(event.data?.customer_id)) void client.notifyOrder(event);
@@ -363,13 +368,13 @@ function createAdminOrderCommandsHub({ server, dispatch, ordersEvents }) {
     socket.on('message', async raw => {
       let message;
       try { message = JSON.parse(String(raw)); } catch (_) { socket.close(1008, 'Invalid command'); return; }
-      if (['orders.unsubscribe', 'clients.unsubscribe', 'references.unsubscribe', 'print.unsubscribe'].includes(message?.type)) {
+      if (['orders.unsubscribe', 'clients.unsubscribe', 'references.unsubscribe', 'banners.unsubscribe', 'print.unsubscribe'].includes(message?.type)) {
         const topic = message.type.split('.')[0];
         if (topic === 'print') { printUnsubscribe?.(); printUnsubscribe = null; }
         else { dataRequests.delete(topic); dataSubscriptions.get(topic)?.(); dataSubscriptions.delete(topic); }
         return;
       }
-      if (['orders.subscribe', 'clients.subscribe', 'references.subscribe'].includes(message?.type)) {
+      if (['orders.subscribe', 'clients.subscribe', 'references.subscribe', 'banners.subscribe'].includes(message?.type)) {
         const topic = message.type.split('.')[0];
         if (typeof message.token !== 'string' || message.token.length > 8192 || !positiveId(message.store_id)) {
           socket.close(1008, 'Invalid subscription'); return;
@@ -390,10 +395,12 @@ function createAdminOrderCommandsHub({ server, dispatch, ordersEvents }) {
           }
           if (socket.readyState === WebSocket.OPEN && dataRequests.get(topic) === subscriptionRequest) {
             dataSubscriptions.get(topic)?.();
-            const channelStore = topic === 'references' ? 0 : storeId;
+            const channelStore = ['references', 'banners'].includes(topic) ? 0 : storeId;
             const restricted = payload.data.restricted === true;
             const accepts = event => topic === 'orders' ? /^order\./.test(event.event)
-              : topic === 'clients' ? event.event === 'client.changed' : event.event === 'reference.changed';
+              : topic === 'clients' ? event.event === 'client.changed'
+              : event.event === 'reference.changed' && (topic !== 'banners'
+                || (event.data?.names?.includes('marketing-banners') && Number(event.data.store_id) === storeId));
             dataSubscriptions.set(topic, ordersEvents.subscribe(tenantId, channelStore, event => {
               if (!accepts(event)) return;
               send(restricted ? { type: `${topic}.invalidate`, cursor: event.id }

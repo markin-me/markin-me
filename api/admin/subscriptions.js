@@ -16,7 +16,8 @@ function themeColor(value) {
 
 const STOREFRONT_SETTINGS_DEFAULTS = Object.freeze({
   is_active: false,
-  aspect_ratio: '11:5',
+  use_as_banner: false,
+  aspect_ratio: '16:9',
   background_color: '#f1e8ff',
   title: 'Получайте больше выгоды',
   title_font_size: 18,
@@ -84,7 +85,8 @@ function normalizeStorefrontSettingsPayload(body = {}) {
   })) : [];
   return {
     is_active: boolFlag(body.is_active, false) ? 1 : 0,
-    aspect_ratio: '11:5',
+    use_as_banner: boolFlag(body.use_as_banner, false) ? 1 : 0,
+    aspect_ratio: '16:9',
     background_color: storefrontColor(body.background_color, STOREFRONT_SETTINGS_DEFAULTS.background_color),
     title,
     title_font_size: titleFontSize,
@@ -110,8 +112,10 @@ function mapStorefrontSettings(row) {
   try { infoSlides = row.info_slides_json ? JSON.parse(row.info_slides_json) : []; } catch (error) { infoSlides = []; }
   return {
     ...row,
+    aspect_ratio: '16:9',
     id: Number(row.id || 0),
     is_active: Number(row.is_active || 0) === 1,
+    use_as_banner: Number(row.use_as_banner || 0) === 1,
     title_font_size: Number(row.title_font_size || STOREFRONT_SETTINGS_DEFAULTS.title_font_size),
     description_font_size: Number(row.description_font_size || STOREFRONT_SETTINGS_DEFAULTS.description_font_size),
     faq_title: String(row.faq_title || STOREFRONT_SETTINGS_DEFAULTS.faq_title),
@@ -247,12 +251,12 @@ function normalizePlanPayload(body = {}) {
   };
 }
 
-module.exports = function makeAdminSubscriptionsRouter({ db, helpers }) {
+module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEvents }) {
   const router = express.Router();
 
   async function fetchStorefrontSettings(tenantId, storeId) {
     const [[row]] = await db.query(
-      `SELECT id, tenant_id, store_id, is_active, aspect_ratio, background_color,
+      `SELECT id, tenant_id, store_id, is_active, use_as_banner, aspect_ratio, background_color,
               title, title_font_size, title_color, description, description_font_size,
               description_color, image_url,
               button_text, button_color, button_icon_url, faq_title, faq_items_json, info_slides_json, created_at, updated_at
@@ -276,18 +280,27 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers }) {
   });
 
   router.put('/storefront-settings', async (req, res) => {
+    let conn;
     try {
       const tenantId = helpers.getTenantId(req);
       const storeId = helpers.getStoreId(req);
       const payload = normalizeStorefrontSettingsPayload(req.body);
-      await db.query(
+      conn = await db.getConnection();
+      await conn.beginTransaction();
+      await conn.query(`INSERT IGNORE INTO mkt_banner_settings (tenant_id,store_id,placements_json) VALUES (?,?,'[]')`, [tenantId, storeId]);
+      await conn.query('SELECT revision FROM mkt_banner_settings WHERE tenant_id=? AND store_id=? FOR UPDATE', [tenantId, storeId]);
+      if (!Object.prototype.hasOwnProperty.call(req.body || {}, 'use_as_banner')) {
+        const [[previous]] = await conn.query('SELECT use_as_banner FROM mkt_subscription_storefront_settings WHERE tenant_id=? AND store_id=?', [tenantId, storeId]);
+        payload.use_as_banner = Number(previous?.use_as_banner) === 1 ? 1 : 0;
+      }
+      await conn.query(
         `INSERT INTO mkt_subscription_storefront_settings
-          (tenant_id, store_id, is_active, aspect_ratio, background_color, title,
+          (tenant_id, store_id, is_active, use_as_banner, aspect_ratio, background_color, title,
            title_font_size, title_color, description, description_font_size,
            description_color, image_url, button_text, button_color, button_icon_url, faq_title, faq_items_json, info_slides_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
-           is_active = VALUES(is_active), aspect_ratio = VALUES(aspect_ratio),
+           is_active = VALUES(is_active), use_as_banner = VALUES(use_as_banner), aspect_ratio = VALUES(aspect_ratio),
            background_color = VALUES(background_color), title = VALUES(title),
            title_font_size = VALUES(title_font_size), title_color = VALUES(title_color),
            description = VALUES(description), description_font_size = VALUES(description_font_size),
@@ -296,7 +309,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers }) {
            button_icon_url = VALUES(button_icon_url), faq_title = VALUES(faq_title),
            faq_items_json = VALUES(faq_items_json), info_slides_json = VALUES(info_slides_json), updated_at = NOW()`,
         [
-          tenantId, storeId, payload.is_active, payload.aspect_ratio,
+          tenantId, storeId, payload.is_active, payload.use_as_banner, payload.aspect_ratio,
           payload.background_color, payload.title, payload.title_font_size,
           payload.title_color, payload.description, payload.description_font_size,
           payload.description_color, payload.image_url,
@@ -304,11 +317,18 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers }) {
           payload.faq_title, payload.faq_items_json, payload.info_slides_json,
         ]
       );
+      const [[bannerSettings]] = await conn.query('SELECT placements_json FROM mkt_banner_settings WHERE tenant_id=? AND store_id=?', [tenantId, storeId]);
+      const placements = parseJson(bannerSettings.placements_json, []);
+      await conn.query('UPDATE mkt_banner_settings SET revision=revision+1,placements_json=? WHERE tenant_id=? AND store_id=?',
+        [JSON.stringify(payload.use_as_banner ? placements : placements.filter(id => id !== 'subscription')), tenantId, storeId]);
+      await conn.commit();
+      await require('../../services/marketing-banners').notifyBannersChanged({ db, tenantId, storeId, ordersEvents });
       res.json({ ok: true, data: await fetchStorefrontSettings(tenantId, storeId) });
     } catch (err) {
+      if (conn) await conn.rollback();
       console.error('PUT /api/admin/subscriptions/storefront-settings failed:', err);
       res.status(err.statusCode || 500).json({ ok: false, error: err.message || 'SUBSCRIPTION_STOREFRONT_SETTINGS_SAVE_ERROR' });
-    }
+    } finally { conn?.release(); }
   });
 
   async function fetchPlan(tenantId, storeId, id) {

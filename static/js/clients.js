@@ -168,7 +168,7 @@
     { value: '3:2', width: 39, height: 26 },
     { value: '3:4', width: 30, height: 40 },
     { value: '4:3', width: 40, height: 30 },
-    { value: '16:9', width: 44, height: 25 },
+    { value: '16:9', width: 48, height: 27 },
     { value: '9:16', width: 25, height: 44 },
   ];
 
@@ -180,7 +180,7 @@
     if (bannerType === 'small') {
       return BANNER_ASPECT_RATIO_OPTIONS.filter((item) => item.value === '1:1');
     }
-    return BANNER_ASPECT_RATIO_OPTIONS;
+    return BANNER_ASPECT_RATIO_OPTIONS.filter((item) => item.value === '16:9');
   }
 
   function getDefaultBannerAspectRatio(type = state.activeBannerType) {
@@ -301,11 +301,12 @@
     return `${(size / (1024 * 1024)).toFixed(size < 10 * 1024 * 1024 ? 1 : 0)} MB`;
   }
 
-  async function apiUploadBannerImages(files) {
+  async function apiUploadBannerImages(files, { rbacNode } = {}) {
     const token = localStorage.getItem('authToken');
     const fd = new FormData();
     files.forEach((file) => fd.append('images', file));
     const headers = { 'x-tenant-id': String(tenantId) };
+    if (rbacNode) headers['x-rbac-node'] = rbacNode;
     if (token) headers.Authorization = `Bearer ${token}`;
     const res = await fetch('/api/upload/product-images', {
       method: 'POST',
@@ -444,8 +445,8 @@
         if (!id) return null;
         const title = String(item?.title || '').trim() || typeMeta.tabTitle;
         const description = String(item?.description || '').trim();
-        const createdAt = Number(item?.createdAt || Date.now());
-        const aspectRatio = normalizeBannerAspectRatio(item?.aspectRatio, typeMeta.key);
+        const createdAt = item?.kind === 'subscription' ? 0 : Number(item?.createdAt || Date.now());
+        const aspectRatio = item?.kind === 'subscription' ? '16:9' : normalizeBannerAspectRatio(item?.aspectRatio, typeMeta.key);
         const showTitleOnCard = item?.showTitleOnCard === true;
         const titlePosition = normalizeBannerTitlePosition(item?.titlePosition);
         const titleColor = normalizeBannerColor(item?.titleColor, '#1f2937');
@@ -457,6 +458,7 @@
         const stretchPhoto = item?.stretchPhoto === true;
         return {
           id,
+          ...(item?.kind === 'subscription' ? { kind: 'subscription', subscription: item.subscription } : {}),
           type: typeMeta.key,
           title,
           description,
@@ -515,6 +517,7 @@
       const drafts = sanitizeBannerDrafts(parsed?.drafts);
       return {
         enabled: parsed?.enabled === true,
+        migratedStoreId: Number(parsed?.migratedStoreId || 0),
         drafts,
         placements: sanitizeBannerPlacements(parsed?.placements, drafts),
       };
@@ -523,26 +526,146 @@
     }
   }
 
-  function persistBannerStorage() {
-    try {
-      const drafts = sanitizeBannerDrafts(state.bannersDrafts);
-      const placements = sanitizeBannerPlacements(state.bannerPlacements, drafts);
-      state.bannersDrafts = drafts;
-      state.bannerPlacements = placements;
-      localStorage.setItem(MARKETING_BANNERS_STORAGE_KEY, JSON.stringify({
-        enabled: state.bannersEnabled === true,
-        drafts,
-        placements,
-      }));
-    } catch {}
+  let bannerRevision = '0';
+  let bannersLoaded = false;
+  let bannerLoadPromise = null;
+  let bannerSaveTimer = null;
+  let bannerSaving = false;
+  let bannerDirty = 0;
+  let bannerRefreshWanted = false;
+  let bannerRealtimeUnsubscribe = null;
+  let bannerRuntimeScope = '';
+  const bannerScope = () => window.AdminPersistentCache.scope({ domain: 'marketing:banners', version: 1 });
+
+  function applyBannerSnapshot(data) {
+    const drafts = sanitizeBannerDrafts(data.drafts);
+    const placements = sanitizeBannerPlacements(data.placements, drafts);
+    const changed = state.bannersEnabled !== (data.enabled === true)
+      || JSON.stringify(state.bannersDrafts) !== JSON.stringify(drafts)
+      || JSON.stringify(state.bannerPlacements) !== JSON.stringify(placements);
+    bannerRevision = String(data.revision);
+    state.bannersEnabled = data.enabled === true;
+    state.bannersDrafts = drafts;
+    state.bannerPlacements = placements;
+    if (elBannersEnabledSwitch) elBannersEnabledSwitch.checked = state.bannersEnabled;
+    if (!changed) return;
+    renderBannerFilters();
+    if (state.currentView === 'banners') {
+      renderBannerPlacement();
+      renderBannerList();
+      if (state.bannerPickerOpen) renderBannerPicker();
+      if (state.activeBannerId) {
+        const active = getBannerDraftById(state.activeBannerId);
+        if (!active) void closeTab(buildTabKey('banner', state.activeBannerId)).catch(console.error);
+        else if (!state.editingBannerId) renderBannerInfo(active);
+      }
+    }
   }
 
-  function loadBannerStorage() {
-    const stored = readBannerStorage();
-    state.bannersEnabled = stored.enabled;
-    state.bannersDrafts = stored.drafts;
-    state.bannerPlacements = stored.placements;
+  function persistBannerStorage() {
+    if (!bannersLoaded) { alert('Дождитесь загрузки баннеров с сервера.'); return; }
+    bannerDirty++;
+    clearTimeout(bannerSaveTimer);
+    bannerSaveTimer = setTimeout(() => { void saveBannerStorage(); }, 300);
   }
+
+  async function saveBannerStorage() {
+    if (bannerSaving || !bannerDirty || !bannersLoaded) return;
+    const cache = bannerScope();
+    const version = bannerDirty;
+    const payload = { revision: bannerRevision, enabled: state.bannersEnabled,
+      drafts: state.bannersDrafts.filter(item => item.kind !== 'subscription' && item.type === 'hero'),
+      placements: { hero: [...getBannerPlacementsByType('hero')] } };
+    bannerSaving = true;
+    let saved = false;
+    try {
+      const { data } = await apiJson('/api/admin/banners', { method: 'PUT', body: payload });
+      if (cache.namespace !== bannerScope().namespace) return;
+      bannerRevision = String(data.revision);
+      if (version === bannerDirty) bannerDirty = 0;
+      saved = true;
+      try { await cache.set('snapshot', data); }
+      catch (error) {
+        console.error('Banner local save failed:', error);
+        alert('Баннеры сохранены на сервере, но не удалось обновить локальный кэш.');
+      }
+    } catch (error) {
+      console.error('Banner save failed:', error);
+      alert(error.status === 409 ? 'Баннеры изменились в другом окне. Ваши изменения не сохранены. Перезагрузите раздел перед повторным редактированием.' : 'Не удалось сохранить баннеры. Изменения не сохранены на сервере.');
+    } finally {
+      if (cache.namespace !== bannerScope().namespace) return;
+      bannerSaving = false;
+      if (saved && bannerDirty) void saveBannerStorage();
+      else if (saved && bannerRefreshWanted) { bannerRefreshWanted = false; void loadBannerStorage().catch(console.error); }
+    }
+  }
+
+  async function loadBannerStorage() {
+    if (!elBannersFilters) return;
+    const cache = bannerScope();
+    if (bannerRuntimeScope !== cache.namespace) {
+      clearTimeout(bannerSaveTimer);
+      bannerRuntimeScope = cache.namespace;
+      bannersLoaded = false;
+      bannerDirty = 0;
+      bannerSaving = false;
+      bannerLoadPromise = null;
+      bannerRefreshWanted = false;
+      applyBannerSnapshot({ revision: '0', enabled: false, drafts: [], placements: { hero: [] } });
+    }
+    if (bannerDirty || bannerSaving) { bannerRefreshWanted = true; return; }
+    if (bannerLoadPromise) { bannerRefreshWanted = true; return bannerLoadPromise; }
+    const current = () => cache.namespace === bannerScope().namespace;
+    bannerLoadPromise = (async () => {
+      if (!bannersLoaded) {
+        let cached;
+        try { cached = await cache.get('snapshot'); }
+        catch (error) { console.error('Banner cache restore failed:', error); }
+        if (!current()) return;
+        if (cached) { applyBannerSnapshot(cached); bannersLoaded = true; }
+      }
+      let { data, canImportLegacy } = await apiJson('/api/admin/banners');
+      if (!current()) return;
+      if (BigInt(data.revision) < BigInt(bannerRevision)) return;
+      // Preserve the browser-only legacy banners once, without overwriting server records.
+      const legacy = readBannerStorage();
+      const legacyDrafts = legacy.drafts.filter(item => item.type === 'hero');
+      if (!data.legacyImported && !legacy.migratedStoreId && legacyDrafts.length && canImportLegacy) {
+        const serverIds = new Set(data.drafts.map(item => item.id));
+        const additions = legacyDrafts.filter(item => !serverIds.has(item.id));
+        const imported = await apiJson('/api/admin/banners', { method: 'PUT', body: {
+          revision: data.revision, enabled: data.initialized ? data.enabled : legacy.enabled,
+          drafts: [...data.drafts, ...additions],
+          placements: { hero: [...new Set([...data.placements.hero, ...legacy.placements.hero])] },
+        } });
+        if (!current()) return;
+        data = imported.data;
+        const legacyRecord = JSON.parse(localStorage.getItem(MARKETING_BANNERS_STORAGE_KEY) || '{}');
+        localStorage.setItem(MARKETING_BANNERS_STORAGE_KEY, JSON.stringify({ ...legacyRecord, migratedStoreId: data.store_id }));
+      }
+      if (bannerDirty || bannerSaving) { bannerRefreshWanted = true; return; }
+      try { await cache.set('snapshot', data); }
+      catch (error) { console.error('Banner cache update failed:', error); }
+      if (!current() || bannerDirty || bannerSaving || BigInt(data.revision) < BigInt(bannerRevision)) return;
+      applyBannerSnapshot(data);
+      bannersLoaded = true;
+      if (!bannerRealtimeUnsubscribe) bannerRealtimeUnsubscribe = window.AdminPersistentCache.realtime.subscribe('banners', () => ({}), message => {
+        if (['banners.event', 'banners.ready', 'banners.invalidate'].includes(message.type)) void loadBannerStorage().catch(console.error);
+        if (message.type === 'banners.error') console.error('Banner realtime failed:', message.error);
+      });
+    })().finally(() => {
+      if (!current()) return;
+      bannerLoadPromise = null;
+      if (bannerRefreshWanted && !bannerDirty && !bannerSaving) {
+        bannerRefreshWanted = false;
+        void loadBannerStorage().catch(console.error);
+      }
+    });
+    return bannerLoadPromise;
+  }
+
+  document.addEventListener('tenantStoreChanged', () => { void loadBannerStorage().catch(console.error); });
+  window.addEventListener('online', () => { void loadBannerStorage().catch(console.error); });
 
   function createDefaultBonusLevels() {
     return [
@@ -1337,6 +1460,7 @@
   }
 
   function setBannerPlacementsByType(type, bannerIds) {
+    if (!bannersLoaded) return;
     const meta = getBannerTypeMeta(type);
     state.bannerPlacements = sanitizeBannerPlacements({
       ...createEmptyBannerPlacements(),
@@ -1348,6 +1472,7 @@
 
   function clearBannerDragState() {
     state.bannerDragState = null;
+    document.getElementById('bannersListScroll')?.classList.remove('is-drag-over');
     if (elBannersPlacementTrack) {
       elBannersPlacementTrack.querySelectorAll('.banner-placement-card').forEach((item) => {
         item.classList.remove('is-dragging', 'is-drag-over');
@@ -1626,7 +1751,7 @@
     const canAdd = Math.max(0, 10 - currentPhotos.length);
     const selected = pickBannerImageFiles(files).slice(0, canAdd);
     if (!selected.length) return;
-    const uploadResult = await apiUploadBannerImages(selected);
+    const uploadResult = await apiUploadBannerImages(selected, { rbacNode: 'marketing.banners' });
     const urls = Array.isArray(uploadResult?.urls) ? uploadResult.urls.filter(Boolean) : [];
     const sizes = Array.isArray(uploadResult?.sizes) ? uploadResult.sizes : [];
     if (!urls.length) return;
@@ -2451,6 +2576,7 @@
   const subscriptionStorefrontPreviewChevron = right$("#subscriptionStorefrontPreviewChevron");
   const subscriptionStorefrontPreviewImage = right$("#subscriptionStorefrontPreviewImage");
   const subscriptionStorefrontActiveSwitch = right$("#subscriptionStorefrontActiveSwitch");
+  const subscriptionStorefrontBannerSwitch = right$("#subscriptionStorefrontBannerSwitch");
   const subscriptionStorefrontBackgroundColorInput = right$("#subscriptionStorefrontBackgroundColorInput");
   const subscriptionStorefrontBackgroundColorValue = right$("#subscriptionStorefrontBackgroundColorValue");
   const subscriptionStorefrontTitleInput = right$("#subscriptionStorefrontTitleInput");
@@ -9919,7 +10045,7 @@
     if (!elBannersFilters) return;
     elBannersFilters.innerHTML = '';
 
-    ['hero', 'feed', 'small'].forEach((type) => {
+    ['hero'].forEach((type) => {
       const meta = getBannerTypeMeta(type);
       const count = getBannerDraftsByType(type).length;
       const btn = document.createElement('button');
@@ -14286,9 +14412,14 @@
     if (!elBannersList) return;
     elBannersList.innerHTML = '';
 
-    const drafts = getBannerDraftsByType();
+    const drafts = getBannerDraftsByType().filter(banner => !isBannerPlaced(banner.id, banner.type));
     if (!drafts.length) {
-      if (elBannersEmptyHint) elBannersEmptyHint.classList.remove('hidden');
+      if (elBannersEmptyHint) {
+        elBannersEmptyHint.textContent = getPlacedBannerDraftsByType().length
+          ? 'Все баннеры размещены. Перетащите баннер из ленты сюда, чтобы вернуть его в список.'
+          : 'Пока нет баннеров. Нажмите «+» для создания.';
+        elBannersEmptyHint.classList.remove('hidden');
+      }
       return;
     }
     if (elBannersEmptyHint) elBannersEmptyHint.classList.add('hidden');
@@ -14308,7 +14439,7 @@
         <div class="order-icon"><i class="${escapeHtml(meta.icon)}"></i></div>
         <div class="order-mid">
           <strong>${escapeHtml(banner.title)}</strong>
-          <div class="muted">${escapeHtml(meta.singular)} • Черновик</div>
+          <div class="muted">${banner.kind === 'subscription' ? 'Блок подписки' : escapeHtml(meta.singular)}</div>
         </div>
         ${isPlaced ? '<div class="banner-row-badge">Размещён</div>' : ''}
       `;
@@ -14395,6 +14526,34 @@
         </div>
       `.trim();
 
+      if (banner.kind === 'subscription' && subscriptionStorefrontPreview) {
+        const preview = subscriptionStorefrontPreview.cloneNode(true);
+        const settings = banner.subscription;
+        preview.style.cssText = `position:absolute;inset:0;width:440px;height:247.5px;max-width:none;transform-origin:top left;transform:scale(${cardHeight / 247.5});background:${settings.background_color};pointer-events:none;box-shadow:none`;
+        const title = preview.querySelector('#subscriptionStorefrontPreviewTitle');
+        title.textContent = settings.title;
+        title.style.fontSize = `${settings.title_font_size}px`;
+        title.style.color = settings.title_color;
+        const description = preview.querySelector('#subscriptionStorefrontPreviewDescription');
+        description.textContent = settings.description || '';
+        description.style.fontSize = `${settings.description_font_size}px`;
+        description.style.color = settings.description_color;
+        const button = preview.querySelector('#subscriptionStorefrontPreviewButton');
+        button.style.background = settings.button_color;
+        button.style.color = subscriptionStorefrontContrastColor(settings.button_color);
+        preview.querySelector('#subscriptionStorefrontPreviewButtonText').textContent = settings.button_text;
+        const image = preview.querySelector('#subscriptionStorefrontPreviewImage');
+        image.src = settings.image_url || '';
+        image.classList.toggle('hidden', !settings.image_url);
+        const icon = preview.querySelector('#subscriptionStorefrontPreviewButtonIcon');
+        icon.src = settings.button_icon_url || '';
+        icon.classList.toggle('hidden', !settings.button_icon_url);
+        preview.querySelector('#subscriptionStorefrontPreviewChevron').classList.toggle('hidden', Boolean(settings.button_icon_url));
+        preview.removeAttribute('id');
+        preview.querySelectorAll('[id]').forEach(element => element.removeAttribute('id'));
+        card.replaceChildren(preview);
+      }
+
       card.addEventListener('click', () => openBannerTab(banner.id));
       card.addEventListener('dragstart', (event) => {
         state.bannerDragState = { source: 'placement', bannerId: banner.id, index };
@@ -14467,20 +14626,21 @@
   }
 
   if (elBannersList) {
-    elBannersList.addEventListener('dragover', (event) => {
+    const listDropTarget = document.getElementById('bannersListScroll');
+    listDropTarget.addEventListener('dragover', (event) => {
       if (state.bannerDragState?.source !== 'placement') return;
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-      elBannersList.classList.add('is-drag-over');
+      listDropTarget.classList.add('is-drag-over');
     });
-    elBannersList.addEventListener('dragleave', (event) => {
-      if (event.currentTarget !== event.target && elBannersList.contains(event.relatedTarget)) return;
-      elBannersList.classList.remove('is-drag-over');
+    listDropTarget.addEventListener('dragleave', (event) => {
+      if (listDropTarget.contains(event.relatedTarget)) return;
+      listDropTarget.classList.remove('is-drag-over');
     });
-    elBannersList.addEventListener('drop', (event) => {
+    listDropTarget.addEventListener('drop', (event) => {
       if (state.bannerDragState?.source !== 'placement') return;
       event.preventDefault();
-      elBannersList.classList.remove('is-drag-over');
+      listDropTarget.classList.remove('is-drag-over');
       removeBannerFromPlacement(state.bannerDragState.bannerId);
       clearBannerDragState();
     });
@@ -14496,6 +14656,7 @@
   }
 
   function openBannerPicker() {
+    if (!bannersLoaded) return;
     if (state.currentView !== 'banners') return;
     state.bannerPickerOpen = true;
     state.bannerPickerDraftSelection = new Set(getBannerPlacementsByType());
@@ -14535,7 +14696,7 @@
         <span class="banner-picker-check"><i class="fas fa-check"></i></span>
         <span class="banner-picker-row-copy">
           <span class="banner-picker-row-title">${escapeHtml(banner.title)}</span>
-          <span class="banner-picker-row-meta">${escapeHtml(meta.singular)} • Черновик</span>
+          <span class="banner-picker-row-meta">${banner.kind === 'subscription' ? 'Блок подписки' : escapeHtml(meta.singular)}</span>
         </span>
       `;
       row.addEventListener('click', () => {
@@ -14648,8 +14809,10 @@
   }
 
   function openBannerTab(bannerId) {
+    if (!bannersLoaded) return;
     const banner = getBannerDraftById(bannerId);
     if (!banner) return;
+    if (banner.kind === 'subscription') { openSubscriptionGlobalSettingsTab(); return; }
 
     ensureTab({
       type: 'banner',
@@ -14675,6 +14838,7 @@
   }
 
   function createBannerDraft(type = state.activeBannerType) {
+    if (!bannersLoaded) { alert('Дождитесь загрузки баннеров с сервера.'); return; }
     const meta = getBannerTypeMeta(type);
     const draft = {
       id: `banner_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -24106,7 +24270,8 @@
     const hasDescription = Object.prototype.hasOwnProperty.call(source || {}, 'description');
     return {
       is_active: source?.is_active === true,
-      aspect_ratio: '11:5',
+      use_as_banner: source?.use_as_banner === true,
+      aspect_ratio: '16:9',
       background_color: /^#[0-9a-f]{6}$/i.test(String(source?.background_color || '')) ? String(source.background_color).toLowerCase() : '#f1e8ff',
       title: String(source?.title ?? 'Получайте больше выгоды').slice(0, 150),
       title_font_size: Math.min(48, Math.max(12, Number(source?.title_font_size || 18))),
@@ -24200,6 +24365,7 @@
   function renderSubscriptionStorefrontSettings() {
     const draft = state.subscriptionStorefrontSettingsDraft || createSubscriptionStorefrontSettings();
     if (subscriptionStorefrontActiveSwitch) subscriptionStorefrontActiveSwitch.checked = draft.is_active;
+    if (subscriptionStorefrontBannerSwitch) subscriptionStorefrontBannerSwitch.checked = draft.use_as_banner;
     if (subscriptionStorefrontBackgroundColorInput) subscriptionStorefrontBackgroundColorInput.value = draft.background_color;
     if (subscriptionStorefrontBackgroundColorValue) subscriptionStorefrontBackgroundColorValue.textContent = draft.background_color;
     if (subscriptionStorefrontTitleInput) subscriptionStorefrontTitleInput.value = draft.title;
@@ -24280,6 +24446,7 @@
     const json = await apiJson('/api/admin/subscriptions/storefront-settings', { method: 'PUT', body: draft });
     state.subscriptionStorefrontSettings = createSubscriptionStorefrontSettings(json.data || draft);
     state.subscriptionStorefrontSettingsDraft = createSubscriptionStorefrontSettings(state.subscriptionStorefrontSettings);
+    void loadBannerStorage().catch(console.error);
     renderSubscriptionStorefrontSettings();
   }
 
@@ -25753,6 +25920,7 @@
     } else if (viewName === 'discounts') {
       renderDiscountCenterContent();
     } else if (viewName === 'banners') {
+      void loadBannerStorage().catch(error => { console.error(error); alert('Не удалось загрузить баннеры. Проверьте, применена ли миграция.'); });
       renderBannerFilters();
       renderBannerPlacement();
       renderBannerList();
@@ -29112,6 +29280,7 @@
 
   if (elBannersEnabledSwitch) {
     elBannersEnabledSwitch.addEventListener('change', () => {
+      if (!bannersLoaded) { elBannersEnabledSwitch.checked = state.bannersEnabled; return; }
       state.bannersEnabled = elBannersEnabledSwitch.checked === true;
       persistBannerStorage();
       if (state.currentView === 'banners') {
@@ -29149,6 +29318,7 @@
       const draft = state.subscriptionStorefrontSettingsDraft;
       const target = event.target;
       if (target === subscriptionStorefrontActiveSwitch) draft.is_active = target.checked;
+      else if (target === subscriptionStorefrontBannerSwitch) draft.use_as_banner = target.checked;
       else if (target === subscriptionStorefrontBackgroundColorInput) draft.background_color = target.value;
       else if (target === subscriptionStorefrontTitleInput) draft.title = target.value.slice(0, 150);
       else if (target === subscriptionStorefrontTitleSizeInput) draft.title_font_size = Math.min(48, Math.max(12, Number(target.value || 18)));
@@ -32564,7 +32734,7 @@
     if (filterTitleInput) {
       filterTitleInput.addEventListener('input', () => scheduleFilterDraftCountPreview());
     }
-    loadBannerStorage();
+    void loadBannerStorage().catch(error => console.error('Banner initial load failed:', error));
     if (elBannersEnabledSwitch) {
       elBannersEnabledSwitch.checked = state.bannersEnabled === true;
     }

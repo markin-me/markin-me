@@ -3522,6 +3522,29 @@
 
   window.buildHomeBonusLevelProgressHtml = buildHomeBonusLevelProgressHtml;
 
+  function buildSubscriptionStorefrontHtml(storefront) {
+    const storefrontRatio = '16 / 9';
+    const storefrontButtonColor = normalizeShopHexColor(storefront?.button_color, "#ffffff");
+    const storefrontButtonRgb = storefrontButtonColor.slice(1).match(/.{2}/g)?.map((part) => parseInt(part, 16)) || [255, 255, 255];
+    const storefrontButtonTextColor = ((storefrontButtonRgb[0] * 299 + storefrontButtonRgb[1] * 587 + storefrontButtonRgb[2] * 114) / 1000) >= 150
+      ? "#1f2937"
+      : "#ffffff";
+    return `
+      <div class="shop-profile-subscription-storefront" style="--subscription-ratio:${escapeHtml(storefrontRatio)};--subscription-bg:${escapeHtml(String(storefront.background_color || "#f1e8ff"))};--subscription-title-size:${escapeHtml(String(Number(storefront.title_font_size || 18)))}px;--subscription-title-color:${escapeHtml(String(storefront.title_color || "#7651c9"))};--subscription-description-size:${escapeHtml(String(Number(storefront.description_font_size || 12)))}px;--subscription-description-color:${escapeHtml(String(storefront.description_color || "#7651c9"))};--subscription-button-color:${escapeHtml(storefrontButtonColor)};--subscription-button-text-color:${escapeHtml(storefrontButtonTextColor)};">
+        <div class="shop-profile-subscription-storefront-canvas">
+          <div class="shop-profile-subscription-storefront-copy">
+            <strong>${escapeHtml(String(storefront.title || ""))}</strong>
+            <div>${escapeHtml(String(storefront.description || "")).replace(/\n/g, "<br>")}</div>
+            <button type="button" class="shop-profile-subscription-storefront-button">
+              <span>${escapeHtml(String(storefront.button_text || ""))}</span>
+              ${storefront.button_icon_url ? `<img src="${escapeHtml(String(storefront.button_icon_url))}" alt="">` : '<b aria-hidden="true">›</b>'}
+            </button>
+          </div>
+          ${storefront.image_url ? `<img class="shop-profile-subscription-storefront-image" src="${escapeHtml(String(storefront.image_url))}" alt="">` : ""}
+        </div>
+      </div>`;
+  }
+
   window.renderProfileBonusCards = function renderProfileBonusCards(host) {
     if (!host) return;
     if (!state.homeBonusConfig && typeof loadHomeBonusConfig === "function") {
@@ -3537,29 +3560,7 @@
       : "";
     const referralHtml = isHomeBonusJoined() ? buildHomeReferralCardHtml(state.homeBonusConfig) : "";
     const storefront = state.homeBonusConfig?.subscription_storefront;
-    const storefrontRatioParts = String(storefront?.aspect_ratio || "11:5").split(":").map(Number);
-    const storefrontRatio = storefrontRatioParts.length === 2 && storefrontRatioParts.every((value) => value > 0)
-      ? `${storefrontRatioParts[0]} / ${storefrontRatioParts[1]}`
-      : "11 / 5";
-    const storefrontButtonColor = normalizeShopHexColor(storefront?.button_color, "#ffffff");
-    const storefrontButtonRgb = storefrontButtonColor.slice(1).match(/.{2}/g)?.map((part) => parseInt(part, 16)) || [255, 255, 255];
-    const storefrontButtonTextColor = ((storefrontButtonRgb[0] * 299 + storefrontButtonRgb[1] * 587 + storefrontButtonRgb[2] * 114) / 1000) >= 150
-      ? "#1f2937"
-      : "#ffffff";
-    const storefrontHtml = storefront?.is_active === true ? `
-      <div class="shop-profile-subscription-storefront" style="--subscription-ratio:${escapeHtml(storefrontRatio)};--subscription-bg:${escapeHtml(String(storefront.background_color || "#f1e8ff"))};--subscription-title-size:${escapeHtml(String(Number(storefront.title_font_size || 18)))}px;--subscription-title-color:${escapeHtml(String(storefront.title_color || "#7651c9"))};--subscription-description-size:${escapeHtml(String(Number(storefront.description_font_size || 12)))}px;--subscription-description-color:${escapeHtml(String(storefront.description_color || "#7651c9"))};--subscription-button-color:${escapeHtml(storefrontButtonColor)};--subscription-button-text-color:${escapeHtml(storefrontButtonTextColor)};">
-        <div class="shop-profile-subscription-storefront-canvas">
-          <div class="shop-profile-subscription-storefront-copy">
-            <strong>${escapeHtml(String(storefront.title || ""))}</strong>
-            <div>${escapeHtml(String(storefront.description || "")).replace(/\n/g, "<br>")}</div>
-            <button type="button" class="shop-profile-subscription-storefront-button">
-              <span>${escapeHtml(String(storefront.button_text || ""))}</span>
-              ${storefront.button_icon_url ? `<img src="${escapeHtml(String(storefront.button_icon_url))}" alt="">` : '<b aria-hidden="true">›</b>'}
-            </button>
-          </div>
-          ${storefront.image_url ? `<img class="shop-profile-subscription-storefront-image" src="${escapeHtml(String(storefront.image_url))}" alt="">` : ""}
-        </div>
-      </div>` : "";
+    const storefrontHtml = storefront?.is_active === true ? buildSubscriptionStorefrontHtml(storefront) : "";
     host.innerHTML = `<div class="shop-home-cards-scroll no-scrollbar"><div class="shop-home-cards-track">${bonusHtml ? `<div class="shop-home-cards-slide">${bonusHtml}</div>` : ""}${referralHtml ? `<div class="shop-home-cards-slide">${referralHtml}</div>` : ""}</div></div>${storefrontHtml}`;
     const subscriptionStorefront = host.querySelector(".shop-profile-subscription-storefront");
     subscriptionStorefront?.addEventListener("click", (event) => {
@@ -3862,6 +3863,105 @@
       });
       button.dataset.homeActiveOrderBound = "1";
     });
+  }
+
+  let shopBannersSnapshot = null;
+  let shopBannersScope = '';
+  let shopBannersValidatedScope = '';
+  let shopBannersObserver = null;
+  const shopBannerRequests = new Map();
+  const shopBannerRefreshWanted = new Set();
+
+  function renderShopBanners() {
+    const host = document.getElementById('shopBanners');
+    if (!host) return;
+    shopBannersObserver?.disconnect();
+    const banners = shopBannersSnapshot?.banners || [];
+    host.classList.toggle('hidden', !banners.length);
+    host.innerHTML = banners.map(banner => {
+      if (banner.kind === 'subscription') return `<div class="shop-banner shop-banner--subscription" data-banner-id="${escapeHtml(banner.id)}">${buildSubscriptionStorefrontHtml(banner.subscription)}</div>`;
+      const titleBackground = banner.titleBackgroundEnabled
+        ? banner.titleBackgroundColor + Math.round(Number(banner.titleBackgroundOpacity) * 2.55).toString(16).padStart(2, '0') : 'transparent';
+      const title = banner.showTitleOnCard ? `<div class="shop-banner-title" style="color:${escapeHtml(banner.titleColor)};background:${escapeHtml(titleBackground)}">${escapeHtml(banner.title)}</div>` : '';
+      const ratio = '16 / 9';
+      const [ratioWidth, ratioHeight] = [16, 9];
+      return `<div class="shop-banner" role="button" tabindex="0" data-banner-id="${escapeHtml(banner.id)}" style="--shop-banner-ratio:${escapeHtml(ratio)};--shop-banner-width-factor:${ratioWidth / ratioHeight}">
+        ${banner.titlePosition === 'top' ? title : ''}
+        <div class="shop-banner-photos no-scrollbar">${banner.photos.map(url => `<img src="${escapeHtml(url)}" alt="${escapeHtml(banner.title)}" style="object-fit:${banner.stretchPhoto ? 'cover' : 'contain'}">`).join('')}</div>
+        ${banner.titlePosition === 'bottom' ? title : ''}</div>`;
+    }).join('');
+    host.querySelectorAll('.shop-profile-subscription-storefront').forEach(card => {
+      card.style.setProperty('--subscription-scale', String(card.clientWidth / 440));
+    });
+    const openBanner = async banner => {
+      if (banner.kind === 'subscription') {
+        await loadHomeBonusConfig({ force: true, skipPendingModal: true });
+        return openSubscriptionPage({ fromBanner: true });
+      }
+      await ensureShopLateLoaded();
+      const content = document.createElement('article');
+      content.className = 'shop-banner-details';
+      content.classList.toggle('shop-banner-details--text', !banner.photos.length);
+      content.innerHTML = `<div class="shop-banner-details-photos no-scrollbar">${banner.photos.map(url => `<img src="${escapeHtml(url)}" alt="" style="object-fit:${banner.stretchPhoto ? 'cover' : 'contain'}">`).join('')}</div>
+        <div class="shop-banner-details-copy"><h1>${escapeHtml(banner.title)}</h1><div>${escapeHtml(banner.description).replace(/\n/g, '<br>')}</div></div>`;
+      return window.openProductDetails(null, { presentationContent: content, presentationTitle: banner.title });
+    };
+    host.querySelectorAll('[data-banner-id]').forEach(card => {
+      const banner = banners.find(item => item.id === card.dataset.bannerId);
+      card.addEventListener('click', () => { void openBanner(banner).catch(error => { console.error(error); showToast('Не удалось открыть баннер'); }); });
+      card.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); card.click(); }
+      });
+    });
+    if (typeof ResizeObserver === 'function') {
+      shopBannersObserver = new ResizeObserver(entries => entries.forEach(({ target }) => {
+        target.style.setProperty('--subscription-scale', String(target.clientWidth / 440));
+      }));
+      host.querySelectorAll('.shop-profile-subscription-storefront').forEach(card => shopBannersObserver.observe(card));
+    }
+  }
+
+  async function ensureShopBanners({ refresh = false } = {}) {
+    if (isKsoCatalogCache) return;
+    const scope = checkoutSettingsScope();
+    if (shopBannerRequests.has(scope)) {
+      if (refresh) shopBannerRefreshWanted.add(scope);
+      return shopBannerRequests.get(scope);
+    }
+    if (!refresh && shopBannersValidatedScope === scope) return;
+    const task = (async () => {
+      if (shopBannersScope !== scope) {
+        shopBannersScope = scope;
+        shopBannersSnapshot = null;
+        renderShopBanners();
+        try {
+          const cached = await checkoutSettingsStorage('readonly', 'marketing-banners:' + scope);
+          if (scope !== checkoutSettingsScope()) return;
+          if (cached) { shopBannersSnapshot = cached; renderShopBanners(); }
+        } catch (error) { console.error('Banner cache restore failed:', error); }
+      }
+      const json = await apiJson('/api/public/banners', { headers: {
+        'x-tenant-id': String(tenantId), 'x-store-id': String(getActiveStoreId()),
+      } });
+      if (scope !== checkoutSettingsScope()) return;
+      const data = json.data;
+      if (!Array.isArray(data?.banners) || Number(data.tenant_id) !== Number(tenantId)
+          || Number(data.store_id) !== Number(getActiveStoreId()) || !/^\d+$/.test(String(data.revision))) throw new Error('INVALID_BANNERS_SCOPE');
+      if (BigInt(data.revision) < BigInt(shopBannersSnapshot?.revision || '0')) return;
+      const changed = JSON.stringify(shopBannersSnapshot) !== JSON.stringify(data);
+      shopBannersSnapshot = data;
+      shopBannersValidatedScope = scope;
+      try { await checkoutSettingsStorage('readwrite', 'marketing-banners:' + scope, data); }
+      catch (error) { console.error('Banner cache save failed:', error); }
+      if (scope === checkoutSettingsScope() && changed) renderShopBanners();
+    })().finally(() => {
+      shopBannerRequests.delete(scope);
+      if (shopBannerRefreshWanted.delete(scope) && scope === checkoutSettingsScope()) {
+        void ensureShopBanners({ refresh: true }).catch(error => console.error('Banner refresh failed:', error));
+      }
+    });
+    shopBannerRequests.set(scope, task);
+    return task;
   }
 
   const catalogPromoEnabled = false;
@@ -6356,6 +6456,7 @@
   }
 
   function ensurePublicStockEventsConnection() {
+    void ensureShopBanners().catch(error => console.error('Banner load failed:', error));
     const currentStoreId = Number(getActiveStoreId() || 0) || 1;
     const token = getCustomerToken() || "";
     if (stockEventsSource && stockEventsStoreId === currentStoreId && stockEventsToken === token
@@ -6386,6 +6487,7 @@
     }, 30000);
     socket.addEventListener("open", () => {
       if (stockEventsSource !== socket) return;
+      void ensureShopBanners({ refresh: true }).catch(error => console.error('Banner reconnect failed:', error));
       if (stockEventsReconnectTimer) clearTimeout(stockEventsReconnectTimer);
       stockEventsReconnectTimer = null;
     });
@@ -6393,6 +6495,9 @@
       if (stockEventsSource !== socket) return;
       try {
         const payload = JSON.parse(String(event.data || ""));
+        if (payload.type === 'marketing.banners.changed') {
+          void ensureShopBanners({ refresh: true }).catch(error => console.error('Banner realtime update failed:', error));
+        }
         stockEventsLastReplyAt = Date.now();
         reportShopConnection('socket');
         if (payload.type === "ready") {
@@ -20053,7 +20158,7 @@ function updateCartBadge() {
     return modal;
   }
 
-  function openSubscriptionStory() {
+  function openSubscriptionStory({ detailsPage = false } = {}) {
     const slides = (state.homeBonusConfig?.subscription_storefront?.info_slides || [])
       .filter((item) => item && item.image_url);
     if (!slides.length || document.querySelector(".shop-subscription-story-viewer")) return;
@@ -20111,7 +20216,8 @@ function updateCartBadge() {
       clearTimeout(timer);
       subscriptionStoryCloseFromHistory = null;
       content.remove();
-      document.getElementById("shopBonusProgramPage")?.classList.remove("shop-subscription-story-page-active");
+      document.getElementById(detailsPage ? 'shopDetailsPage' : 'shopBonusProgramPage')?.classList.remove("shop-subscription-story-page-active");
+      if (detailsPage) document.getElementById('shopDetailsPageTitle').textContent = 'Подписка';
       queueMobileUiStateSync("bonus-program-page-subscription-story-close");
     };
     const close = () => {
@@ -20120,6 +20226,7 @@ function updateCartBadge() {
         document.querySelector(".shop-subscription-story-back")?.click();
         return;
       }
+      if (detailsPage) { closeStandaloneDetailsStep(); return; }
       if (window.history.state?.shopSubscriptionStory === true) {
         window.history.back();
         return;
@@ -20257,10 +20364,15 @@ function updateCartBadge() {
       render();
       return;
     }
-    const subscriptionPage = document.getElementById("shopBonusProgramPage");
+    const subscriptionPage = document.getElementById(detailsPage ? 'shopDetailsPage' : 'shopBonusProgramPage');
     if (!subscriptionPage || subscriptionPage.classList.contains("hidden")) return;
     subscriptionPage.appendChild(content);
     subscriptionPage.classList.add("shop-subscription-story-page-active");
+    if (detailsPage) {
+      openStandaloneDetailsStep({ title: 'Что такое подписка', step: 'subscription-story', onBack: closeMobileOverlay });
+      render();
+      return;
+    }
     subscriptionStoryCloseFromHistory = closeMobileOverlay;
     window.history.pushState({
       ...(window.history.state || {}),
@@ -20271,7 +20383,7 @@ function updateCartBadge() {
     render();
   }
 
-  function openSubscriptionPage() {
+  function openSubscriptionPage({ fromBanner = false } = {}) {
     const storefront = state.homeBonusConfig?.subscription_storefront || {};
     const faqItems = Array.isArray(storefront.faq_items)
       ? storefront.faq_items.filter((item) => item && (item.question || item.answer))
@@ -20299,7 +20411,7 @@ function updateCartBadge() {
       const openStoryFromPreview = (event) => {
         event.preventDefault();
         event.stopPropagation();
-        openSubscriptionStory();
+        openSubscriptionStory({ detailsPage: fromBanner });
       };
       storyPreview?.addEventListener("click", openStoryFromPreview);
       storyPreview?.querySelector(".shop-subscription-story-ring")?.addEventListener("click", openStoryFromPreview);
@@ -20371,6 +20483,13 @@ function updateCartBadge() {
       }
       return content;
     };
+    if (fromBanner) {
+      return ensureShopLateLoaded().then(() => {
+        const content = buildFaqContent();
+        content.classList.add('shop-banner-details', 'shop-banner-details--subscription');
+        return window.openProductDetails(null, { presentationContent: content, presentationTitle: 'Подписка' });
+      });
+    }
     const isDesktopModal = window.matchMedia?.("(min-width: 769px)").matches === true
       && window.AppModal?.isOpen?.()
       && !!window.AppModal?.body;

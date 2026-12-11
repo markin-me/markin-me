@@ -206,6 +206,7 @@ function resolveAdminPermission({ path, method, headers = {}, query = {}, body =
     return byAction('marketing.broadcasts');
   }
   if (route.startsWith('/subscriptions/history')) return byAction('marketing.subscription_history', 'read');
+  if (route === '/banners' || route.startsWith('/banners/')) return byAction('marketing.banners');
   if (route.startsWith('/subscriptions/plans')) return byAction('marketing.subscription_plans');
   if (route.startsWith('/subscriptions/storefront-settings')) return byAction('marketing.subscription_info');
   if (/^\/bonus\/customers\/[^/]+\/join$/.test(route)) return 'marketing.clients.benefits';

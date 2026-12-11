@@ -63,6 +63,9 @@
     </button>
     <% } %>
     <div class="panel-body no-scrollbar">
+      <% if (!(typeof pageClass === 'string' && pageClass.split(/\s+/).includes('page-kso'))) { %>
+      <section id="shopBanners" class="shop-banners hidden" aria-label="Предложения"></section>
+      <% } %>
       <div id="shopProductsGrid" class="shop-products-grid"></div>
 
       <div class="empty-state hidden" id="shopEmptyState">

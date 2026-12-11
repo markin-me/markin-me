@@ -3985,7 +3985,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
           },
           subscription_storefront: subscriptionStorefrontRow ? {
             is_active: Number(subscriptionStorefrontRow.is_active || 0) === 1,
-            aspect_ratio: subscriptionStorefrontRow.aspect_ratio || '11:5',
+            aspect_ratio: '16:9',
             background_color: subscriptionStorefrontRow.background_color || '#f1e8ff',
             title: subscriptionStorefrontRow.title || '',
             title_font_size: Number(subscriptionStorefrontRow.title_font_size || 18),
@@ -20412,6 +20412,19 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     } catch (e) {
       console.error(e);
       res.status(500).json({ ok: false, error: 'DB_ERROR' });
+    }
+  });
+
+  router.get('/banners', async (req, res) => {
+    try {
+      const data = await require('../../services/marketing-banners').readBanners(db, helpers.getTenantId(req), helpers.getStoreId(req));
+      const byId = new Map(data.drafts.map(item => [item.id, item]));
+      res.set('Cache-Control', 'no-store');
+      res.json({ ok: true, data: { tenant_id: data.tenant_id, store_id: data.store_id, revision: data.revision,
+        banners: data.enabled ? data.placements.hero.map(id => byId.get(id)).filter(Boolean) : [] } });
+    } catch (error) {
+      console.error('PUBLIC_BANNERS_READ_FAILED:', error);
+      res.status(500).json({ ok: false, error: 'BANNERS_READ_FAILED' });
     }
   });
 

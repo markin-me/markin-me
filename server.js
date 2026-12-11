@@ -2407,7 +2407,8 @@ app.get('/api/admin/presence/stream', authMiddleware, async (req, res) => {
 
 app.use('/api/admin/clients', authMiddleware, makeAdminClientsRouter({ db, helpers, presenceService, ordersEvents }));
 app.use('/api/admin/bonus', authMiddleware, makeAdminBonusRouter({ db, helpers, can, ordersEvents }));
-app.use('/api/admin/subscriptions', authMiddleware, makeAdminSubscriptionsRouter({ db, helpers }));
+app.use('/api/admin/subscriptions', authMiddleware, makeAdminSubscriptionsRouter({ db, helpers, ordersEvents }));
+app.use('/api/admin/banners', authMiddleware, require('./api/admin/banners')({ db, helpers, can, ordersEvents }));
 app.use('/api/admin/discounts', authMiddleware, makeAdminDiscountsRouter({ db, helpers, ordersEvents }));
 app.use('/api/admin/important-messages', authMiddleware, makeAdminImportantMessagesRouter({
   db,
@@ -3041,8 +3042,8 @@ function dispatchAdminOrderCommand(message, res) {
   return new Promise((resolve, reject) => {
     res.once('finish', resolve);
     const creating = message.type === 'order.create';
-    const subscription = ['orders.subscribe', 'clients.subscribe', 'references.subscribe'].includes(message.type);
-    const subscriptionPath = message.type === 'clients.subscribe' ? '/clients' : '/orders/changes';
+    const subscription = ['orders.subscribe', 'clients.subscribe', 'references.subscribe', 'banners.subscribe'].includes(message.type);
+    const subscriptionPath = message.type === 'banners.subscribe' ? '/banners' : message.type === 'clients.subscribe' ? '/clients' : '/orders/changes';
     const req = {
       app, method: subscription ? 'GET' : creating ? 'POST' : 'PUT',
       url: subscription ? subscriptionPath : creating ? '/orders' : `/orders/${Number(message.order_id)}`,
