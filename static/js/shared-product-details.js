@@ -183,7 +183,8 @@
     if (existing) return existing;
     const styles = document.createElement("link");
     styles.rel = "stylesheet";
-    styles.href = "/static/css/shared-product-details.css?v=components-v2";
+    styles.href = window.__PRODUCT_DETAIL_ASSET_URLS__?.sharedProductDetailsStyles
+      || window.__ADMIN_ASSET_URLS__?.sharedProductDetailsStyles;
     const icons = document.createElement("link");
     icons.rel = "stylesheet";
     icons.href = "https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/css/all.min.css";
