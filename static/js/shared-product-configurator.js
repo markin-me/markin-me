@@ -2,7 +2,7 @@
 SharedProductRuntime.register(function (runtime) {
   "use strict";
 
-async function renderProductDetailsInto(container, product, { onBack, cartKey, prefillItem, readOnly, favoriteButton, mode, onSave, cartContext, configurationOnly = false, showIngredientControls = true, expandOptions = false, giftQuantity = null, saveLabel = 'Сохранить', presentation = false, inlineActions = false, transformPrice = null, isCurrent } = {}) {
+async function renderProductDetailsInto(container, product, { onBack, cartKey, prefillItem, readOnly, favoriteButton, mode, onSave, cartContext, configurationOnly = false, showIngredientControls = true, expandOptions = false, giftQuantity = null, saveLabel = 'Сохранить', presentation = false, inlineActions = false, cartFlightSource = null, transformPrice = null, isCurrent } = {}) {
   const renderOptions = arguments[2];
   if (!container || (isCurrent && !isCurrent())) return;
   const renderGeneration = Number(container.__shopProductRenderGeneration || 0) + 1;
@@ -121,7 +121,7 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
         ...group,
         id: `locked:${group.id}:${item.id}`,
         presentation_group_id: group.id,
-        title: document.body?.matches(".page-shop") ? group.title : group.title + " · Закреплено",
+        title: group.title,
         selection_type: "single",
         is_required: true,
         min_select: 1,
@@ -1243,7 +1243,11 @@ optionGroups.forEach((group) => {
     runtime.elMobileProductActions.classList.remove("is-read-only-back", 'is-combo-return');
     if (runtime.elMobileQtyWrap) runtime.elMobileQtyWrap.hidden = false;
   }
-  if (inlineActions && runtime.elMobileProductActions) runtime.elMobileProductActions.classList.add("hidden");
+  if (inlineActions) {
+    const footer = wrap.querySelector(".shop-pd-footer");
+    if (footer) footer.style.display = "flex";
+    if (runtime.elMobileProductActions) runtime.elMobileProductActions.classList.add("hidden");
+  }
   if (isMobile && !inlineActions && !isReadOnlyView && runtime.elMobileProductActions && runtime.elMobileQtyWrap && runtime.elMobileAddToCartBtn) {
     // Скрываем footer на мобильных
     const footer = wrap.querySelector(".shop-pd-footer");
@@ -1524,7 +1528,7 @@ optionGroups.forEach((group) => {
     queueProductCartFlight = () => {
       if (editMode || isReadOnlyView || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
       if (preparedFlightPhoto?.image.src !== (flightPhoto?.currentSrc || flightPhoto?.src)) prepareFlightPhoto();
-      cartFlight = { productId: Number(product.id), prepared: preparedFlightPhoto };
+      cartFlight = { productId: Number(product.id), prepared: preparedFlightPhoto, sourceElement: cartFlightSource };
     };
 
     headerTitle?.classList.remove('hidden');

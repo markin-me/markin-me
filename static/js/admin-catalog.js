@@ -1860,12 +1860,14 @@
     const passport = getProductPassport(productId);
     const product = productsById.get(productId) || passport?.product;
     if (!product || !passport) return null;
+    const rawPhotos=product.photos ?? passport.product?.photos ?? product.photos_json ?? passport.product?.photos_json ?? [];
+    const photos=typeof rawPhotos==='string'?JSON.parse(rawPhotos):rawPhotos;
     return {
       ...stableValue(product),
       product_id: productId,
       product_name: product.name ?? product.product_name ?? "",
       product_description_short: product.description_short ?? null,
-      product_photo: product.photo ?? (Array.isArray(product.photos) ? product.photos[0] : null),
+      product_photo: product.photo || (Array.isArray(photos)?photos[0]:null) || null,
       price: Number(product.price || 0),
       stock_qty: passport.stock?.stock_qty == null ? null : Number(passport.stock.stock_qty),
       is_available: passport.availability?.is_available === true || Number(passport.availability?.is_available || 0) === 1,
@@ -1925,8 +1927,10 @@
     }, 0);
     const discountPercent = Math.max(0, Number(combo.discount_percent || 0));
     const minPrice = Math.round((basePrice * (1 - discountPercent / 100) + Number.EPSILON) * 100) / 100;
-    const gridPhotos = blocks.slice(0, 4).map((block) => block.products[0]?.product_photo || null).filter(Boolean);
-    return { ...combo, blocks, is_available: isAvailable ? 1 : 0, min_price: minPrice, grid_photos: gridPhotos };
+    const photoBlocks=blocks.filter(block=>block.products[0]?.product_photo).slice(0,4);
+    const gridPhotos = photoBlocks.map(block=>block.products[0].product_photo);
+    const photoSets=photoBlocks.map(block=>[...new Set(block.products.map(product=>product.product_photo).filter(Boolean))].slice(0,8));
+    return { ...combo, blocks, is_available: isAvailable ? 1 : 0, min_price: minPrice, grid_photos: gridPhotos, grid_photo_sets:photoSets };
   }
 
   async function removeCombo(comboId) {

@@ -24,10 +24,23 @@ self.addEventListener("activate", function (event) {
 
 self.addEventListener('message', function (event) {
   var data = event.data;
-  if (!data || data.type !== 'shop.shell.warm' || !event.source || !event.source.url) return;
+  if (!data || !['shop.shell.warm','shop.banners.warm'].includes(data.type) || !event.source || !event.source.url) return;
   var source = new URL(event.source.url);
   if (source.origin !== self.location.origin || !['/', '/shop'].includes(source.pathname)
       || source.searchParams.get('install') === '1') return;
+  if(data.type==='shop.banners.warm'){
+    event.waitUntil((async function(){
+      const images=Array.isArray(data.images)?[...new Set(data.images)].slice(0,300):[];
+      for(let index=0;index<images.length;index+=4){
+        await Promise.all(images.slice(index,index+4).map(async function(image){
+          const url=new URL(image,source.origin);
+          if(url.origin!==source.origin || !/^\/(?:static\/)?uploads\//.test(url.pathname))return;
+          const request=new Request(url.href,{credentials:'same-origin'});
+          try{await cacheImageRequest(request);}catch(error){console.warn('Banner image warmup failed:',url.pathname,error);}
+        }));
+      }
+    })());return;
+  }
   event.waitUntil((async function () {
     var cache = await caches.open(SHOP_HTML_CACHE_NAME);
     if (!await cache.match(storefrontShellKey(source))) {

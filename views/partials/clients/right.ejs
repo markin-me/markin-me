@@ -344,6 +344,7 @@
 
     <div id="subscriptionInfoSlidesWrap" class="banner-settings-panel settings-right-panel-fixed-footer hidden subscription-plan-editor">
       <div class="settings-panel-scroll subscription-info-slides-editor">
+        <label class="switch"><input class="switch-input" type="checkbox" id="subscriptionStoriesBannerSwitch" /><span class="switch-ui"></span><span>Использовать истории как баннер</span></label>
         <div class="subscription-info-slides-toolbar">
           <div id="subscriptionInfoSlidesList"></div>
           <button class="product-footer-btn product-footer-cancel subscription-info-slide-add" type="button" id="subscriptionInfoSlideAddBtn" aria-label="Добавить слайд" title="Добавить слайд">+</button>
@@ -1713,10 +1714,13 @@
       </div>
     </div>
 
+    <div id="bannerEngagementSettings" class="banner-settings-panel hidden"></div>
     <div id="bannerInfoWrap" class="banner-settings-panel hidden">
+      <div id="bannerEngagementIndividual"></div>
       <div class="empty-title" id="bannerInfoTitle">Новый баннер</div>
       <div class="empty-text" id="bannerInfoMeta">Главный баннер</div>
       <div class="empty-text" id="bannerInfoText">Содержимое блока появится здесь.</div>
+      <div id="bannerCoverSettings" class="banner-cover-settings"></div>
       <div class="banner-title-row" id="bannerTitleRow">
         <div class="banner-title-input-wrap">
           <input id="bannerTitleInput" class="banner-title-input" type="text" placeholder="Название"
@@ -1760,23 +1764,8 @@
         <textarea id="bannerDescriptionInput" class="banner-description-input" rows="1" placeholder="Описание"
           autocomplete="off"></textarea>
       </div>
-      <div class="banner-ratio-field" id="bannerRatioField">
-        <div class="field-label" id="bannerRatioFieldLabel"></div>
-        <div class="banner-ratio-rail no-scrollbar" id="bannerRatioRail" role="listbox"
-          aria-label="Banner aspect ratio"></div>
-      </div>
-      <div class="banner-photo-field" id="bannerPhotoField">
-        <div class="banner-photo-head">
-          <div class="field-label" id="bannerPhotoFieldLabel">Фото</div>
-          <label class="switch banner-photo-switch" id="bannerPhotoStretchSwitchWrap" title="Растягивать фото">
-            <input class="switch-input" type="checkbox" id="bannerPhotoStretchSwitch" />
-            <span class="switch-ui" aria-hidden="true"></span>
-            <span class="banner-photo-switch-label">растягивать</span>
-          </label>
-        </div>
-        <div class="banner-photo-rail no-scrollbar" id="bannerPhotoRail"></div>
-        <input id="bannerPhotosInput" type="file" accept="image/*" multiple class="hidden" />
-      </div>
+      <div id="bannerContentSettings" class="banner-content-settings"></div>
+      <div id="bannerStoriesEditorHost" class="hidden"></div>
     </div>
 
     <div id="bonusLevelInfoWrap" class="banner-settings-panel hidden">
@@ -2168,8 +2157,9 @@
           aria-label="Удалить">
           <i class="fas fa-trash"></i>
         </button>
-        <button class="product-footer-btn product-footer-edit" type="button"
-          id="bannerInfoEditBtn">Редактировать</button>
+        <button class="product-footer-btn product-footer-save" type="button" id="bannerInfoPreviewBtn">Предпросмотр</button>
+        <button class="product-footer-btn product-footer-save banner-save-icon" type="button"
+          id="bannerInfoEditBtn" title="Сохранить" aria-label="Сохранить"><i class="fas fa-check" aria-hidden="true"></i></button>
       </div>
     </div>
   </div>

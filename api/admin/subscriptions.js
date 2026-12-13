@@ -17,6 +17,7 @@ function themeColor(value) {
 const STOREFRONT_SETTINGS_DEFAULTS = Object.freeze({
   is_active: false,
   use_as_banner: false,
+  stories_use_as_banner: false,
   aspect_ratio: '16:9',
   background_color: '#f1e8ff',
   title: 'Получайте больше выгоды',
@@ -69,6 +70,7 @@ function normalizeStorefrontSettingsPayload(body = {}) {
     answer: toText(item?.answer).slice(0, 2000),
   })).filter((item) => item.question || item.answer) : [];
   const infoSlides = Array.isArray(body.info_slides) ? body.info_slides.slice(0, 100).map((item) => ({
+    action: require('../../services/marketing-banners').normalizeAction(item?.action),
     id: toText(item?.id).slice(0, 80),
     image_url: strOrNull(item?.image_url)?.slice(0, 500) || null,
     description: toText(item?.description).slice(0, 1000),
@@ -78,7 +80,7 @@ function normalizeStorefrontSettingsPayload(body = {}) {
     show_description: item?.show_description !== false,
     show_button: item?.show_button !== false,
     show_shadow: item?.show_shadow !== false,
-    event_enabled: item?.event_enabled === true,
+    event_enabled: item?.show_button !== false,
     event_type: ['none', 'notification', 'link'].includes(String(item?.event_type || '')) ? String(item.event_type) : 'none',
     event_url: strOrNull(item?.event_url)?.slice(0, 1000) || null,
     duration_seconds: Math.min(60, Math.max(1, Math.floor(Number(item?.duration_seconds || 5)))),
@@ -86,6 +88,7 @@ function normalizeStorefrontSettingsPayload(body = {}) {
   return {
     is_active: boolFlag(body.is_active, false) ? 1 : 0,
     use_as_banner: boolFlag(body.use_as_banner, false) ? 1 : 0,
+    stories_use_as_banner: boolFlag(body.stories_use_as_banner, false) ? 1 : 0,
     aspect_ratio: '16:9',
     background_color: storefrontColor(body.background_color, STOREFRONT_SETTINGS_DEFAULTS.background_color),
     title,
@@ -116,6 +119,7 @@ function mapStorefrontSettings(row) {
     id: Number(row.id || 0),
     is_active: Number(row.is_active || 0) === 1,
     use_as_banner: Number(row.use_as_banner || 0) === 1,
+    stories_use_as_banner: Number(row.stories_use_as_banner || 0) === 1,
     title_font_size: Number(row.title_font_size || STOREFRONT_SETTINGS_DEFAULTS.title_font_size),
     description_font_size: Number(row.description_font_size || STOREFRONT_SETTINGS_DEFAULTS.description_font_size),
     faq_title: String(row.faq_title || STOREFRONT_SETTINGS_DEFAULTS.faq_title),
@@ -256,7 +260,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
 
   async function fetchStorefrontSettings(tenantId, storeId) {
     const [[row]] = await db.query(
-      `SELECT id, tenant_id, store_id, is_active, use_as_banner, aspect_ratio, background_color,
+      `SELECT id, tenant_id, store_id, is_active, use_as_banner, stories_use_as_banner, aspect_ratio, background_color,
               title, title_font_size, title_color, description, description_font_size,
               description_color, image_url,
               button_text, button_color, button_icon_url, faq_title, faq_items_json, info_slides_json, created_at, updated_at
@@ -317,10 +321,12 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
           payload.faq_title, payload.faq_items_json, payload.info_slides_json,
         ]
       );
-      const [[bannerSettings]] = await conn.query('SELECT placements_json FROM mkt_banner_settings WHERE tenant_id=? AND store_id=?', [tenantId, storeId]);
-      const placements = parseJson(bannerSettings.placements_json, []);
-      await conn.query('UPDATE mkt_banner_settings SET revision=revision+1,placements_json=? WHERE tenant_id=? AND store_id=?',
-        [JSON.stringify(payload.use_as_banner ? placements : placements.filter(id => id !== 'subscription')), tenantId, storeId]);
+      if (Object.prototype.hasOwnProperty.call(req.body || {},'stories_use_as_banner')) await conn.query(
+        'UPDATE mkt_subscription_storefront_settings SET stories_use_as_banner=? WHERE tenant_id=? AND store_id=?', [payload.stories_use_as_banner,tenantId,storeId]);
+      const [[source]] = await conn.query('SELECT id,title,use_as_banner,stories_use_as_banner FROM mkt_subscription_storefront_settings WHERE tenant_id=? AND store_id=?',[tenantId,storeId]);
+      const { syncSourceBanner } = require('../../services/marketing-banners');
+      await syncSourceBanner(conn,tenantId,storeId,'subscription',Number(source.id),Number(source.use_as_banner) === 1,source.title);
+      await syncSourceBanner(conn,tenantId,storeId,'subscription_stories',Number(source.id),Number(source.stories_use_as_banner) === 1,'Истории подписки');
       await conn.commit();
       await require('../../services/marketing-banners').notifyBannersChanged({ db, tenantId, storeId, ordersEvents });
       res.json({ ok: true, data: await fetchStorefrontSettings(tenantId, storeId) });

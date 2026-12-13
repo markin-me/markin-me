@@ -987,5 +987,9 @@ function getOptionItemDefaultVariantIndex(optionItem) {
     if (!Number.isFinite(rawIndex) || rawIndex < 0 || rawIndex >= values.length) return 0;
     return rawIndex;
   }
-  return { formatIngredientLineForOrder, formatQtyUnitNameForOrder, calculateDefaultPrice, getOptionItemResolvedDefaultPrice, getOptionItemVariantPriceDiff, getOptionItemDefaultVariantIndex };
+  function comboDiscountedPrice(price, discountPercent) {
+    const value=Number(price) || 0,discount=Number(discountPercent) || 0;
+    return runtime.roundPrice(discount>=100?0:value*(1-discount/100));
+  }
+  return { comboDiscountedPrice, formatIngredientLineForOrder, formatQtyUnitNameForOrder, calculateDefaultPrice, getOptionItemResolvedDefaultPrice, getOptionItemVariantPriceDiff, getOptionItemDefaultVariantIndex };
 });

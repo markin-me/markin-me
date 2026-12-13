@@ -2880,8 +2880,8 @@
     }
   }
 
-  function closeCreateSubcategoryModal() {
-    document.querySelectorAll(".product-photo-grid-modal-overlay[data-create-subcategory-modal='1']").forEach((el) => el.remove());
+  function closeCreateSubcategoryModal(immediate=false) {
+    document.querySelectorAll(".product-photo-grid-modal-overlay[data-create-subcategory-modal='1']").forEach((el) => { if(immediate!==true && window.AppModal?.animateClose(el.querySelector('.product-photo-grid-modal-card'),{backdrop:el,onFinish:()=>el.remove()}))return;el.remove(); });
   }
 
   function openCreateSubcategoryModal() {
@@ -2890,7 +2890,7 @@
     const parentId = Number(parent?.id || 0);
     if (!(parentId > 0) || String(parent?.code || "") === "all") return;
 
-    closeCreateSubcategoryModal();
+    closeCreateSubcategoryModal(true);
     const overlay = document.createElement("div");
     overlay.className = "product-photo-grid-modal-overlay";
     overlay.setAttribute("data-create-subcategory-modal", "1");
@@ -2959,6 +2959,7 @@
     });
     overlay.appendChild(card);
     document.body.appendChild(overlay);
+    window.AppModal?.animateOpen(card,{backdrop:overlay});
     requestAnimationFrame(() => input?.focus());
   }
 
@@ -6636,15 +6637,7 @@ function openAutoAddGroupModal({ mode, group } = {}) {
   }
 
   function renderSelectionRows(productId, configuration, editable, { excludePackaging = false, hideVariants = false } = {}) {
-    const selection = window.SharedProductDetails.getSelection(productId, configuration);
-    if (!selection) return '';
-    const rows = editable ? selection.rows : selection.rows.map(row => ({
-      ...row, ingredients: row.ingredients.filter(ingredient => Number(ingredient.qty) !== 0),
-    })).filter(row => row.rowKind === 'option' || row.unitLabel || row.ingredients.length || row.hasOptions);
-    return rows.filter(row => !excludePackaging || !row.isPackaging).map(row => window.SharedProductDetails.renderCompositionRow(row, {
-      item: { type: 'product' }, active: null, isGiftReward: !editable, fixedGiftComposition: !editable,
-      getCartItemCheckoutRequireAll: () => true, escapeHtml, selectionMode: true, hideOptionConfiguration: true, hideVariants, bulletRelated: excludePackaging,
-    })).join('');
+    return window.SharedProductDetails.renderSelectionRows(productId, configuration, editable, { excludePackaging, hideVariants }, { escapeHtml });
   }
 
   function refreshSelectionRows(row) {
@@ -6762,40 +6755,11 @@ function openAutoAddGroupModal({ mode, group } = {}) {
       event.preventDefault();
       const target = getSelectionTarget(row);
       if (!target?.selection) return;
-      const configuration = target.selection.configuration;
-      const action = control.dataset.action.replace(/^selection-/, 'right-cart-');
-      const optionIndex = Number(control.dataset.optionIndex || 0);
-      const option = configuration.option_items?.[optionIndex];
-      const rows = target.selection.rows;
-      const selectedRow = rows.find(value => value.rowKind === (control.dataset.rowKind || 'option') && (value.rowKind !== 'option' || value.optionIndex === optionIndex));
-      if (action === 'right-cart-open-product') {
-        configureSelectedProduct(row).catch(error => { console.error(error); showToast(error.message); });
-        return;
+      if (control.dataset.action.replace(/^selection-/, 'right-cart-') === 'right-cart-open-product') {
+        configureSelectedProduct(row).catch(error => { console.error(error); showToast(error.message); });return;
       }
-      if (action === 'right-cart-variant-select') {
-        const index = Number(control.dataset.variantIndex);
-        const group = selectedRow?.variantGroup;
-        if (!group || !Number.isInteger(index) || index < 0 || index >= group.values.length) return;
-        const value = { variant_group_id: Number(group.id || group.variant_group_id), variant_value_index: index,
-          variant_label: selectedRow.variantValues[index] };
-        if (control.dataset.rowKind === 'option' && option) Object.assign(option, value);
-        else Object.assign(configuration, value);
-      } else if (action === 'right-cart-ingredient-minus' || action === 'right-cart-ingredient-plus') {
-        const ingredient = selectedRow?.ingredients?.[Number(control.dataset.ingredientIndex)];
-        if (!ingredient || control.classList.contains('is-disabled')) return;
-        const delta = action.endsWith('plus') ? ingredient.qty_step : -ingredient.qty_step;
-        const quantity = Math.round((ingredient.qty + delta) * 1000000) / 1000000;
-        if (quantity < ingredient.qty_min || quantity > ingredient.qty_max) return;
-        const list = control.dataset.rowKind === 'option' ? option?.ingredients : configuration.ingredients;
-        const existing = list?.find(value => Number(value.ingredient_id) === ingredient.ingredient_id);
-        if (existing) { existing.quantity = quantity; existing.qty = quantity; }
-        else { configuration.ingredients ||= []; configuration.ingredients.push({ ingredient_id: ingredient.ingredient_id, quantity }); }
-      } else if (action === 'right-cart-option-remove' && option) configuration.option_items.splice(optionIndex, 1);
-      else if ((action === 'right-cart-option-qty-minus' || action === 'right-cart-option-qty-plus') && option) {
-        const quantity = Number(option.qty ?? option.quantity ?? 1) + (action.endsWith('plus') ? 1 : -1);
-        if (!selectedRow || quantity < selectedRow.minimum || quantity > selectedRow.maximum) return;
-        option.qty = quantity; option.quantity = quantity;
-      } else return;
+      const configuration = window.SharedProductDetails.applySelectionControl(target.selection, control);
+      if (!configuration) return;
       applySelectionConfiguration(target, configuration);
       return;
     }
@@ -6823,87 +6787,7 @@ function openAutoAddGroupModal({ mode, group } = {}) {
   }
 
   function renderOptionProductCard(item, { selected = false, editable = false, itemKey = "", allowVariants = true, allowConfiguration = false, checkboxKind = "default", showCheckbox = true, styledCheckbox = false, badgesHtml = "", tile = false, compact = false, lockDefault = false, includePackaging = true } = {}) {
-    const photo = getOptionProductPhoto(item);
-    let displayPrice = item.price_mode === "fixed" && item.price_value != null
-      ? item.price_value
-      : item.product_price ?? item.price;
-    const variantGroups = allowVariants && Array.isArray(item.available_variants) ? item.available_variants : [];
-    const productDefault = getOptionProductDefaultVariant(item);
-    const configuration = readSelectedProductConfiguration(item);
-    const activeGroupId = item.default_variant_group_id ?? item.effective_default_variant_group_id
-      ?? (compact ? configuration?.variant_group_id : null) ?? productDefault?.groupId;
-    const activeValueIndex = item.default_variant_value_index ?? item.effective_default_variant_value_index
-      ?? (compact ? configuration?.variant_value_index : null) ?? productDefault?.valueIndex;
-    if (item.target_product_id && selectionRounding) {
-      displayPrice = window.SharedProductDetails.getOptionItemDisplayPricing({ ...item,
-        variants: item.available_variants || item.variants || [],
-      }, { variant_group_id: activeGroupId, variant_value_index: activeValueIndex }).currentPrice;
-    }
-    const chips = variantGroups.flatMap((group) => {
-      const groupId = Number(group.group_id);
-      return (Array.isArray(group.values) ? group.values : []).map((value, index) => {
-        const isActive = Number(activeGroupId) === groupId && Number(activeValueIndex) === index;
-        const unit = String(group.unit_short_title || "").trim();
-        const label = [String(value ?? "").trim(), unit].filter(Boolean).join(" ");
-        return `<button class="option-product-variant ${isActive ? "is-active" : ""}" type="button"
-          data-option-variant-key="${escapeHtml(String(itemKey))}" data-option-variant-group="${groupId}"
-          data-option-variant-index="${index}" ${compact ? `aria-pressed="${isActive}"` : ""} ${editable ? "" : "disabled"}>${escapeHtml(label)}</button>`;
-      });
-    }).join("");
-    const productId = Number(item.target_product_id || item.product_id || item.id);
-    const selectedConfiguration = configuration || (activeGroupId != null ? { variant_group_id: Number(activeGroupId), variant_value_index: Number(activeValueIndex) } : null);
-    const presentation = allowConfiguration && !tile && selectionRounding ? window.SharedProductDetails.getSelectionPresentation(productId, selectedConfiguration, includePackaging) : null;
-    if (allowConfiguration && !tile && productId > 0) queueSelectionProduct(productId);
-    if (compact) {
-      const selectionType = getOptionGroupSelectionType();
-      const packaging = selectionType === "packaging";
-      const defaultLabel = packaging ? "Включить в комплект упаковки" : "По умолчанию";
-      return `
-        <div class="option-product-line option-product-line-compact" data-selection-product-id="${productId}" data-selection-include-packaging="${includePackaging ? 1 : 0}" data-selection-key="${escapeHtml(String(itemKey))}"
-          data-selection-editable="${editable ? "1" : "0"}" data-selection-configuration="${escapeHtml(JSON.stringify(selectedConfiguration))}">
-          <label class="auto-add-condition-check option-item-default-check" title="${defaultLabel}">
-            <input class="products-bulk-toggle-all-input" type="checkbox" aria-label="${defaultLabel}" data-option-default="${escapeHtml(String(itemKey))}" ${selected ? "checked" : ""} ${editable && !lockDefault ? "" : "disabled"} />
-            <span class="products-bulk-toggle-all-box" aria-hidden="true"></span>
-          </label>
-          <button class="option-assignment-title option-catalog-product-link" type="button" data-option-open-product="${productId}">
-            <span class="option-product-photo">${photo ? `<img src="${escapeHtml(photo)}" alt="" loading="lazy" />` : ""}</span>
-            <strong>${escapeHtml(item.product_name || item.name || "")}</strong>
-          </button>
-          <div class="option-product-variants"${chips ? ' data-option-variant-scroll tabindex="0" role="region" aria-label="Варианты товара"' : ""}>${chips || "—"}</div>
-          <span class="product-selection-price" ${item.price_mode === "fixed" ? "" : "data-option-compact-price"}>${presentation && item.price_mode !== "fixed" ? renderSelectionPrice(presentation) : (displayPrice != null ? formatMoney(displayPrice) : "—")}</span>
-          ${packaging ? `
-            <input class="control option-limit-input" type="number" step="1" min="1" value="${Math.max(1, Number(item.qty_min) || 1)}"
-              data-option-item-limit="packaging_qty" aria-label="Количество упаковки" ${editable ? "" : "disabled"}>` : ""}
-          ${selectionType === "multiple_item" ? `
-            <input class="control option-limit-input" type="number" step="1" min="1" value="${Number(item.qty_min) || 1}"
-              data-option-item-limit="qty_min" aria-label="Минимум для товара" ${editable ? "" : "disabled"}>
-            <input class="control option-limit-input" type="number" step="1" min="1" value="${Number(item.qty_max) || 1}"
-              data-option-item-limit="qty_max" aria-label="Максимум для товара" ${editable ? "" : "disabled"}>` : ""}
-        </div>`;
-    }
-    return `
-      <div class="option-product-line ${selected ? "is-selected" : ""}" ${allowConfiguration ? `data-selection-product-id="${productId}" data-selection-include-packaging="${includePackaging ? 1 : 0}" data-selection-key="${escapeHtml(String(itemKey))}" data-selection-editable="${editable ? '1' : '0'}" data-selection-configuration="${escapeHtml(JSON.stringify(selectedConfiguration))}"` : ''}>
-        ${showCheckbox ? `${checkboxKind === "member" || styledCheckbox ? '<label class="option-picker-check-control">' : ""}<input class="option-product-default ${checkboxKind === "member" || styledCheckbox ? "product-row-select-input" : ""}" type="checkbox" aria-label="${checkboxKind === "member" ? "Показывать пункт" : "Выбрать пункт по умолчанию для товаров с этой опцией"}"
-          title="${checkboxKind === "member" ? "Выбрать товар" : "Выбрать пункт по умолчанию для товаров с этой опцией"}"
-          ${checkboxKind === "member" ? "data-option-member" : "data-option-default"}="${escapeHtml(String(itemKey))}"
-          ${selected ? "checked" : ""} ${editable ? "" : "disabled"} />${checkboxKind === "member" || styledCheckbox ? '<span class="product-row-select-box" aria-hidden="true"></span></label>' : ""}` : ""}
-        <div class="option-product-card">
-          <div class="option-product-photo">${photo
-            ? `<img src="${escapeHtml(photo)}" alt="" loading="lazy" />`
-            : '<span>Нет фото</span>'}${tile ? badgesHtml : ''}</div>
-          ${tile ? `
-            <strong class="product-option-tile-name">${escapeHtml(item.product_name || item.name || "")}</strong>
-            <div class="option-product-variants"${chips ? ' data-product-editor-scroll tabindex="0" role="region" aria-label="Варианты товара опции"' : ""}>${chips}</div>
-            <div class="product-option-tile-price">${selectionRounding ? renderOptionTilePrice(item, selectedConfiguration, includePackaging) : escapeHtml(displayPrice != null ? formatMoney(displayPrice) : "—")}</div>
-          ` : `
-          <div class="option-product-text">
-            ${allowConfiguration ? `<div class="product-selection-head"><strong>${escapeHtml(presentation?.title || item.product_name || item.name || "")}</strong><span class="product-selection-price">${renderSelectionPrice(presentation)}</span></div>` : `<strong>${escapeHtml(item.product_name || item.name || "")}</strong><span>${displayPrice != null ? formatMoney(displayPrice) : "—"}</span>`}
-            ${!allowConfiguration && chips ? `<div class="option-product-variants">${chips}</div>` : ""}
-            ${badgesHtml}
-            ${allowConfiguration ? `<div class="product-selection-rows">${renderSelectionRows(productId, selectedConfiguration, editable)}</div>` : ''}
-          </div>`}
-        </div>
-      </div>`;
+    return window.SharedProductDetails.renderOptionProductCard(item, { selected, editable, itemKey, allowVariants, allowConfiguration, checkboxKind, showCheckbox, styledCheckbox, badgesHtml, tile, compact, lockDefault, includePackaging }, { getOptionProductPhoto, getOptionProductDefaultVariant, readSelectedProductConfiguration, selectionRounding, escapeHtml, formatMoney, renderSelectionPrice, queueSelectionProduct, renderOptionTilePrice, renderSelectionRows, getOptionGroupSelectionType });
   }
 
   function renderOptionItemsSummary(items) {
@@ -10046,37 +9930,7 @@ function updateOptionGroupSelectionUi() {
   }
 
   function renderOptionCatalogRows(rows, getProductId, renderRow) {
-    const repository = window.CatalogRepository;
-    const categories = (repository?.getAllCategories() || [])
-      .filter(category => category.code !== "all" && Number(category.active ?? 1) === 1)
-      .sort((a, b) => Number(a.sortOrder || 0) - Number(b.sortOrder || 0) || a.id - b.id);
-    const categoryMap = new Map(categories.map((category, rank) => [category.id, { category, rank }]));
-    const groups = new Map();
-    rows.forEach(row => {
-      const product = repository?.getProduct(Number(getProductId(row)));
-      const paths = (product?.categoryIds || []).map(id => {
-        const path = [];
-        const visited = new Set();
-        let entry = categoryMap.get(id);
-        while (entry && !visited.has(entry.category.id)) {
-          visited.add(entry.category.id);
-          path.unshift(entry);
-          entry = categoryMap.get(entry.category.parentId);
-        }
-        return path;
-      }).filter(path => path.length);
-      const path = paths.sort((a, b) => b.length - a.length || a[a.length - 1].rank - b[b.length - 1].rank)[0] || [];
-      const id = path[path.length - 1]?.category.id || 0;
-      if (!groups.has(id)) groups.set(id, { path, rows: [] });
-      groups.get(id).rows.push(renderRow(row));
-    });
-    return [...groups.values()].sort((a, b) => {
-      if (!a.path.length || !b.path.length) return b.path.length - a.path.length;
-      for (let index = 0; index < Math.min(a.path.length, b.path.length); index += 1) {
-        if (a.path[index].rank !== b.path[index].rank) return a.path[index].rank - b.path[index].rank;
-      }
-      return a.path.length - b.path.length;
-    }).map(({ path, rows: groupRows }) => `<div class="option-catalog-category">${escapeHtml(path.map(entry => entry.category.name).join(" › ") || "Без категории")}</div>${groupRows.join("")}`).join("");
+    return window.SharedProductDetails.renderOptionCatalogRows(rows, getProductId, renderRow, { escapeHtml });
   }
 
   function renderOptionItems(items) {
@@ -10957,13 +10811,9 @@ function updateOptionGroupSelectionUi() {
     const selectedCategory = categories.find(category => Number(category.id) === Number(panel.pickerCategoryId));
     const parentId = Number(panel.pickerParentId || (variant && (selectedCategory?.parent_id || selectedCategory?.id)) || parents[0]?.id || 0);
     panel.pickerParentId = parentId;
+    const categoryTabs = window.SharedProductDetails.renderProductPickerTabs(categories, { parentId, categoryId: panel.pickerCategoryId, renderIcon: renderCategoryIcon });
     if (optionPickerParents) {
-      optionPickerParents.innerHTML = parents.map((category) => {
-        const active = Number(category.id) === parentId;
-        return `<button class="option-picker-parent ${active ? "is-active" : ""}" type="button"
-          data-option-parent="${category.id}" title="${escapeHtml(category.title || "")}"
-          aria-label="${escapeHtml(category.title || "")}">${renderCategoryIcon(category.icon)}<span>${escapeHtml(category.title || "")}</span></button>`;
-      }).join("");
+      optionPickerParents.innerHTML = categoryTabs.parentsHtml;
       bindHorizontalScroll(optionPickerParents, { rememberPickerTabs: false });
       optionPickerParents.querySelectorAll("[data-option-parent]").forEach((button) => {
         button.addEventListener("click", async () => {
@@ -10978,16 +10828,7 @@ function updateOptionGroupSelectionUi() {
     const lastScroll = Number.isFinite(panel.pickerTabsScrollLeft)
       ? panel.pickerTabsScrollLeft
       : optionPickerTabs.scrollLeft;
-    const children = categories.filter((category) => Number(category.parent_id) === parentId);
-    const tabs = [{ id: parentId, title: "Все" }, ...children];
-    optionPickerTabs.innerHTML = tabs.map((cat) => {
-      const active = Number(cat.id) === Number(panel.pickerCategoryId);
-      return `
-        <button class="option-picker-tab chip ${active ? "is-active" : ""}" type="button" data-cat-id="${cat.id}">
-          ${escapeHtml(cat.title || "")}
-        </button>
-      `;
-    }).join("");
+    optionPickerTabs.innerHTML = categoryTabs.tabsHtml;
 
     bindHorizontalScroll(optionPickerTabs);
     requestAnimationFrame(() => {
@@ -11758,25 +11599,7 @@ function updateOptionGroupSelectionUi() {
   }
 
   function renderComboBlockProductCard(item, index, { editable = false, comboSet = false } = {}) {
-        const productId = Number(item.product_id);
-        const passport = window.CatalogRepository.getProductPassport(productId);
-        const photo = getOptionProductPhoto({ product_photos_json: passport.product.photos_json ?? passport.product.photos ?? [] });
-        const configuration = readSelectedProductConfiguration(item);
-        const presentation = window.SharedProductDetails.getSelectionPresentation(productId, configuration);
-        if (!presentation) throw new Error('PRODUCT_CONFIGURATION_UNAVAILABLE');
-        return `<div class="combo-block-product-row-wrapper combo-block-cart-row" data-idx="${index}">
-          <button class="combo-block-cart-photo" type="button" data-option-open-product="${productId}" aria-label="Редактировать товар">
-            <img src="${escapeHtml(photo || '/static/img/placeholder.png')}" alt="" loading="lazy" />
-          </button>
-          <div class="combo-block-cart-content">
-            <strong class="combo-block-cart-title">${escapeHtml(presentation.title || item.name || '')}</strong>
-            <div class="product-selection-rows">${renderSelectionRows(productId, configuration, false, { excludePackaging: true, hideVariants: true })}</div>
-            <div class="combo-block-cart-price">${comboSet
-              ? `<span class="combo-set-price-cell"><span class="combo-block-product-price" data-product-id="${productId}" data-base-price="${presentation.price}">${escapeHtml(presentation.priceText)}</span></span>`
-              : renderSelectionPrice(presentation)}</div>
-          </div>
-          ${editable ? '<button type="button" class="option-row-remove" data-remove aria-label="Удалить товар"><i class="fas fa-times"></i></button>' : ''}
-        </div>`;
+    return window.SharedProductDetails.renderComboBlockProductCard(item, index, { editable, comboSet }, { getOptionProductPhoto, readSelectedProductConfiguration, renderSelectionRows, renderSelectionPrice, escapeHtml });
   }
 
   async function renderComboBlockProductsList() {
@@ -14157,9 +13980,9 @@ function updateOptionGroupSelectionUi() {
 
   let comboSetPhotoModalEscHandler = null;
   let comboSetPhotoModalPasteHandler = null;
-  function closeComboSetPhotoModal() {
+  function closeComboSetPhotoModal(immediate=false) {
     const open = document.querySelectorAll(".product-photo-grid-modal-overlay[data-combo-photo-modal='1']");
-    open.forEach((el) => el.remove());
+    open.forEach((el) => { if(immediate!==true && window.AppModal?.animateClose(el.querySelector('.product-photo-grid-modal-card'),{backdrop:el,onFinish:()=>el.remove()}))return;el.remove(); });
     if (comboSetPhotoModalEscHandler) {
       document.removeEventListener("keydown", comboSetPhotoModalEscHandler);
       comboSetPhotoModalEscHandler = null;
@@ -14172,7 +13995,7 @@ function updateOptionGroupSelectionUi() {
 
   function openComboSetPhotoGridModal() {
     if (!state.comboSetPanel) return;
-    closeComboSetPhotoModal();
+    closeComboSetPhotoModal(true);
     const isView = state.comboSetPanel.mode === "view";
     const overlay = document.createElement("div");
     overlay.className = "product-photo-grid-modal-overlay";
@@ -14245,6 +14068,7 @@ function updateOptionGroupSelectionUi() {
     const onClose = () => closeComboSetPhotoModal();
     overlay.appendChild(card);
     document.body.appendChild(overlay);
+    window.AppModal?.animateOpen(card,{backdrop:overlay});
     renderGrid();
     card.querySelector(".product-photo-grid-modal-close")?.addEventListener("click", onClose);
     card.querySelector('[data-role="close"]')?.addEventListener("click", onClose);
@@ -15839,8 +15663,8 @@ function updateOptionGroupSelectionUi() {
     return promise;
   }
 
-  function closeProductDependentRecalcModal() {
-    document.querySelectorAll(".product-photo-grid-modal-overlay[data-product-dependent-recalc-modal='1']").forEach((el) => el.remove());
+  function closeProductDependentRecalcModal(immediate=false) {
+    document.querySelectorAll(".product-photo-grid-modal-overlay[data-product-dependent-recalc-modal='1']").forEach((el) => { if(immediate!==true && window.AppModal?.animateClose(el.querySelector('.product-photo-grid-modal-card'),{backdrop:el,onFinish:()=>el.remove()}))return;el.remove(); });
     if (productDependentRecalcEscHandler) {
       document.removeEventListener("keydown", productDependentRecalcEscHandler);
       productDependentRecalcEscHandler = null;
@@ -16079,7 +15903,7 @@ function updateOptionGroupSelectionUi() {
       .filter((item) => Number(item?.product_id) > 0)
       .sort((a, b) => Number(a.depth || 0) - Number(b.depth || 0));
     if (!list.length && !loading) return;
-    closeProductDependentRecalcModal();
+    closeProductDependentRecalcModal(true);
     const overlay = document.createElement("div");
     overlay.className = "product-photo-grid-modal-overlay";
     overlay.setAttribute("data-product-dependent-recalc-modal", "1");
@@ -16136,6 +15960,7 @@ function updateOptionGroupSelectionUi() {
     `;
     overlay.appendChild(card);
     document.body.appendChild(overlay);
+    window.AppModal?.animateOpen(card,{backdrop:overlay});
     const onClose = () => closeProductDependentRecalcModal();
     card.querySelector(".product-photo-grid-modal-close")?.addEventListener("click", onClose);
     card.querySelector('[data-role="close"]')?.addEventListener("click", onClose);
@@ -19485,53 +19310,8 @@ function updateOptionGroupSelectionUi() {
 
       function renderList() {
         const query = String(searchInput?.value || "").trim().toLowerCase();
-        const allCategories = state.categories
-          .slice()
-          .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.id - b.id);
-        const childrenByParent = new Map();
-        allCategories.forEach((c) => {
-          const parentId = Number(c.parent_id || 0);
-          if (!(parentId > 0)) return;
-          if (!childrenByParent.has(parentId)) childrenByParent.set(parentId, []);
-          childrenByParent.get(parentId).push(c);
-        });
-        const parents = allCategories.filter((c) => c.parent_id == null);
-        const list = [];
-        parents.forEach((parent) => {
-          const parentId = Number(parent.id);
-          const children = childrenByParent.get(parentId) || [];
-          const parentMatches = !query || String(parent.title || "").toLowerCase().includes(query);
-          const matchingChildren = children.filter((child) => !query || String(child.title || "").toLowerCase().includes(query));
-          if (!parentMatches && !matchingChildren.length) return;
-
-          list.push({ category: parent, level: 0, hasChildren: children.length > 0 });
-          if (query || expandedCategoryIds.has(parentId)) {
-            (query ? matchingChildren : children).forEach((child) => {
-              list.push({ category: child, level: 1, hasChildren: false });
-            });
-          }
-        });
-
         if (!listContent) return;
-        listContent.innerHTML = list.map(({ category: c, level, hasChildren }) => {
-          const id = Number(c.id);
-          const isAll = c.code === "all";
-          const checked = categoryPickerSelection.has(id);
-          const iconHtml = renderCategoryIcon(c.icon, "category-picker-icon");
-          const expanded = expandedCategoryIds.has(id) || Boolean(query);
-          const chevronHtml = hasChildren
-            ? `<button class="category-picker-chevron ${expanded ? "is-expanded" : ""}" type="button" data-cat-expand="${id}" aria-label="${expanded ? "Свернуть подкатегории" : "Показать подкатегории"}"><i class="fas fa-chevron-right"></i></button>`
-            : "";
-          return `
-            <div class="option-picker-row category-picker-row ${checked ? "is-selected" : ""} ${isAll ? "is-disabled" : ""} ${level ? "is-child" : ""}" data-cat-id="${id}" data-cat-level="${level}" ${isAll ? 'data-disabled="true"' : ''}>
-              ${iconHtml}
-              <div class="option-picker-meta">
-                <div class="options-row-title">${escapeHtml(c.title || "")}</div>
-              </div>
-              ${chevronHtml}
-            </div>
-          `;
-        }).join("");
+        listContent.innerHTML = window.SharedProductDetails.renderCategoryPickerRows(state.categories, { query, selection: categoryPickerSelection, expanded: expandedCategoryIds, renderIcon: renderCategoryIcon });
 
         listContent.querySelectorAll(".option-picker-row[data-cat-id]").forEach((row) => {
           row.addEventListener("click", (event) => {
@@ -22368,9 +22148,9 @@ function updateOptionGroupSelectionUi() {
     }
 
     let productPhotoModalEscHandler = null;
-    function closeProductPhotoModal() {
+    function closeProductPhotoModal(immediate=false) {
       const open = document.querySelectorAll(".product-photo-grid-modal-overlay[data-product-photo-modal='1']");
-      open.forEach((el) => el.remove());
+      open.forEach((el) => { if(immediate!==true && window.AppModal?.animateClose(el.querySelector('.product-photo-grid-modal-card'),{backdrop:el,onFinish:()=>el.remove()}))return;el.remove(); });
       if (productPhotoModalEscHandler) {
         document.removeEventListener("keydown", productPhotoModalEscHandler);
         productPhotoModalEscHandler = null;
@@ -22378,7 +22158,7 @@ function updateOptionGroupSelectionUi() {
     }
 
     function openProductPhotoGridModal() {
-      closeProductPhotoModal();
+      closeProductPhotoModal(true);
       const overlay = document.createElement("div");
       overlay.className = "product-photo-grid-modal-overlay";
       overlay.setAttribute("data-product-photo-modal", "1");
@@ -22457,6 +22237,7 @@ function updateOptionGroupSelectionUi() {
       const onClose = () => closeProductPhotoModal();
       overlay.appendChild(card);
       document.body.appendChild(overlay);
+    window.AppModal?.animateOpen(card,{backdrop:overlay});
       renderGrid();
       card.querySelector(".product-photo-grid-modal-close")?.addEventListener("click", onClose);
       card.querySelector('[data-role="close"]')?.addEventListener("click", onClose);
@@ -25390,8 +25171,8 @@ function updateOptionGroupSelectionUi() {
     let categoryPhotoModalEscHandler = null;
     let categoryPhotoModalPasteHandler = null;
     let categoryPhotoModalTarget = {};
-    function closeCategoryPhotoGridModal() {
-      document.querySelectorAll(".product-photo-grid-modal-overlay[data-category-photo-modal='1']").forEach((el) => el.remove());
+    function closeCategoryPhotoGridModal(immediate=false) {
+      document.querySelectorAll(".product-photo-grid-modal-overlay[data-category-photo-modal='1']").forEach((el) => { if(immediate!==true && window.AppModal?.animateClose(el.querySelector('.product-photo-grid-modal-card'),{backdrop:el,onFinish:()=>el.remove()}))return;el.remove(); });
       categoryPhotoModalTarget = {};
       if (categoryPhotoModalEscHandler) {
         document.removeEventListener("keydown", categoryPhotoModalEscHandler);
@@ -25406,7 +25187,7 @@ function updateOptionGroupSelectionUi() {
     function openCategoryPhotoGridModal(target = {}) {
       const modalTarget = target && typeof target === "object" ? target : {};
       categoryPhotoModalTarget = modalTarget;
-      closeCategoryPhotoGridModal();
+      closeCategoryPhotoGridModal(true);
       categoryPhotoModalTarget = modalTarget;
       const overlay = document.createElement("div");
       overlay.className = "product-photo-grid-modal-overlay";
@@ -25560,6 +25341,7 @@ function updateOptionGroupSelectionUi() {
 
       overlay.appendChild(card);
       document.body.appendChild(overlay);
+    window.AppModal?.animateOpen(card,{backdrop:overlay});
       renderGrid();
 
       card.querySelector(".product-photo-grid-modal-close")?.addEventListener("click", close);

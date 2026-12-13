@@ -549,6 +549,7 @@
   let importantMessagesUnreadIds = new Set();
   let importantMessagesUnreadCount = 0;
   let activeImportantMessageId = 0;
+  let detachImportantMessageScroll=null;
   let importantMessageProducts = new Map();
   let pendingImportantPromoClaimId = 0;
   let pendingImportantPromoClaimStoreId = 0;
@@ -4504,6 +4505,7 @@
       replyTo: message.replyTo && typeof message.replyTo === "object"
         ? {
             id: String(message.replyTo.id || ""),
+            ...( message.replyTo.story ? {story:message.replyTo.story} : {}),
             sender: String(message.replyTo.sender || ""),
             text: String(message.replyTo.text || ""),
           }
@@ -4614,6 +4616,7 @@
       replyTo: entry.replyTo && typeof entry.replyTo === "object"
         ? {
             id: String(entry.replyTo.id || ""),
+            ...( entry.replyTo.story ? {story:entry.replyTo.story} : {}),
             sender: String(entry.replyTo.sender || ""),
             text: String(entry.replyTo.text || ""),
           }
@@ -7403,6 +7406,8 @@
   var emojiPickerInitialized = false;
   var companyChatHistoryBound = false;
   var companyChatHistoryRestoring = false;
+  var importantMessageOrigin='list';
+  var importantMessagesListScrollTop=0;
 
   function isCompanyChatPageMode() {
     return window.matchMedia && window.matchMedia("(max-width: 768px)").matches;
@@ -7439,7 +7444,7 @@
               showMessageCenterOverlay(targetScreen, { preserveHistory: true });
             }
             if (targetScreen === "important-details" && targetMessageId > 0) {
-              showImportantMessageDetails(targetMessageId, { preserveHistory: true });
+              showImportantMessageDetails(targetMessageId, { preserveHistory: true,origin:event.state.shopImportantMessageOrigin || 'list' });
             } else {
               setMessageCenterView(targetScreen);
             }
@@ -7607,6 +7612,7 @@
     const messageIdRaw = Number(
       source.important_message_id
       ?? source.importantMessageId
+      ?? source.message_id
       ?? source.messageId
       ?? source.promo_message_id
       ?? source.promoMessageId
@@ -7673,6 +7679,13 @@
     suspendedMessageCenterScreen = "";
     suspendedImportantMessageId = 0;
     if (isSupportChatOpen()) leaveSupportChatForMessages();
+    if(opts.origin==='banner' && request.messageId>0){
+      importantMessageOrigin='banner';activeImportantMessageId=request.messageId;
+      importantMessageDetailsView.scrollTop=0;importantMessageParallaxScrollOffset=0;
+      showMessageCenterOverlay('important-details');
+      showImportantMessageDetails(request.messageId,{preserveHistory:true,forceRefresh:true,origin:'banner'});
+      return true;
+    }
     openMessagesHome();
     showImportantMessagesList();
     if (request.productId > 0) openImportantMessageProduct(request.productId);
@@ -7680,6 +7693,11 @@
     return true;
   }
 
+  window.openShopImportantMessage = request => {
+    const target=normalizeImportantMessagesOpenRequest(request);
+    if(!target?.messageId)throw new Error('IMPORTANT_MESSAGE_ID_REQUIRED');
+    return openImportantMessagesFromRequest(request,{clearLocation:false,origin:'banner'});
+  };
   function leaveImportantMessageDetailsAfterScopeChange() {
     if (messageCenterScreen !== "important-details") return;
     activeImportantMessageId = 0;
@@ -8034,11 +8052,11 @@
       const code = item.promo_code_masked ? "*****" : String(item.promo_code || "").trim();
       const disabled = item.promo_claimed === true || item.promo_claimable === false;
       const label = item.promo_claimed ? "Забрано" : item.promo_claimable === false ? "Закончились" : "Забрать";
-      return '<div class="shop-important-message-details__promo-block"><div class="shop-important-message-card__promo-pill"><span class="shop-important-message-card__promo-label">Промокод</span><strong class="shop-important-message-card__promo-code">' + escapeImportantMessageHtml(code) + '</strong></div><button class="shop-important-message-card__action-btn' + (disabled ? ' is-disabled' : '') + '" type="button" data-important-claim-id="' + itemId + '"' + (disabled ? ' disabled' : '') + '>' + escapeImportantMessageHtml(label) + '</button></div>';
+      return '<div class="shop-important-message-details__promo-block important-message-modal-promo"><div class="shop-important-message-card__promo-pill important-message-modal-promo-pill"><span class="shop-important-message-card__promo-label">Промокод</span><strong class="shop-important-message-card__promo-code">' + escapeImportantMessageHtml(code) + '</strong></div><button class="important-message-modal-claim-btn shop-important-message-card__action-btn' + (disabled ? ' is-disabled' : '') + '" type="button" data-important-claim-id="' + itemId + '"' + (disabled ? ' disabled' : '') + '>' + escapeImportantMessageHtml(label) + '</button></div>';
     }
     const productId = actionType === "product" ? Number(item.product_id || 0) : 0;
     if (productId > 0) {
-      return '<div class="shop-important-message-details__promo-block"><button class="shop-important-message-card__action-btn" type="button" data-important-product-id="' + Math.trunc(productId) + '">Заказать</button></div>';
+      return '<div class="shop-important-message-details__promo-block important-message-modal-promo"><button class="important-message-modal-claim-btn shop-important-message-card__action-btn" type="button" data-important-product-id="' + Math.trunc(productId) + '">Заказать</button></div>';
     }
     return "";
   }
@@ -8096,23 +8114,19 @@
     }
     const imageUrl = resolveImportantMessageAssetUrl(item.image_url);
     const linkUrl = resolveImportantMessageLinkUrl(item.link_url);
-    importantMessageDetails.innerHTML =
-      '<div class="shop-important-message-details__hero">' +
-        (imageUrl ? '<img class="shop-important-message-details__hero-image" src="' + escapeImportantMessageHtml(imageUrl) + '" alt="">' : '<div class="shop-important-message-details__hero-fallback"><i class="far fa-image" aria-hidden="true"></i></div>') +
-      '</div>' +
-      '<div class="shop-important-message-details__sheet">' +
-        '<h3 class="shop-important-message-details__title">' + escapeImportantMessageHtml(item.title) + '</h3>' +
-        buildImportantMessageDetailsActionHtml(item) +
-        '<p class="shop-important-message-details__body">' + escapeImportantMessageHtml(item.body) + '</p>' +
-        buildImportantMessageProductsHtml(item) +
-        (linkUrl ? '<button class="shop-important-message-details__link-btn" type="button" data-important-link-url="' + escapeImportantMessageHtml(linkUrl) + '"><span>Открыть</span><i class="fas fa-arrow-right" aria-hidden="true"></i></button>' : '') +
-      '</div>';
-    importantMessageHeroImage = importantMessageDetails.querySelector(".shop-important-message-details__hero-image");
-    syncImportantMessageHeroParallax();
-    scheduleImportantMessageHeroParallaxLayout();
+    detachImportantMessageScroll?.();detachImportantMessageScroll=null;
+    importantMessageDetails.classList.add('marketing-banner-photo');
+    importantMessageDetails.innerHTML=window.SharedMarketingBanner.buildPromoContent(item,{
+      imageUrl,
+      actionHtml:buildImportantMessageDetailsActionHtml(item),
+      productsHtml:buildImportantMessageProductsHtml(item),
+      linkHtml:linkUrl?'<button class="shop-important-message-details__link-btn" type="button" data-important-link-url="'+escapeImportantMessageHtml(linkUrl)+'"><span>\u041e\u0442\u043a\u0440\u044b\u0442\u044c</span><i class="fas fa-arrow-right" aria-hidden="true"></i></button>':'',
+    });
+    detachImportantMessageScroll=window.SharedMarketingBanner.bindPromoScroll(importantMessageDetails.querySelector('.marketing-promo-view'),modal);
   }
 
   function syncImportantMessageHeroParallax() {
+    window.SharedMarketingBanner.syncPromoHeader(modalHeader,importantMessageDetails.querySelector('[data-promo-sheet]'));
     const maxScroll = getImportantMessageDetailsMaxScrollTop();
     importantMessageParallaxMaxScroll = maxScroll;
     importantMessageDetailsView.style.setProperty("--shop-important-message-parallax-distance", String(maxScroll * 0.8) + "px");
@@ -8120,7 +8134,7 @@
   }
 
   function usesImportantMessageParallaxCompositorScroll() {
-    return isCompanyChatPageMode() && !supportsNativeImportantMessageParallax;
+    return !importantMessageDetails.classList.contains('marketing-banner-photo') && isCompanyChatPageMode() && !supportsNativeImportantMessageParallax;
   }
 
   function setImportantMessageParallaxScrollOffset(value) {
@@ -8136,6 +8150,7 @@
       const pixelRatio = Math.max(1, Number(window.devicePixelRatio || 1));
       const renderedOffset = Math.round(importantMessageParallaxScrollOffset * pixelRatio) / pixelRatio;
       importantMessageDetails.style.transform = "translate3d(0,-" + String(renderedOffset) + "px,0)";
+      window.SharedMarketingBanner.syncPromoHeader(modalHeader,importantMessageDetails.querySelector('[data-promo-sheet]'));
       if (importantMessageHeroImage) importantMessageHeroImage.style.transform = "translate3d(0," + String(renderedOffset * 0.8) + "px,0)";
     });
   }
@@ -8317,12 +8332,18 @@
     modalBody.classList.toggle("is-support-chat-mode", isSupport);
     overlay.classList.toggle("is-messages-home", isHome);
     overlay.classList.toggle("is-important-message-details", isDetails);
+    modal.classList.toggle('marketing-promo-presentation',isDetails);
+    if(!isDetails){detachImportantMessageScroll?.();detachImportantMessageScroll=null;}
+    closeBtn.classList.toggle('hidden',isDetails);
+    messagesBackBtn.innerHTML=isDetails && importantMessageOrigin==='banner'?'<i class="fas fa-xmark" aria-hidden="true"></i>':'<i class="fas fa-arrow-left" aria-hidden="true"></i>';
+    messagesBackBtn.setAttribute('aria-label',isDetails && importantMessageOrigin==='banner'?'\u0417\u0430\u043a\u0440\u044b\u0442\u044c':'\u041d\u0430\u0437\u0430\u0434');
+
     messagesBackBtn.classList.toggle("hidden", isHome || (isAdminClientChatMode && isSupport && !chatOrderDetailsActive));
     modalTitle.textContent = isHome ? "Сообщения" : isList ? "PROMO сообщения" : isDetails ? "Важное сообщение" : initialModalTitleText;
     const isMobilePage = isCompanyChatPageMode();
     document.body.classList.toggle("shop-company-chat-page-active", isMobilePage);
     document.body.classList.toggle("shop-company-messages-root-active", isMobilePage && isHome);
-    if (isList) renderImportantMessagesList();
+    if (isList) {renderImportantMessagesList();importantMessagesView.scrollTop=importantMessagesListScrollTop;}
     if (isDetails) renderImportantMessageDetails(activeImportantMessageId);
     if (isHome || isList || messageCenterScreen === 'important-details') startImportantMessagesUpdates();
     else stopImportantMessagesUpdates();
@@ -8355,9 +8376,11 @@
       shopCompanyChatPage: true,
       shopCompanyMessagesScreen: nextScreen,
       shopImportantMessageId: nextItemId || undefined,
+      shopImportantMessageOrigin:nextScreen==='important-details'?importantMessageOrigin:undefined,
     };
     if (
-      currentState.shopRootPage === true
+      importantMessageOrigin!=='banner'
+      && currentState.shopRootPage === true
       && String(currentState.shopRootScreen || "home") !== "home"
       && currentState.shopCompanyChatPage !== true
     ) {
@@ -8375,6 +8398,7 @@
       ...window.history.state,
       shopCompanyMessagesScreen: nextScreen,
       shopImportantMessageId: nextItemId || undefined,
+      shopImportantMessageOrigin:nextScreen==='important-details'?importantMessageOrigin:undefined,
     }, "", window.location.href);
   }
 
@@ -8427,6 +8451,7 @@
   }
 
   function showImportantMessagesList(options) {
+    importantMessageOrigin='list';
     const opts = options || {};
     if (opts.preserveHistory !== true) pushMessageCenterHistoryState("important-list", 0);
     setMessageCenterView("important-list");
@@ -8435,6 +8460,8 @@
 
   function showImportantMessageDetails(itemId, options) {
     const opts = options || {};
+    if(messageCenterScreen==='important-list'){importantMessagesListScrollTop=importantMessagesView.scrollTop;importantMessageOrigin='list';}
+    if(opts.origin)importantMessageOrigin=opts.origin;
     const safeId = Math.trunc(Number(itemId || 0));
     if (!(safeId > 0)) return;
     if (activeImportantMessageId !== safeId) {
@@ -8531,6 +8558,7 @@
   }
 
   function navigateMessageCenterBack() {
+    if(messageCenterScreen==='important-details' && importantMessageOrigin==='banner'){closeCompanyChat();return;}
     if (chatOrderDetailsActive) {
       hideChatOrderDetailsView();
       return;
@@ -8788,6 +8816,10 @@
       }
       document.body.classList.remove("shop-company-chat-open", "shop-company-chat-page-active", "shop-company-messages-root-active");
       unlockBackgroundPageScrollForChat();
+      detachImportantMessageScroll?.();detachImportantMessageScroll=null;
+      modal.classList.remove('marketing-promo-presentation');
+      closeBtn.classList.remove('hidden');
+      importantMessageOrigin='list';
       messageCenterScreen = "closed";
       suspendedMessageCenterScreen = "";
       suspendedImportantMessageId = 0;
@@ -10765,7 +10797,15 @@
     if (reply && reply.text) {
       const snippet = document.createElement("div");
       snippet.className = "shop-company-chat-reply-snippet";
-      if (reply.id) {
+      if(reply.story){
+        snippet.dataset.storyReplyId=String(entry.id);
+        snippet.setAttribute('role','button');snippet.tabIndex=0;
+        snippet.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();snippet.click();}});
+        const thumb=document.createElement('img');thumb.className='story-reply-thumb';
+        const selected=reply.story.slides?.find(slide=>slide.id===reply.story.slideId);
+        if(selected?.image_url){thumb.src=selected.image_url;thumb.alt='';snippet.append(thumb);}
+      }
+      if (reply.id && !reply.story) {
         snippet.dataset.replyJumpId = String(reply.id);
         snippet.setAttribute("role", "button");
         snippet.tabIndex = 0;
@@ -11039,6 +11079,7 @@
       replyTo: source.replyTo && typeof source.replyTo === "object"
         ? {
             id: String(source.replyTo.id || ""),
+            ...( source.replyTo.story ? {story:source.replyTo.story} : {}),
             sender: String(source.replyTo.sender || ""),
             text: String(source.replyTo.text || ""),
           }
@@ -13351,6 +13392,7 @@
     const replyTo = opts.replyTo && opts.replyTo.id
       ? {
           id: String(opts.replyTo.id),
+          ...(opts.replyTo.story?{story:opts.replyTo.story}:{}),
           sender: String(opts.replyTo.sender || ""),
           text: String(opts.replyTo.text || ""),
         }
@@ -14058,6 +14100,24 @@
     }
   }
 
+  window.sendShopStoryReply=async ({text,messageId,story,onSent})=>{
+    if(!chatRuntimeSettings.isEnabled)throw new Error('CHAT_UNAVAILABLE');
+    await syncServerChatIdentity();
+    if(!chatIdentity?.id || chatIdentity.token!==getCustomerToken())throw new Error('CHAT_IDENTITY_UNAVAILABLE');
+    const identity=chatIdentity;
+    let entry=findMessageEntry(messageId);
+    if(!entry){
+      const slideNumber=story.slides.findIndex(slide=>String(slide.id)===String(story.slideId))+1;
+      pushLiveMessage('user',text,{messageId,persistRemote:false,replyTo:{id:'story:'+story.sourceType+':'+story.sourceId+':'+story.slideId,sender:'Ответ на историю',text:story.title+' · '+slideNumber,story}});
+      entry=findMessageEntry(messageId);
+    }
+    if(!entry)throw new Error('CHAT_MESSAGE_UNAVAILABLE');
+    await remoteCreateSharedMessage(entry);
+    if(chatIdentity!==identity)throw new Error('CHAT_IDENTITY_CHANGED');
+    await onSent?.();
+    openCompanyChat();
+  };
+
   function sendUserMessage(text, options) {
     if (!isAdminClientChatMode && (!chatIdentity?.id || chatIdentity.token !== getCustomerToken())) return false;
     const opts = options || {};
@@ -14743,6 +14803,7 @@
 
   importantMessagesView.addEventListener("click", handleImportantMessagesAction);
   importantMessageDetailsView.addEventListener("click", handleImportantMessagesAction);
+  importantMessageDetailsView.addEventListener("scroll",scheduleImportantMessageHeroParallaxLayout,{passive:true});
   importantMessageDetailsView.addEventListener("touchstart", function (event) {
     if (!usesImportantMessageParallaxCompositorScroll() || messageCenterScreen !== "important-details" || event.touches.length !== 1) return;
     const touch = event.touches[0];
@@ -15293,6 +15354,17 @@
   thread.addEventListener("click", function (event) {
     if (Date.now() < suppressTapUntil) return;
 
+    const storyReply=event.target.closest('[data-story-reply-id]');
+    if(storyReply){
+      event.preventDefault();event.stopPropagation();
+      const story=findMessageEntry(storyReply.dataset.storyReplyId)?.replyTo?.story;
+      if(story){
+        const restore=()=>{suspendedMessageCenterScreen='';suspendedImportantMessageId=0;openCompanyChat();};
+        storyReply.blur();saveFeedScrollPosition({persist:true});suspendMessageCenterForExternalView();
+        void window.SharedMarketingBanner.openStoryReply(story,{onBack:restore}).catch(error=>{console.error(error);restore();});
+      }
+      return;
+    }
     const replyJump = event.target.closest("[data-reply-jump-id]");
     if (replyJump) {
       scrollToMessage(replyJump.getAttribute("data-reply-jump-id") || "");

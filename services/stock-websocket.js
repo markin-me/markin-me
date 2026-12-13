@@ -48,6 +48,11 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
       }
     }) || null;
     room.unsubscribeCustomerAuth = ordersEvents?.subscribe?.(tenantId, 0, event => {
+      if(event?.event==='banner.stats.changed' && Number(event.data.store_id)===Number(storeId)){
+        const {store_id,banner_id,stats,customer_id,reaction}=event.data;
+        room.sockets.forEach(client=>send(client,{type:'marketing.banners.stats.changed',store_id,banner_id,
+          stats:customer_id>0 && Number(client.customerId)===Number(customer_id)?{...stats,reaction}:stats}));return;
+      }
       if (event?.event === 'reference.changed' && event.data?.names?.includes('marketing-banners')
           && Number(event.data.store_id) === Number(storeId)) {
         broadcast(room, { type: 'marketing.banners.changed' });
@@ -399,7 +404,8 @@ function createAdminOrderCommandsHub({ server, dispatch, ordersEvents }) {
             const restricted = payload.data.restricted === true;
             const accepts = event => topic === 'orders' ? /^order\./.test(event.event)
               : topic === 'clients' ? event.event === 'client.changed'
-              : event.event === 'reference.changed' && (topic !== 'banners'
+              : topic==='banners' && event.event==='banner.stats.changed' && Number(event.data.store_id)===storeId
+              || event.event === 'reference.changed' && (topic !== 'banners'
                 || (event.data?.names?.includes('marketing-banners') && Number(event.data.store_id) === storeId));
             dataSubscriptions.set(topic, ordersEvents.subscribe(tenantId, channelStore, event => {
               if (!accepts(event)) return;

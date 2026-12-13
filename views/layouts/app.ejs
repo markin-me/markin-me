@@ -163,6 +163,7 @@
 
   <link rel="stylesheet" href="<%= assetUrl('/static/css/style.css?v=20261108-active-promo-mode') %>" />
   <link rel="stylesheet" href="<%= assetUrl('/static/css/app-modal-confirmation.css') %>" />
+  <link rel="stylesheet" href="<%= assetUrl('/static/css/shared-marketing-banner.css') %>" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/css/all.min.css" />
   <% if (appPageStyles.length) { %>
     <% appPageStyles.forEach(function (src) { %>
@@ -818,6 +819,7 @@
     <script src="<%= assetUrl('/static/js/shared-product-card.js') %>"></script>
   <% } %>
   <% if (appPageScripts.length) { %>
+    <script src="<%= assetUrl('/static/js/shared-marketing-banner.js') %>"></script>
     <% appPageScripts.forEach(function (src) { %>
       <script src="<%= assetUrl(src) %>"></script>
     <% }) %>

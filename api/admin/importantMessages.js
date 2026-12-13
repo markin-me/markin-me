@@ -138,6 +138,7 @@ function normalizeRow(row) {
     tenant_id: Number(row.tenant_id || 0),
     store_id: Number(row.store_id || 0),
     type: normalizeMessageType(row.type),
+    use_as_banner: Number(row.use_as_banner) === 1,
     title: String(row.title || ''),
     body: String(row.body || ''),
     image_url: String(row.image_url || ''),
@@ -189,6 +190,21 @@ module.exports = function makeAdminImportantMessagesRouter({
   sendPushToSubscriptions,
 }) {
   const router = express.Router();
+  async function saveBannerSource(tenantId,storeId,id,body) {
+    if (!Object.prototype.hasOwnProperty.call(body || {},'use_as_banner')) return;
+    const conn=await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      // Use the same lock order as banner and subscription writes.
+      await conn.query(`INSERT IGNORE INTO mkt_banner_settings (tenant_id,store_id,placements_json) VALUES (?,?,'[]')`,[tenantId,storeId]);
+      await conn.query('SELECT revision FROM mkt_banner_settings WHERE tenant_id=? AND store_id=? FOR UPDATE',[tenantId,storeId]);
+      const enabled=body.use_as_banner===true;
+      await conn.query('UPDATE mkt_important_messages SET use_as_banner=? WHERE tenant_id=? AND store_id=? AND id=?',[enabled?1:0,tenantId,storeId,id]);
+      const [[message]]=await conn.query('SELECT title FROM mkt_important_messages WHERE tenant_id=? AND store_id=? AND id=?',[tenantId,storeId,id]);
+      await require('../../services/marketing-banners').syncSourceBanner(conn,tenantId,storeId,'campaign',id,enabled,message.title);
+      await conn.commit();
+    }catch(error){await conn.rollback();throw error;}finally{conn.release();}
+  }
   let tableReady = false;
   let tablePromise = null;
 
@@ -197,6 +213,7 @@ module.exports = function makeAdminImportantMessagesRouter({
       res.on('finish', () => {
         if (res.statusCode >= 200 && res.statusCode < 300) {
           ordersEvents.publish(helpers.getTenantId(req), helpers.getStoreId(req), 'campaign.changed', {});
+          void require('../../services/marketing-banners').notifyBannersChanged({db,tenantId:helpers.getTenantId(req),storeId:helpers.getStoreId(req),ordersEvents}).catch(error=>console.error('BANNER_PUBLICATION_FAILED:',error));
         }
       });
     }
@@ -966,6 +983,7 @@ module.exports = function makeAdminImportantMessagesRouter({
       if (actionFields.actionType === 'product_collection') {
         await replaceMessageProducts(tenantId, storeId, id, actionFields.productIds);
       }
+      await saveBannerSource(tenantId,storeId,id,req.body);
       return res.json({ ok: true, data: await getMessageById(tenantId, storeId, id) });
     } catch (err) {
       console.error('POST /api/admin/important-messages error:', err);
@@ -1579,6 +1597,7 @@ module.exports = function makeAdminImportantMessagesRouter({
         id,
         actionFields.actionType === 'product_collection' ? actionFields.productIds : []
       );
+      await saveBannerSource(tenantId,storeId,id,req.body);
       return res.json({ ok: true, data: await getMessageById(tenantId, storeId, id) });
     } catch (err) {
       console.error('PUT /api/admin/important-messages/:id error:', err);
@@ -1626,11 +1645,14 @@ module.exports = function makeAdminImportantMessagesRouter({
       const conn = await db.getConnection();
       try {
         await conn.beginTransaction();
+        await conn.query("INSERT IGNORE INTO mkt_banner_settings (tenant_id,store_id,placements_json) VALUES (?,?,'[]')",[tenantId,storeId]);
+        await conn.query('SELECT revision FROM mkt_banner_settings WHERE tenant_id=? AND store_id=? FOR UPDATE',[tenantId,storeId]);
         const [result] = await conn.query(
           'UPDATE mkt_important_messages SET archived_at=CURRENT_TIMESTAMP(3),archived_by=?,is_published=0,is_hidden=1,is_pinned=0 WHERE tenant_id=? AND store_id=? AND id=? AND archived_at IS NULL',
           [Number(req.user?.userId || req.user?.id || 0) || null, tenantId, storeId, id]
         );
         if (result.affectedRows) {
+          await require('../../services/marketing-banners').syncSourceBanner(conn,tenantId,storeId,'campaign',id,false,'');
           await conn.query("UPDATE mkt_campaign_channel_schedules SET state='completed',actual_ended_at=COALESCE(actual_ended_at,NOW(3)),lease_token=NULL,lease_until=NULL WHERE tenant_id=? AND store_id=? AND message_id=? AND state NOT IN ('completed','skipped')", [tenantId, storeId, id]);
           await conn.query("UPDATE mkt_campaign_deliveries d JOIN mkt_campaign_runs r ON r.id=d.run_id SET d.state='cancelled',d.lease_token=NULL,d.lease_until=NULL WHERE r.tenant_id=? AND r.store_id=? AND r.message_id=? AND d.state IN ('pending','retry','paused')", [tenantId, storeId, id]);
           await conn.query("UPDATE mkt_campaign_runs SET status='cancelled',cancelled_at=NOW(3) WHERE tenant_id=? AND store_id=? AND message_id=? AND status IN ('queued','sending')", [tenantId, storeId, id]);

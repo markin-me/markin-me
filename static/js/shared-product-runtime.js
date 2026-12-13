@@ -1373,7 +1373,7 @@ function prepareProductCartFlight(sourceImage) {
   return { image, ready };
 }
 
-async function animateProductCartFlight({ productId, comboId, origin, prepared }) {
+async function animateProductCartFlight({ productId, comboId, origin, prepared, sourceElement }) {
   if (!document.body.matches('.page-shop:not(.page-kso)') || window.matchMedia('(prefers-reduced-motion: reduce)').matches || !Element.prototype.animate) return;
   const visibleRect = element => {
     if (!element || getComputedStyle(element).visibility === 'hidden') return null;
@@ -1382,7 +1382,7 @@ async function animateProductCartFlight({ productId, comboId, origin, prepared }
       && rect.right > 0 && rect.left < window.innerWidth ? rect : null;
   };
   const entity = comboId != null ? `data-combo-id="${Number(comboId)}"` : `data-product-id="${Number(productId)}"`;
-  const catalogMedia = Array.from(document.querySelectorAll(`.sp-card[${entity}] .sp-media`))
+  const catalogMedia = sourceElement || Array.from(document.querySelectorAll(`.sp-card[${entity}] .sp-media`))
     .find(element => visibleRect(element));
   const catalogImage = catalogMedia?.querySelector('img.sp-img-full');
   prepared = prepared || prepareProductCartFlight(catalogImage);

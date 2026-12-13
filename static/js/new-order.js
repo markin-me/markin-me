@@ -19139,23 +19139,7 @@
   }
 
   function getNewOrderComboForOrder(comboId) {
-    return window.CatalogRepository.getComboForOrder(comboId, {
-      getProductPrice: product => {
-        const raw = product.configuration_json;
-        const preset = typeof raw === "string" ? JSON.parse(raw) : raw;
-        const productId = Number(product.product_id);
-        const passport = window.CatalogRepository.getProductPassport(productId);
-        const configuration = { ...passport.defaultConfig, ...preset };
-        const group = (passport.variants || []).find(row => Number(row.id || row.variant_group_id) === Number(configuration.variant_group_id));
-        const indexes = preset?.variant_value_index == null && group?.values?.length
-          ? (group.visible_value_indexes || group.values.map((value, index) => index))
-          : [configuration.variant_value_index];
-        const price = Math.min(...indexes.map(index => buildSharedComboProductSelection(productId,
-          { ...configuration, variant_value_index: index }).unit_price_before_discount));
-        if (!Number.isFinite(price)) throw new Error(`COMBO_PRODUCT_PRICE_UNAVAILABLE:${productId}`);
-        return price;
-      },
-    });
+    return window.SharedProductDetails.getComboForOrder(comboId);
   }
 
   function repositoryCombosForCategory(categoryId) {

@@ -1687,6 +1687,19 @@ function sanitizeReply(reply) {
     id,
     sender: String(reply.sender || "").slice(0, 120),
     text: String(reply.text || "").slice(0, 4000),
+    ...(reply.story && typeof reply.story==='object'?{story:{
+      title:String(reply.story.title || '').slice(0,150),
+      sourceType:String(reply.story.sourceType || '').slice(0,32),
+      sourceId:String(reply.story.sourceId || '').slice(0,100),
+      slideId:String(reply.story.slideId || '').slice(0,80),
+      slides:(Array.isArray(reply.story.slides)?reply.story.slides:[]).slice(0,100).filter(slide=>slide && typeof slide==='object').map(slide=>({
+        id:String(slide.id || '').slice(0,80),
+        image_url:/^\/(?:static\/)?uploads\/[a-zA-Z0-9_./%-]+$/.test(String(slide.image_url || '')) && !String(slide.image_url).includes('..')?String(slide.image_url).slice(0,1000):'',
+        description:String(slide.description || '').slice(0,1000),
+        show_description:slide.show_description!==false,show_shadow:slide.show_shadow!==false,
+        show_button:false,duration_seconds:Math.min(60,Math.max(1,Number(slide.duration_seconds)||5)),
+      })).filter(slide=>slide.image_url),
+    }}:{}),
   };
 }
 

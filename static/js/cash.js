@@ -2009,6 +2009,8 @@
         orderFilterWrapEl.classList.toggle('is-open', !!isOrdersSection && !!state.orderFilterMenuOpen);
       }
       if (orderFilterBtnEl) {
+        orderFilterBtnEl.dataset.filterCount=state.orderFilter==='all'?'0':'1';
+        orderFilterBtnEl.setAttribute('aria-label',state.orderFilter==='all'?'Фильтры':'Фильтры: '+getOrderFilterLabel());
         orderFilterBtnEl.setAttribute('aria-expanded', isOrdersSection && state.orderFilterMenuOpen ? 'true' : 'false');
       }
       if (orderFilterMenuEl) {

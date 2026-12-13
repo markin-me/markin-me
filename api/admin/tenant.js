@@ -4519,6 +4519,10 @@ async function fetchStoreWithHours(tenantId, storeId) {
       );
       const prevChatWidgetEnabled = Number(current.chat_widget_enabled) !== 0;
       const nextChatWidgetEnabledResolved = Number(rows?.[0]?.chat_widget_enabled) !== 0;
+      if (Number(current.important_messages_enabled) !== Number(rows?.[0]?.important_messages_enabled)) {
+        const [bannerStores]=await db.query('SELECT store_id FROM mkt_banner_settings WHERE tenant_id=?',[tenantId]);
+        for(const store of bannerStores)await require('../../services/marketing-banners').notifyBannersChanged({db,tenantId,storeId:Number(store.store_id),ordersEvents});
+      }
 
       try {
         if (typeof chatTempRuntime.handleTenantChatWidgetStateChange === 'function') {

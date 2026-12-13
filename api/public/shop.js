@@ -114,6 +114,8 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     const token=str(req.headers['x-customer-token']);
     const path=req.originalUrl.split('?')[0];
     if(req.method==='GET'&&path.endsWith('/bonus/config'))return next();
+    if(req.method==='POST'&&path.endsWith('/bonus/subscription-info-events')
+      && ['view','click'].includes(str(req.body?.event_type || req.body?.eventType).trim().toLowerCase()))return next();
     try{
       if(!token.startsWith('g_')){
         const customer=token?await getCustomerByToken(helpers.getTenantId(req),token,{refreshSession:false}):null;
@@ -4051,13 +4053,15 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       const tenantId = helpers.getTenantId(req);
       const storeId = helpers.getStoreId(req);
       const token = str(req.headers['x-customer-token']);
-      const customer = token ? await getCustomerByToken(tenantId, token) : null;
-      if (!customer) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED' });
       const slideId = str(req.body?.slide_id || req.body?.slideId).trim();
       const eventType = str(req.body?.event_type || req.body?.eventType).trim().toLowerCase();
       if (!slideId || !['view', 'click', 'consent'].includes(eventType)) {
         return res.status(400).json({ ok: false, error: 'INVALID_EVENT' });
       }
+      const customer = token && !token.startsWith('g_') ? await getCustomerByToken(tenantId, token) : null;
+      if(eventType==='consent' && !customer)return res.status(401).json({ok:false,error:'UNAUTHORIZED'});
+      const customerId=customer?Number(customer.id):token.startsWith('g_')
+        ? await customerAuth.marketingCustomerId(db,tenantId,token,storeId):null;
       const [settingsRows] = await db.query(
         `SELECT info_slides_json FROM mkt_subscription_storefront_settings
          WHERE tenant_id=? AND store_id=? LIMIT 1`,
@@ -4071,8 +4075,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         ? String(slide.event_type)
         : 'none';
       if (eventType === 'consent' && (
-        slide.event_enabled !== true
-        || slide.show_button === false
+        slide.show_button === false
         || actionType !== 'notification'
         || !buttonText
       )) {
@@ -4083,7 +4086,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
           (tenant_id, store_id, customer_id, slide_id, slide_title, button_text, event_type, action_type, event_data_json)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE id=id`,
-        [tenantId, storeId, Number(customer.id), slideId, String(slide.title || '').slice(0, 255) || null,
+        [tenantId, storeId, customerId, slideId, String(slide.title || '').slice(0, 255) || null,
           buttonText, eventType, actionType, JSON.stringify({})]
       );
       if (eventType === 'consent') {
@@ -20415,17 +20418,47 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     }
   });
 
+  function bannerViewer(req,res,customerId) {
+    const service=require('../../services/marketing-banners');
+    if(customerId>0)return service.bannerViewerKey('customer:'+customerId);
+    let browser=String(req.cookies?.mkt_banner_viewer || '');
+    if(!/^[a-f0-9]{64}$/.test(browser))browser=require('crypto').randomBytes(32).toString('hex');
+    res.cookie('mkt_banner_viewer',browser,{httpOnly:true,sameSite:'lax',secure:req.secure,path:'/api',maxAge:365*24*60*60*1000});
+    return service.bannerViewerKey('browser:'+browser);
+  }
   router.get('/banners', async (req, res) => {
     try {
-      const data = await require('../../services/marketing-banners').readBanners(db, helpers.getTenantId(req), helpers.getStoreId(req));
-      const byId = new Map(data.drafts.map(item => [item.id, item]));
+      const token = str(req.headers['x-customer-token']);
+      const tenantId = helpers.getTenantId(req);
+      const customer = token ? await getCustomerByToken(tenantId, token, { refreshSession:false }) : null;
+      const customerId = customer && !token.startsWith('g_') ? Number(customer.id) : 0;
+      const service = require('../../services/marketing-banners');
+      const viewerKey = bannerViewer(req,res,customerId);
+      const data = await service.readPreparedBanners(db, tenantId, helpers.getStoreId(req), customerId, viewerKey);
       res.set('Cache-Control', 'no-store');
-      res.json({ ok: true, data: { tenant_id: data.tenant_id, store_id: data.store_id, revision: data.revision,
-        banners: data.enabled ? data.placements.hero.map(id => byId.get(id)).filter(Boolean) : [] } });
+      if(req.query.publication===data.publication){
+        const {banners,...metadata}=data;
+        return res.json({ok:true,unchanged:true,data:{...metadata,states:banners.map(item=>({id:item.id,stats:item.stats}))}});
+      }
+      res.json({ ok: true, data });
     } catch (error) {
       console.error('PUBLIC_BANNERS_READ_FAILED:', error);
-      res.status(500).json({ ok: false, error: 'BANNERS_READ_FAILED' });
+      res.status(error.statusCode || 500).json({ ok: false, error: error.statusCode ? error.message : 'BANNERS_READ_FAILED' });
     }
+  });
+
+  router.post('/banners/events', async (req,res) => {
+    try {
+      const token=str(req.headers['x-customer-token']),tenantId=helpers.getTenantId(req);
+      const customer=token ? await getCustomerByToken(tenantId,token,{refreshSession:false}) : null;
+      const customerId=customer ? Number(customer.id) : 0;
+      const guest=token.startsWith('g_')?await customerAuth.getGuest(db,tenantId,token,false,helpers.getStoreId(req)):null;
+      const context={visitor_type:customerId?'customer':guest?'guest':'anonymous',name:customer?.name || null,phone:customer?.phone || guest?.phone || null,photo:customer?.photo || null,
+        placement:'hero',page:typeof req.body?.page==='string' && req.body.page.startsWith('/')?req.body.page.split(/[?#]/)[0].slice(0,256):null};
+      const service=require('../../services/marketing-banners');
+      const stats=await service.recordBannerEvent(db,tenantId,helpers.getStoreId(req),customerId,bannerViewer(req,res,customerId),String(req.body?.banner_id || ''),req.body?.event_type,ordersEvents,context);
+      res.json({ok:true,data:stats});
+    }catch(error){console.error('BANNER_EVENT_FAILED:',error);res.status(error.statusCode || 500).json({ok:false,error:error.statusCode?error.message:'BANNER_EVENT_FAILED'});}
   });
 
   // ------------------------------

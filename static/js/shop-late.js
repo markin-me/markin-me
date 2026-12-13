@@ -2535,11 +2535,21 @@ async function mountProductDetails(options = {}) {
         standaloneDetailsPage.classList.add('shop-product-immersive');
         elMobileProductActions?.classList.add('hidden');
         standaloneDetailsContent.replaceChildren(presentationContent);
+        const collectionBack = (presentationContent.classList.contains('marketing-banner-collection') || presentationContent.classList.contains('marketing-banner-photo'))
+          ? standaloneDetailsPage.querySelector('#shopDetailsPageBackBtn i') : null;
+        const collectionBackClass = collectionBack?.className;
+        if (collectionBack) collectionBack.className = 'fas fa-xmark';
         standaloneDetailsPage.style.setProperty('--product-header-progress', '0');
         presentationContent.addEventListener('scroll', () => {
           standaloneDetailsPage.style.setProperty('--product-header-progress', String(Math.min(1, presentationContent.scrollTop / 80)));
         }, { passive: true });
+        const cleanupCollection = (presentationContent.classList.contains('marketing-banner-collection') || presentationContent.classList.contains('marketing-banner-photo'))
+          ? window.SharedProductDetails.bindCollectionNavigation({collection:presentationContent,container:standaloneDetailsContent,
+            shell:standaloneDetailsPage,title:presentationTitle,loadCombo:resolveComboDetails,renderCombo:renderComboDetailsInto,isCurrent:()=>loadSeq===standaloneComboLoadSeq && standaloneDetailsContent.isConnected}) : null;
         standaloneDetailsContent.__shopProductPresentationCleanup = () => {
+          cleanupCollection?.();
+          if (collectionBack) collectionBack.className = collectionBackClass;
+          presentationContent.dispose?.();
           standaloneDetailsPage.style.removeProperty('--product-header-progress');
           favoriteButton?.classList.toggle('hidden', favoriteWasHidden);
         };
@@ -2595,19 +2605,23 @@ async function mountProductDetails(options = {}) {
         closeOnBackdrop: true, closeOnEsc: true,
         onClose: () => {
           content.__shopProductPresentationCleanup?.();
-          modal.classList.remove('shop-product-immersive');
+          modal.classList.remove('shop-product-immersive','marketing-banner-presentation');
           setSheetHeaderMode('');
           if (openProductCtx?.container === content) openProductCtx = null;
           if (hasCustomOnBack) onBack();
         },
       });
       if (presentationContent) {
+        if(presentationContent.classList.contains('marketing-banner-content'))modal.classList.add('marketing-banner-presentation');
         content.replaceChildren(presentationContent);
         modal.style.setProperty('--product-header-progress', '0');
         presentationContent.addEventListener('scroll', () => {
           modal.style.setProperty('--product-header-progress', String(Math.min(1, presentationContent.scrollTop / 80)));
         }, { passive: true });
-        content.__shopProductPresentationCleanup = () => modal.style.removeProperty('--product-header-progress');
+        const cleanupCollection = (presentationContent.classList.contains('marketing-banner-collection') || presentationContent.classList.contains('marketing-banner-photo'))
+          ? window.SharedProductDetails.bindCollectionNavigation({collection:presentationContent,container:content,
+            shell:modal,title:presentationTitle,loadCombo:resolveComboDetails,renderCombo:renderComboDetailsInto,isCurrent:()=>loadSeq===standaloneComboLoadSeq && content.isConnected}) : null;
+        content.__shopProductPresentationCleanup = () => { cleanupCollection?.(); presentationContent.dispose?.(); modal.style.removeProperty('--product-header-progress'); };
         return;
       }
       const current = () => loadSeq === standaloneComboLoadSeq && content.isConnected && window.AppModal.isOpen();
@@ -2627,9 +2641,7 @@ async function mountProductDetails(options = {}) {
   }
 
   function comboDiscountedPrice(price, discountPercent) {
-    const p = Number(price) || 0;
-    const d = Number(discountPercent) || 0;
-    return roundPrice(d >= 100 ? 0 : p * (1 - d / 100));
+    return getSharedShopProductRuntime().comboDiscountedPrice(price,discountPercent);
   }
 
   async function renderComboDetailsInto(container, combo, options = {}) {
@@ -10130,7 +10142,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     };
   }
 
-  function getCartPricingCachedDeliveryQuote(subtotal = null) {
+  function getCartPricingCachedDeliveryQuote(subtotal = null, { remember = true } = {}) {
     const cacheMeta = buildCurrentDeliveryQuoteCacheMeta(subtotal);
     const exactQuote = readCachedDeliveryQuoteFromMemory(cacheMeta);
     if (exactQuote) return exactQuote;
@@ -10138,7 +10150,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     const persistentQuote = buildPersistentCachedDeliveryQuote(cacheMeta);
     if (!persistentQuote) return null;
 
-    return storeDeliveryQuoteInMemory(cacheMeta, persistentQuote);
+    return remember ? storeDeliveryQuoteInMemory(cacheMeta, persistentQuote) : persistentQuote;
   }
 
   function getCartPricingCachedDeliverySettings() {
@@ -36094,7 +36106,7 @@ function setBottomNavActive(tab) {
 
 async function initShopLate() {
   if(window.AuthCard?.hasPendingRequest('customer')&&(!getCustomerToken()||getCustomerToken().startsWith('g_'))){
-    openLoginSheet({onSuccess:()=>{if(window.AppModal?.isOpen())window.AppModal.close('auth-success');}});
+    openLoginSheet();
   }
   try {
     const paymentReturnUrl=new URL(window.location.href);

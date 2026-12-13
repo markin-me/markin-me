@@ -1,5 +1,6 @@
 (function () {
-  window.cropProfilePhoto = async function (file, { container, saveButton, signal }) {
+  window.cropProfilePhoto = async function (file, { container, saveButton, signal, aspectRatio = 1, cornerRadius = 30, outputWidth = 1600 }) {
+    const rectangular = aspectRatio !== 1;
     if (signal.aborted) return null;
     const sourceUrl = URL.createObjectURL(file);
     const bitmap = new Image();
@@ -24,6 +25,7 @@
     return new Promise((resolve, reject) => {
       let settled = false;
       const previousText = saveButton.textContent;
+      const previousHtml = saveButton.innerHTML;
       const previousHidden = saveButton.classList.contains('hidden');
       const previousDisabled = saveButton.disabled;
       const canvas = document.createElement('canvas');
@@ -32,22 +34,31 @@
       const scale = Math.min(1, 700 / Math.max(bitmap.width, bitmap.height));
       canvas.width = mobile ? 700 : Math.round(bitmap.width * scale);
       canvas.height = mobile ? 700 : Math.round(bitmap.height * scale);
+      if (rectangular) {
+        canvas.width = 1000;
+        canvas.height = Math.max(Math.ceil(canvas.width / aspectRatio), Math.round(canvas.width * container.clientHeight / Math.max(1,container.clientWidth)));
+      }
       canvas.style.cssText = 'display:block;width:auto;height:auto;max-width:100%;max-height:58dvh;margin:auto;touch-action:none;cursor:move';
+      if (rectangular) canvas.style.cssText = 'display:block;width:100%;height:auto;max-width:none;margin:auto;touch-action:none;cursor:move;flex-shrink:0';
+      if (rectangular && aspectRatio < 1) canvas.style.cssText='display:block;width:auto;height:100%;max-width:100%;max-height:100%;margin:auto;touch-action:none;cursor:move;flex-shrink:0;object-fit:contain';
       canvas.setAttribute('aria-label', mobile ? 'Переместите фото одним или двумя пальцами. Разведите или сведите пальцы для изменения масштаба.' : 'Переместите рамку или потяните за угол для обрезки фото');
+      if(rectangular)canvas.setAttribute('aria-label','Переместите фото. Измените масштаб колёсиком мыши или двумя пальцами.');
       const ctx = canvas.getContext('2d');
       const limit = Math.min(canvas.width, canvas.height);
       let size = limit * 0.75;
       let x = (canvas.width - size) / 2;
       let y = (canvas.height - size) / 2;
+      if (rectangular) { size=canvas.width; x=0; y=(canvas.height-size/aspectRatio)/2; }
       let drag = null;
-      const minImageScale = Math.max(size / bitmap.width, size / bitmap.height);
-      let imageScale = minImageScale;
+      const minImageScale = Math.max(size / bitmap.width, size / aspectRatio / bitmap.height);
+      let imageScale = rectangular ? Math.max(minImageScale, canvas.width / bitmap.width) : minImageScale;
       let imageX = (canvas.width - bitmap.width * imageScale) / 2;
       let imageY = (canvas.height - bitmap.height * imageScale) / 2;
       const pointers = new Map();
       let gesture = null;
       const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
       const corners = () => [[x, y], [x + size, y], [x, y + size], [x + size, y + size]];
+      const frameRadius = () => cornerRadius * canvas.width / (canvas.getBoundingClientRect().width || canvas.width);
       function touchGeometry() {
         const points = [...pointers.values()];
         if (!points.length) return null;
@@ -60,7 +71,7 @@
         gesture = geometry ? { ...geometry, imageX, imageY, imageScale } : null;
       }
       function draw() {
-        if (mobile) {
+        if (mobile || rectangular) {
           ctx.fillStyle = '#000';
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(bitmap, imageX, imageY, bitmap.width * imageScale, bitmap.height * imageScale);
@@ -68,23 +79,27 @@
         ctx.fillStyle = 'rgba(0,0,0,0.65)';
         ctx.beginPath();
         ctx.rect(0, 0, canvas.width, canvas.height);
-        ctx.moveTo(x + size, y + size / 2);
-        ctx.arc(x + size / 2, y + size / 2, size / 2, 0, Math.PI * 2);
+        if (rectangular) ctx.roundRect(x,y,size,size/aspectRatio,frameRadius());
+        else {
+          ctx.moveTo(x + size, y + size / 2);
+          ctx.arc(x + size / 2, y + size / 2, size / 2, 0, Math.PI * 2);
+        }
         ctx.fill('evenodd');
         ctx.strokeStyle = 'rgba(255,255,255,0.4)';
         ctx.lineWidth = 1;
-        ctx.strokeRect(x, y, size, size);
+        if(rectangular){ctx.beginPath();ctx.roundRect(x,y,size,size/aspectRatio,frameRadius());ctx.stroke();}
+        else ctx.strokeRect(x, y, size, size);
         ctx.beginPath();
         for (let i = 1; i < 3; i++) {
           ctx.moveTo(x + size * i / 3, y);
-          ctx.lineTo(x + size * i / 3, y + size);
-          ctx.moveTo(x, y + size * i / 3);
-          ctx.lineTo(x + size, y + size * i / 3);
+          ctx.lineTo(x + size * i / 3, y + size/aspectRatio);
+          ctx.moveTo(x, y + size/aspectRatio * i / 3);
+          ctx.lineTo(x + size, y + size/aspectRatio * i / 3);
         }
         ctx.stroke();
         ctx.fillStyle = '#fff';
         const radius = 4 * canvas.width / (canvas.getBoundingClientRect().width || canvas.width);
-        corners().forEach(([cx, cy]) => {
+        (rectangular ? [] : corners()).forEach(([cx, cy]) => {
           ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill();
         });
       }
@@ -94,7 +109,7 @@
           (event.clientY - rect.top) * canvas.height / rect.height];
       }
       canvas.addEventListener('pointerdown', (event) => {
-        if (mobile) {
+        if (mobile || rectangular) {
           if (event.button !== 0 || settled) return;
           pointers.set(event.pointerId, point(event));
           canvas.setPointerCapture(event.pointerId);
@@ -110,7 +125,7 @@
         canvas.setPointerCapture(event.pointerId);
       });
       canvas.addEventListener('pointermove', (event) => {
-        if (mobile) {
+        if (mobile || rectangular) {
           if (!pointers.has(event.pointerId) || !gesture || settled) return;
           pointers.set(event.pointerId, point(event));
           const current = touchGeometry();
@@ -119,7 +134,7 @@
             : gesture.imageScale;
           const ratio = imageScale / gesture.imageScale;
           imageX = clamp(current.cx - (gesture.cx - gesture.imageX) * ratio, x + size - bitmap.width * imageScale, x);
-          imageY = clamp(current.cy - (gesture.cy - gesture.imageY) * ratio, y + size - bitmap.height * imageScale, y);
+          imageY = clamp(current.cy - (gesture.cy - gesture.imageY) * ratio, y + size/aspectRatio - bitmap.height * imageScale, y);
           draw();
           return;
         }
@@ -142,16 +157,24 @@
         draw();
       });
       const endPointer = (event) => {
-        if (mobile) { if (pointers.delete(event.pointerId)) resetGesture(); }
+        if (mobile || rectangular) { if (pointers.delete(event.pointerId)) resetGesture(); }
         else if (drag?.id === event.pointerId) drag = null;
       };
       for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(type, endPointer);
+      if(rectangular)canvas.addEventListener('wheel',event=>{
+        event.preventDefault();if(settled)return;
+        const [px,py]=point(event),next=clamp(imageScale*Math.exp(-event.deltaY*.002),minImageScale,minImageScale*8),ratio=next/imageScale;
+        imageX=clamp(px-(px-imageX)*ratio,x+size-bitmap.width*next,x);
+        imageY=clamp(py-(py-imageY)*ratio,y+size/aspectRatio-bitmap.height*next,y);
+        imageScale=next;resetGesture();draw();
+      },{passive:false});
       function finish(result, error) {
         if (settled) return;
         settled = true;
         signal.removeEventListener('abort', cancel);
         saveButton.removeEventListener('click', save);
-        saveButton.textContent = previousText;
+        if(rectangular)saveButton.innerHTML=previousHtml;
+        else saveButton.textContent = previousText;
         saveButton.classList.toggle('hidden', previousHidden);
         saveButton.disabled = previousDisabled;
         canvas.remove();
@@ -167,21 +190,22 @@
           try {
             const output = document.createElement('canvas');
             output.width = output.height = 512;
-            if (mobile) {
+            if(rectangular){output.width=outputWidth;output.height=Math.round(outputWidth/aspectRatio);}
+            if (mobile || rectangular) {
               output.getContext('2d').drawImage(bitmap,
                 (x - imageX) / imageScale, (y - imageY) / imageScale,
-                size / imageScale, size / imageScale, 0, 0, 512, 512);
+                size / imageScale, size/aspectRatio / imageScale, 0, 0, output.width, output.height);
             } else output.getContext('2d').drawImage(bitmap,
                 x * bitmap.width / canvas.width, y * bitmap.height / canvas.height,
                 size * bitmap.width / canvas.width, size * bitmap.height / canvas.height, 0, 0, 512, 512);
             const blob = await new Promise((done) => output.toBlob(done, 'image/png'));
             if (!blob) throw new Error('PHOTO_CROP_FAILED');
-            finish(new File([blob], 'profile-photo.png', { type: 'image/png' }));
+            finish(new File([blob], rectangular ? 'banner-cover.png' : 'profile-photo.png', { type: 'image/png' }));
           } catch (error) { finish(null, error); }
       };
       try {
         container.prepend(canvas);
-        saveButton.textContent = 'Сохранить';
+        if(!rectangular)saveButton.textContent = 'Сохранить';
         saveButton.classList.remove('hidden');
         saveButton.disabled = false;
         saveButton.addEventListener('click', save);

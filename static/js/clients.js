@@ -458,6 +458,16 @@
         const stretchPhoto = item?.stretchPhoto === true;
         return {
           id,
+          engagement:item?.engagement ?? null,
+          archivedAt:item?.archivedAt || null,
+          contentType: item?.contentType || (item?.kind === 'subscription' ? 'subscription' : 'photo'),
+          source: item?.source || null, sourceData: item?.sourceData || null, resolvedSlides:item?.resolvedSlides || [], available:item?.available !== false,
+          sourceReadable:item?.sourceReadable !== false,sourceEditable:item?.sourceEditable !== false,
+          previewMode:item?.previewMode || (item?.kind === 'subscription' ? 'source' : 'image'),
+          previewPhoto:String(item?.previewPhoto ?? photos[0] ?? ''), contentImage:String(item?.contentImage ?? photos[0] ?? ''),
+          contentImageOriginal:String(item?.contentImageOriginal || ''),
+          slides:Array.isArray(item?.slides) ? item.slides : [],
+          button:item?.button || {enabled:false,text:'Подробнее',color:'#ff6b00',textColor:'#ffffff',override:false,action:{type:'none'}},
           ...(item?.kind === 'subscription' ? { kind: 'subscription', subscription: item.subscription } : {}),
           type: typeMeta.key,
           title,
@@ -535,12 +545,115 @@
   let bannerRefreshWanted = false;
   let bannerRealtimeUnsubscribe = null;
   let bannerRuntimeScope = '';
+  let bannerPublishedDrafts = new Map();
+  let bannerEditorDrafts = new Map();
+  let bannerStats = new Map();
+  let bannerArchive=[],bannerServerSnapshot=null,bannerCacheWrite=Promise.resolve();
+  let bannerStatsSerial=0;
+  const bannerStatsTouched=new Map();
+  const bannerJournalPages=new Map();
+  const bannerCacheRevisions=new Map();
+  const bannerJournalRequests=new Map(),bannerArchivePending=new Set();
+  let bannerJournalCacheEpoch=null;
+  function writeBannerCache(scope,key,value){
+    const data=structuredClone(value);
+    bannerCacheWrite=bannerCacheWrite.catch(()=>{}).then(async()=>{
+      if(key==='snapshot' && BigInt(data.revision)<BigInt(bannerCacheRevisions.get(scope.namespace) || '0'))return;
+      await scope.set(key,data);
+      if(key==='snapshot')bannerCacheRevisions.set(scope.namespace,String(data.revision));
+    });
+    return bannerCacheWrite;
+  }
+  function persistBannerCounters(){
+    if(!bannerServerSnapshot)return;
+    const scope=bannerScope(),data={...bannerServerSnapshot,stats:[...bannerStats.values()]};
+    bannerServerSnapshot=data;
+    void writeBannerCache(scope,'snapshot',data).catch(error=>console.error('Banner counters cache failed:',error));
+  }
+  const bannerListFilters={q:'',content_type:'',ownership:'',source:'',sort:'newest'};
+  const bannerEventFilters={q:'',content_type:'',event_type:'',visitor_type:'',banner_id:'',period:'',from:'',to:'',sort:'newest'};
+  let bannerJournalGeneration=0,bannerToolbarSignature='',bannerSearchTimer=null;
+  let bannerEventOptions=[],bannerEventOptionsScope='',bannerEventOptionsLoading='';
+  let bannerEngagement = {showViews:true,showLikes:true,showDislikes:true,showReactionCounts:true,displaySeconds:5};
+  let bannerSettingsDraft = null;
+  let bannerSettingsBase = null;
+  let bannerSettingsSaving = false;
+  let bannerSettingsWrite = Promise.resolve();
+  function persistBannerSettingsDraft(value) {
+    const scope=bannerScope();
+    const record=value==null?null:{base:bannerSettingsBase,value};
+    bannerSettingsWrite=bannerSettingsWrite.catch(()=>{}).then(()=>scope.set('settings-editor',record));
+    return bannerSettingsWrite;
+  }
+  let bannerDraftWrite = Promise.resolve();
+  function persistBannerEditorDrafts() {
+    const scope=bannerScope(),value=Object.fromEntries(bannerEditorDrafts);
+    bannerDraftWrite=bannerDraftWrite.catch(()=>{}).then(()=>scope.set('editor-drafts',value));
+    return bannerDraftWrite;
+  }
+  const bannerPublishingIds = new Set();
+  function bannerComparable(value) {
+    if(!value)return 'null';
+    // Compare the current editor schema, not response metadata or retired UI flags.
+    const normalized=sanitizeBannerDrafts([value])[0];
+    const {sourceData,resolvedSlides,available,targetLabel,kind,sourceReadable,sourceEditable,createdAt,photoSizes,aspectRatio,subscription,...settings}=normalized;
+    const action=value=>{
+      const type=value?.type || 'none';
+      if(type==='link')return {type,url:String(value.url || '')};
+      if(type==='collection')return {type,ids:[...new Set((value.ids || []).map(Number))]};
+      if(['category','product','campaign'].includes(type))return {type,id:Number(value.id),...(type==='product'?{entityType:value.entityType || 'product',configuration:value.configuration || null}:{})};
+      return {type};
+    };
+    if(settings.source){
+      settings.source={type:settings.source.type,id:Number(settings.source.id)};
+      settings.description='';settings.contentImage='';settings.slides=[];settings.button=null;
+    }else{
+      const button=normalized.button || {};
+      settings.button={enabled:button.enabled===true,text:String(button.text || 'Подробнее'),
+        color:normalizeBannerColor(button.color,'#ff6b00'),textColor:normalizeBannerColor(button.textColor,'#ffffff'),action:action(button.action)};
+      settings.slides=normalized.slides.map((slide,index)=>({
+        id:String(slide.id || index),image_url:String(slide.image_url || ''),description:String(slide.description || ''),
+        button_text:String(slide.button_text || ''),button_color:normalizeBannerColor(slide.button_color,'#ff6b00'),
+        button_text_color:normalizeBannerColor(slide.button_text_color,'#ffffff'),
+        duration_seconds:Math.min(60,Math.max(1,Number(slide.duration_seconds) || 5)),
+        show_description:slide.show_description!==false,show_button:slide.show_button!==false,show_shadow:slide.show_shadow!==false,
+        event_type:slide.event_type || 'none',event_url:String(slide.event_url || ''),
+        action:action(slide.action?.type && slide.action.type!=='none'?slide.action:slide.event_type==='link'?{type:'link',url:slide.event_url}:null),
+      }));
+    }
+    const stable=item=>Array.isArray(item)?item.map(stable):item && typeof item==='object'
+      ? Object.fromEntries(Object.keys(item).sort().map(key=>[key,stable(item[key])])):item;
+    return JSON.stringify(stable(settings));
+  }
   const bannerScope = () => window.AdminPersistentCache.scope({ domain: 'marketing:banners', version: 1 });
 
   function applyBannerSnapshot(data) {
-    const drafts = sanitizeBannerDrafts(data.drafts);
+    const namespace=bannerScope().namespace;
+    if(BigInt(data.revision)>BigInt(bannerCacheRevisions.get(namespace) || '0'))bannerCacheRevisions.set(namespace,String(data.revision));
+    const accessChanged=bannerServerSnapshot?.access_key && data.access_key && bannerServerSnapshot.access_key!==data.access_key;
+    const archive=sanitizeBannerDrafts(data.archive || []);
+    const archiveChanged=JSON.stringify(bannerArchive)!==JSON.stringify(archive);bannerArchive=archive;
+    let removedDraft=false;
+    for(const item of bannerArchive)if(bannerEditorDrafts.delete(item.id))removedDraft=true;
+    if(removedDraft)void persistBannerEditorDrafts().catch(console.error);
+    const statsChanged=data.stats && JSON.stringify([...bannerStats.values()])!==JSON.stringify(data.stats);
+    if(data.stats)bannerStats=new Map(data.stats.map(item=>[item.banner_id,item]));
+    bannerServerSnapshot={...structuredClone(data),stats:[...bannerStats.values()]};
+    if(accessChanged){
+      bannerJournalPages.clear();bannerJournalGeneration++;
+      for(const tab of [...tabsState.tabs])if(tab.type==='banner-event')void closeTab(tab.key).catch(console.error);
+      if(state.currentView==='banners' && state.bannerJournalOpen)void openBannerJournal().catch(console.error);
+    }
+    bannerEngagement = {...bannerEngagement,...data.engagement};
+    bannerPublishedDrafts = new Map((data.drafts || []).map(item => [item.id,JSON.parse(JSON.stringify(item))]));
+    const merged = (data.drafts || []).map(item => {
+      const draft=bannerEditorDrafts.get(item.id)?.value;
+      return draft?{...draft,sourceData:item.sourceData,resolvedSlides:item.resolvedSlides,available:item.available,sourceReadable:item.sourceReadable,sourceEditable:item.sourceEditable}:item;
+    });
+    for(const [id,draft] of bannerEditorDrafts) if(!bannerPublishedDrafts.has(id) && !draft.base) merged.push(draft.value);
+    const drafts = sanitizeBannerDrafts(merged);
     const placements = sanitizeBannerPlacements(data.placements, drafts);
-    const changed = state.bannersEnabled !== (data.enabled === true)
+    const changed = archiveChanged || state.bannersEnabled !== (data.enabled === true)
       || JSON.stringify(state.bannersDrafts) !== JSON.stringify(drafts)
       || JSON.stringify(state.bannerPlacements) !== JSON.stringify(placements);
     bannerRevision = String(data.revision);
@@ -548,33 +661,60 @@
     state.bannersDrafts = drafts;
     state.bannerPlacements = placements;
     if (elBannersEnabledSwitch) elBannersEnabledSwitch.checked = state.bannersEnabled;
-    if (!changed) return;
+    if (!changed) {
+      if(statsChanged){
+        document.querySelectorAll('.banner-placement-card[data-banner-id],.banner-list-row[data-banner-id]').forEach(card=>window.SharedMarketingBanner.syncEngagement(card,bannerStats.get(card.dataset.bannerId)));
+        if(['views_asc','views_desc','likes_asc','likes_desc','dislikes_asc','dislikes_desc'].includes(bannerListFilters.sort))sortBannerListRows();
+      }
+      return;
+    }
     renderBannerFilters();
+    syncBannerToolbar();
     if (state.currentView === 'banners') {
       renderBannerPlacement();
       renderBannerList();
       if (state.bannerPickerOpen) renderBannerPicker();
       if (state.activeBannerId) {
         const active = getBannerDraftById(state.activeBannerId);
+        if(active?.archivedAt)state.editingBannerId=null;
         if (!active) void closeTab(buildTabKey('banner', state.activeBannerId)).catch(console.error);
         else if (!state.editingBannerId) renderBannerInfo(active);
+        else if(active.source && bannerDescriptionInput){
+          bannerDescriptionInput.value=active.sourceData?.description || '';
+          adjustBannerDescriptionHeight();
+        }
       }
     }
   }
 
   function persistBannerStorage() {
     if (!bannersLoaded) { alert('Дождитесь загрузки баннеров с сервера.'); return; }
+    const id=state.editingBannerId;
+    if(id && !bannerPublishingIds.has(id)) {
+      const previous=bannerEditorDrafts.get(id);
+      bannerEditorDrafts.set(id,{base:previous?.base ?? bannerPublishedDrafts.get(id) ?? null,
+        value:JSON.parse(JSON.stringify(state.bannersDrafts.find(item=>item.id===id)))});
+      void persistBannerEditorDrafts().catch(console.error);
+      return;
+    }
     bannerDirty++;
     clearTimeout(bannerSaveTimer);
     bannerSaveTimer = setTimeout(() => { void saveBannerStorage(); }, 300);
   }
 
-  async function saveBannerStorage() {
+  let bannerSavePromise = null;
+  function saveBannerStorage() {
+    if (bannerSavePromise) return bannerSavePromise.then(saved => saved && bannerDirty ? saveBannerStorage() : saved);
+    bannerSavePromise = performBannerSave().finally(() => { bannerSavePromise = null; });
+    return bannerSavePromise;
+  }
+  async function performBannerSave() {
     if (bannerSaving || !bannerDirty || !bannersLoaded) return;
     const cache = bannerScope();
     const version = bannerDirty;
     const payload = { revision: bannerRevision, enabled: state.bannersEnabled,
-      drafts: state.bannersDrafts.filter(item => item.kind !== 'subscription' && item.type === 'hero'),
+      drafts: state.bannersDrafts.filter(item => item.type === 'hero').map(item =>
+        bannerEditorDrafts.has(item.id) && !bannerPublishingIds.has(item.id) ? bannerPublishedDrafts.get(item.id) : item).filter(Boolean),
       placements: { hero: [...getBannerPlacementsByType('hero')] } };
     bannerSaving = true;
     let saved = false;
@@ -582,16 +722,20 @@
       const { data } = await apiJson('/api/admin/banners', { method: 'PUT', body: payload });
       if (cache.namespace !== bannerScope().namespace) return;
       bannerRevision = String(data.revision);
+      bannerPublishedDrafts=new Map(data.drafts.map(item=>[item.id,item]));
+      bannerServerSnapshot={...structuredClone(data),stats:[...bannerStats.values()]};
       if (version === bannerDirty) bannerDirty = 0;
       saved = true;
-      try { await cache.set('snapshot', data); }
+      try { await writeBannerCache(cache,'snapshot',bannerServerSnapshot); }
       catch (error) {
         console.error('Banner local save failed:', error);
         alert('Баннеры сохранены на сервере, но не удалось обновить локальный кэш.');
       }
+      return true;
     } catch (error) {
       console.error('Banner save failed:', error);
-      alert(error.status === 409 ? 'Баннеры изменились в другом окне. Ваши изменения не сохранены. Перезагрузите раздел перед повторным редактированием.' : 'Не удалось сохранить баннеры. Изменения не сохранены на сервере.');
+      alert(error.status === 409 ? 'Сохранённые данные баннеров обновились после загрузки. Черновик сохранён локально; изменения не записаны на сервер.' : 'Не удалось сохранить баннеры. Изменения не сохранены на сервере.');
+      return false;
     } finally {
       if (cache.namespace !== bannerScope().namespace) return;
       bannerSaving = false;
@@ -600,10 +744,11 @@
     }
   }
 
-  async function loadBannerStorage() {
+  async function loadBannerStorage({force=false}={}) {
     if (!elBannersFilters) return;
     const cache = bannerScope();
     if (bannerRuntimeScope !== cache.namespace) {
+      bannerRealtimeUnsubscribe?.();bannerRealtimeUnsubscribe=null;
       clearTimeout(bannerSaveTimer);
       bannerRuntimeScope = cache.namespace;
       bannersLoaded = false;
@@ -611,21 +756,35 @@
       bannerSaving = false;
       bannerLoadPromise = null;
       bannerRefreshWanted = false;
+      bannerEditorDrafts=new Map();
+      bannerStats=new Map();
+      bannerArchive=[];bannerServerSnapshot=null;bannerJournalPages.clear();bannerJournalCacheEpoch=null;
+      bannerStatsTouched.clear();bannerStatsSerial=0;
+      bannerJournalGeneration++;bannerEventOptions=[];bannerEventOptionsScope='';bannerToolbarSignature='';
+      bannerEventFilters.banner_id='';
+      bannerSettingsDraft=null;
+      bannerSettingsBase=null;
       applyBannerSnapshot({ revision: '0', enabled: false, drafts: [], placements: { hero: [] } });
     }
     if (bannerDirty || bannerSaving) { bannerRefreshWanted = true; return; }
     if (bannerLoadPromise) { bannerRefreshWanted = true; return bannerLoadPromise; }
     const current = () => cache.namespace === bannerScope().namespace;
     bannerLoadPromise = (async () => {
+      const restoreEditors=!bannersLoaded;
       if (!bannersLoaded) {
         let cached;
-        try { cached = await cache.get('snapshot'); }
+        try { cached = (await cache.getEntry('snapshot',{allowStale:true}))?.data; }
         catch (error) { console.error('Banner cache restore failed:', error); }
         if (!current()) return;
+        bannerEditorDrafts=new Map(Object.entries(await cache.get('editor-drafts') || {}));
         if (cached) { applyBannerSnapshot(cached); bannersLoaded = true; }
       }
-      let { data, canImportLegacy } = await apiJson('/api/admin/banners');
+      const statsRequestSerial=bannerStatsSerial;
+      const response=await apiJson('/api/admin/banners'+(!force && bannersLoaded?'?revision='+encodeURIComponent(bannerRevision)+'&access_key='+encodeURIComponent(bannerServerSnapshot?.access_key || ''):''));
+      let {data,canImportLegacy}=response;
+      if(response.unchanged)data={...bannerServerSnapshot,...data};
       if (!current()) return;
+      if(data.stats)data.stats=data.stats.map(item=>bannerStatsTouched.get(item.banner_id)>statsRequestSerial?bannerStats.get(item.banner_id):item);
       if (BigInt(data.revision) < BigInt(bannerRevision)) return;
       // Preserve the browser-only legacy banners once, without overwriting server records.
       const legacy = readBannerStorage();
@@ -644,13 +803,42 @@
         localStorage.setItem(MARKETING_BANNERS_STORAGE_KEY, JSON.stringify({ ...legacyRecord, migratedStoreId: data.store_id }));
       }
       if (bannerDirty || bannerSaving) { bannerRefreshWanted = true; return; }
-      try { await cache.set('snapshot', data); }
+      if(BigInt(data.revision)<BigInt(bannerRevision))return;
+      try { await writeBannerCache(cache,'snapshot',data); }
       catch (error) { console.error('Banner cache update failed:', error); }
       if (!current() || bannerDirty || bannerSaving || BigInt(data.revision) < BigInt(bannerRevision)) return;
+      if(data.stats)data.stats=data.stats.map(item=>bannerStatsTouched.get(item.banner_id)>statsRequestSerial && bannerStats.has(item.banner_id)?bannerStats.get(item.banner_id):item);
       applyBannerSnapshot(data);
+      if(bannerStatsSerial>statsRequestSerial)persistBannerCounters();
       bannersLoaded = true;
+      if(restoreEditors){
+        for(const id of bannerEditorDrafts.keys())if(getBannerDraftById(id))openBannerTab(id);
+        if(await cache.get('settings-editor'))await openBannerSettings();
+      }
       if (!bannerRealtimeUnsubscribe) bannerRealtimeUnsubscribe = window.AdminPersistentCache.realtime.subscribe('banners', () => ({}), message => {
-        if (['banners.event', 'banners.ready', 'banners.invalidate'].includes(message.type)) void loadBannerStorage().catch(console.error);
+        if(['banners.ready','banners.invalidate'].includes(message.type) && state.currentView==='banners' && state.bannerJournalOpen){
+          const journal=document.getElementById('bannerEventsJournal');
+          if(journal?.dataset.loading==='1')journal.dataset.refreshPending='1';
+          else void openBannerJournal(0,Number(journal?.dataset.latestEventId || 0)).catch(console.error);
+        }
+        if(message.type==='banners.event' && message.event?.event==='banner.stats.changed'){
+          const change=message.event.data;
+          if(Number(change.store_id)!==Number(data.store_id))return;
+          bannerStats.set(change.banner_id,{banner_id:change.banner_id,...change.stats});
+          bannerStatsTouched.set(change.banner_id,++bannerStatsSerial);
+          persistBannerCounters();
+          document.querySelectorAll('.banner-placement-card[data-banner-id],.banner-list-row[data-banner-id]').forEach(card=>{
+            if(card.dataset.bannerId===change.banner_id)window.SharedMarketingBanner.syncEngagement(card,change.stats);
+          });
+          if(['views_asc','views_desc','likes_asc','likes_desc','dislikes_asc','dislikes_desc'].includes(bannerListFilters.sort))sortBannerListRows();
+          if(state.currentView==='banners' && state.bannerJournalOpen){
+            const journal=document.getElementById('bannerEventsJournal');
+            if(journal?.dataset.loading==='1')journal.dataset.refreshPending='1';
+            else void openBannerJournal(0,Number(journal?.dataset.latestEventId || 0)).catch(console.error);
+          }
+          return;
+        }
+        if (['banners.event', 'banners.ready', 'banners.invalidate'].includes(message.type)) void loadBannerStorage({force:message.type!=='banners.ready' || message.reset_required===true}).catch(console.error);
         if (message.type === 'banners.error') console.error('Banner realtime failed:', message.error);
       });
     })().finally(() => {
@@ -1322,9 +1510,9 @@
     await apiJson('/api/admin/bonus/config', { method: 'PUT', body: payload });
   }
 
-  let bonusConfigSavingOverlay = null;
-  function ensureBonusConfigSavingOverlay() {
-    if (bonusConfigSavingOverlay) return bonusConfigSavingOverlay;
+  const savingOverlaysByHost = new WeakMap();
+  function ensureBonusConfigSavingOverlay(host = document.body) {
+    if (savingOverlaysByHost.has(host)) return savingOverlaysByHost.get(host);
     const overlay = document.createElement('div');
     overlay.className = 'shop-checkout-sending-overlay hidden';
     overlay.innerHTML = `
@@ -1333,8 +1521,8 @@
         <div class="shop-checkout-sending-text"></div>
       </div>
     `;
-    document.body.appendChild(overlay);
-    bonusConfigSavingOverlay = overlay;
+    host.appendChild(overlay);
+    savingOverlaysByHost.set(host, overlay);
     return overlay;
   }
 
@@ -1436,7 +1624,7 @@
   function getBannerDraftById(id) {
     const targetId = String(id || '').trim();
     if (!targetId) return null;
-    return (Array.isArray(state.bannersDrafts) ? state.bannersDrafts : []).find((item) => String(item?.id || '') === targetId) || null;
+    return [...(state.bannersDrafts || []),...bannerArchive].find((item) => String(item?.id || '') === targetId) || null;
   }
 
   function getBannerPlacementsByType(type = state.activeBannerType) {
@@ -1467,7 +1655,10 @@
       ...(state.bannerPlacements && typeof state.bannerPlacements === 'object' ? state.bannerPlacements : {}),
       [meta.key]: Array.isArray(bannerIds) ? bannerIds : [],
     }, state.bannersDrafts);
+    const editing=state.editingBannerId;
+    state.editingBannerId=null;
     persistBannerStorage();
+    state.editingBannerId=editing;
   }
 
   function clearBannerDragState() {
@@ -1480,7 +1671,7 @@
     }
     if (elBannersList) {
       elBannersList.classList.remove('is-drag-over');
-      elBannersList.querySelectorAll('.order-row').forEach((row) => {
+      elBannersList.querySelectorAll('.banner-list-row').forEach((row) => {
         row.classList.remove('is-dragging', 'is-drag-over');
       });
     }
@@ -1489,6 +1680,7 @@
   function addBannerToPlacement(bannerId, insertIndex = null) {
     const targetId = String(bannerId || '').trim();
     if (!targetId) return;
+    if (!bannerPublishedDrafts.has(targetId)) { alert('Сначала сохраните баннер.'); return; }
     const current = [...getBannerPlacementsByType()];
     if (current.includes(targetId)) return;
     if (typeof insertIndex === 'number' && insertIndex >= 0 && insertIndex <= current.length) {
@@ -1747,11 +1939,13 @@
   async function uploadBannerFilesNow(bannerId, files) {
     const banner = getBannerDraftById(bannerId);
     if (!banner) return;
+    const owner=tabsState.tabs.find(tab=>tab.type==='banner' && tab.id===banner.id),scope=bannerScope().namespace;
     const currentPhotos = Array.isArray(banner.photos) ? banner.photos : [];
     const canAdd = Math.max(0, 10 - currentPhotos.length);
     const selected = pickBannerImageFiles(files).slice(0, canAdd);
     if (!selected.length) return;
     const uploadResult = await apiUploadBannerImages(selected, { rbacNode: 'marketing.banners' });
+    if(scope!==bannerScope().namespace || !owner || !tabsState.tabs.includes(owner))return;
     const urls = Array.isArray(uploadResult?.urls) ? uploadResult.urls.filter(Boolean) : [];
     const sizes = Array.isArray(uploadResult?.sizes) ? uploadResult.sizes : [];
     if (!urls.length) return;
@@ -1776,7 +1970,8 @@
         };
       })
     );
-    persistBannerStorage();
+    const editing=state.editingBannerId;state.editingBannerId=banner.id;
+    persistBannerStorage();state.editingBannerId=editing;
   }
 
   function syncBannerTabTitle(bannerId, title) {
@@ -1859,8 +2054,11 @@
     return { width, height, ratio };
   }
 
-  function closeBannerPhotoModal() {
-    document.querySelectorAll('.product-photo-grid-modal-overlay[data-banner-photo-modal="1"]').forEach((el) => el.remove());
+  function closeBannerPhotoModal(immediate=false) {
+    document.querySelectorAll('.product-photo-grid-modal-overlay[data-banner-photo-modal="1"]').forEach(el=>{
+      if(immediate!==true && window.AppModal?.animateClose(el.querySelector('.product-photo-grid-modal-card'),{backdrop:el,onFinish:()=>el.remove()}))return;
+      el.remove();
+    });
   }
 
   function renderBannerPhotoRail(banner, isEditing = false) {
@@ -1992,7 +2190,7 @@
     if (bannerPhotosInput) {
       bannerPhotosInput.dataset.bannerId = String(banner.id || '');
     }
-    closeBannerPhotoModal();
+    closeBannerPhotoModal(true);
     const overlay = document.createElement('div');
     overlay.className = 'product-photo-grid-modal-overlay';
     overlay.setAttribute('data-banner-photo-modal', '1');
@@ -2105,6 +2303,7 @@
 
     overlay.appendChild(card);
     document.body.appendChild(overlay);
+    window.AppModal?.animateOpen(card,{backdrop:overlay});
     renderGrid();
     const onClose = () => closeBannerPhotoModal();
     card.querySelector('.product-photo-grid-modal-close')?.addEventListener('click', onClose);
@@ -2577,6 +2776,7 @@
   const subscriptionStorefrontPreviewImage = right$("#subscriptionStorefrontPreviewImage");
   const subscriptionStorefrontActiveSwitch = right$("#subscriptionStorefrontActiveSwitch");
   const subscriptionStorefrontBannerSwitch = right$("#subscriptionStorefrontBannerSwitch");
+  const subscriptionStoriesBannerSwitch = right$('#subscriptionStoriesBannerSwitch');
   const subscriptionStorefrontBackgroundColorInput = right$("#subscriptionStorefrontBackgroundColorInput");
   const subscriptionStorefrontBackgroundColorValue = right$("#subscriptionStorefrontBackgroundColorValue");
   const subscriptionStorefrontTitleInput = right$("#subscriptionStorefrontTitleInput");
@@ -2840,7 +3040,7 @@
     bannerInfoDeleteBtn.setAttribute('aria-label', 'Удалить');
   }
   if (bannerInfoEditBtn) {
-    bannerInfoEditBtn.textContent = 'Редактировать';
+    bannerInfoEditBtn.title = 'Сохранить';
   }
   if (bonusLevelInfoEditBtn) {
     bonusLevelInfoEditBtn.textContent = 'Редактировать';
@@ -4324,11 +4524,24 @@
     if (document.body?.classList?.contains('page-chat')) {
       chatRightForceEmpty = false;
     }
+    const previousTab = tabsState.tabs.find(item => item.key === tabsState.activeKey);
+    if(previousTab?.key!==key){
+      if(previousTab?.type==='banner' && ['banner_action','story_action'].includes(state.discountPickerTarget))closeDiscountPicker();
+      if(previousTab?.type==='banner-event')document.getElementById('bannerEngagementSettings')?.__shopProductPresentationCleanup?.();
+    }
+    if (previousTab?.retainedView === 'banners') {
+      if (previousTab.type === 'campaign-source') {
+        syncImportantMessageDraftFromForm();
+        previousTab.sourceDraft = structuredClone(state.importantMessageDraft);
+      } else if (['subscription-global-settings','subscription-info'].includes(previousTab.type)) {
+        previousTab.sourceDraft = structuredClone(state.subscriptionStorefrontSettingsDraft);
+      }
+    }
     const activationToken = ++tabsState.activationToken;
     tabsState.activeKey = key;
 
     // Keep center column in sync with active right-side tab.
-    const targetView = tab.type === 'discount' || tab.type === 'discount-promo-code'
+    const targetView = tab.retainedView || (tab.type === 'discount' || tab.type === 'discount-promo-code'
       ? 'discounts'
       : tab.type === 'category'
         ? 'filter-categories'
@@ -4348,7 +4561,7 @@
             ? 'subscription-info'
           : tab.type === 'subscription-info'
             ? 'subscription-info'
-          : 'clients';
+          : 'clients');
     if (state.currentView !== targetView) {
       switchView(targetView);
     }
@@ -4385,7 +4598,7 @@
     updateRightPanel();
   }
 
-  function ensureTab({ type = 'client', id, title, onActivate, activate = true }) {
+  function ensureTab({ type = 'client', id, title, onActivate, activate = true, retainedView = null }) {
     const key = buildTabKey(type, id);
     let tab = tabsState.tabs.find((t) => t.key === key);
     if (!tab) {
@@ -4395,6 +4608,7 @@
       tab.title = title;
       tab.onActivate = onActivate || tab.onActivate;
     }
+    tab.retainedView=retainedView;
     if (activate) {
       tabsState.activationToken += 1;
       setActiveTabKey(key);
@@ -4408,9 +4622,36 @@
   }
 
   async function closeTab(key) {
-    const idx = tabsState.tabs.findIndex((t) => t.key === key);
+    let idx = tabsState.tabs.findIndex((t) => t.key === key);
     if (idx === -1) return;
     const closedTab = tabsState.tabs[idx];
+    if(closedTab.type==='banner-settings'){
+      if(bannerSettingsSaving)return;
+      await persistBannerSettingsDraft(null);
+      bannerSettingsDraft=null;
+      bannerSettingsBase=null;
+    }
+    if(closedTab.type==='banner-event' && tabsState.activeKey===key)document.getElementById('bannerEngagementSettings')?.__shopProductPresentationCleanup?.();
+    if (closedTab.type === 'banner' && bannerPublishingIds.has(closedTab.id)) return;
+    if(closedTab.type==='banner'){
+      if(tabsState.activeKey===key && ['banner_action','story_action'].includes(state.discountPickerTarget))closeDiscountPicker();
+      const cache=bannerScope();
+      const previousDraft=bannerEditorDrafts.get(closedTab.id);
+      bannerEditorDrafts.delete(closedTab.id);
+      try{await persistBannerEditorDrafts();}
+      catch(error){
+        if(cache.namespace===bannerScope().namespace && previousDraft)bannerEditorDrafts.set(closedTab.id,previousDraft);
+        console.error(error);alert('Не удалось отменить локальные правки баннера.');return;
+      }
+      if(cache.namespace!==bannerScope().namespace)return;
+      if(state.bannersDrafts.some(item=>item.id===closedTab.id)){
+        const published=bannerPublishedDrafts.get(closedTab.id);
+        state.bannersDrafts=state.bannersDrafts.flatMap(item=>item.id!==closedTab.id?[item]:published?sanitizeBannerDrafts([published]):[]);
+        renderBannerFilters();renderBannerPlacement();renderBannerList();
+      }
+      idx=tabsState.tabs.findIndex(tab=>tab.key===key);
+      if(idx<0)return;
+    }
     const wasActive = tabsState.activeKey === key;
     window.__adminMobilePages?.forgetRightView('clients:' + key);
     tabsState.tabs.splice(idx, 1);
@@ -7474,6 +7715,7 @@
     state.importantMessageDraft = {
       ...state.importantMessageDraft,
       title: root?.querySelector('[data-important-field="title"]')?.value || '',
+      use_as_banner:root?.querySelector('[data-important-field="use_as_banner"]')?.checked === true,
       body: root?.querySelector('[data-important-field="body"]')?.value || '',
       link_url: root?.querySelector('[data-important-field="link_url"]')?.value ?? state.importantMessageDraft.link_url ?? '',
       action_type: root?.querySelector('[data-important-field="action_type"]')?.value
@@ -7708,15 +7950,9 @@
     const productTitle = getImportantProductSummaryText(item);
     const collectionItems = getImportantProductCollectionItems(item);
     const collectionCardsHtml = collectionItems.map((product) => buildImportantProductCollectionCardHtml(product)).join('');
-    return `
-      <article class="important-message-modal-view">
-        <div class="important-message-modal-media">
-          ${imageUrl
-            ? `<img src="${escapeHtml(imageUrl)}" alt="" />`
-            : '<div class="important-message-modal-media-fallback"><i class="fas fa-image"></i></div>'}
-        </div>
-        <section class="important-message-modal-sheet">
-          <h2 class="important-message-modal-title">${escapeHtml(item?.title || 'Без заголовка')}</h2>
+    return window.SharedMarketingBanner.buildPromoContent(item,{
+      imageUrl,
+      actionHtml:`
           ${promoDisplayCode ? `
             <div class="important-message-modal-promo">
               <div class="important-message-modal-promo-pill">
@@ -7743,11 +7979,10 @@
               <span>${escapeHtml(String(product?.title || `Товар #${Number(product?.id || 0)}`).trim())}</span>
             `).join('')}</div>` : ''}
           ` : ''}
-          <div class="important-message-modal-body">${escapeHtml(String(item?.body || ''))}</div>
-          ${actionType === 'product_collection' && collectionCardsHtml ? `<div class="important-message-modal-product-grid">${collectionCardsHtml}</div>` : ''}
-        </section>
-      </article>
-    `;
+      `,
+      productsHtml:actionType==='product_collection' && collectionCardsHtml?`<div class="important-message-modal-product-grid">${collectionCardsHtml}</div>`:'',
+      linkHtml:/^https?:\/\//i.test(item.link_url || '')?'<button class="shop-important-message-details__link-btn" type="button" aria-disabled="true"><span>Открыть</span><i class="fas fa-arrow-right" aria-hidden="true"></i></button>':'',
+    });
   }
 
   function openImportantMessageModal(id) {
@@ -7755,41 +7990,23 @@
     const item = state.importantMessages.find((entry) => Number(entry?.id || 0) === numericId);
     if (!item || !window.AppModal || typeof window.AppModal.open !== 'function') return;
     const modalEl = document.getElementById('appModal');
-    const modalBodyEl = window.AppModal.body;
+    const modalBodyEl=document.createElement('div');
+    modalBodyEl.className='marketing-banner-content marketing-banner-photo important-message-app-modal-body';
+    modalBodyEl.innerHTML=buildImportantMessageModalContent(item);
     let detachPromoParallax = null;
-    window.AppModal.open({
+    window.SharedProductDetails.open({
+      presentation:true,
       title: 'Promo рассылка',
-      content: buildImportantMessageModalContent(item),
-      showCancel: false,
-      showSave: false,
-      closeOnBackdrop: true,
-      onClose: () => {
+      content: modalBodyEl,
+      onBack: () => {
         if (typeof detachPromoParallax === 'function') detachPromoParallax();
-        modalEl?.classList.remove('important-message-app-modal');
+        modalEl?.classList.remove('important-message-app-modal','marketing-promo-presentation');
         modalBodyEl?.classList.remove('important-message-app-modal-body');
       },
     });
-    modalEl?.classList.add('important-message-app-modal');
+    modalEl?.classList.add('important-message-app-modal','marketing-promo-presentation');
     modalBodyEl?.classList.add('important-message-app-modal-body');
-    const imageEl = modalBodyEl?.querySelector?.('.important-message-modal-media img');
-    if (modalBodyEl && imageEl) {
-      let rafId = 0;
-      const updateParallax = () => {
-        rafId = 0;
-        imageEl.style.transform = `translateY(${Math.max(0, modalBodyEl.scrollTop || 0) * 0.8}px)`;
-      };
-      const onScroll = () => {
-        if (rafId) return;
-        rafId = requestAnimationFrame(updateParallax);
-      };
-      modalBodyEl.addEventListener('scroll', onScroll, { passive: true });
-      updateParallax();
-      detachPromoParallax = () => {
-        modalBodyEl.removeEventListener('scroll', onScroll);
-        if (rafId) cancelAnimationFrame(rafId);
-        imageEl.style.transform = '';
-      };
-    }
+    detachPromoParallax=window.SharedMarketingBanner.bindPromoScroll(modalBodyEl.querySelector('.marketing-promo-view'),modalEl);
   }
 
   function closeImportantMessageEditor() {
@@ -7811,6 +8028,7 @@
       .filter(Boolean);
     return {
       title: root?.querySelector('[data-important-field="title"]')?.value || '',
+      use_as_banner:root?.querySelector('[data-important-field="use_as_banner"]')?.checked === true,
       body: root?.querySelector('[data-important-field="body"]')?.value || '',
       link_url: root?.querySelector('[data-important-field="link_url"]')?.value ?? draft.link_url ?? '',
       image_url: root?.querySelector('[data-important-field="image_url"]')?.value
@@ -7906,6 +8124,14 @@
       state.importantMessagesEditingId = null;
       if (savedId > 0) state.importantMessagesSelectedId = savedId;
       await loadImportantMessages({ silent: true });
+      const sourceTab=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey && tab.type==='campaign-source');
+      if(sourceTab){
+        sourceTab.sourceDraft=null;
+        state.importantMessagesEditingId=savedId;
+        state.importantMessageDraft={...getImportantMessageDraft(savedId)};
+        renderImportantMessageEditor();
+        void loadBannerStorage().catch(console.error);
+      }
       return savedId;
     } catch (err) {
       console.error('save important message error:', err);
@@ -8713,7 +8939,7 @@
   function renderImportantMessageEditor() {
     importantTypeLabelObserver?.disconnect();
     if (!elImportantMessagesEditor) return;
-    const isImportantMessagesView = state.currentView === 'important-messages' && state.importantMessagesTab !== 'deleted';
+    const isImportantMessagesView = (state.currentView === 'important-messages' || tabsState.tabs.find(tab=>tab.key===tabsState.activeKey)?.type==='campaign-source') && state.importantMessagesTab !== 'deleted';
     const selectedId = Number(state.importantMessagesSelectedId || 0);
     const selected = selectedId > 0
       ? state.importantMessages.find((item) => Number(item?.id || 0) === selectedId)
@@ -8810,6 +9036,7 @@
         <div class="important-editor-heading">
           <div><strong>${Number(draft.id || 0) > 0 ? 'Редактор кампании' : 'Новая кампания'}</strong><span>Одна акция — несколько каналов</span></div>
         </div>
+        <label class="switch"><input class="switch-input" type="checkbox" data-important-field="use_as_banner"${draft.use_as_banner?' checked':''}><span class="switch-ui"></span><span>Использовать как баннер</span></label>
         <div class="settings-site-field important-editor-channels">
           <label class="field-label">КАНАЛЫ ПУБЛИКАЦИИ</label>
           <div class="important-channel-recipient-list">
@@ -10051,13 +10278,15 @@
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'stage-item';
-      btn.classList.toggle('is-active', state.currentView === 'banners' && state.activeBannerType === meta.key);
+      btn.classList.toggle('is-active', state.currentView === 'banners' && !state.bannerJournalOpen && !state.bannerArchiveOpen && state.activeBannerType === meta.key);
       btn.dataset.bannerType = meta.key;
       btn.innerHTML = `
         <span class="stage-meta stage-text"><b>${escapeHtml(meta.title)}</b></span>
         <span class="stage-count">${escapeHtml(String(count))}</span>
       `;
       btn.addEventListener('click', () => {
+        state.bannerArchiveOpen=false;
+        setBannerJournalVisible(false);
         state.activeBannerType = meta.key;
         state.activeBannerId = null;
         state.editingBannerId = null;
@@ -10076,6 +10305,243 @@
       });
       elBannersFilters.appendChild(btn);
     });
+    const journal=document.createElement('button');journal.type='button';journal.className='stage-item';
+    journal.classList.toggle('is-active',state.currentView==='banners' && state.bannerJournalOpen===true);
+    journal.innerHTML='<span class="stage-meta stage-text"><b>Журнал событий</b></span>';
+    journal.addEventListener('click',()=>void openBannerJournal().catch(error=>{console.error(error);showToast('Не удалось загрузить журнал баннеров');}));
+    elBannersFilters.append(journal);
+    const archive=document.createElement('button');archive.type='button';archive.className='stage-item';
+    archive.classList.toggle('is-active',state.currentView==='banners' && state.bannerArchiveOpen===true);
+    archive.innerHTML=`<span class="stage-meta stage-text"><b>Архив</b></span><span class="stage-count">${bannerArchive.length}</span>`;
+    archive.addEventListener('click',()=>{
+      state.bannerArchiveOpen=true;setBannerJournalVisible(false);
+      if(state.currentView!=='banners')openMarketingCenter('banners','Архив');
+      renderBannerList();syncBannerToolbar();updateRightPanel();
+    });elBannersFilters.append(archive);
+  }
+
+  function setBannerJournalVisible(visible) {
+    state.bannerJournalOpen=visible;
+    const layout=document.querySelector('[data-view-content="banners"] .banners-layout');
+    layout?.classList.toggle('hidden',visible);
+    document.getElementById('bannerEventsJournal')?.classList.toggle('hidden',!visible);
+    renderBannerFilters();
+    syncBannerToolbar();
+  }
+
+  function syncBannerToolbar(force=false) {
+    const host=document.getElementById('bannerToolbarControls');if(!host)return;
+    const visible=state.currentView==='banners';host.classList.toggle('hidden',!visible);
+    elBannersSwitchWrap?.classList.toggle('hidden',!visible || state.bannerJournalOpen===true || state.bannerArchiveOpen===true);
+    elBannersPlacementZone?.classList.toggle('hidden',state.bannerArchiveOpen===true);
+    if(!visible)return;
+    const journal=state.bannerJournalOpen===true,filters=journal?bannerEventFilters:bannerListFilters;
+    const filterCount=(journal?['period','content_type','event_type','visitor_type','banner_id']:['content_type','ownership','source']).filter(key=>filters[key]).length;
+    const filterButton=host.querySelector('[data-banner-filter-toggle]');
+    filterButton.dataset.filterCount=String(filterCount);
+    filterButton.setAttribute('aria-label',filterCount?`Фильтры: выбрано ${filterCount}`:'Фильтры');
+    if(elToolbarText)elToolbarText.textContent=journal?'Журнал событий':state.bannerArchiveOpen?'Архив баннеров':'Баннеры';
+    const search=host.querySelector('[data-banner-search]');
+    if(document.activeElement!==search)search.value=filters.q;
+    search.placeholder=journal?'Название, имя, телефон, ID':'Поиск по названию';
+    const bannerOptions=[...new Map([...bannerEventOptions,...[...bannerPublishedDrafts.values()].map(item=>({banner_id:item.id,title:item.title}))].map(item=>[item.banner_id,item])).values()];
+    const signature=JSON.stringify([journal,filters,bannerOptions]);if(!force && signature===bannerToolbarSignature)return;
+    bannerToolbarSignature=signature;
+    const types=[['photo','Фото / информация'],['stories','Истории'],['catalog','Товар / подборка'],['subscription','Подписка'],['campaign','Promo']];
+    const select=(key,title,options)=>`<label class="field-label">${title}<select class="control" data-banner-table-filter="${key}"><option value="">Все</option>${options.map(([value,label])=>`<option value="${escapeHtml(value)}"${filters[key]===value?' selected':''}>${escapeHtml(label)}</option>`).join('')}</select></label>`;
+    let markup=select('content_type','Тип содержимого',types);
+    if(journal){
+      markup=select('period','Период',[['today','Сегодня'],['yesterday','Вчера'],['week','Последние 7 дней'],['month','Последние 30 дней'],['custom','Свой диапазон']])+markup;
+      if(filters.period==='custom')markup+=`<label class="field-label">С даты<input class="control" type="date" data-banner-table-filter="from" value="${escapeHtml(filters.from)}"></label><label class="field-label">По дату включительно<input class="control" type="date" data-banner-table-filter="to" value="${escapeHtml(filters.to)}"></label>`;
+      markup+=select('event_type','Событие',[['view','Просмотр'],['like','Нравится'],['dislike','Не нравится'],['none','Снятие реакции']]);
+      markup+=select('visitor_type','Посетитель',[['customer','Клиент'],['guest','Гость'],['anonymous','Аноним'],['unknown','Тип не записан']]);
+      markup+=select('banner_id','Баннер',bannerOptions.map(item=>[item.banner_id,item.title || item.banner_id]));
+      const scope=bannerScope().namespace;
+      if(bannerEventOptionsScope!==scope && bannerEventOptionsLoading!==scope){
+        bannerEventOptionsLoading=scope;
+        void (async()=>{
+          const cache=bannerScope(),cached=(await cache.getEntry('journal-filter-options',{allowStale:true}))?.data;
+          if(cached)return {data:cached};
+          const result=await apiJson('/api/admin/banners/events/filters');
+          await writeBannerCache(cache,'journal-filter-options',result.data);return result;
+        })().then(({data})=>{
+          if(scope!==bannerScope().namespace)return;
+          bannerEventOptions=[...new Map([...bannerEventOptions,...data].map(item=>[item.banner_id,item])).values()];bannerEventOptionsScope=scope;syncBannerToolbar(true);
+        }).catch(error=>{console.error(error);showToast('Не удалось загрузить список баннеров для фильтра');}).finally(()=>{if(bannerEventOptionsLoading===scope)bannerEventOptionsLoading='';});
+      }
+    }else{
+      markup+=select('ownership','Источник',[['own','Собственный'],['linked','Связанный']]);
+      markup+=select('source','Связанный источник',[['subscription','Подписка'],['subscription_stories','Истории подписки'],['campaign','Promo']]);
+    }
+    const menu=host.querySelector('[data-banner-filter-menu]');
+    menu.innerHTML=markup+'<button type="button" class="btn" data-banner-filter-reset>Сбросить фильтры</button>';
+    syncDiscountEditorCustomSelects(menu,'select');
+    const sorts=journal?[['newest','Сначала новые'],['oldest','Сначала старые']]:[['newest','Сначала новые'],['oldest','Сначала старые'],['title_asc','Название: А → Я'],['title_desc','Название: Я → А'],['views_desc','Просмотры: больше'],['views_asc','Просмотры: меньше'],['likes_desc','Лайки: больше'],['likes_asc','Лайки: меньше'],['dislikes_desc','Дизлайки: больше'],['dislikes_asc','Дизлайки: меньше']];
+    host.querySelector('[data-banner-sort-menu]').innerHTML=sorts.map(([value,label])=>`<button type="button" class="cl-sort-option${filters.sort===value?' is-active':''}" data-banner-table-sort="${value}">${label}</button>`).join('');
+  }
+  function refreshBannerTable() {
+    clearTimeout(bannerSearchTimer);
+    if(state.currentView!=='banners')return;
+    syncBannerToolbar();
+    if(state.bannerJournalOpen)void openBannerJournal().catch(error=>{console.error(error);showToast('Не удалось загрузить события');});
+    else renderBannerList();
+  }
+  function bannerJournalQuery() {
+    const filters=bannerEventFilters,query=new URLSearchParams();
+    for(const key of ['q','content_type','event_type','visitor_type','banner_id','sort'])if(filters[key])query.set(key,filters[key]);
+    let from=null,to=null;
+    if(filters.period==='custom'){
+      if(filters.from)from=new Date(filters.from+'T00:00:00');
+      if(filters.to){to=new Date(filters.to+'T00:00:00');to.setDate(to.getDate()+1);}
+    }else if(filters.period){
+      from=new Date();from.setHours(0,0,0,0);to=new Date(from);to.setDate(to.getDate()+1);
+      if(filters.period==='yesterday'){from.setDate(from.getDate()-1);to.setDate(to.getDate()-1);}
+      if(filters.period==='week')from.setDate(from.getDate()-6);
+      if(filters.period==='month')from.setDate(from.getDate()-29);
+    }
+    if(from)query.set('from',from.toISOString());if(to)query.set('to',to.toISOString());
+    return query;
+  }
+  const bannerTableToolbar=document.getElementById('bannerToolbarControls');
+  bannerTableToolbar?.addEventListener('submit',event=>event.preventDefault());
+  bannerTableToolbar?.addEventListener('input',event=>{
+    if(!event.target.matches('[data-banner-search]'))return;
+    const filters=state.bannerJournalOpen?bannerEventFilters:bannerListFilters;filters.q=event.target.value.trim();
+    clearTimeout(bannerSearchTimer);bannerSearchTimer=setTimeout(refreshBannerTable,250);
+  });
+  bannerTableToolbar?.addEventListener('change',event=>{
+    const key=event.target.dataset.bannerTableFilter;if(!key)return;
+    const filters=state.bannerJournalOpen?bannerEventFilters:bannerListFilters;filters[key]=event.target.value;
+    refreshBannerTable();
+  });
+  bannerTableToolbar?.addEventListener('click',event=>{
+    const host=bannerTableToolbar,filters=state.bannerJournalOpen?bannerEventFilters:bannerListFilters;
+    const searchToggle=event.target.closest('[data-banner-search-toggle]');
+    if(searchToggle){const wrap=host.querySelector('[data-banner-search-wrap]'),open=wrap.classList.toggle('is-open');searchToggle.setAttribute('aria-expanded',String(open));const input=host.querySelector('[data-banner-search]');input.tabIndex=open?0:-1;if(open)input.focus();return;}
+    const toggle=event.target.closest('[data-banner-filter-toggle],[data-banner-sort-toggle]');
+    if(toggle){const filter=toggle.hasAttribute('data-banner-filter-toggle');const wrap=host.querySelector(filter?'[data-banner-filter-wrap]':'[data-banner-sort-wrap]');const open=filter?wrap.classList.toggle('is-open'):!wrap.querySelector('[data-banner-sort-menu]').classList.toggle('hidden');if(filter)wrap.querySelector('[data-banner-filter-menu]').classList.toggle('hidden',!open);toggle.setAttribute('aria-expanded',String(open));return;}
+    const sort=event.target.closest('[data-banner-table-sort]');if(sort){filters.sort=sort.dataset.bannerTableSort;host.querySelector('[data-banner-sort-menu]').classList.add('hidden');host.querySelector('[data-banner-sort-toggle]').setAttribute('aria-expanded','false');refreshBannerTable();return;}
+    if(event.target.closest('[data-banner-filter-reset]')){for(const key of Object.keys(filters))if(!['q','sort'].includes(key))filters[key]='';refreshBannerTable();}
+  });
+  document.addEventListener('click',event=>{
+    if(!bannerTableToolbar || bannerTableToolbar.contains(event.target))return;
+    bannerTableToolbar.querySelector('[data-banner-filter-wrap]').classList.remove('is-open');
+    bannerTableToolbar.querySelector('[data-banner-filter-menu]').classList.add('hidden');
+    bannerTableToolbar.querySelector('[data-banner-filter-toggle]').setAttribute('aria-expanded','false');
+    bannerTableToolbar.querySelector('[data-banner-sort-menu]').classList.add('hidden');
+    bannerTableToolbar.querySelector('[data-banner-sort-toggle]').setAttribute('aria-expanded','false');
+  });
+  function bannerVisitorLabel(event) {
+    return ({customer:'Клиент',guest:'Гость',anonymous:'Аноним'})[event.visitor_type] || (event.customer_id?'Клиент':'Посетитель (тип не записан)');
+  }
+  function bannerContentTypeLabel(banner) {
+    return ({photo:'Фото / информация',stories:'Истории',catalog:'Товар / подборка',subscription:'Подписка',campaign:'Promo-публикация'})[banner.contentType] || banner.contentType;
+  }
+  function createBannerEventCard(banner,showLabel=true) {
+    const button=document.createElement('button');button.type='button';button.className='btn banner-event-card';
+    const thumb=document.createElement('span');thumb.className='banner-event-thumb';
+    thumb.append(createBannerPlacementCard(banner,247.5));
+    const label=document.createElement('span');label.innerHTML=`${escapeHtml(banner.title)}<br><small class="muted">${escapeHtml(bannerContentTypeLabel(banner))}</small>`;
+    button.setAttribute('aria-label',banner.title);
+    button.append(thumb);if(showLabel)button.append(label);
+    button.addEventListener('click',event=>{event.stopPropagation();void previewActiveBanner({},banner).catch(error=>{console.error(error);showToast('Не удалось открыть предпросмотр баннера');});});
+    return button;
+  }
+  function renderBannerEventDetails(event) {
+    const host=document.getElementById('bannerEngagementSettings');host.__shopProductPresentationCleanup?.();
+    const label=({view:'Просмотр',like:'Нравится',dislike:'Не нравится',none:'Реакция снята'})[event.event_type];
+    const context=event.context || {};
+    const fields=[['Событие',label],['Дата и время',new Date(event.created_at).toLocaleString('ru-RU')],['Тип посетителя',bannerVisitorLabel(event)],['Имя',event.customer_name || '—'],['Телефон',event.customer_phone || '—'],['ID клиента',event.customer_id || '—'],['ID посетителя',event.visitor_id || '—'],['Магазин',event.store_id],['Размещение',context.placement==='hero'?'Главный баннер':context.placement || '—'],['Страница',context.page || '—'],['Баннер',event.banner.title],['Тип содержимого',bannerContentTypeLabel(event.banner)],['ID события',event.id]];
+    const content=document.createElement('section');content.className='banner-event-details';
+    content.innerHTML=`<h3>${escapeHtml(label)}</h3><div class="banner-event-person"><span class="client-avatar banner-event-avatar">${event.customer_photo?`<img src="${escapeHtml(event.customer_photo)}" alt="">`:'<i class="fas fa-user" aria-hidden="true"></i>'}</span><strong>${escapeHtml(event.customer_name || bannerVisitorLabel(event))}</strong></div>${fields.map(([title,value])=>`<div class="discount-info-row"><span class="discount-info-row-label">${escapeHtml(title)}</span><span class="discount-info-row-value">${escapeHtml(String(value))}</span></div>`).join('')}`;
+    content.append(createBannerEventCard(event.banner));
+    host.replaceChildren(content);
+  }
+
+  async function openBannerJournal(before=0,after=null) {
+    if(after!==null && (state.currentView!=='banners' || !state.bannerJournalOpen))return;
+    if(after!==null && !document.querySelector('#bannerEventsJournal tbody'))return openBannerJournal();
+    if(after===null)state.bannerArchiveOpen=false;
+    if(state.currentView!=='banners')openMarketingCenter('banners','Журнал событий');
+    let host=document.getElementById('bannerEventsJournal');
+    if(!host){host=document.createElement('div');host.id='bannerEventsJournal';host.className='banners-list-scroll';document.querySelector('[data-view-content="banners"]').append(host);}
+    if(after===null)setBannerJournalVisible(true);
+    const scope=bannerScope().namespace;
+    const initial=!before && after===null;
+    const generation=initial?++bannerJournalGeneration:bannerJournalGeneration;
+    const query=bannerJournalQuery(),queryKey=query.toString();
+    if(before)query.set('before',String(before));if(after!==null)query.set('after',String(after));
+    if(initial)host.dataset.loading='1';
+    const cache=bannerScope();
+    if(bannerJournalCacheEpoch===null){
+      const storedEpoch=await cache.get('journal-epoch');
+      if(scope!==bannerScope().namespace || generation!==bannerJournalGeneration)return;
+      if(bannerJournalCacheEpoch===null)bannerJournalCacheEpoch=storedEpoch || '1';
+    }
+    const cacheEpoch=bannerJournalCacheEpoch,feedKey='journal:'+(bannerServerSnapshot?.access_key || 'legacy')+':'+cacheEpoch+':'+queryKey,pageKey=feedKey+':before:'+before;
+    if(after===null){
+      let cached=bannerJournalPages.get(initial?feedKey:pageKey);
+      if(!cached){try{cached=(await cache.getEntry(initial?feedKey:pageKey,{allowStale:true}))?.data;}catch(error){console.error('Journal cache read failed:',error);}}
+      if(cached && scope===bannerScope().namespace && generation===bannerJournalGeneration){
+        bannerJournalPages.set(initial?feedKey:pageKey,cached);
+        host.dataset.loading='0';renderBannerJournalPage(host,cached,before,after);
+        if(initial)void openBannerJournal(0,Number(cached.live_cursor)).catch(error=>{console.error('Journal background sync failed:',error);showToast('Не удалось обновить журнал. Показаны сохранённые события.');});
+        return;
+      }
+    }
+    let data,live_cursor;
+    const requestKey=scope+':'+query;
+    if(!bannerJournalRequests.has(requestKey))bannerJournalRequests.set(requestKey,apiJson('/api/admin/banners/events?'+query).finally(()=>bannerJournalRequests.delete(requestKey)));
+    try{({data,live_cursor}=await bannerJournalRequests.get(requestKey));}
+    finally{if(initial && generation===bannerJournalGeneration)host.dataset.loading='0';}
+    if(scope!==bannerScope().namespace || generation!==bannerJournalGeneration || cacheEpoch!==bannerJournalCacheEpoch || queryKey!==bannerJournalQuery().toString())return;
+    const record={data,live_cursor},old=bannerJournalPages.get(feedKey);
+    const merged=new Map((old?.data || []).map(event=>[event.id,event]));data.forEach(event=>merged.set(event.id,event));
+    const direction=bannerEventFilters.sort==='oldest'?1:-1;
+    const feed={data:[...merged.values()].sort((a,b)=>direction*(new Date(a.created_at)-new Date(b.created_at) || Number(a.id)-Number(b.id))),
+      live_cursor:Math.max(Number(old?.live_cursor || 0),...data.map(event=>Number(event.id)),after!==null && data.length===100?0:Number(live_cursor || 0)),
+      has_more:after!==null?old?.has_more===true:data.length===100,next_cursor:after!==null?old?.next_cursor:data[data.length-1]?.id};
+    bannerJournalPages.set(feedKey,feed);bannerJournalPages.set(pageKey,record);
+    void writeBannerCache(cache,feedKey,feed).catch(error=>console.error('Journal cache write failed:',error));
+    if(after===null)void writeBannerCache(cache,pageKey,record).catch(console.error);
+    renderBannerJournalPage(host,{data,live_cursor},before,after);
+  }
+
+  function renderBannerJournalPage(host,record,before=0,after=null) {
+    const {data,live_cursor}=record,initial=!before && after===null;
+    const hasMore=record.has_more ?? data.length===100,nextCursor=record.next_cursor ?? data[data.length-1]?.id;
+    if(initial){host.dataset.latestEventId=String(live_cursor);host.innerHTML='<table class="settings-print-api-table"><thead><tr><th>Клиент</th><th>Событие</th><th>Баннер</th><th>Время</th></tr></thead><tbody></tbody></table>';host.scrollTop=0;const panel=host.closest('.panel-body');if(panel)panel.scrollTop=0;}
+    if(!host.querySelector('tbody'))return;
+    if(after===null)host.querySelector('[data-banner-events-more]')?.remove();
+    const viewport=host.scrollHeight>host.clientHeight?host:host.closest('.panel-body') || host;
+    const anchor=after!==null?[...host.querySelectorAll('tbody tr')].find(row=>row.getBoundingClientRect().bottom>=viewport.getBoundingClientRect().top):null;
+    const anchorTop=anchor?.getBoundingClientRect().top;
+    const rows=document.createDocumentFragment();
+    for(const event of data){
+      if(host.querySelector(`[data-banner-event-id="${Number(event.id)}"]`))continue;
+      host.dataset.latestEventId=String(Math.max(Number(host.dataset.latestEventId || 0),Number(event.id)));
+      const row=document.createElement('tr'),banner=event.banner;
+      row.dataset.bannerEventId=event.id;
+      row.dataset.createdAt=String(new Date(event.created_at).getTime());
+      const icon={view:'eye',like:'thumbs-up',dislike:'thumbs-down',none:'minus'}[event.event_type];
+      const label={view:'Просмотр',like:'Нравится',dislike:'Не нравится',none:'Реакция снята'}[event.event_type];
+      row.innerHTML=`<td><div class="banner-event-person"><span class="client-avatar banner-event-avatar">${event.customer_photo?`<img src="${escapeHtml(event.customer_photo)}" alt="">`:'<i class="fas fa-user" aria-hidden="true"></i>'}<i class="fas fa-${icon} banner-event-mark" data-event-type="${escapeHtml(event.event_type)}" aria-hidden="true"></i></span><span>${escapeHtml(event.customer_name || bannerVisitorLabel(event))}<br><span class="muted">${escapeHtml(event.customer_phone || '')}</span></span></div></td><td>${label}</td><td data-banner-event-banner></td><td>${escapeHtml(new Date(event.created_at).toLocaleString('ru-RU'))}</td>`;
+      row.querySelector('[data-banner-event-banner]').append(createBannerEventCard(banner));
+      row.addEventListener('click',()=>ensureTab({type:'banner-event',id:String(event.id),title:label+': '+(event.customer_name || bannerVisitorLabel(event)),retainedView:'banners',onActivate:()=>renderBannerEventDetails(event)}));
+      rows.append(row);
+    }
+    const tbody=host.querySelector('tbody'),direction=bannerEventFilters.sort==='oldest'?1:-1;
+    for(const row of [...rows.children]){
+      const next=[...tbody.children].find(existing=>direction*(Number(row.dataset.createdAt)-Number(existing.dataset.createdAt) || Number(row.dataset.bannerEventId)-Number(existing.dataset.bannerEventId))<0);
+      tbody.insertBefore(row,next || null);
+    }
+    if(anchor)viewport.scrollTop+=anchor.getBoundingClientRect().top-anchorTop;
+    if(after!==null && data.length<100)host.dataset.latestEventId=String(Math.max(Number(host.dataset.latestEventId),Number(live_cursor)));
+    if(initial && host.dataset.refreshPending==='1'){delete host.dataset.refreshPending;void openBannerJournal(0,Number(host.dataset.latestEventId)).catch(console.error);}
+    if(after!==null && data.length===100)void openBannerJournal(0,Number(host.dataset.latestEventId)).catch(console.error);
+    if(data.length)host.querySelector('.empty-hint')?.remove();
+    if(!data.length && !before && after===null)host.insertAdjacentHTML('beforeend','<div class="empty-hint">Событий пока нет</div>');
+    if(hasMore && after===null){const more=document.createElement('button');more.type='button';more.className='btn';more.dataset.bannerEventsMore='';more.textContent='Показать ещё';more.onclick=()=>{more.disabled=true;void openBannerJournal(nextCursor).catch(error=>{console.error(error);more.disabled=false;});};host.append(more);}
   }
 
   function syncBonusMenuState() {
@@ -14408,48 +14874,70 @@
     setBonusConfigSaving(false);
   }
 
+  function getVisibleBannerList() {
+    const filters=bannerListFilters;
+    const drafts=(state.bannerArchiveOpen?bannerArchive:getBannerDraftsByType())
+      .filter(banner=>!filters.q || banner.title.toLocaleLowerCase('ru-RU').includes(filters.q.toLocaleLowerCase('ru-RU')))
+      .filter(banner=>!filters.content_type || banner.contentType===filters.content_type)
+      .filter(banner=>!filters.ownership || (filters.ownership==='own'?!banner.source:!!banner.source))
+      .filter(banner=>!filters.source || banner.source?.type===filters.source);
+    return drafts.sort((a,b)=>{
+      const sort=filters.sort;
+      if(sort.startsWith('title_'))return (sort.endsWith('_asc')?1:-1)*a.title.localeCompare(b.title,'ru') || a.id.localeCompare(b.id);
+      if(['newest','oldest'].includes(sort))return (sort==='oldest'?1:-1)*(Number(a.createdAt)-Number(b.createdAt)) || a.id.localeCompare(b.id);
+      const [key,direction]=sort.split('_');
+      return (direction==='asc'?1:-1)*(Number(bannerStats.get(a.id)?.[key] || 0)-Number(bannerStats.get(b.id)?.[key] || 0)) || a.id.localeCompare(b.id);
+    });
+  }
+  function sortBannerListRows() {
+    const tbody=elBannersList?.querySelector('tbody');if(!tbody)return;
+    const viewport=elBannersList.closest('.panel-body'),scrollTop=viewport?.scrollTop;
+    const rows=new Map([...tbody.children].map(row=>[row.dataset.bannerId,row]));
+    getVisibleBannerList().forEach((banner,index)=>{const row=rows.get(banner.id);if(row && tbody.children[index]!==row)tbody.insertBefore(row,tbody.children[index] || null);});
+    if(viewport)viewport.scrollTop=scrollTop;
+  }
   function renderBannerList() {
     if (!elBannersList) return;
     elBannersList.innerHTML = '';
 
-    const drafts = getBannerDraftsByType().filter(banner => !isBannerPlaced(banner.id, banner.type));
+    const drafts = getVisibleBannerList();
+    const table=document.createElement('table');table.className='settings-print-api-table';
+    table.innerHTML='<thead><tr><th>Превью</th><th>Данные</th><th>Размещение</th><th>Просмотры</th><th aria-label="Лайки"><i class="fas fa-thumbs-up" aria-hidden="true"></i></th><th aria-label="Дизлайки"><i class="fas fa-thumbs-down" aria-hidden="true"></i></th></tr></thead><tbody></tbody>';
+    elBannersList.append(table);const tbody=table.querySelector('tbody');
     if (!drafts.length) {
       if (elBannersEmptyHint) {
-        elBannersEmptyHint.textContent = getPlacedBannerDraftsByType().length
-          ? 'Все баннеры размещены. Перетащите баннер из ленты сюда, чтобы вернуть его в список.'
-          : 'Пока нет баннеров. Нажмите «+» для создания.';
+        elBannersEmptyHint.textContent = 'Пока нет баннеров. Нажмите «+» для создания.';
+        if(state.bannerArchiveOpen)elBannersEmptyHint.textContent='Архив пуст';
         elBannersEmptyHint.classList.remove('hidden');
+        if(bannerListFilters.q || bannerListFilters.content_type || bannerListFilters.ownership || bannerListFilters.source)elBannersEmptyHint.textContent='По выбранным фильтрам баннеров нет';
       }
       return;
     }
     if (elBannersEmptyHint) elBannersEmptyHint.classList.add('hidden');
 
     drafts.forEach((banner) => {
-      const meta = getBannerTypeMeta(banner.type);
-      const isPlaced = isBannerPlaced(banner.id, banner.type);
-      const row = document.createElement('div');
-      row.className = 'order-row';
-      row.draggable = true;
+      const isPlaced = !banner.archivedAt && isBannerPlaced(banner.id, banner.type);
+      const row = document.createElement('tr');
+      row.className = 'banner-list-row';
+      row.draggable = !banner.archivedAt;
       row.dataset.bannerId = banner.id;
       row.setAttribute('role', 'button');
       row.setAttribute('tabindex', '0');
       row.classList.toggle('is-banner-placed', isPlaced);
       row.classList.toggle('is-active', String(state.activeBannerId || '') === String(banner.id));
-      row.innerHTML = `
-        <div class="order-icon"><i class="${escapeHtml(meta.icon)}"></i></div>
-        <div class="order-mid">
-          <strong>${escapeHtml(banner.title)}</strong>
-          <div class="muted">${banner.kind === 'subscription' ? 'Блок подписки' : escapeHtml(meta.singular)}</div>
-        </div>
-        ${isPlaced ? '<div class="banner-row-badge">Размещён</div>' : ''}
-      `;
+      const source=({subscription:'Подписка',subscription_stories:'Истории подписки',campaign:'Promo'})[banner.source?.type] || 'Собственный';
+      row.innerHTML=`<td data-banner-table-preview></td><td><strong>${escapeHtml(banner.title)}</strong><div class="muted">${escapeHtml(bannerContentTypeLabel(banner))}</div><small class="muted">${escapeHtml(source)}</small></td><td>${banner.archivedAt?'В архиве':isPlaced?'На витрине':'Не размещён'}</td><td data-banner-count="views"></td><td data-banner-count="likes"></td><td data-banner-count="dislikes"></td>`;
+      row.querySelector('[data-banner-table-preview]').append(createBannerEventCard(banner,false));
+      window.SharedMarketingBanner.syncEngagement(row,bannerStats.get(banner.id));
       row.addEventListener('click', () => openBannerTab(banner.id));
       row.addEventListener('keydown', (event) => {
+        if(event.target!==row)return;
         if (event.key !== 'Enter' && event.key !== ' ') return;
         event.preventDefault();
         openBannerTab(banner.id);
       });
       row.addEventListener('dragstart', (event) => {
+        if(banner.archivedAt){event.preventDefault();return;}
         state.bannerDragState = { source: 'list', bannerId: banner.id };
         row.classList.add('is-dragging');
         if (event.dataTransfer) {
@@ -14460,7 +14948,7 @@
       row.addEventListener('dragend', () => {
         clearBannerDragState();
       });
-      elBannersList.appendChild(row);
+      tbody.appendChild(row);
     });
   }
 
@@ -14474,31 +14962,16 @@
     renderBannerPlacement();
   }
 
-  function renderBannerPlacement() {
-    if (!elBannersPlacementTrack) return;
-    elBannersPlacementTrack.innerHTML = '';
-
-    const placedDrafts = getPlacedBannerDraftsByType();
-    const placementBody = elBannersPlacementZone?.querySelector('.banners-placement-body');
-    const placementTrackHeight = Math.round(elBannersPlacementTrack.clientHeight || 0);
-    const placementBodyHeight = Math.round(placementBody?.clientHeight || 0);
-    const cardHeight = Math.max(104, placementTrackHeight || placementBodyHeight || 0);
-    if (elBannersPlacementZone) {
-      elBannersPlacementZone.classList.toggle('is-empty', placedDrafts.length === 0);
-    }
-
-    placedDrafts.forEach((banner, index) => {
+  function createBannerPlacementCard(banner,cardHeight) {
       const meta = getBannerTypeMeta(banner.type);
       const ratio = getBannerAspectRatioDimensions(banner.aspectRatio, banner.type);
-      const cardWidth = Math.max(132, Math.round(cardHeight * (ratio.width / ratio.height)));
-      const previewPhoto = Array.isArray(banner.photos) ? String(banner.photos[0] || '').trim() : '';
+      const cardWidth = Math.round(cardHeight * (ratio.width / ratio.height));
+      const previewPhoto = banner.previewPhoto || banner.sourceData?.image_url || (Array.isArray(banner.photos) ? String(banner.photos[0] || '').trim() : '');
       const card = document.createElement('div');
       card.className = 'banner-placement-card';
       const titlePosition = normalizeBannerTitlePosition(banner.titlePosition);
       const showTitleOnCard = banner.showTitleOnCard === true && String(banner.title || '').trim() !== '';
-      card.draggable = true;
       card.dataset.bannerId = banner.id;
-      card.dataset.placementIndex = String(index);
       card.style.height = `${cardHeight}px`;
       card.style.width = `${cardWidth}px`;
       card.style.flex = `0 0 ${cardWidth}px`;
@@ -14526,34 +14999,31 @@
         </div>
       `.trim();
 
-      if (banner.kind === 'subscription' && subscriptionStorefrontPreview) {
-        const preview = subscriptionStorefrontPreview.cloneNode(true);
-        const settings = banner.subscription;
-        preview.style.cssText = `position:absolute;inset:0;width:440px;height:247.5px;max-width:none;transform-origin:top left;transform:scale(${cardHeight / 247.5});background:${settings.background_color};pointer-events:none;box-shadow:none`;
-        const title = preview.querySelector('#subscriptionStorefrontPreviewTitle');
-        title.textContent = settings.title;
-        title.style.fontSize = `${settings.title_font_size}px`;
-        title.style.color = settings.title_color;
-        const description = preview.querySelector('#subscriptionStorefrontPreviewDescription');
-        description.textContent = settings.description || '';
-        description.style.fontSize = `${settings.description_font_size}px`;
-        description.style.color = settings.description_color;
-        const button = preview.querySelector('#subscriptionStorefrontPreviewButton');
-        button.style.background = settings.button_color;
-        button.style.color = subscriptionStorefrontContrastColor(settings.button_color);
-        preview.querySelector('#subscriptionStorefrontPreviewButtonText').textContent = settings.button_text;
-        const image = preview.querySelector('#subscriptionStorefrontPreviewImage');
-        image.src = settings.image_url || '';
-        image.classList.toggle('hidden', !settings.image_url);
-        const icon = preview.querySelector('#subscriptionStorefrontPreviewButtonIcon');
-        icon.src = settings.button_icon_url || '';
-        icon.classList.toggle('hidden', !settings.button_icon_url);
-        preview.querySelector('#subscriptionStorefrontPreviewChevron').classList.toggle('hidden', Boolean(settings.button_icon_url));
-        preview.removeAttribute('id');
-        preview.querySelectorAll('[id]').forEach(element => element.removeAttribute('id'));
-        card.replaceChildren(preview);
+      if (banner.source?.type === 'subscription' && banner.sourceData && banner.previewMode === 'source' && subscriptionStorefrontPreview) {
+        card.replaceChildren(buildBannerSubscriptionPreview(banner,cardHeight / 247.5));
       }
 
+      card.append(window.SharedMarketingBanner.createEngagement(banner.engagement || bannerEngagement,bannerStats.get(banner.id),false));
+      return card;
+  }
+
+  function renderBannerPlacement() {
+    if (!elBannersPlacementTrack) return;
+    const placementScrollLeft=elBannersPlacementTrack.scrollLeft;
+    elBannersPlacementTrack.innerHTML = '';
+
+    const placedDrafts = getPlacedBannerDraftsByType();
+    const placementBody = elBannersPlacementZone?.querySelector('.banners-placement-body');
+    const placementTrackHeight = Math.round(elBannersPlacementTrack.clientHeight || 0);
+    const placementBodyHeight = Math.round(placementBody?.clientHeight || 0);
+    const cardHeight = Math.max(104, placementTrackHeight || placementBodyHeight || 0);
+    if (elBannersPlacementZone) {
+      elBannersPlacementZone.classList.toggle('is-empty', placedDrafts.length === 0);
+    }
+
+    placedDrafts.forEach((banner, index) => {
+      const card=createBannerPlacementCard(banner,cardHeight);
+      card.draggable=true;card.dataset.placementIndex=String(index);
       card.addEventListener('click', () => openBannerTab(banner.id));
       card.addEventListener('dragstart', (event) => {
         state.bannerDragState = { source: 'placement', bannerId: banner.id, index };
@@ -14622,6 +15092,7 @@
       clearBannerDragState();
     });
     elBannersPlacementTrack.appendChild(addCard);
+    elBannersPlacementTrack.scrollLeft=placementScrollLeft;
 
   }
 
@@ -14696,7 +15167,7 @@
         <span class="banner-picker-check"><i class="fas fa-check"></i></span>
         <span class="banner-picker-row-copy">
           <span class="banner-picker-row-title">${escapeHtml(banner.title)}</span>
-          <span class="banner-picker-row-meta">${banner.kind === 'subscription' ? 'Блок подписки' : escapeHtml(meta.singular)}</span>
+          <span class="banner-picker-row-meta">${banner.source ? 'Связанный баннер' : escapeHtml(meta.singular)}</span>
         </span>
       `;
       row.addEventListener('click', () => {
@@ -14769,7 +15240,8 @@
       bannerTitleInput.disabled = !isEditing;
     }
     if (bannerDescriptionInput) {
-      bannerDescriptionInput.value = current?.description || '';
+      bannerDescriptionInput.value = current?.source ? current.sourceData?.description || '' : current?.description || '';
+      bannerDescriptionInput.readOnly = !!current?.source;
       bannerDescriptionInput.disabled = !isEditing;
       adjustBannerDescriptionHeight();
     }
@@ -14801,18 +15273,665 @@
       bannerPhotoStretchSwitch.checked = current?.stretchPhoto === true;
       bannerPhotoStretchSwitch.disabled = !isEditing;
     }
+    renderBannerCoverSettings(current,isEditing);
+    renderBannerContentSettings(current,isEditing);
     renderBannerAspectRatioPicker(current, isEditing);
     renderBannerPhotoRail(current, isEditing);
-    if (bannerInfoEditBtn) {
-      bannerInfoEditBtn.textContent = isEditing ? 'Сохранить' : 'Редактировать';
+    syncBannerTabSaving();
+  }
+
+  function buildBannerSubscriptionPreview(banner,scale) {
+    const preview = subscriptionStorefrontPreview.cloneNode(true);
+    const settings = banner.sourceData;
+    preview.style.cssText = `position:absolute;inset:0;width:440px;height:247.5px;max-width:none;transform-origin:top left;transform:scale(${scale});background:${settings.background_color};pointer-events:none;box-shadow:none;border-radius:0;text-align:left`;
+    const title = preview.querySelector('#subscriptionStorefrontPreviewTitle');
+    title.textContent = settings.title;
+    title.style.fontSize = `${settings.title_font_size}px`;
+    title.style.color = settings.title_color;
+    const description = preview.querySelector('#subscriptionStorefrontPreviewDescription');
+    description.textContent = settings.description || '';
+    description.style.fontSize = `${settings.description_font_size}px`;
+    description.style.color = settings.description_color;
+    const button = preview.querySelector('#subscriptionStorefrontPreviewButton');
+    button.style.background = settings.button_color;
+    button.style.color = subscriptionStorefrontContrastColor(settings.button_color);
+    preview.querySelector('#subscriptionStorefrontPreviewButtonText').textContent = settings.button_text;
+    const image = preview.querySelector('#subscriptionStorefrontPreviewImage');
+    image.src = settings.image_url || '';
+    image.classList.toggle('hidden', !settings.image_url);
+    const icon = preview.querySelector('#subscriptionStorefrontPreviewButtonIcon');
+    icon.src = settings.button_icon_url || '';
+    icon.classList.toggle('hidden', !settings.button_icon_url);
+    preview.querySelector('#subscriptionStorefrontPreviewChevron').classList.toggle('hidden', Boolean(settings.button_icon_url));
+    preview.removeAttribute('id');
+    preview.querySelectorAll('[id]').forEach(element => element.removeAttribute('id'));
+    return preview;
+  }
+
+  let bannerCoverResizeObserver;
+  function renderBannerCoverSettings(banner,editing) {
+    const host=document.getElementById('bannerCoverSettings');
+    if(!host || !banner)return;
+    const photo=banner.previewPhoto || banner.sourceData?.image_url || banner.photos?.[0] || '';
+    host.innerHTML=`<label class="banner-cover-upload" aria-label="Загрузить обложку">
+      ${photo?`<img src="${escapeHtml(photo)}" alt="Обложка баннера">`:'<span><i class="fas fa-plus" aria-hidden="true"></i><br>Загрузить обложку</span>'}
+      <input type="file" accept="image/*" class="hidden" data-banner-cover-file${editing?'':' disabled'}>
+    </label>${banner.source?`<label class="banner-cover-source"><input type="checkbox" data-banner-cover-source${banner.previewMode==='source'?' checked':''}${editing && banner.sourceReadable!==false?'':' disabled'}> Использовать оформление источника</label>`:''}`;
+    bannerCoverResizeObserver?.disconnect();
+    if(banner.source?.type==='subscription' && banner.previewMode==='source' && banner.sourceData && subscriptionStorefrontPreview){
+      const cover=host.querySelector('.banner-cover-upload');
+      const preview=buildBannerSubscriptionPreview(banner,cover.clientWidth/440);
+      cover.querySelector('img,span')?.remove();
+      cover.prepend(preview);
+      bannerCoverResizeObserver ??= new ResizeObserver(([entry])=>{
+        const current=entry.target.firstElementChild;
+        if(current)current.style.transform=`scale(${entry.contentRect.width/440})`;
+      });
+      bannerCoverResizeObserver.observe(cover);
     }
   }
+
+  async function cropBannerCover(file,{aspectRatio=16/9,outputWidth=1600,title='Обложка баннера'}={}) {
+    const controller=new AbortController();
+    const content=document.createElement('div');
+    content.className='marketing-banner-content banner-cover-crop';
+    const confirm=document.createElement('button');
+    confirm.type='button';confirm.className='icon-btn banner-cover-crop-confirm';
+    confirm.innerHTML='<i class="fas fa-check" aria-hidden="true"></i>';
+    confirm.setAttribute('aria-label','Применить кадрирование');
+    let modal;
+    await window.SharedProductDetails.open({presentation:true,title,content,
+      onOpen:node=>{
+        modal=node;modal.classList.add('banner-cover-crop-dialog');
+        modal.querySelector('.app-modal-header').append(confirm);
+      },
+      onBack:()=>{controller.abort();confirm.remove();modal?.classList.remove('banner-cover-crop-dialog');},
+    });
+    try {
+      return await window.cropProfilePhoto(file,{container:content,saveButton:confirm,signal:controller.signal,aspectRatio,outputWidth,cornerRadius:parseFloat(getComputedStyle(content).getPropertyValue('--marketing-banner-radius'))});
+    } finally {
+      if(!controller.signal.aborted)await window.AppModal.close('crop');
+    }
+  }
+
+  let bannerCoverBusy=false;
+  let bannerContentImageBusy=false;
+  let bannerContentImageTask=null;
+  function updateBannerContentImage(file) {
+    if(bannerContentImageTask)return bannerContentImageTask;
+    const task=performBannerContentImageUpdate(file);
+    bannerContentImageTask=task;
+    return task.finally(()=>{if(bannerContentImageTask===task)bannerContentImageTask=null;});
+  }
+  async function performBannerContentImageUpdate(file) {
+    const banner=getBannerDraftById(state.activeBannerId);
+    if(!banner || state.editingBannerId!==banner.id || bannerContentImageBusy)return;
+    const scope=bannerScope().namespace;
+    const owner=tabsState.tabs.find(tab=>tab.type==='banner' && tab.id===banner.id);
+    const original=banner.contentImageOriginal || banner.contentImage;
+    const replacing=!!file;
+    bannerContentImageBusy=true;
+    try {
+      if(!file){
+        const response=await fetch(original);
+        if(!response.ok)throw new Error('BANNER_CONTENT_ORIGINAL_UNAVAILABLE');
+        const blob=await response.blob();
+        file=new File([blob],'banner-content-original',{type:blob.type});
+      }
+      const current=()=>scope===bannerScope().namespace && owner && tabsState.tabs.includes(owner) && state.editingBannerId===banner.id;
+      if(!current())return;
+      const cropped=await cropBannerCover(file,{aspectRatio:3/4,outputWidth:1200,title:'Фото содержимого'});
+      if(!cropped || !current())return;
+      const uploaded=await apiUploadBannerImages(replacing?[file,cropped]:[cropped],{rbacNode:'marketing.banners'});
+      if(!current())return;
+      const urls=uploaded.urls;
+      if(!urls?.[0] || replacing && !urls[1])throw new Error('BANNER_CONTENT_UPLOAD_FAILED');
+      const draft=getBannerDraftById(banner.id);
+      if(!draft)return;
+      draft.contentImageOriginal=replacing?urls[0]:original;
+      draft.contentImage=urls[replacing?1:0];
+      persistBannerStorage();
+      if(state.activeBannerId===banner.id)renderBannerContentSettings(draft,true);
+      return true;
+    }catch(error){console.error('Banner content crop failed:',error);alert('Не удалось подготовить фото содержимого.');}
+    finally{bannerContentImageBusy=false;}
+  }
+  document.getElementById('bannerCoverSettings')?.addEventListener('change',event=>{
+    const banner=getBannerDraftById(state.activeBannerId);
+    if(!banner || state.editingBannerId!==banner.id || bannerCoverBusy)return;
+    const fromSource=event.target.matches('[data-banner-cover-source]');
+    if(!fromSource && !event.target.matches('[data-banner-cover-file]'))return;
+    if(fromSource && banner.source?.type==='subscription'){
+      banner.previewMode=event.target.checked?'source':'image';
+      persistBannerStorage();
+      renderBannerCoverSettings(banner,true);
+      renderBannerPlacement();return;
+    }
+    if(fromSource && !event.target.checked){
+      banner.previewMode='image';persistBannerStorage();renderBannerPlacement();return;
+    }
+    void updateBannerCover(event.target.files?.[0],fromSource);
+  });
+  async function updateBannerCover(file,fromSource=false) {
+    const banner=getBannerDraftById(state.activeBannerId);
+    if(!banner || state.editingBannerId!==banner.id || bannerCoverBusy)return;
+    const scope=bannerScope().namespace;
+    const owner=tabsState.tabs.find(tab=>tab.type==='banner' && tab.id===banner.id);
+    bannerCoverBusy=true;
+    try {
+      if(fromSource){
+        const photo=banner.sourceData?.image_url;
+        if(!photo)throw new Error('BANNER_SOURCE_PHOTO_MISSING');
+        const response=await fetch(photo);
+        if(!response.ok)throw new Error('BANNER_SOURCE_PHOTO_FAILED');
+        const blob=await response.blob();file=new File([blob],'banner-source',{type:blob.type});
+      }
+      if(!file)return;
+      if(scope!==bannerScope().namespace)return;
+      const cropped=await cropBannerCover(file);
+      if(!cropped || scope!==bannerScope().namespace || !owner || !tabsState.tabs.includes(owner))return;
+      const uploaded=await apiUploadBannerImages([cropped],{rbacNode:'marketing.banners'});
+      if(scope!==bannerScope().namespace || !tabsState.tabs.includes(owner))return;
+      const current=getBannerDraftById(banner.id);
+      if(!current)return;
+      if(!uploaded.urls?.[0])throw new Error('BANNER_COVER_UPLOAD_FAILED');
+      current.previewPhoto=uploaded.urls[0];current.previewMode=fromSource?'source':'image';
+      current.stretchPhoto=true;
+      const editing=state.editingBannerId;state.editingBannerId=current.id;
+      persistBannerStorage();state.editingBannerId=editing;
+      renderBannerPlacement();
+    } catch(error) {
+      console.error('Banner cover failed:',error);
+      alert(error.message==='BANNER_SOURCE_PHOTO_MISSING'?'У источника нет фотографии для обложки.':'Не удалось подготовить обложку.');
+    } finally {
+      bannerCoverBusy=false;
+      if(scope===bannerScope().namespace && state.activeBannerId===banner.id)renderBannerCoverSettings(getBannerDraftById(banner.id),true);
+    }
+  }
+
+  let bannerCatalogPicker = null;
+  let bannerPickerGeneration = 0;
+  function isBannerCatalogPicker() { return state.discountPickerLevel==='products' && state.discountPickerTarget==='banner_action' && bannerCatalogPicker; }
+
+  async function prepareBannerCatalogProducts(ids, context=bannerCatalogPicker) {
+    if(!context)return;
+    const pending=ids.filter(id=>!context.ready.has(id) && !context.loading.has(id));
+    if(!pending.length)return;
+    pending.forEach(id=>context.loading.add(id));
+    try {
+      await window.CatalogRepository.ensureProducts(pending,{requiredCompleteness:'order-ready'});
+      await window.CatalogRepository.loadPassports();
+      const passports=Object.fromEntries(window.CatalogRepository.getAllProducts().map(product=>[product.id,window.CatalogRepository.getProductPassport(product.id)]).filter(([,passport])=>passport));
+      window.SharedProductDetails.prepare(passports);
+      await window.SharedProductDetails.prepareSelections(pending);
+      if(bannerCatalogPicker!==context)return;
+      pending.forEach(id=>context.ready.add(id));
+      pending.forEach(id=>{const row=elDiscountPickerList.querySelector(`[data-banner-picker-product="${id}"]`);if(row){row.outerHTML=renderBannerCatalogProduct(window.CatalogRepository.getProduct(id));}});
+    }catch(error){console.error(error);if(bannerCatalogPicker===context)showToast('Не удалось подготовить сохранённые товары');}
+    finally{pending.forEach(id=>context.loading.delete(id));}
+  }
+
+  function renderBannerCatalogProduct(product) {
+    const id=Number(product.id),ready=bannerCatalogPicker.ready.has(id),configuration=bannerCatalogPicker.configurations.get(id) || null;
+    const html=window.SharedProductDetails.renderOptionProductCard({...product,product_price:ready?product.price:null,price:ready?product.price:null,configuration_json:configuration},
+      {selected:state.discountPickerSelection.has('product:'+id),editable:true,itemKey:id,checkboxKind:'member',allowConfiguration:ready},
+      {selectionRounding:ready});
+    return `<div class="option-picker-product" data-banner-picker-product="${id}">${html.replace('data-option-member=',`data-key="product:${id}" data-option-member=`)}</div>`;
+  }
+  function renderBannerCatalogCombo(combo,showCheckbox=true) {
+    const id=Number(combo.id),key='combo:'+id;
+    const html=window.SharedProductDetails.renderOptionProductCard({...combo,name:combo.title,photos:combo.image_url?[combo.image_url]:[],product_price:combo.price},
+      {selected:state.discountPickerSelection.has(key),editable:true,itemKey:key,checkboxKind:'member',showCheckbox,allowConfiguration:false},
+      {selectionRounding:false});
+    return `<div class="option-picker-product" data-banner-picker-combo="${id}">${html.replace('data-option-member=',`data-key="${key}" data-option-member=`)}</div>`;
+  }
+
+  function syncBannerCatalogChecks() {
+    elDiscountPickerList.querySelectorAll('[data-option-member]').forEach(input=>{input.checked=state.discountPickerSelection.has(input.dataset.key);input.closest('.option-product-line')?.classList.toggle('is-selected',input.checked);});
+    elDiscountPickerApplyBtn.disabled=!state.discountPickerSelection.size;
+  }
+
+  function changeBannerCategorySelection(ids,id,checked) {
+    const selected=new Set(ids.map(Number)),category=state.catalogCategories.find(category=>Number(category.id)===Number(id));
+    const children=state.catalogCategories.filter(child=>Number(child.parent_id)===Number(id));
+    const parent=Number(category?.parent_id || 0);
+    if(parent && selected.has(parent)){
+      selected.delete(parent);
+      state.catalogCategories.filter(child=>Number(child.parent_id)===parent).forEach(child=>selected.add(Number(child.id)));
+    }
+    if(checked)selected.add(Number(id));else selected.delete(Number(id));
+    children.forEach(child=>selected.delete(Number(child.id)));
+    return [...selected];
+  }
+
+  async function renderBannerCategoryTargets(host,action,editing) {
+    const generation=(host.__categoryRenderGeneration || 0)+1;host.__categoryRenderGeneration=generation;
+    const open=new Set([...host.querySelectorAll('details[open]')].map(node=>Number(node.dataset.categoryId)));
+    await window.CatalogRepository.init();await window.CatalogRepository.loadCategories();
+    if(!host.isConnected || host.__categoryRenderGeneration!==generation)return;
+    const categories=window.CatalogRepository.getAllCategories().map(category=>({...category,title:category.title || category.name,parent_id:Number(category.parentId ?? category.parent_id)||null}));
+    state.catalogCategories=categories;
+    const groups=window.SharedMarketingBanner.resolveCategoryGroups(action.ids,categories);
+    host.replaceChildren();
+    for(const group of groups){
+      const parent=categories.find(category=>Number(category.id)===group.id),total=categories.filter(child=>Number(child.parent_id)===group.id).length;
+      const wrapper=document.createElement('div');
+      const selected=new Set(group.includeDirect?[group.id]:group.children.map(child=>child.id));
+      wrapper.innerHTML=window.SharedProductDetails.renderCategoryPickerRows([{...parent,parent_id:null},...group.children.map(child=>({...child,parent_id:group.id}))],{selection:selected,expanded:new Set([group.id]),inheritParentSelection:true});
+      const parentRow=wrapper.firstElementChild,summary=document.createElement('summary'),details=document.createElement('details');
+      details.className='banner-category-selection';details.dataset.categoryId=String(group.id);details.open=open.has(group.id);
+      const arrow=parentRow.querySelector('[data-cat-expand]');
+      if(arrow){const icon=document.createElement('span');icon.className='category-picker-chevron';icon.innerHTML=arrow.innerHTML;arrow.replaceWith(icon);}
+      if(total){const count=document.createElement('small');count.className='muted';count.textContent=group.includeDirect?'Все подкатегории':`${group.children.length} из ${total}`;parentRow.querySelector('.option-picker-meta').append(count);}
+      const remove=(row,id,root)=>{if(!editing)return;const button=document.createElement('button');button.type='button';button.className='btn btn-icon';button.dataset[root?'bannerCategoryRemoveRoot':'bannerCategoryRemoveChild']=String(id);button.setAttribute('aria-label','Убрать категорию');button.innerHTML='<i class="fas fa-times" aria-hidden="true"></i>';row.append(button);};
+      remove(parentRow,group.id,true);summary.append(parentRow);details.append(summary);
+      [...wrapper.children].forEach(row=>{remove(row,Number(row.dataset.catId),false);details.append(row);});
+      if(!group.children.length)summary.addEventListener('click',event=>event.preventDefault());
+      host.append(details);
+    }
+    if(!groups.length)host.innerHTML='<div class="empty-hint">Нажмите «+», чтобы добавить подборку.</div>';
+  }
+
+  async function configureBannerCatalogProduct(id,row,context) {
+    const selection=window.SharedProductDetails.getSelection(id,context.configurations.get(id));
+    if(!selection)return;
+    await window.SharedProductDetails.open({productId:id,mode:'selection',initialValue:{...selection.configuration,qty:1},onSave:value=>{
+      if(bannerCatalogPicker!==context)return false;
+      context.configurations.set(id,value);toggleDiscountPickerSelectionByKey('product:'+id,true);
+      if(row.isConnected)row.outerHTML=renderBannerCatalogProduct(window.CatalogRepository.getProduct(id));
+      syncBannerCatalogChecks();
+    }});
+  }
+
+  function renderBannerCatalogPicker() {
+    const context=bannerCatalogPicker;if(!context || !elDiscountPickerList)return;
+    if(state.discountPickerEntityType==='category'){
+      elDiscountPickerTabs.innerHTML='<strong>Категории</strong>';
+      const selected=new Set([...state.discountPickerSelection].map(key=>Number(key.split(':')[1])));
+      elDiscountPickerList.innerHTML=window.SharedProductDetails.renderCategoryPickerRows(state.catalogCategories,{query:state.discountPickerQuery.toLowerCase(),selection:selected,expanded:context.expanded,inheritParentSelection:true});
+      elDiscountPickerApplyBtn.disabled=state.discountPickerSelection.size===0;
+      return;
+    }
+    const categories=state.catalogCategories,known=new Set(categories.map(category=>Number(category.id)));
+    const parents=categories.filter(category=>!Number(category.parent_id)||!known.has(Number(category.parent_id)));
+    const parent=parents.find(category=>Number(category.id)===Number(context.parentId)) || parents.find(category=>category.code==='all') || parents[0];
+    context.parentId=parent?.id;
+    const tabs=window.SharedProductDetails.renderProductPickerTabs(categories,{parentId:parent?.id,categoryId:state.discountPickerCategoryId || parent?.id,parentAttribute:'data-banner-picker-parent'});
+    elDiscountPickerTabs.innerHTML=`<div class="option-picker-parents">${tabs.parentsHtml}</div><div class="banner-picker-subcategories">${tabs.tabsHtml}</div>`;
+    const categoryId=Number(state.discountPickerCategoryId || parent?.id),category=categories.find(item=>Number(item.id)===categoryId);
+    const included=new Set([categoryId,...window.CatalogRepository.getDescendantCategoryIds(categoryId)]);
+    const products=window.CatalogRepository.getAllProducts().filter(product=>Number(product.is_active ?? 1)===1 && Number(product.site_visibility ?? 1)===1)
+      .filter(product=>category?.code==='all' || [product.categoryId,product.category_id,...(product.categoryIds || []),...(product.category_ids || [])].some(id=>included.has(Number(id))))
+      .filter(product=>String(product.name || product.title || '').toLowerCase().includes(state.discountPickerQuery.toLowerCase())).slice(0,200);
+    products.forEach(product=>state.discountPickerProductMap.set(Number(product.id),product));
+    const codes=new Set(categories.filter(item=>included.has(Number(item.id))).map(item=>String(item.code || '')));
+    const combos=window.CatalogRepository.getAllCombos().filter(combo=>Number(combo.is_active ?? 1)===1 && Number(combo.site_visibility ?? 1)===1)
+      .filter(combo=>category?.code==='all' || codes.has(String(combo.category_code || '')))
+      .filter(combo=>String(combo.title || '').toLowerCase().includes(state.discountPickerQuery.toLowerCase())).slice(0,200);
+    elDiscountPickerList.innerHTML=products.map(renderBannerCatalogProduct).join('')+combos.map(combo=>renderBannerCatalogCombo(combo)).join('') || '<div class="option-picker-empty">Нет товаров или комбо в этой категории</div>';
+    elDiscountPickerApplyBtn.disabled=state.discountPickerSelection.size===0;
+    const visible=products.slice(0,12).map(product=>Number(product.id));
+    void prepareBannerCatalogProducts(visible,context);
+    context.observer?.disconnect();
+    context.observer=new IntersectionObserver(entries=>{
+      const ids=entries.filter(entry=>entry.isIntersecting).map(entry=>Number(entry.target.dataset.bannerPickerProduct));
+      if(ids.length)void prepareBannerCatalogProducts(ids,context);
+    },{root:elDiscountPickerList.closest('.panel-body') || null,rootMargin:'150px'});
+    elDiscountPickerList.querySelectorAll('[data-banner-picker-product]').forEach(row=>context.observer.observe(row));
+  }
+
+  const bannerEngagementLabels={showViews:'Показывать просмотры',showLikes:'Показывать «Нравится»',showDislikes:'Показывать «Не нравится»',showReactionCounts:'Показывать количество реакций'};
+  function bannerEngagementFields(value,disabled=false) {
+    return `<label class="subscription-inline-reward-field"><span>Время показа, сек.</span><input class="control" type="number" min="0" max="3600" step="1" required data-banner-engagement="displaySeconds" value="${Number(value.displaySeconds ?? 5)}"${disabled?' disabled':''}></label><span class="muted">0 — без автоматического перехода к следующему баннеру</span>`+Object.entries(bannerEngagementLabels).map(([key,label])=>`<label class="switch"><input class="switch-input" type="checkbox" data-banner-engagement="${key}"${value[key]?' checked':''}${disabled?' disabled':''}><span class="switch-ui" aria-hidden="true"></span><span class="switch-text">${label}</span></label>`).join('');
+  }
+  function renderBannerEngagementIndividual(banner) {
+    const host=document.getElementById('bannerEngagementIndividual');
+    if(!host || !banner)return;
+    const editing=state.editingBannerId===banner.id;
+    host.innerHTML=`<label class="field-label">Настройки баннера<select class="control" data-banner-engagement-mode${editing?'':' disabled'}><option value="inherit"${banner.engagement==null?' selected':''}>Общие настройки</option><option value="individual"${banner.engagement!=null?' selected':''}>Индивидуальные настройки</option></select></label>${banner.engagement?bannerEngagementFields(banner.engagement,!editing):''}`;
+    syncDiscountEditorCustomSelects(host,'select');
+  }
+  document.getElementById('bannerEngagementIndividual')?.addEventListener('change',event=>{
+    const banner=getBannerDraftById(state.activeBannerId);
+    if(!banner || state.editingBannerId!==banner.id)return;
+    if(event.target.matches('[data-banner-engagement-mode]')){
+      banner.engagement=event.target.value==='inherit'?null:{...bannerEngagement};
+      renderBannerEngagementIndividual(banner);
+    }else if(event.target.dataset.bannerEngagement && banner.engagement){
+      if(!event.target.checkValidity()){event.target.reportValidity();return;}
+      banner.engagement[event.target.dataset.bannerEngagement]=event.target.type==='number'?event.target.valueAsNumber:event.target.checked;
+    }
+    else return;
+    persistBannerStorage();
+  });
+  async function openBannerSettings() {
+    if(!bannersLoaded)return;
+    const saved=await bannerScope().get('settings-editor');
+    bannerSettingsDraft ||= saved?.value ? {displaySeconds:5,...saved.value} : {...bannerEngagement};
+    bannerSettingsBase ||= saved?.base ? {...bannerEngagement,...saved.base} : {...bannerEngagement};
+    ensureTab({type:'banner-settings',id:'general',title:'Настройки баннеров',retainedView:'banners',onActivate:()=>{
+      const host=document.getElementById('bannerEngagementSettings');
+      host.innerHTML=`<h3>Настройки баннеров</h3>${bannerEngagementFields(bannerSettingsDraft)}<button type="button" class="btn btn-primary" data-banner-settings-save>Сохранить черновик</button>`;
+    }});
+  }
+  document.getElementById('clientsBannerSettingsBtn')?.addEventListener('click',()=>void openBannerSettings().catch(console.error));
+  document.getElementById('bannerEngagementSettings')?.addEventListener('change',event=>{
+    const key=event.target.dataset.bannerEngagement;if(!key || !bannerSettingsDraft)return;
+    if(!event.target.checkValidity()){event.target.reportValidity();return;}
+    bannerSettingsDraft[key]=event.target.type==='number'?event.target.valueAsNumber:event.target.checked;
+    void persistBannerSettingsDraft({...bannerSettingsDraft}).catch(console.error);
+  });
+  document.getElementById('bannerEngagementSettings')?.addEventListener('click',async event=>{
+    const button=event.target.closest('[data-banner-settings-save]');if(!button)return;
+    const duration=document.querySelector('#bannerEngagementSettings [data-banner-engagement="displaySeconds"]');
+    if(duration && !duration.checkValidity()){duration.reportValidity();return;}
+    if(JSON.stringify(bannerSettingsBase)!==JSON.stringify(bannerEngagement)){alert('Общие настройки изменились во время редактирования. Закройте черновик и откройте настройки заново.');return;}
+    button.disabled=true;bannerSettingsSaving=true;const scope=bannerScope();
+    const settingsHost=document.getElementById('bannerEngagementSettings');settingsHost.inert=true;
+    try{
+      const {data}=await apiJson('/api/admin/banners/settings',{method:'PUT',body:{revision:bannerRevision,engagement:bannerSettingsDraft}});
+      if(scope.namespace!==bannerScope().namespace)return;
+      await persistBannerSettingsDraft(null);bannerSettingsDraft=null;
+      applyBannerSnapshot(data);await writeBannerCache(scope,'snapshot',bannerServerSnapshot);
+      bannerSettingsSaving=false;await closeTab(buildTabKey('banner-settings','general'));
+    }catch(error){console.error(error);alert('Не удалось сохранить настройки баннеров. Изменения оставлены в открытом редакторе.');}
+    finally{button.disabled=false;bannerSettingsSaving=false;settingsHost.inert=false;}
+  });
+
+  function bannerActionTargetsMarkup(action) {
+    const ids=action.type==='product'?(action.id?[action.id]:[]):action.ids || [];
+    return `<div class="banner-catalog-targets"${action.type==='product'?' data-combo-block-products':''}>${action.type==='product'&&ids.length?`<div data-banner-product="${Number(ids[0])}"><div data-banner-product-row>Загрузка товара…</div></div>`:action.type==='product'?'<div class="empty-hint">Нажмите «+», чтобы добавить товар.</div>':''}</div>`;
+  }
+  function renderBannerActionTargets(host,banner,editing) {
+    const action=banner.button?.action || {type:'none'};
+    const ids=action.type==='product'?(action.id?[action.id]:[]):action.ids || [];
+    if(action.type==='product' && action.entityType==='combo' && ids.length){
+      const slot=host.querySelector('[data-banner-product-row]');
+      void window.CatalogRepository.ensureCombos(ids,{requiredCompleteness:'editor-ready'}).then(async()=>{
+        if(!slot.isConnected)return;
+        const combo=window.CatalogRepository.getCombo(ids[0]);
+        if(!combo)throw new Error('COMBO_UNAVAILABLE');
+        const selections=action.configuration?.selections || [];
+        const rows=combo.blocks.map((block,index)=>{
+          const selected=selections[index];
+          const product=block.products.find(item=>Number(item.product_id)===Number(selected?.product_id)) || block.products.find(item=>item.is_default) || block.products[0];
+          return product?{...product,configuration_json:selected || product.configuration_json || null}:null;
+        }).filter(Boolean);
+        const productIds=rows.map(row=>Number(row.product_id));
+        await window.CatalogRepository.loadPassports();
+        window.SharedProductDetails.prepare(Object.fromEntries(productIds.map(id=>[id,window.CatalogRepository.getProductPassport(id)]).filter(([,passport])=>passport)));
+        await window.SharedProductDetails.prepareSelections(productIds,{pricingOnly:true,costing:true});
+        if(!slot.isConnected)return;
+        const heading=document.createElement('div');heading.className='banner-combo-heading';
+        const title=document.createElement('strong');title.textContent=combo.title;heading.append(title);
+        if(editing){const remove=document.createElement('button');remove.type='button';remove.className='btn btn-icon';remove.dataset.bannerTargetRemove=String(ids[0]);remove.setAttribute('aria-label','Убрать комбо');remove.innerHTML='<i class="fas fa-times" aria-hidden="true"></i>';heading.append(remove);}
+        slot.replaceChildren(heading);
+        const list=document.createElement('div');
+        list.innerHTML=window.SharedProductDetails.renderOptionCatalogRows(rows,row=>row.product_id,(row,index)=>window.SharedProductDetails.renderComboBlockProductCard(row,index,{editable:false}));
+        slot.append(list);
+      }).catch(error=>{console.error(error);if(slot.isConnected)slot.textContent='Не удалось загрузить комбо';});
+      return;
+    }
+    if(action.type==='product' && ids.length){
+      const slot=host.querySelector('[data-banner-product-row]'),id=Number(ids[0]);
+      const fill=()=>{
+        const product=window.CatalogRepository.getProduct(id);
+        if(!product || !window.SharedProductDetails.getSelection(id,action.configuration))return false;
+        slot.innerHTML=window.SharedProductDetails.renderOptionCatalogRows([{product_id:id,configuration_json:action.configuration || null}],item=>item.product_id,item=>window.SharedProductDetails.renderComboBlockProductCard(item,0,{editable:editing}).replace('data-remove',`data-banner-target-remove="${id}" data-remove`));
+        return true;
+      };
+      if(!fill())void (async()=>{
+        await window.CatalogRepository.ensureProducts([id],{requiredCompleteness:'order-ready'});
+        await window.CatalogRepository.loadPassports();
+        window.SharedProductDetails.prepare(Object.fromEntries(window.CatalogRepository.getAllProducts().map(product=>[product.id,window.CatalogRepository.getProductPassport(product.id)]).filter(([,passport])=>passport)));
+        await window.SharedProductDetails.prepareSelections([id]);
+        if(slot.isConnected && !fill())throw new Error('BANNER_PRODUCT_UNAVAILABLE');
+      })().catch(error=>{console.error(error);if(slot.isConnected)slot.textContent='Не удалось загрузить товар';});
+    }else if(action.type==='categories'){
+      const targets=host.querySelector('.banner-catalog-targets');
+      void renderBannerCategoryTargets(targets,action,editing).catch(error=>{console.error(error);if(targets.isConnected)targets.textContent='\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c \u043a\u0430\u0442\u0435\u0433\u043e\u0440\u0438\u0438';});
+    }
+  }
+  function renderBannerContentSettings(banner,editing) {
+    renderBannerEngagementIndividual(banner);
+    const host=document.getElementById('bannerContentSettings');
+    if(!host || !banner)return;
+    const button=banner.button || {},action=button.action || {type:'none'},disabled=editing?'':' disabled';
+    const source=banner.source;
+    const typeSettings=`
+      <label class="field-label">Тип содержимого<select class="control" data-banner-field="contentType"${source?' disabled':disabled}>
+        ${[['photo','Фото / информация'],['stories','Истории / карусель'],['catalog','Товар / подборка товаров'],['subscription','Подписка'],['campaign','Promo-публикация']].filter(([type])=>!['subscription','campaign'].includes(type)||type===banner.contentType).map(([type,label])=>`<option value="${type}"${banner.contentType===type?' selected':''}>${label}</option>`).join('')}</select></label>
+      ${source?`<button type="button" class="btn" data-banner-source${banner.sourceEditable===false || banner.archivedAt?' disabled':''}>Настройки источника ↗</button>`:''}
+`;
+    const previewActions='';
+    if(source || banner.contentType==='stories'){host.innerHTML=typeSettings;syncDiscountEditorCustomSelects(host,'select[data-banner-field]');syncInlineBannerStories(true);return;}
+    if(banner.contentType==='catalog'){
+      host.innerHTML=typeSettings+`<div class="banner-catalog-event-row"><label class="field-label">Событие<select class="control" data-banner-field="action.type"${disabled}>${[['product','Товар / комбо'],['categories','Подборка товаров']].map(([type,label])=>`<option value="${type}"${action.type===type?' selected':''}>${label}</option>`).join('')}</select></label><button type="button" class="btn btn-icon acc-add banner-catalog-add" data-banner-picker aria-label="Добавить"${disabled}><i class="fas fa-plus" aria-hidden="true"></i></button></div>
+        ${bannerActionTargetsMarkup(action)}`;
+      syncDiscountEditorCustomSelects(host,'select[data-banner-field]');syncInlineBannerStories();
+      renderBannerActionTargets(host,banner,editing);
+      return;
+    }
+    host.innerHTML=typeSettings+`
+      ${!source&&banner.contentType==='photo'?`<div class="field-label">Фото содержимого — 3:4</div><label class="btn">Загрузить фото<input type="file" accept="image/*" class="hidden" data-banner-asset="contentImage"${disabled}></label>${banner.contentImage?`<div class="banner-content-photo"><img class="banner-content-image" src="${escapeHtml(banner.contentImage)}" alt=""><button type="button" class="btn btn-icon" data-banner-content-crop aria-label="\u041a\u0430\u0434\u0440\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u0435"${disabled}><i class="fas fa-crop-alt" aria-hidden="true"></i></button></div>`:''}`:''}
+      <label class="switch"><input class="switch-input" type="checkbox" data-banner-field="button.enabled"${button.enabled?' checked':''}${disabled}><span class="switch-ui"></span><span>Показывать кнопку</span></label>
+      <div class="banner-title-input-wrap banner-button-editor${button.enabled?'':' hidden'}">
+        <span class="marketing-banner-button" data-banner-button-preview><span role="textbox" aria-label="Текст кнопки" contenteditable="${editing?'plaintext-only':'false'}" data-banner-field="button.text">${escapeHtml(button.text || '')}</span></span>
+        <button type="button" class="banner-title-more-btn" data-banner-button-settings aria-label="Настройки кнопки"${disabled}><i class="fas fa-ellipsis-h" aria-hidden="true"></i></button>
+        <div class="banner-title-popover hidden" data-banner-button-popover>
+          <label class="banner-title-color-row"><span class="banner-title-color-label">Цвет текста</span><input class="banner-title-color-input" type="color" data-banner-field="button.textColor" value="${escapeHtml(button.textColor || '#ffffff')}"${disabled}></label>
+          <label class="banner-title-color-row"><span class="banner-title-color-label">Цвет кнопки</span><input class="banner-title-color-input" type="color" data-banner-field="button.color" value="${escapeHtml(button.color || '#ff6b00')}"${disabled}></label>
+        </div>
+      </div>
+      ${button.enabled?`<div class="banner-catalog-event-row"><label class="field-label">Событие кнопки<select class="control" data-banner-field="action.type"${disabled}>${[['none','Не выбрано'],['link','Внешняя ссылка'],['product','Товар / комбо'],['categories','Подборка товаров'],['subscription','Открыть подписку']].map(([type,label])=>`<option value="${type}"${action.type===type?' selected':''}>${label}</option>`).join('')}</select></label>${['product','categories'].includes(action.type)?`<button type="button" class="btn btn-icon acc-add banner-catalog-add" data-banner-picker aria-label="Добавить"${disabled}><i class="fas fa-plus" aria-hidden="true"></i></button>`:''}</div>
+        ${action.type==='link'?`<input class="control" type="url" data-banner-field="action.url" placeholder="https://" value="${escapeHtml(action.url || '')}"${disabled}>`:''}
+        ${['product','categories'].includes(action.type)?bannerActionTargetsMarkup(action):''}`:''}
+`+previewActions;
+    syncDiscountEditorCustomSelects(host,'select[data-banner-field]');
+    syncInlineBannerStories();
+    syncBannerButtonAppearance(banner);
+    if(button.enabled && ['product','categories'].includes(action.type))renderBannerActionTargets(host,banner,editing);
+  }
+  function syncBannerButtonAppearance(banner) {
+    const preview=document.getElementById('bannerContentSettings')?.querySelector('[data-banner-button-preview]');
+    if(!preview)return;
+    preview.style.background=banner.button?.color || '#ff6b00';
+    preview.style.color=banner.button?.textColor || '#ffffff';
+  }
+  function editBannerSource(banner) {
+    const source=banner.source;if(!source)return;
+    if(source.type==='campaign'){
+      ensureTab({type:'campaign-source',id:source.id,title:'Публикация ↗',retainedView:'banners',onActivate:async()=>{
+        const key=tabsState.activeKey;
+        await loadImportantMessages({silent:true});if(tabsState.activeKey!==key)return;
+        state.importantMessagesEditingId=source.id;
+        state.importantMessagesSelectedId=source.id;
+        const tab=tabsState.tabs.find(item=>item.key===tabsState.activeKey);
+        state.importantMessageDraft=null;
+        state.importantMessageDraft=tab?.sourceDraft ? structuredClone(tab.sourceDraft) : {...getImportantMessageDraft(source.id)};
+        renderImportantMessageEditor();updateRightPanel();
+      }});
+    }else ensureTab({type:source.type==='subscription'?'subscription-global-settings':'subscription-info',id:source.type==='subscription'?'settings':'about',title:source.type==='subscription'?'Настройки подписки ↗':'Истории подписки ↗',retainedView:'banners',onActivate:async()=>{
+      const tab=tabsState.tabs.find(item=>item.key===tabsState.activeKey);
+      await loadSubscriptionStorefrontSettings({isCurrent:()=>tabsState.activeKey===tab?.key});
+      if(tabsState.activeKey!==tab?.key)return;
+      if(tab?.sourceDraft)state.subscriptionStorefrontSettingsDraft=structuredClone(tab.sourceDraft);
+      renderSubscriptionStorefrontSettings();
+      updateRightPanel();
+    }});
+  }
+  const bannerContentSettings=document.getElementById('bannerContentSettings');
+  function positionBannerButtonPopover() {
+    const popover=bannerContentSettings?.querySelector('[data-banner-button-popover]');
+    const trigger=bannerContentSettings?.querySelector('[data-banner-button-settings]');
+    if(!popover || !trigger || popover.classList.contains('hidden'))return;
+    const bounds=trigger.getBoundingClientRect(),panel=bannerContentSettings.getBoundingClientRect();
+    const viewport=window.visualViewport;
+    const left=viewport?.offsetLeft || 0,top=viewport?.offsetTop || 0;
+    const right=left+(viewport?.width || window.innerWidth),bottom=top+(viewport?.height || window.innerHeight);
+    const minLeft=Math.max(left+8,panel.left+8),maxRight=Math.min(right-8,panel.right-8);
+    popover.style.width=Math.max(0,Math.min(240,maxRight-minLeft))+'px';
+    popover.style.maxHeight=Math.max(0,bottom-top-16)+'px';
+    const size=popover.getBoundingClientRect();
+    popover.style.left=Math.max(minLeft,Math.min(bounds.right-size.width,maxRight-size.width))+'px';
+    const below=bounds.bottom+8;
+    popover.style.top=Math.max(top+8,Math.min(below+size.height<=bottom-8?below:bounds.top-size.height-8,bottom-size.height-8))+'px';
+  }
+  window.addEventListener('resize',positionBannerButtonPopover);
+  window.visualViewport?.addEventListener('resize',positionBannerButtonPopover);
+  document.addEventListener('scroll',positionBannerButtonPopover,true);
+  bannerContentSettings?.addEventListener('input',event=>{
+    const field=event.target.dataset.bannerField;
+    if(!['button.text','button.color','button.textColor'].includes(field))return;
+    const banner=getBannerDraftById(state.activeBannerId);
+    if(!banner || state.editingBannerId!==banner.id)return;
+    banner.button={...banner.button,[field.slice(7)]:field==='button.text'?event.target.textContent:event.target.value};
+    persistBannerStorage();
+    syncBannerButtonAppearance(banner);
+  });
+  bannerContentSettings?.addEventListener('keydown',event=>{
+    if(event.target.matches('[contenteditable][data-banner-field="button.text"]') && event.key==='Enter'){
+      event.preventDefault();event.target.blur();
+    }
+  });
+  bannerContentSettings?.addEventListener('focusout',event=>{
+    if(event.target.matches('[contenteditable][data-banner-field="button.text"]'))renderBannerPlacement();
+  });
+  document.addEventListener('click',event=>{
+    if(event.target.closest('[data-banner-button-settings],[data-banner-button-popover]'))return;
+    bannerContentSettings?.querySelector('[data-banner-button-popover]')?.classList.add('hidden');
+  });
+  bannerContentSettings?.addEventListener('change',async event=>{
+    const banner=getBannerDraftById(state.activeBannerId);if(!banner || state.editingBannerId!==banner.id)return;
+    const scope=bannerScope().namespace;
+    const asset=event.target.dataset.bannerAsset;
+    if(asset==='contentImage'){
+      const file=event.target.files?.[0];event.target.value='';
+      if(file)await updateBannerContentImage(file);
+      return;
+    }
+    if(asset){try{const uploaded=await apiUploadBannerImages([event.target.files[0]],{rbacNode:'marketing.banners'});if(scope!==bannerScope().namespace)return;banner[asset]=uploaded.urls[0] || '';if(asset==='previewPhoto')banner.previewMode='image';}catch(error){alert('Не удалось загрузить изображение');console.error(error);return;}}
+    const field=event.target.dataset.bannerField;
+    if(field==='contentType'){banner.contentType=event.target.value;if(banner.contentType==='catalog')banner.button={...banner.button,enabled:false,action:{type:'product'}};}
+    else if(field==='sourcePreview')banner.previewMode=event.target.checked?'source':'image';
+    else if(field?.startsWith('button.'))banner.button={...banner.button,[field.slice(7)]:event.target.type==='checkbox'?event.target.checked:event.target.value};
+    else if(field==='action.type')banner.button={...banner.button,action:{type:event.target.value}};
+    else if(field==='action.url')banner.button.action={...banner.button.action,url:event.target.value};
+    persistBannerStorage();
+    if(asset || ['contentType','sourcePreview','button.enabled','action.type'].includes(field))renderBannerContentSettings(banner,true);
+    if(['button.color','button.textColor'].includes(field))syncBannerButtonAppearance(banner);
+    renderBannerPlacement();
+  });
+  bannerContentSettings?.addEventListener('click',async event=>{
+    const banner=getBannerDraftById(state.activeBannerId);if(!banner)return;
+    if(event.target.closest('[data-banner-content-crop]'))return updateBannerContentImage();
+    const buttonPreview=event.target.closest('[data-banner-button-preview]');
+    if(buttonPreview && state.editingBannerId===banner.id){
+      buttonPreview.querySelector('[contenteditable]')?.focus();
+      return;
+    }
+    if(event.target.closest('[data-banner-button-settings]')){
+      if(state.editingBannerId!==banner.id)return;
+      event.preventDefault();
+      bannerContentSettings.querySelector('[data-banner-button-popover]')?.classList.toggle('hidden');
+      positionBannerButtonPopover();
+      return;
+    }
+    if(event.target.closest('[data-banner-source]'))return editBannerSource(banner);
+    if(event.target.closest('[data-banner-picker]'))return openDiscountProductPicker('banner_action',['category','categories'].includes(banner.button.action.type)?'category':'product');
+    if(event.target.closest('[data-option-open-product]') && state.editingBannerId===banner.id)return openDiscountProductPicker('banner_action','product');
+    const categoryRemove=event.target.closest('[data-banner-category-remove-root],[data-banner-category-remove-child]');
+    if(categoryRemove && state.editingBannerId===banner.id){
+      event.preventDefault();event.stopPropagation();
+      const action=banner.button.action,root=Number(categoryRemove.dataset.bannerCategoryRemoveRoot),child=Number(categoryRemove.dataset.bannerCategoryRemoveChild);
+      if(root)action.ids=(action.ids || []).filter(id=>Number(id)!==root && !state.catalogCategories.some(category=>Number(category.id)===Number(id) && Number(category.parent_id)===root));
+      else action.ids=changeBannerCategorySelection(action.ids || [],child,false);
+      persistBannerStorage();
+      void renderBannerCategoryTargets(bannerContentSettings.querySelector('.banner-catalog-targets'),action,true).catch(console.error);return;
+    }
+    const targetRemove=event.target.closest('[data-banner-target-remove]');
+    if(targetRemove && state.editingBannerId===banner.id){const action=banner.button.action;if(action.type==='product')delete action.id;else action.ids=(action.ids || []).filter(id=>Number(id)!==Number(targetRemove.dataset.bannerTargetRemove));persistBannerStorage();renderBannerContentSettings(banner,true);return;}
+    const remove=event.target.closest('[data-banner-remove-asset]');
+    if(remove && state.editingBannerId===banner.id){banner[remove.dataset.bannerRemoveAsset]='';persistBannerStorage();renderBannerContentSettings(banner,true);}
+  });
+
+  async function previewActiveBanner(view = {}, snapshot = null) {
+    const banner=snapshot || getBannerDraftById(state.activeBannerId);if(!banner)return;
+      if(banner.contentType==='catalog'){
+        await window.CatalogRepository.init();
+        window.SharedProductDetails.configure({
+          getPassport:id=>window.CatalogRepository.getProductPassport(id),
+          ensurePassports:ids=>window.CatalogRepository.ensureProducts(ids,{requiredCompleteness:'order-ready'}),
+        },{merge:true});
+        const action=banner.button?.action || {};
+        if(action.type==='product'){
+          if(!(Number(action.id)>0)){alert('Выберите товар');return;}
+          if(action.entityType==='combo'){
+            if(view.navigation)return view.navigation.openCombo(Number(action.id),action.configuration || null);
+            await window.CatalogRepository.ensureCombos([action.id],{requiredCompleteness:'editor-ready'});
+            return window.SharedProductDetails.open({presentation:true,combo:window.CatalogRepository.getCombo(action.id),title:banner.title,prefillItem:action.configuration || null,
+              cartContext:{getItems:()=>[],getRemaining:productId=>window.CatalogRepository.getProductPassport(productId)?.stock?.stock_qty ?? Infinity},onSave:async()=>true});
+          }
+          if(view.navigation)return view.navigation.openProduct(Number(action.id),action.configuration || null);
+          return window.SharedProductDetails.open({presentation:true,productId:Number(action.id),mode:'readonly',readOnly:true,showIngredientControls:false,initialValue:action.configuration || null});
+        }
+        await loadCatalogCategories();
+        const groups=window.SharedMarketingBanner.resolveCategoryGroups(action.ids,state.catalogCategories.filter(category=>Number(category.is_active ?? 1)===1 && Number(category.site_visibility ?? 1)===1));
+        if(!groups.length){alert('Выберите подборку');return;}
+        const content=window.SharedMarketingBanner.createCollectionContent({title:banner.title,groups,...view,
+          loadProducts:async ids=>{
+            const products=new Map();
+            await window.CatalogRepository.init();
+            for(const id of ids){
+              const cachedIds=window.CatalogRepository.getCoverageTargetIds({categoryId:id});
+              if(cachedIds){
+                await window.CatalogRepository.ensureProducts(cachedIds);
+                window.CatalogRepository.getProducts(cachedIds).filter(product=>Number(product.is_active ?? 1)===1 && Number(product.site_visibility ?? 1)===1).forEach(product=>products.set(Number(product.id),product));
+              }else{
+                await loadCatalogProducts(id);
+                const rows=getStorefrontCatalogProducts();
+                window.CatalogRepository.upsertProducts(rows,{notify:false});
+                window.CatalogRepository.setCoverageTarget(rows.map(product=>Number(product.id)),{categoryId:id});
+                rows.forEach(product=>products.set(Number(product.id),product));
+              }
+            }
+            await window.SharedProductDetails.prepareSelections([...products.keys()]);
+            const codes=state.catalogCategories.filter(category=>ids.includes(Number(category.id))).map(category=>category.code).filter(Boolean);
+            const combos=await window.CatalogRepository.ensureCombosForCategoryCodes(codes,{requiredCompleteness:'editor-ready'});
+            const comboProductIds=[...new Set(combos.flatMap(combo=>combo.blocks.flatMap(block=>block.products.map(product=>Number(product.product_id)))))];
+            await window.CatalogRepository.loadPassports();
+            window.SharedProductDetails.prepare(Object.fromEntries(comboProductIds.map(id=>[id,window.CatalogRepository.getProductPassport(id)]).filter(([,passport])=>passport)));
+            await window.SharedProductDetails.prepareSelections(comboProductIds,{pricingOnly:true,costing:true});
+            const cards=combos.filter(combo=>Number(combo.is_active ?? 1)===1 && Number(combo.site_visibility ?? 1)===1)
+              .map(combo=>window.SharedProductDetails.getComboForOrder(combo.id)).filter(Boolean);
+            return [...products.values(),...cards.map(combo=>({...combo,__bannerCombo:true}))];
+          },
+          renderProduct:(product,open)=>{
+            if(product.__bannerCombo)return window.SharedProductDetails.createComboCard(product,{onOpen:open});
+            return window.SharedProductDetails.createCard(product,{getQty:()=>0,getAggregate:()=>({qty:0,total:0,oldTotal:0}),onOpen:open,onAdd:open,onRemove:open});
+          },
+          onOpenProduct:product=>product.__bannerCombo?content.openCombo(Number(product.id)):content.openProduct(Number(product.id)),
+        });
+        if(view.navigation)return view.navigation.openContent(content);
+        return window.SharedProductDetails.open({presentation:true,title:banner.title,content});
+      }
+      if(banner.sourceReadable===false){alert('Нет права на чтение источника баннера.');return;}
+      if(banner.source?.type==='campaign'){
+        const scope=bannerScope().namespace;
+        await loadImportantMessages({silent:true});
+        if(scope===bannerScope().namespace)openImportantMessageModal(banner.source.id);
+        return;
+      }
+      const content=window.SharedMarketingBanner.createContent(banner,{preview:true,onClose:()=>window.AppModal.close('stories'),
+        onAction:action=>previewActiveBanner({navigation:content},{...banner,contentType:'catalog',button:{...banner.button,action}})});
+      return window.SharedProductDetails.open({presentation:true,title:banner.title,content});
+  }
+  document.getElementById('bannerInfoPreviewBtn')?.addEventListener('click',()=>{void previewActiveBanner().catch(console.error);});
 
   function openBannerTab(bannerId) {
     if (!bannersLoaded) return;
     const banner = getBannerDraftById(bannerId);
     if (!banner) return;
-    if (banner.kind === 'subscription') { openSubscriptionGlobalSettingsTab(); return; }
 
     ensureTab({
       type: 'banner',
@@ -14827,18 +15946,17 @@
     if (!banner) return;
     state.activeBannerType = banner.type;
     state.activeBannerId = banner.id;
-    if (String(state.editingBannerId || '') !== String(banner.id)) {
-      state.editingBannerId = null;
-    }
+    state.editingBannerId=banner.archivedAt?null:banner.id;
     renderBannerInfo(banner);
     renderBannerFilters();
-    renderBannerPlacement();
+    elBannersPlacementTrack?.querySelectorAll('[data-banner-id]').forEach(card=>card.classList.toggle('is-active',card.dataset.bannerId===banner.id));
     renderBannerList();
     updateRightPanel();
   }
 
   function createBannerDraft(type = state.activeBannerType) {
     if (!bannersLoaded) { alert('Дождитесь загрузки баннеров с сервера.'); return; }
+    if(state.bannerArchiveOpen){state.bannerArchiveOpen=false;setBannerJournalVisible(false);}
     const meta = getBannerTypeMeta(type);
     const draft = {
       id: `banner_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -14873,12 +15991,34 @@
   async function deleteActiveBanner() {
     const banner = getBannerDraftById(state.activeBannerId);
     if (!banner) return;
+    if(banner.archivedAt || bannerPublishedDrafts.has(banner.id)){
+      if(bannerPublishingIds.has(banner.id) || bannerArchivePending.has(banner.id))return;
+      const scope=bannerScope();bannerArchivePending.add(banner.id);
+      try{
+        if(bannerDirty && !await saveBannerStorage())return;
+        bannerPublishingIds.add(banner.id);syncBannerTabSaving();
+        const {data}=await apiJson('/api/admin/banners/'+encodeURIComponent(banner.id)+'/archive',{method:'POST',body:{revision:bannerRevision,permanent:!!banner.archivedAt}});
+        if(scope.namespace!==bannerScope().namespace)return;
+        bannerEditorDrafts.delete(banner.id);await persistBannerEditorDrafts();
+        if(banner.archivedAt)bannerStats.delete(banner.id);
+        applyBannerSnapshot({...data,stats:[...bannerStats.values()]});
+        await writeBannerCache(scope,'snapshot',bannerServerSnapshot);
+        bannerPublishingIds.delete(banner.id);
+        await closeTab(buildTabKey('banner',banner.id));
+      }catch(error){console.error('Banner archive failed:',error);showToast(banner.archivedAt?'Не удалось удалить баннер окончательно':'Не удалось переместить баннер в архив');}
+      finally{bannerArchivePending.delete(banner.id);bannerPublishingIds.delete(banner.id);syncBannerTabSaving();}
+      return;
+    }
+    const wasPublished=bannerPublishedDrafts.has(banner.id);
+    bannerEditorDrafts.delete(banner.id);
+    await persistBannerEditorDrafts();
+    state.editingBannerId=null;
 
     state.bannersDrafts = sanitizeBannerDrafts(
       state.bannersDrafts.filter((item) => String(item?.id || '') !== String(banner.id))
     );
     state.bannerPlacements = sanitizeBannerPlacements(state.bannerPlacements, state.bannersDrafts);
-    persistBannerStorage();
+    if(wasPublished)persistBannerStorage();
     renderBannerFilters();
     renderBannerPlacement();
     renderBannerList();
@@ -22242,6 +23382,7 @@
 
   function syncDiscountPickerConfigModeUi() {
     if (!elDiscountPickerConfigMode) return;
+    if(isBannerCatalogPicker()){elDiscountPickerConfigMode.classList.add('hidden');elDiscountPickerConfigMode.hidden=true;return;}
     const isProductPicker = state.discountPickerLevel === 'products'
       && String(state.discountPickerEntityType || 'product') === 'product'
       && state.discountPickerTarget !== 'important_message_product'
@@ -22552,6 +23693,14 @@
 
   // Открыть picker для товаров
   function getDiscountProductSelectionForTarget(target) {
+    if(target==='story_action'){
+      const action=getStoryPickerSlide()?.action || {};
+      return (action.type==='category'?(action.id?[action.id]:[]):action.ids || []).map(id=>({id,type:action.type==='category'?'category':'product',title:'#'+id}));
+    }
+    if(target==='banner_action'){
+      const banner=getBannerDraftById(state.activeBannerId),action=banner?.button?.action || {};
+      return (['category','product'].includes(action.type)?(action.id?[action.id]:[]):action.ids || []).map(id=>({id,type:['category','categories'].includes(action.type)?'category':action.entityType==='combo'?'combo':'product',title:'#'+id}));
+    }
     if (target === 'important_message_product') {
       const draft = ensureImportantMessageDraft();
       const productId = Number(draft?.product_id || draft?.productId || 0);
@@ -22599,6 +23748,8 @@
   }
 
   function isDiscountPickerSingleSelectionMode() {
+    if(state.discountPickerTarget==='story_action')return getStoryPickerSlide()?.action?.type==='category';
+    if(state.discountPickerTarget==='banner_action')return ['category','product'].includes(getBannerDraftById(state.activeBannerId)?.button?.action?.type);
     if (state.discountPickerLevel !== 'products') return false;
     if (state.discountPickerTarget === 'important_message_product') return true;
     if (state.discountPickerTarget === 'important_message_products') return false;
@@ -22625,7 +23776,7 @@
   function syncDiscountPickerSelectAllVisibility() {
     const selectAllWrap = elDiscountPickerSelectAll?.closest('.option-picker-select-all');
     if (!selectAllWrap) return;
-    const hideSelectAll = isDiscountPickerSingleSelectionMode();
+    const hideSelectAll = isDiscountPickerSingleSelectionMode() || !!isBannerCatalogPicker();
     selectAllWrap.classList.toggle('hidden', hideSelectAll);
     selectAllWrap.hidden = hideSelectAll;
     if (hideSelectAll && elDiscountPickerSelectAll) {
@@ -22634,6 +23785,21 @@
   }
 
   function setDiscountProductSelectionForTarget(target, items) {
+    if(target==='story_action'){
+      const slide=getStoryPickerSlide();if(!slide)return;
+      slide.action=slide.action.type==='category'?{type:'category',id:Number(items[0]?.id || 0)}:{type:'collection',ids:items.map(item=>Number(item.id)).slice(0,100)};
+      persistOwnBannerStories(storyPickerContext?.bannerId?getBannerDraftById(storyPickerContext.bannerId):null);renderSubscriptionInfoSlides();return;
+    }
+    if(target==='banner_action'){
+      const banner=getBannerDraftById(state.activeBannerId);if(!banner)return;
+      const selected=(items || []).filter(item=>Number(item.id)>0);
+      const type=banner.button.action.type;
+      banner.button.action=['category','product'].includes(type)?{type,id:Number(selected[0]?.id || 0)}:{type:type==='categories'?'categories':'collection',ids:selected.map(item=>Number(item.id)).slice(0,100)};
+      if(type==='product' && selected[0]?.type==='combo')banner.button.action.entityType='combo';
+      if(type==='product' && isBannerCatalogPicker())banner.button.action.configuration=bannerCatalogPicker.configurations.get(selected[0]?.type==='combo'?'combo:'+Number(selected[0]?.id):Number(selected[0]?.id)) || null;
+      banner.targetLabel=selected.map(item=>item.title).join(', ');
+      persistBannerStorage();renderBannerContentSettings(banner,true);return;
+    }
     if (target === 'important_message_product') {
       const product = (Array.isArray(items) ? items : [])
         .find((item) => String(item?.type || '').trim() === 'product') || null;
@@ -22756,8 +23922,22 @@
   }
 
   async function openDiscountProductPicker(target = 'discount_products', entityType = 'product') {
+    const bannerOwner=target==='banner_action'?tabsState.tabs.find(tab=>tab.key===tabsState.activeKey && tab.type==='banner'):null;
+    const bannerRequest=target==='banner_action'?++bannerPickerGeneration:0;
+    const bannerRequestCurrent=()=>target!=='banner_action' || bannerOwner && tabsState.tabs.includes(bannerOwner) && tabsState.activeKey===bannerOwner.key && bannerRequest===bannerPickerGeneration;
+    if(!bannerRequestCurrent())return;
     closeDiscountThresholdRewardPicker();
     closeDiscountSlotPicker();
+    if(target==='banner_action' && ['product','categories'].includes(getBannerDraftById(state.activeBannerId)?.button?.action?.type)){
+      await window.CatalogRepository.init();
+      await Promise.all([window.CatalogRepository.loadCategories(),window.CatalogRepository.loadProducts(),window.CatalogRepository.ensureAllCombos({requiredCompleteness:'definition'}),ensureDiscountPickerTenantPriceRoundingSettings()]);
+      if(!bannerRequestCurrent())return;
+      const action=getBannerDraftById(state.activeBannerId).button.action;
+      bannerCatalogPicker={configurations:new Map(action.type==='product' && action.configuration?[[action.entityType==='combo'?'combo:'+Number(action.id):Number(action.id),action.configuration]]:[]),ready:new Set(),loading:new Set(),expanded:new Set(),parentId:null,observer:null};
+      state.catalogCategories=window.CatalogRepository.getAllCategories().map(category=>({...category,title:category.title || category.name,parent_id:Number(category.parentId ?? category.parent_id)||null}));
+      window.SharedProductDetails.configure({getRounding:()=>state.discountPickerTenantRounding},{merge:true});
+    }
+    if(target==='story_action')storyPickerContext={bannerId:getInlineStoryBanner()?.id || null,subscriptionDraft:state.subscriptionStorefrontSettingsDraft,slideId:activeSubscriptionInfoSlideId,scope:bannerScope().namespace};
     const isImportantMessageProductPicker = target === 'important_message_product' || target === 'important_message_products';
     if (isImportantMessageProductPicker) syncImportantMessageDraftFromForm();
     state.discountPickerLevel = 'products';
@@ -22792,8 +23972,8 @@
 
     // Загружаем категории
     const pickerSelection=state.discountPickerSelection;
-    await loadCatalogCategories();
-    if(state.discountPickerLevel!=='products' || state.discountPickerTarget!==target || state.discountPickerSelection!==pickerSelection)return;
+    if(!isBannerCatalogPicker())await loadCatalogCategories();
+    if(!bannerRequestCurrent() || state.discountPickerLevel!=='products' || state.discountPickerTarget!==target || state.discountPickerSelection!==pickerSelection)return;
 
     // Показываем picker, скрываем форму
     if (isImportantMessageProductPicker) {
@@ -22803,7 +23983,14 @@
       if (elDiscountEditorWrap) elDiscountEditorWrap.classList.add('hidden');
       if (elDiscountEditorFooter) elDiscountEditorFooter.classList.add('hidden');
     }
-    if (elDiscountProductPicker) elDiscountProductPicker.classList.remove('hidden');
+    if (elDiscountProductPicker){elDiscountProductPicker.classList.remove('hidden');elDiscountProductPicker.toggleAttribute('data-product-option-items-picker',!!isBannerCatalogPicker());}
+    if(target==='banner_action'){bannerInfoWrap?.classList.add('hidden');bannerInfoFooter?.classList.add('hidden');}
+    if(target==='story_action'){subscriptionInfoSlidesWrap?.classList.add('hidden');subscriptionInfoSlidesFooter?.classList.add('hidden');if(getInlineStoryBanner()){bannerInfoWrap?.classList.add('hidden');bannerInfoFooter?.classList.add('hidden');}}
+    elDiscountPickerCancelBtn?.classList.toggle('product-footer-btn', !!isBannerCatalogPicker());
+    elDiscountPickerCancelBtn?.classList.toggle('product-footer-cancel', !!isBannerCatalogPicker());
+    elDiscountPickerCancelBtn?.classList.toggle('is-fullwidth', !!isBannerCatalogPicker());
+    elDiscountPickerApplyBtn?.classList.toggle('product-footer-btn', !!isBannerCatalogPicker());
+    elDiscountPickerApplyBtn?.classList.toggle('product-footer-save', !!isBannerCatalogPicker());
     if (elDiscountPickerFooter) elDiscountPickerFooter.classList.remove('hidden');
     if (elDiscountPickerSearch) {
       elDiscountPickerSearch.value = '';
@@ -22812,7 +23999,7 @@
         : 'Поиск по названию';
     }
     if (elDiscountPickerApplyBtn) {
-      elDiscountPickerApplyBtn.textContent = isImportantMessageProductPicker ? 'Прикрепить' : 'Применить';
+      elDiscountPickerApplyBtn.textContent = isBannerCatalogPicker() ? 'Сохранить' : isImportantMessageProductPicker ? 'Прикрепить' : 'Применить';
     }
     syncDiscountPickerSelectAllVisibility();
     syncDiscountPickerConfigModeUi();
@@ -22884,6 +24071,11 @@
 
   // Закрыть picker без сохранения
   function closeDiscountPicker() {
+    bannerPickerGeneration++;
+    bannerCatalogPicker?.observer?.disconnect();
+    bannerCatalogPicker=null;
+    elDiscountProductPicker?.removeAttribute('data-product-option-items-picker');
+    const wasBannerPicker=['banner_action','story_action'].includes(state.discountPickerTarget);
     const wasImportantMessageProductPicker = state.discountPickerLevel === 'products'
       && (state.discountPickerTarget === 'important_message_product' || state.discountPickerTarget === 'important_message_products');
     const wasImportantMessageCustomerPicker = state.discountPickerLevel === 'customers'
@@ -22924,6 +24116,7 @@
     }
 
     // Показываем форму
+    if(wasBannerPicker){updateRightPanel();return;}
     if (wasImportantMessageProductPicker || wasImportantMessageCustomerPicker) {
       renderImportantMessages();
     } else {
@@ -22973,8 +24166,9 @@
           const icon = String(cat?.icon || '').trim();
           photo = isDiscountEntityImageUrl(icon) ? icon : '';
         } else {
+          const selectedCombo=type==='combo' && isBannerCatalogPicker()?window.CatalogRepository.getCombo(id):null;
           const currentItem = currentSelection.find((item) => Number(item?.id || 0) === id);
-          const prod = state.discountPickerProductMap.get(id)
+          const prod = selectedCombo || state.discountPickerProductMap.get(id)
             || state.catalogProducts.find(p => Number(p?.id || 0) === id)
             || currentItem;
           title = prod?.name || prod?.title || `Товар #${id}`;
@@ -23081,6 +24275,7 @@
   // Рендеринг табов категорий товаров
   function renderDiscountPickerTabs() {
     if (!elDiscountPickerTabs) return;
+    if(isBannerCatalogPicker())return;
     if ((state.discountPickerEntityType || 'product') === 'category') {
       elDiscountPickerTabs.innerHTML = '<button type="button" class="option-picker-tab is-active" data-cat-id="">Категории</button>';
       return;
@@ -23115,6 +24310,7 @@
 
   // Обновить список товаров в picker
   async function refreshDiscountPickerProducts() {
+    if(isBannerCatalogPicker()){renderBannerCatalogPicker();return;}
     if ((state.discountPickerEntityType || 'product') === 'category') {
       renderDiscountPickerList();
       return;
@@ -23331,6 +24527,7 @@
   }
 
   function renderDiscountPickerList() {
+    if(isBannerCatalogPicker()){renderBannerCatalogPicker();return;}
     if (!elDiscountPickerList) return;
     const entityType = state.discountPickerEntityType || 'product';
     const query = state.discountPickerQuery.toLowerCase();
@@ -23776,7 +24973,7 @@
     const options = [{ value: '', label: 'Выберите кнопку' }];
     slides.forEach((slide) => {
       const label = String(slide?.button_text || '').trim();
-      if (!label || labels.has(label) || slide?.show_button === false || slide?.event_enabled !== true || slide?.event_type !== 'notification') return;
+      if (!label || labels.has(label) || slide?.show_button === false || slide?.event_type !== 'notification') return;
       labels.add(label);
       options.push({ value: label, label });
     });
@@ -24271,6 +25468,7 @@
     return {
       is_active: source?.is_active === true,
       use_as_banner: source?.use_as_banner === true,
+      stories_use_as_banner:source?.stories_use_as_banner === true,
       aspect_ratio: '16:9',
       background_color: /^#[0-9a-f]{6}$/i.test(String(source?.background_color || '')) ? String(source.background_color).toLowerCase() : '#f1e8ff',
       title: String(source?.title ?? 'Получайте больше выгоды').slice(0, 150),
@@ -24285,7 +25483,7 @@
       button_icon_url: String(source?.button_icon_url || '').trim(),
       faq_title: String(source?.faq_title || 'Часто задаваемые вопросы').slice(0, 150),
       faq_items: Array.isArray(source?.faq_items) ? source.faq_items.map((item) => ({ id: String(item?.id || `faq-${Date.now()}-${Math.random().toString(36).slice(2)}`), question: String(item?.question || ''), answer: String(item?.answer || '') })) : [],
-      info_slides: Array.isArray(source?.info_slides) ? source.info_slides.map((item) => ({ id: String(item?.id || `slide-${Date.now()}-${Math.random().toString(36).slice(2)}`), image_url: String(item?.image_url || ''), description: String(item?.description || ''), button_text: String(item?.button_text || ''), button_color: String(item?.button_color || '#ff6b00'), button_text_color: String(item?.button_text_color || '#ffffff'), show_description: item?.show_description !== false, show_button: item?.show_button !== false, show_shadow: item?.show_shadow !== false, event_enabled: item?.event_enabled === true, event_type: ['none', 'notification', 'link'].includes(String(item?.event_type || '')) ? String(item.event_type) : 'none', event_url: String(item?.event_url || ''), duration_seconds: Math.min(60, Math.max(1, Math.floor(Number(item?.duration_seconds || 5)))) })) : [],
+      info_slides: Array.isArray(source?.info_slides) ? source.info_slides.map((item) => ({ action:item.action || {type:'none'}, id: String(item?.id || `slide-${Date.now()}-${Math.random().toString(36).slice(2)}`), image_url: String(item?.image_url || ''), description: String(item?.description || ''), button_text: String(item?.button_text || ''), button_color: String(item?.button_color || '#ff6b00'), button_text_color: String(item?.button_text_color || '#ffffff'), show_description: item?.show_description !== false, show_button: item?.show_button !== false, show_shadow: item?.show_shadow !== false, event_enabled: item?.show_button !== false, event_type: ['none', 'notification', 'link'].includes(String(item?.event_type || '')) ? String(item.event_type) : 'none', event_url: String(item?.event_url || ''), duration_seconds: Math.min(60, Math.max(1, Math.floor(Number(item?.duration_seconds || 5)))) })) : [],
     };
   }
 
@@ -24321,8 +25519,62 @@
     const content = `${slide.show_description && slide.description ? `<span class="subscription-info-slide-preview-description">${escapeHtml(slide.description)}</span>` : ''}${slide.show_button && slide.button_text ? `<span class="subscription-info-slide-preview-button" style="background-color:${escapeHtml(slide.button_color)};color:${escapeHtml(slide.button_text_color)}">${escapeHtml(slide.button_text)}</span>` : ''}`;
     row.innerHTML = `<span class="subscription-info-slide-preview-content ${slide.show_shadow && content ? 'has-shadow' : ''} ${expandedSubscriptionInfoSlideId === slide.id ? 'is-expanded' : ''}">${content}</span>`;
   }
+  function getInlineStoryBanner() {
+    const tab=tabsState.tabs.find(item=>item.key===tabsState.activeKey);
+    const banner=tab?.type==='banner' && state.currentView==='banners' ? getBannerDraftById(tab.id) : null;
+    return banner?.contentType==='stories' && !banner.source ? banner : null;
+  }
+  function getStoryEditorDraft() {
+    const banner=getInlineStoryBanner();
+    if(banner)return {get info_slides(){return banner.slides;},set info_slides(value){banner.slides=value;}};
+    if(!state.subscriptionStorefrontSettingsDraft)state.subscriptionStorefrontSettingsDraft=createSubscriptionStorefrontSettings();
+    return state.subscriptionStorefrontSettingsDraft;
+  }
+  function persistOwnBannerStories(banner=getInlineStoryBanner()) {
+    if(!banner)return;
+    const editing=state.editingBannerId;
+    state.editingBannerId=banner.id;persistBannerStorage();state.editingBannerId=editing;
+  }
+  let storyPickerContext=null;
+  function getStoryPickerSlide() {
+    const owner=storyPickerContext;
+    if(!owner || owner.scope!==bannerScope().namespace)return null;
+    if(!owner.bannerId && owner.subscriptionDraft!==state.subscriptionStorefrontSettingsDraft)return null;
+    const slides=owner.bannerId?getBannerDraftById(owner.bannerId)?.slides:owner.subscriptionDraft?.info_slides;
+    return slides?.find(slide=>slide.id===owner.slideId) || null;
+  }
+  const subscriptionSlidesHome=subscriptionInfoSlidesWrap?.parentElement;
+  const subscriptionSlidesNext=subscriptionInfoSlidesWrap?.nextSibling;
+  let storyEditorContext=null;
+  const storySelections=new Map();
+  function syncInlineBannerStories(force=false) {
+    const host=document.getElementById('bannerStoriesEditorHost');
+    const banner=getInlineStoryBanner();
+    const inline=!!banner;
+    if(!host || !subscriptionInfoSlidesWrap)return false;
+    const moved=inline && subscriptionInfoSlidesWrap.parentElement!==host;
+    host.classList.toggle('hidden',!inline);
+    if(inline){
+      if(subscriptionInfoSlidesWrap.parentElement!==host)host.append(subscriptionInfoSlidesWrap);
+      subscriptionInfoSlidesWrap.classList.remove('hidden');
+      subscriptionInfoSlidesFooter?.classList.add('hidden');
+    }else if(subscriptionInfoSlidesWrap.parentElement===host){
+      subscriptionSlidesHome.insertBefore(subscriptionInfoSlidesWrap,subscriptionSlidesNext);
+      subscriptionInfoSlidesWrap.classList.add('hidden');
+    }
+    const context=inline?banner.id:'subscription';
+    const changed=context!==storyEditorContext;
+    if(context!==storyEditorContext){
+      if(storyEditorContext)storySelections.set(storyEditorContext,activeSubscriptionInfoSlideId);
+      storyEditorContext=context;activeSubscriptionInfoSlideId=storySelections.get(context) || null;
+      expandedSubscriptionInfoSlideId=null;
+    }
+    if(inline && (force || moved || changed))renderSubscriptionInfoSlides();
+    return inline;
+  }
   function renderSubscriptionInfoSlides() {
-    const draft = state.subscriptionStorefrontSettingsDraft || createSubscriptionStorefrontSettings();
+    const draft = getStoryEditorDraft();
+    if(subscriptionStoriesBannerSwitch){subscriptionStoriesBannerSwitch.checked=draft.stories_use_as_banner;subscriptionStoriesBannerSwitch.closest('label').classList.toggle('hidden',!!getInlineStoryBanner());}
     if (!subscriptionInfoSlidesList || !subscriptionInfoSlideEditor) return;
     if (!draft.info_slides.length) {
       activeSubscriptionInfoSlideId = null;
@@ -24345,11 +25597,20 @@
       <label class="switch"><input class="switch-input" type="checkbox" data-info-slide-show-description ${slide.show_description ? 'checked' : ''} /><span class="switch-ui"></span><span class="switch-text">Показывать описание</span></label>
       <label class="switch"><input class="switch-input" type="checkbox" data-info-slide-show-button ${slide.show_button ? 'checked' : ''} /><span class="switch-ui"></span><span class="switch-text">Показывать кнопку</span></label>
       <label class="switch"><input class="switch-input" type="checkbox" data-info-slide-show-shadow ${slide.show_shadow ? 'checked' : ''} /><span class="switch-ui"></span><span class="switch-text">Показывать тень</span></label>
-      <label class="switch"><input class="switch-input" type="checkbox" data-info-slide-event-enabled ${slide.event_enabled ? 'checked' : ''} /><span class="switch-ui"></span><span class="switch-text">Включить событие</span></label>
-      <label class="subscription-inline-reward-field"><span>Событие кнопки</span><span class="discount-inline-value-control subscription-inline-value-control"><select class="control discount-inline-value-input" data-info-slide-event-type ${slide.event_enabled ? '' : 'disabled'}><option value="none" ${slide.event_type === 'none' ? 'selected' : ''}>Не выбрано</option><option value="notification" ${slide.event_type === 'notification' ? 'selected' : ''}>Уведомление</option><option value="link" ${slide.event_type === 'link' ? 'selected' : ''}>Ссылка</option></select></span></label>
-      <label class="subscription-inline-reward-field ${slide.event_enabled && slide.event_type === 'link' ? '' : 'hidden'}"><span>Ссылка</span><span class="discount-inline-value-control subscription-inline-value-control"><input class="control discount-inline-value-input" type="url" maxlength="1000" data-info-slide-event-url value="${escapeHtml(slide.event_url)}" placeholder="https://example.com" /></span></label>
+      <label class="subscription-inline-reward-field"><span>Событие кнопки</span><span class="discount-inline-value-control subscription-inline-value-control"><select class="control discount-inline-value-input" data-info-slide-event-type ${slide.show_button ? '' : 'disabled'}><option value="none" ${slide.event_type === 'none' ? 'selected' : ''}>Не выбрано</option><option value="notification" ${slide.event_type === 'notification' ? 'selected' : ''}>Уведомление</option><option value="link" ${slide.event_type === 'link' ? 'selected' : ''}>Ссылка</option></select></span></label>
+      <label class="subscription-inline-reward-field ${slide.show_button && slide.event_type === 'link' ? '' : 'hidden'}"><span>Ссылка</span><span class="discount-inline-value-control subscription-inline-value-control"><input class="control discount-inline-value-input" type="url" maxlength="1000" data-info-slide-event-url value="${escapeHtml(slide.event_url)}" placeholder="https://example.com" /></span></label>
       <label class="subscription-inline-reward-field ${slide.show_description ? '' : 'hidden'}"><span>Описание</span><span class="discount-inline-value-control subscription-inline-value-control subscription-description-control"><textarea class="control discount-inline-value-input" rows="1" data-info-slide-description placeholder="Описание">${escapeHtml(slide.description)}</textarea></span></label>
       <div class="subscription-storefront-three-columns ${slide.show_button ? '' : 'hidden'}"><label class="subscription-inline-reward-field"><span>Текст кнопки</span><span class="discount-inline-value-control subscription-inline-value-control"><input class="control discount-inline-value-input" data-info-slide-button-text value="${escapeHtml(slide.button_text)}" placeholder="Текст кнопки" /></span></label><label class="subscription-inline-reward-field"><span>Цвет кнопки</span><span class="subscription-storefront-color-field"><input type="color" data-info-slide-button-color value="${escapeHtml(slide.button_color)}" /><span>${escapeHtml(slide.button_color)}</span></span></label><label class="subscription-inline-reward-field"><span>Цвет текста кнопки</span><span class="subscription-storefront-color-field"><input type="color" data-info-slide-button-text-color value="${escapeHtml(slide.button_text_color)}" /><span>${escapeHtml(slide.button_text_color)}</span></span></label></div>`;
+    const internal=document.createElement('div');internal.className='banner-content-settings';
+    const action=slide.action || {type:'none'};
+    internal.innerHTML=`<label class="field-label">Внутреннее действие кнопки<select class="control" data-info-slide-internal-action>${[['none','Не выбрано'],['category','Категория'],['collection','Подборка товаров'],['subscription','Подписка']].map(([type,label])=>`<option value="${type}"${action.type===type?' selected':''}>${label}</option>`).join('')}</select></label>${['category','collection'].includes(action.type)?'<button class="btn" type="button" data-info-slide-target>Выбрать цель</button><div class="muted">'+escapeHtml(action.id?'Категория #'+action.id:(action.ids || []).length+' товаров')+'</div>':''}`;
+    internal.classList.toggle('hidden',!slide.show_button);
+    subscriptionInfoSlideEditor.append(internal);
+    if(!!getInlineStoryBanner()){
+      const notification=subscriptionInfoSlideEditor.querySelector('[data-info-slide-event-type] option[value="notification"]');
+      if(notification)notification.disabled=true;
+    }
+    syncDiscountEditorCustomSelects(subscriptionInfoSlideEditor,'select');
     resizeSubscriptionInfoSlideDescription(subscriptionInfoSlideEditor.querySelector('[data-info-slide-description]'));
   }
 
@@ -24412,11 +25673,12 @@
     renderSubscriptionInfoSlides();
   }
 
-  async function loadSubscriptionStorefrontSettings() {
+  async function loadSubscriptionStorefrontSettings({isCurrent} = {}) {
     if (state.subscriptionStorefrontSettingsLoading) return;
     state.subscriptionStorefrontSettingsLoading = true;
     try {
       const json = await apiJson('/api/admin/subscriptions/storefront-settings');
+      if(isCurrent && !isCurrent())return;
       state.subscriptionStorefrontSettings = createSubscriptionStorefrontSettings(json.data || {});
       state.subscriptionStorefrontSettingsDraft = createSubscriptionStorefrontSettings(state.subscriptionStorefrontSettings);
       renderSubscriptionStorefrontSettings();
@@ -24434,6 +25696,7 @@
   }
 
   async function saveSubscriptionStorefrontSettings() {
+    const currentTab=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey);
     if (state.subscriptionStorefrontSettingsDraft && subscriptionFaqItems) {
       state.subscriptionStorefrontSettingsDraft.faq_title = subscriptionFaqTitleInput?.value || '';
       state.subscriptionStorefrontSettingsDraft.faq_items = Array.from(subscriptionFaqItems.querySelectorAll('[data-faq-id]')).map((card) => {
@@ -24446,6 +25709,7 @@
     const json = await apiJson('/api/admin/subscriptions/storefront-settings', { method: 'PUT', body: draft });
     state.subscriptionStorefrontSettings = createSubscriptionStorefrontSettings(json.data || draft);
     state.subscriptionStorefrontSettingsDraft = createSubscriptionStorefrontSettings(state.subscriptionStorefrontSettings);
+    if(currentTab?.retainedView==='banners')currentTab.sourceDraft=null;
     void loadBannerStorage().catch(console.error);
     renderSubscriptionStorefrontSettings();
   }
@@ -25895,7 +27159,7 @@
         button.classList.toggle("is-active", button.dataset.sortVal === state.sort);
       });
     }
-    if (elBannersSwitchWrap) elBannersSwitchWrap.classList.toggle('hidden', viewName !== 'banners');
+    if (elBannersSwitchWrap) elBannersSwitchWrap.classList.toggle('hidden', viewName !== 'banners' || state.bannerJournalOpen===true || state.bannerArchiveOpen===true);
     if (elBannersEnabledSwitch) elBannersEnabledSwitch.checked = state.bannersEnabled === true;
     if (elImportantMessagesSwitchWrap) elImportantMessagesSwitchWrap.classList.toggle('hidden', viewName !== 'important-messages');
     if (elImportantMessagesEnabledSwitch) elImportantMessagesEnabledSwitch.checked = state.importantMessagesEnabled === true;
@@ -25971,13 +27235,23 @@
   }
 
   function updateRightPanel() {
+    syncBannerToolbar();
+    const bannerSettingsTab=['banner-settings','banner-event'].includes(tabsState.tabs.find(tab=>tab.key===tabsState.activeKey)?.type);
+    document.getElementById('bannerEngagementSettings')?.classList.toggle('hidden',!bannerSettingsTab);
+    document.getElementById('bannerEngagementSettings')?.classList.toggle('banner-event-view',tabsState.tabs.find(tab=>tab.key===tabsState.activeKey)?.type==='banner-event');
+    document.getElementById('clientsBannerSettingsBtn')?.classList.toggle('hidden',state.currentView!=='banners');
     syncDiscountToolbarState();
+    syncBannerTabSaving();
+    const inlineBannerStories=syncInlineBannerStories();
+    const sourceTab=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey);
+    const sourceInfo=sourceTab?.retainedView==='banners' && ['subscription-global-settings','subscription-info'].includes(sourceTab.type);
+    const sourceCampaign=sourceTab?.type==='campaign-source';
     const isBonusCardsView = state.currentView === 'bonus-cards';
     const isBonusReferralsView = state.currentView === 'bonus-referrals';
     const isBonusSettingsView = state.currentView === 'bonus-settings';
     const isSubscriptionHistoryView = state.currentView === 'subscription-history';
     const isSubscriptionSettingsView = state.currentView === 'subscription-settings';
-    const isSubscriptionInfoView = state.currentView === 'subscription-info';
+    const isSubscriptionInfoView = state.currentView === 'subscription-info' || sourceInfo;
     const hasBonusReferralCardTab = tabsState.tabs.some((tab) => tab.type === 'bonus-referral-card');
     const hasBonusSettingsBrandTab = tabsState.tabs.some((tab) => tab.type === 'bonus-settings-brand');
     const hasBonusSettingsCoinTab = tabsState.tabs.some((tab) => tab.type === 'bonus-settings-coin');
@@ -26058,7 +27332,7 @@
     const isSubscriptionGlobalSettingsTab = activeTab?.type === 'subscription-global-settings';
     const isSubscriptionInfoTab = activeTab?.type === 'subscription-info';
     const isSubscriptionFaqTab = isSubscriptionInfoTab && activeTab?.id === 'faq';
-    const isSubscriptionAboutTab = isSubscriptionInfoTab && activeTab?.id === 'about';
+    const isSubscriptionAboutTab = (isSubscriptionInfoTab && activeTab?.id === 'about');
     const hasClientId = Number(state.activeClientId || 0) > 0;
     const noTabs = !activeTab;
     // In chat mode right panel must be driven only by right tabs state.
@@ -26071,7 +27345,7 @@
       && hasClientId
       && state.currentView === 'clients';
 
-    if (state.currentView === 'important-messages' || isBonusCardsView || isBonusReferralsView || isBonusSettingsView || isSubscriptionHistoryView || isSubscriptionSettingsView || isSubscriptionInfoView) {
+    if (state.currentView === 'important-messages' || sourceCampaign || isBonusCardsView || isBonusReferralsView || isBonusSettingsView || isSubscriptionHistoryView || isSubscriptionSettingsView || isSubscriptionInfoView) {
       if (clientEmpty) clientEmpty.classList.add('hidden');
       if (clientInfoWrap) clientInfoWrap.classList.add('hidden');
       if (clientOrderInfoWrap) clientOrderInfoWrap.classList.add('hidden');
@@ -26083,7 +27357,7 @@
       if (elDiscountEditorFooter) elDiscountEditorFooter.classList.add('hidden');
       if (elDiscountInfoWrap) elDiscountInfoWrap.classList.add('hidden');
       if (elDiscountInfoFooter) elDiscountInfoFooter.classList.add('hidden');
-      if (state.currentView !== 'important-messages') {
+      if (state.currentView !== 'important-messages' && !sourceCampaign) {
         if (elDiscountProductPicker) elDiscountProductPicker.classList.add('hidden');
         if (elDiscountCustomerPicker) elDiscountCustomerPicker.classList.add('hidden');
         if (elDiscountPickerFooter) elDiscountPickerFooter.classList.add('hidden');
@@ -26113,11 +27387,11 @@
       if (subscriptionPlanEditorFooter) subscriptionPlanEditorFooter.classList.toggle('hidden', !isSubscriptionPlanTab || !isSubscriptionView);
       if (subscriptionGlobalSettingsWrap) subscriptionGlobalSettingsWrap.classList.toggle('hidden', !isSubscriptionGlobalSettingsTab || !isSubscriptionView);
       if (subscriptionGlobalSettingsFooter) subscriptionGlobalSettingsFooter.classList.toggle('hidden', !isSubscriptionGlobalSettingsTab || !isSubscriptionView);
-      if (subscriptionInfoEmptyWrap) subscriptionInfoEmptyWrap.classList.toggle('hidden', !isSubscriptionInfoTab || isSubscriptionFaqTab || isSubscriptionAboutTab || state.currentView !== 'subscription-info');
-      if (subscriptionFaqWrap) subscriptionFaqWrap.classList.toggle('hidden', !isSubscriptionFaqTab || state.currentView !== 'subscription-info');
-      if (subscriptionFaqFooter) subscriptionFaqFooter.classList.toggle('hidden', !isSubscriptionFaqTab || state.currentView !== 'subscription-info');
-      if (subscriptionInfoSlidesWrap) subscriptionInfoSlidesWrap.classList.toggle('hidden', !isSubscriptionAboutTab || state.currentView !== 'subscription-info');
-      if (subscriptionInfoSlidesFooter) subscriptionInfoSlidesFooter.classList.toggle('hidden', !isSubscriptionAboutTab || state.currentView !== 'subscription-info');
+      if (subscriptionInfoEmptyWrap) subscriptionInfoEmptyWrap.classList.toggle('hidden', !isSubscriptionInfoTab || isSubscriptionFaqTab || isSubscriptionAboutTab || !isSubscriptionInfoView);
+      if (subscriptionFaqWrap) subscriptionFaqWrap.classList.toggle('hidden', !isSubscriptionFaqTab || !isSubscriptionInfoView);
+      if (subscriptionFaqFooter) subscriptionFaqFooter.classList.toggle('hidden', !isSubscriptionFaqTab || !isSubscriptionInfoView);
+      if (subscriptionInfoSlidesWrap && !inlineBannerStories) subscriptionInfoSlidesWrap.classList.toggle('hidden', !isSubscriptionAboutTab || !isSubscriptionInfoView);
+      if (subscriptionInfoSlidesFooter) subscriptionInfoSlidesFooter.classList.toggle('hidden', !isSubscriptionAboutTab || !isSubscriptionInfoView);
       if (subscriptionInfoEmptyText && isSubscriptionInfoTab) subscriptionInfoEmptyText.textContent = activeTab?.placeholder || '';
       clientBenefitsFooters.forEach((footer) => footer.classList.add('hidden'));
       return;
@@ -26136,7 +27410,7 @@
       if (subscriptionInfoEmptyWrap) subscriptionInfoEmptyWrap.classList.add('hidden');
       if (subscriptionFaqWrap) subscriptionFaqWrap.classList.add('hidden');
       if (subscriptionFaqFooter) subscriptionFaqFooter.classList.add('hidden');
-      if (subscriptionInfoSlidesWrap) subscriptionInfoSlidesWrap.classList.add('hidden');
+      if (subscriptionInfoSlidesWrap && !inlineBannerStories) subscriptionInfoSlidesWrap.classList.add('hidden');
       if (subscriptionInfoSlidesFooter) subscriptionInfoSlidesFooter.classList.add('hidden');
     if (bonusReferralCardInfoWrap) bonusReferralCardInfoWrap.classList.add('hidden');
     if (clientInfoWrap) clientInfoWrap.classList.toggle('hidden', !(isClientTab || forceClientPanelWithoutTabs));
@@ -26180,6 +27454,8 @@
     if (bannerEmpty) bannerEmpty.classList.toggle('hidden', !noTabs || state.currentView !== 'banners');
     if (bannerInfoWrap) bannerInfoWrap.classList.toggle('hidden', !isBannerTab);
     if (bannerInfoFooter) bannerInfoFooter.classList.toggle('hidden', !isBannerTab);
+    if(bannerInfoEditBtn)bannerInfoEditBtn.classList.toggle('hidden',isBannerTab && !!getBannerDraftById(activeTab.id)?.archivedAt);
+    if(bannerInfoDeleteBtn && isBannerTab){const archived=!!getBannerDraftById(activeTab.id)?.archivedAt;bannerInfoDeleteBtn.title=archived?'Удалить окончательно':'В архив';bannerInfoDeleteBtn.setAttribute('aria-label',bannerInfoDeleteBtn.title);}
     if (bonusLevelEmpty) bonusLevelEmpty.classList.add('hidden');
     if (bonusLevelInfoWrap) bonusLevelInfoWrap.classList.add('hidden');
     if (bonusLevelInfoFooter) bonusLevelInfoFooter.classList.add('hidden');
@@ -26318,7 +27594,7 @@
   function createCustomSelect(options, selectedValue, className = '', placeholder = 'Выберите...') {
     const selected = options.find(o => o.value === selectedValue) || options[0] || { value: '', label: placeholder };
     const optionsHtml = options.map(opt =>
-      `<button type="button" class="cs-option${opt.value === selected.value ? ' is-selected' : ''}" data-value="${escapeHtml(opt.value)}">${escapeHtml(opt.label)}</button>`
+      `<button type="button" class="cs-option${opt.value === selected.value ? ' is-selected' : ''}" data-value="${escapeHtml(opt.value)}"${opt.disabled?' disabled':''}>${escapeHtml(opt.label)}</button>`
     ).join('');
 
     return `
@@ -26351,6 +27627,22 @@
         if (!isOpen) {
           dropdown.classList.remove('hidden');
           wrap.classList.add('is-open');
+          if(wrap.classList.contains('banner-editor-select')){
+            // The same menu enters the top layer, outside the editor's scroll clipping.
+            dropdown.setAttribute('popover','manual');
+            Object.assign(dropdown.style,{position:'fixed',inset:'auto',margin:'0',transform:'none',maxHeight:'none',minWidth:'0',maxWidth:'calc(100vw - 16px)',boxSizing:'border-box'});
+            const rect=trigger.getBoundingClientRect();
+            const width=Math.min(rect.width,window.innerWidth-16);
+            dropdown.style.width=`${width}px`;
+            dropdown.showPopover();
+            const naturalHeight=dropdown.scrollHeight+2;
+            const above=Math.max(0,rect.top-14),below=Math.max(0,window.innerHeight-rect.bottom-14);
+            const upward=below<naturalHeight && above>below;
+            const height=Math.min(naturalHeight,upward?above:below);
+            dropdown.style.maxHeight=`${height}px`;
+            dropdown.style.left=`${Math.max(8,Math.min(rect.left,window.innerWidth-width-8))}px`;
+            dropdown.style.top=`${upward?Math.max(8,rect.top-height-6):rect.bottom+6}px`;
+          }
         }
       });
 
@@ -26364,6 +27656,7 @@
           if (valueSpan) valueSpan.textContent = opt.textContent;
           dropdown.querySelectorAll('.cs-option').forEach(o => o.classList.remove('is-selected'));
           opt.classList.add('is-selected');
+          if(dropdown.matches(':popover-open'))dropdown.hidePopover();
           dropdown.classList.add('hidden');
           wrap.classList.remove('is-open');
           // Dispatch change event
@@ -26373,12 +27666,14 @@
     });
   }
 
-  function syncDiscountEditorCustomSelects(container = elDiscountEditorForm) {
+  function syncDiscountEditorCustomSelects(container = elDiscountEditorForm, selector = 'select.discount-editor-native-select') {
     if (!container) return;
-    container.querySelectorAll('select.discount-editor-native-select').forEach((nativeSelect) => {
+    container.querySelectorAll(selector).forEach((nativeSelect) => {
+      if(selector!=='select.discount-editor-native-select')nativeSelect.classList.add('hidden');
       const options = Array.from(nativeSelect.options || []).map((option) => ({
         value: String(option.value ?? ''),
         label: String(option.textContent || '').trim(),
+        disabled:option.disabled,
       }));
       if (!options.length) return;
 
@@ -26399,6 +27694,8 @@
 
       const wrap = host.querySelector('.custom-select');
       if (!wrap) return;
+      wrap.querySelector('.cs-trigger').disabled=nativeSelect.disabled;
+      if(selector!=='select.discount-editor-native-select')wrap.classList.add('banner-editor-select');
       wrap.addEventListener('cs-change', (event) => {
         const nextValue = String(event.detail?.value ?? '');
         if (String(nativeSelect.value ?? '') === nextValue) return;
@@ -26412,12 +27709,25 @@
     document.querySelectorAll('.custom-select.is-open').forEach(wrap => {
       wrap.classList.remove('is-open');
       const dd = wrap.querySelector('.cs-dropdown');
+      if(dd?.matches(':popover-open'))dd.hidePopover();
       if (dd) dd.classList.add('hidden');
     });
   }
 
   // Закрытие при клике вне
   document.addEventListener('click', () => closeAllCustomSelects());
+  document.addEventListener('keydown',event=>{
+    if(event.key==='Escape' && document.querySelector('.banner-editor-select.is-open')){
+      event.preventDefault();event.stopImmediatePropagation();closeAllCustomSelects();
+    }
+  },true);
+  document.addEventListener('scroll',event=>{
+    const menu=document.querySelector('.banner-editor-select.is-open .cs-dropdown');
+    if(menu && !menu.contains(event.target))closeAllCustomSelects();
+  },true);
+  window.addEventListener('resize',()=>{
+    if(document.querySelector('.banner-editor-select.is-open'))closeAllCustomSelects();
+  });
 
   function renderRuleRow(idx, rule) {
     const field = getFilterFieldDefinition(rule?.field).value;
@@ -29178,17 +30488,17 @@
   });
   if (subscriptionFaqSaveBtn) subscriptionFaqSaveBtn.addEventListener('click', () => saveSubscriptionStorefrontSettings().catch(console.error));
   if (subscriptionInfoSlideAddBtn) subscriptionInfoSlideAddBtn.addEventListener('click', () => {
-    if (!state.subscriptionStorefrontSettingsDraft) state.subscriptionStorefrontSettingsDraft = createSubscriptionStorefrontSettings();
-    const previousSlide = state.subscriptionStorefrontSettingsDraft.info_slides.at(-1);
-    const slide = { id: `slide-${Date.now()}-${Math.random().toString(36).slice(2)}`, image_url: '', description: '', button_text: '', button_color: '#ff6b00', button_text_color: '#ffffff', show_description: true, show_button: true, show_shadow: true, event_enabled: false, event_type: 'none', event_url: '', duration_seconds: previousSlide?.duration_seconds || 5 };
-    state.subscriptionStorefrontSettingsDraft.info_slides.push(slide);
+    const draft=getStoryEditorDraft();
+    const previousSlide = draft.info_slides.at(-1);
+    const slide = { id: `slide-${Date.now()}-${Math.random().toString(36).slice(2)}`, image_url: '', description: '', button_text: '', button_color: '#ff6b00', button_text_color: '#ffffff', show_description: true, show_button: true, show_shadow: true, event_enabled: true, event_type: 'none', event_url: '', duration_seconds: previousSlide?.duration_seconds || 5 };
+    draft.info_slides.push(slide);
     activeSubscriptionInfoSlideId = slide.id;
     renderSubscriptionInfoSlides();
   });
   if (subscriptionInfoSlidesList) subscriptionInfoSlidesList.addEventListener('click', (event) => {
     const deleteButton = event.target.closest('[data-info-slide-delete]');
     if (deleteButton) {
-      const slides = state.subscriptionStorefrontSettingsDraft?.info_slides || [];
+      const slides = getStoryEditorDraft()?.info_slides || [];
       const index = slides.findIndex((item) => item.id === deleteButton.dataset.infoSlideDelete);
       if (index < 0) return;
       slides.splice(index, 1);
@@ -29208,7 +30518,7 @@
     renderSubscriptionInfoSlides();
   });
   if (subscriptionInfoSlideEditor) subscriptionInfoSlideEditor.addEventListener('input', (event) => {
-    const slide = state.subscriptionStorefrontSettingsDraft?.info_slides.find((item) => item.id === activeSubscriptionInfoSlideId);
+    const slide = getStoryEditorDraft()?.info_slides.find((item) => item.id === activeSubscriptionInfoSlideId);
     if (!slide) return;
     if (event.target.matches('[data-info-slide-description]')) {
       slide.description = event.target.value;
@@ -29223,8 +30533,9 @@
     if (event.target.matches('[data-info-slide-description],[data-info-slide-button-text],[data-info-slide-button-color],[data-info-slide-button-text-color]')) refreshSubscriptionInfoSlidePreview(slide);
   });
   if (subscriptionInfoSlideEditor) subscriptionInfoSlideEditor.addEventListener('change', (event) => {
-    const slide = state.subscriptionStorefrontSettingsDraft?.info_slides.find((item) => item.id === activeSubscriptionInfoSlideId);
+    const slide = getStoryEditorDraft()?.info_slides.find((item) => item.id === activeSubscriptionInfoSlideId);
     if (!slide) return;
+    if(event.target.matches('[data-info-slide-internal-action]')){slide.action={type:event.target.value};slide.event_enabled=true;slide.event_type='none';persistOwnBannerStories();renderSubscriptionInfoSlides();return;}
     if (event.target.matches('[data-info-slide-show-description]')) {
       slide.show_description = event.target.checked;
       renderSubscriptionInfoSlides();
@@ -29232,6 +30543,7 @@
     }
     if (event.target.matches('[data-info-slide-show-button]')) {
       slide.show_button = event.target.checked;
+      slide.event_enabled = slide.show_button;
       renderSubscriptionInfoSlides();
       return;
     }
@@ -29240,13 +30552,10 @@
       renderSubscriptionInfoSlides();
       return;
     }
-    if (event.target.matches('[data-info-slide-event-enabled]')) {
-      slide.event_enabled = event.target.checked;
-      renderSubscriptionInfoSlides();
-      return;
-    }
     if (event.target.matches('[data-info-slide-event-type]')) {
+      slide.action={type:'none'};
       slide.event_type = ['none', 'notification', 'link'].includes(event.target.value) ? event.target.value : 'none';
+      slide.event_enabled=slide.show_button;
       renderSubscriptionInfoSlides();
       return;
     }
@@ -29255,17 +30564,31 @@
       return;
     }
     if (!event.target.matches('[data-info-slide-image]') || !event.target.files?.[0]) return;
+    const owner=getInlineStoryBanner();
+    const ownerId=owner?.id || null,scope=bannerScope().namespace,slideId=slide.id;
+    const subscriptionDraft=owner?null:state.subscriptionStorefrontSettingsDraft;
+    const context=ownerId || 'subscription';
+    const file=event.target.files[0];
     subscriptionInfoSlideImageUploading = true;
     renderSubscriptionInfoSlides();
-    uploadTenantAsset('subscription_info_slide_image', event.target.files[0]).then((uploaded) => {
-      const currentSlide = state.subscriptionStorefrontSettingsDraft?.info_slides.find((item) => item.id === activeSubscriptionInfoSlideId);
-      if (currentSlide) { currentSlide.image_url = String(uploaded.url || ''); renderSubscriptionInfoSlides(); }
-    }).catch(console.error).finally(() => {
-      subscriptionInfoSlideImageUploading = false;
-      renderSubscriptionInfoSlides();
+    const upload=owner?apiUploadBannerImages([file],{rbacNode:'marketing.banners'}).then(result=>({url:result.urls[0]})):uploadTenantAsset('subscription_info_slide_image',file);
+    upload.then(uploaded=>{
+      if(scope!==bannerScope().namespace)return;
+      const target=ownerId?getBannerDraftById(ownerId):null;
+      if(!ownerId && state.subscriptionStorefrontSettingsDraft!==subscriptionDraft)return;
+      const currentSlide=(ownerId?target?.slides:subscriptionDraft?.info_slides)?.find(item=>item.id===slideId);
+      if(!currentSlide)return;
+      currentSlide.image_url=String(uploaded.url || '');
+      if(target)persistOwnBannerStories(target);
+    }).catch(error=>{console.error(error);alert('Не удалось загрузить фото слайда.');}).finally(()=>{
+      subscriptionInfoSlideImageUploading=false;
+      if(scope===bannerScope().namespace && (getInlineStoryBanner()?.id || 'subscription')===context)renderSubscriptionInfoSlides();
     });
   });
   if (subscriptionInfoSlidesSaveBtn) subscriptionInfoSlidesSaveBtn.addEventListener('click', () => saveSubscriptionStorefrontSettings().catch(console.error));
+  subscriptionStoriesBannerSwitch?.addEventListener('change',()=>{if(state.subscriptionStorefrontSettingsDraft)state.subscriptionStorefrontSettingsDraft.stories_use_as_banner=subscriptionStoriesBannerSwitch.checked;});
+  subscriptionInfoSlideEditor?.addEventListener('click',event=>{if(event.target.closest('[data-info-slide-target]')){const slide=getStoryEditorDraft().info_slides.find(item=>item.id===activeSubscriptionInfoSlideId);void openDiscountProductPicker('story_action',slide.action.type==='category'?'category':'product').catch(console.error);}});
+  for(const type of ['input','change','click'])subscriptionInfoSlidesWrap?.addEventListener(type,()=>queueMicrotask(persistOwnBannerStories));
   if (subscriptionInfoSlidesCancelBtn) subscriptionInfoSlidesCancelBtn.addEventListener('click', () => {
     state.subscriptionStorefrontSettingsDraft = createSubscriptionStorefrontSettings(state.subscriptionStorefrontSettings || {});
     closeSubscriptionActiveTab();
@@ -29282,7 +30605,7 @@
     elBannersEnabledSwitch.addEventListener('change', () => {
       if (!bannersLoaded) { elBannersEnabledSwitch.checked = state.bannersEnabled; return; }
       state.bannersEnabled = elBannersEnabledSwitch.checked === true;
-      persistBannerStorage();
+      const editing=state.editingBannerId;state.editingBannerId=null;persistBannerStorage();state.editingBannerId=editing;
       if (state.currentView === 'banners') {
         updateRightPanel();
       }
@@ -30058,6 +31381,7 @@
       }
       const activeCount = state.importantMessagesTypeFilters.size + state.importantMessagesChannelFilters.size
         + state.importantMessagesStatusFilters.size + state.importantMessagesVisibilityFilters.size;
+      if(elImportantMessagesFilterBtn){elImportantMessagesFilterBtn.dataset.filterCount=String(activeCount);elImportantMessagesFilterBtn.setAttribute('aria-label',activeCount?`Фильтры: выбрано ${activeCount}`:'Фильтры');}
       if (elImportantMessagesFilterLabel) elImportantMessagesFilterLabel.textContent = activeCount ? `Фильтр · ${activeCount}` : 'Фильтр';
       renderImportantMessages();
     });
@@ -30983,16 +32307,72 @@
     });
   }
 
-  if (bannerInfoEditBtn) {
-    bannerInfoEditBtn.addEventListener('click', () => {
-      const banner = getBannerDraftById(state.activeBannerId);
-      if (!banner) return;
-      const isEditing = String(state.editingBannerId || '') === String(banner.id);
-      state.editingBannerId = isEditing ? null : banner.id;
-      if (isEditing) {
-        persistBannerStorage();
+  function syncBannerTabSaving() {
+    const tab=tabsState.tabs.find(item=>item.key===tabsState.activeKey);
+    const saving=state.currentView==='banners' && tab?.type==='banner' && bannerPublishingIds.has(tab.id);
+    if(bannerInfoWrap)bannerInfoWrap.inert=saving;
+    if(bannerInfoFooter)bannerInfoFooter.inert=saving;
+    if(bannerInfoEditBtn){
+      bannerInfoEditBtn.disabled=saving;
+      bannerInfoEditBtn.setAttribute('aria-busy',String(saving));
+      if(bannerInfoEditBtn.dataset.saving!==String(saving)){
+        bannerInfoEditBtn.dataset.saving=String(saving);
+        bannerInfoEditBtn.innerHTML=saving?'<i class="fas fa-circle-notch fa-spin" aria-hidden="true"></i>':'<i class="fas fa-check" aria-hidden="true"></i>';
       }
-      renderBannerInfo(banner);
+    }
+    const panel=bannerInfoWrap?.closest('.client-info-panel');
+    if(!panel)return;
+    if(!saving && !savingOverlaysByHost.has(panel))return;
+    const overlay=ensureBonusConfigSavingOverlay(panel);
+    overlay.classList.add('banner-tab-saving-overlay');
+    overlay.style.setProperty('--banner-tab-saving-top',`${clientTabsHeader?.offsetHeight || 0}px`);
+    overlay.style.setProperty('--banner-tab-saving-bottom',`${bannerInfoFooter?.offsetHeight || 0}px`);
+    overlay.classList.toggle('hidden',!saving);
+    if(bannerInfoEditBtn)bannerInfoEditBtn.disabled=saving;
+    clientTabs?.querySelectorAll('[data-tab-close]').forEach(button=>{
+      const owner=tabsState.tabs.find(item=>item.key===button.dataset.tabClose);
+      if(owner?.type==='banner')button.disabled=bannerPublishingIds.has(owner.id);
+    });
+  }
+
+  if (bannerInfoEditBtn) {
+    bannerInfoEditBtn.addEventListener('click', async () => {
+      if(bannerContentImageTask && !await bannerContentImageTask)return;
+      const duration=document.querySelector('#bannerEngagementIndividual [data-banner-engagement="displaySeconds"]');
+      if(duration && !duration.checkValidity()){duration.reportValidity();return;}
+      const banner = getBannerDraftById(state.activeBannerId);
+      if (!banner || bannerPublishingIds.has(banner.id)) return;
+      const draft=bannerEditorDrafts.get(banner.id);
+      if(draft && bannerComparable(draft.base)!==bannerComparable(bannerPublishedDrafts.get(banner.id))) {
+        alert('Сохранённое содержимое этого баннера изменилось после создания черновика. Черновик сохранён локально; изменения не записаны на сервер.');
+        return;
+      }
+      const scope=bannerScope();
+      bannerPublishingIds.add(banner.id);
+      bannerDirty++;
+      syncBannerTabSaving();
+      try {
+        const saved=await saveBannerStorage();
+        if(!saved || scope.namespace!==bannerScope().namespace)return;
+        bannerEditorDrafts.delete(banner.id);
+        await persistBannerEditorDrafts();
+        const active=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey);
+        if(active?.type==='banner' && active.id===banner.id)state.editingBannerId=null;
+        await loadBannerStorage();
+        if(scope.namespace!==bannerScope().namespace)return;
+        const current=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey);
+        if(current?.type==='banner' && current.id===banner.id){
+          state.editingBannerId=banner.id;
+          bannerPublishingIds.delete(banner.id);
+          renderBannerInfo(getBannerDraftById(banner.id));
+        }
+      } catch(error) {
+        console.error('Banner draft save failed:',error);
+        alert('Не удалось завершить сохранение черновика.');
+      } finally {
+        bannerPublishingIds.delete(banner.id);
+        syncBannerTabSaving();
+      }
     });
   }
 
@@ -31003,7 +32383,6 @@
       updateBannerDraftCardTitle(banner.id, bannerTitleInput.value);
       const nextBanner = getBannerDraftById(banner.id);
       syncBannerTabTitle(banner.id, nextBanner?.title || bannerTitleInput.value);
-      renderBannerInfo(nextBanner);
       renderBannerPlacement();
       renderBannerList();
     });
@@ -31135,13 +32514,7 @@
     if (!files.length) return;
     event.preventDefault();
     try {
-      await uploadBannerFilesNow(targetBannerId, files);
-      const nextBanner = getBannerDraftById(targetBannerId);
-      renderBannerInfo(nextBanner);
-      renderBannerPlacement();
-      if (document.querySelector('.product-photo-grid-modal-overlay[data-banner-photo-modal="1"]')) {
-        openBannerPhotoModal(targetBannerId);
-      }
+      await updateBannerCover(files[0]);
     } catch {
       alert('Ошибка загрузки фотографий');
     }
@@ -32012,6 +33385,8 @@
   // Делегирование событий для табов picker товаров
   if (elDiscountPickerTabs) {
     elDiscountPickerTabs.addEventListener('click', async (e) => {
+      const parent=e.target.closest('[data-banner-picker-parent]');
+      if(isBannerCatalogPicker() && parent){bannerCatalogPicker.parentId=Number(parent.dataset.bannerPickerParent);state.discountPickerCategoryId=bannerCatalogPicker.parentId;renderBannerCatalogPicker();return;}
       const tab = e.target.closest('.option-picker-tab');
       if (!tab) return;
       const catId = tab.dataset.catId;
@@ -32049,6 +33424,49 @@
   // Делегирование событий для чекбоксов в picker товаров
   if (elDiscountPickerList) {
     elDiscountPickerList.addEventListener('click', async (e) => {
+      if(isBannerCatalogPicker()){
+        const context=bannerCatalogPicker;
+        if(state.discountPickerEntityType==='category'){
+          const expand=e.target.closest('[data-cat-expand]');
+          if(expand){const id=Number(expand.dataset.catExpand);if(context.expanded.has(id))context.expanded.delete(id);else context.expanded.add(id);renderBannerCatalogPicker();return;}
+          const row=e.target.closest('.category-picker-row');if(!row || row.dataset.disabled)return;
+          const ids=[...state.discountPickerSelection].map(key=>Number(key.split(':')[1]));
+          state.discountPickerSelection=new Set(changeBannerCategorySelection(ids,Number(row.dataset.catId),!row.classList.contains('is-selected')).map(id=>'category:'+id));
+          renderBannerCatalogPicker();return;
+        }
+        const comboRow=e.target.closest('[data-banner-picker-combo]');
+        if(comboRow){
+          const id=Number(comboRow.dataset.bannerPickerCombo),key='combo:'+id;
+          if(e.target.closest('input,label,button'))return;
+          if(e.target.closest('.option-product-photo,.product-selection-head')){
+            await window.CatalogRepository.ensureCombos([id],{requiredCompleteness:'editor-ready'});
+            if(bannerCatalogPicker!==context)return;
+            await window.SharedProductDetails.open({presentation:true,combo:window.CatalogRepository.getCombo(id),title:'Комбо',prefillItem:context.configurations.get(key),
+              cartContext:{getItems:()=>[],getRemaining:productId=>window.CatalogRepository.getProductPassport(productId)?.stock?.stock_qty ?? Infinity},
+              onSave:value=>{if(bannerCatalogPicker!==context)return false;context.configurations.set(key,value);toggleDiscountPickerSelectionByKey(key,true);syncBannerCatalogChecks();}});
+          }else{toggleDiscountPickerSelectionByKey(key);syncBannerCatalogChecks();}
+          return;
+        }
+        const row=e.target.closest('[data-banner-picker-product]');if(!row)return;
+        const id=Number(row.dataset.bannerPickerProduct),control=e.target.closest('[data-action]');
+        if(control){
+          e.preventDefault();e.stopPropagation();
+          const selection=window.SharedProductDetails.getSelection(id,context.configurations.get(id));
+          if(!selection)return;
+          if(control.dataset.action.replace(/^selection-/,'right-cart-')==='right-cart-open-product'){
+            await configureBannerCatalogProduct(id,row,context);
+          }else{
+            const configuration=window.SharedProductDetails.applySelectionControl(selection,control);
+            if(configuration){context.configurations.set(id,configuration);toggleDiscountPickerSelectionByKey('product:'+id,true);row.outerHTML=renderBannerCatalogProduct(window.CatalogRepository.getProduct(id));syncBannerCatalogChecks();}
+          }
+          return;
+        }
+        if(e.target.closest('input,label,button'))return;
+        if(context.ready.has(id) && e.target.closest('.option-product-photo,.product-selection-head')){await configureBannerCatalogProduct(id,row,context);return;}
+        toggleDiscountPickerSelectionByKey('product:'+id);
+        syncBannerCatalogChecks();
+        return;
+      }
       const loadMoreBtn = e.target.closest('[data-action="important-product-picker-more"]');
       if (loadMoreBtn) {
         e.preventDefault();
@@ -32133,6 +33551,9 @@
       if (e.target.type !== 'checkbox') return;
       const key = e.target.dataset.key;
       toggleDiscountPickerSelectionByKey(key, e.target.checked);
+      if(isBannerCatalogPicker()){
+        syncBannerCatalogChecks();return;
+      }
       renderDiscountPickerList();
     });
   }

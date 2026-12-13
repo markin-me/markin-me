@@ -117,7 +117,9 @@
 
     const { backdrop, title, body, backBtn, modeToggle } = getElements();
     if (!backdrop || !title || !body) return;
+    const wasHidden=backdrop.classList.contains('hidden');
     backdrop.classList.remove("hidden");
+    if(wasHidden || backdrop.classList.contains('shop-modal-closing'))window.AppModal?.animateOpen(backdrop.querySelector('.new-order-option-sheet'),{backdrop});
     title.textContent = String(config.title || "Выгоды");
     backBtn.classList.toggle("hidden", config.showBack !== true);
     modeToggle.classList.toggle("hidden", config.showModeToggle === false);
@@ -142,6 +144,7 @@
 
   function hide(options = {}) {
     const { backdrop, body } = getElements();
+    if(!options.afterAnimation && backdrop && !backdrop.classList.contains('hidden') && window.AppModal?.animateClose(backdrop.querySelector('.new-order-option-sheet'),{backdrop,onFinish:()=>hide({...options,afterAnimation:true})}))return;
     if (backdrop?.dataset.mobilePage === "1") {
       delete backdrop.dataset.mobilePage;
       window.__adminMobilePages?.closeSubview();

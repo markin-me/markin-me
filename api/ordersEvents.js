@@ -28,6 +28,9 @@ function createOrdersEventsHub() {
       data,
       ts: Date.now(),
     };
+    if (event === 'campaign.changed') {
+      publish(tenantId, 0, 'reference.changed', { names:['marketing-banners'], store_id:Number(storeId) });
+    }
 
     channel.log.push(payload);
     if (channel.log.length > MAX_EVENTS) channel.log.shift();

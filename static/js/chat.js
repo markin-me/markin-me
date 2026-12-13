@@ -1340,7 +1340,7 @@
     if (targetEl.closest(".chat-message-order-cards")) return false;
     if (targetEl.closest(".chat-message-reaction-pill")) return false;
     if (targetEl.closest("[data-chat-autolink]")) return false;
-    if (targetEl.closest("[data-chat-scroll-to-message]")) return false;
+    if (targetEl.closest("[data-chat-scroll-to-message],[data-chat-story-message]")) return false;
     if (targetEl.closest("button,a,input,textarea,[contenteditable='true']")) return false;
     return true;
   }
@@ -5867,6 +5867,7 @@
       replyTo: message.replyTo && typeof message.replyTo === "object"
         ? {
             id: String(message.replyTo.id || ""),
+            ...(message.replyTo.story ? {story:message.replyTo.story} : {}),
             sender: String(message.replyTo.sender || ""),
             text: String(message.replyTo.text || ""),
           }
@@ -9372,13 +9373,14 @@
     return ui;
   }
 
-  function closeDeleteConfirm() {
+  function closeDeleteConfirm(immediate=false) {
     if (state.pendingDeleteConfirm?.shared) {
       state.pendingDeleteConfirm = null;
       window.AppModal.close('cancel');
       return;
     }
     const ui = ensureDeleteConfirmUi();
+    if(immediate!==true && !ui.overlay.classList.contains('hidden') && window.AppModal?.animateClose(ui.card,{backdrop:ui.overlay,onFinish:()=>closeDeleteConfirm(true)}))return;
     state.pendingDeleteConfirm = null;
     if (state.deleteConfirmCloseTimer) {
       clearTimeout(state.deleteConfirmCloseTimer);
@@ -9388,7 +9390,7 @@
     state.deleteConfirmCloseTimer = window.setTimeout(() => {
       ui.overlay.classList.add("hidden");
       state.deleteConfirmCloseTimer = 0;
-    }, 140);
+    }, immediate===true?0:140);
   }
 
   function openDeleteConfirm(options = {}) {
@@ -9470,6 +9472,7 @@
     ui.overlay.classList.remove("hidden");
     requestAnimationFrame(() => {
       ui.overlay.classList.add("is-open");
+      window.AppModal?.animateOpen(ui.card,{backdrop:ui.overlay});
       if (ui.deleteBtn) ui.deleteBtn.focus();
     });
   }
@@ -14725,7 +14728,7 @@
       targetEl.closest("[data-chat-autolink]")
       || targetEl.closest("[data-chat-msg-reaction-toggle]")
       || targetEl.closest("[data-chat-order-card-id]")
-      || targetEl.closest("[data-chat-scroll-to-message]")
+      || targetEl.closest("[data-chat-scroll-to-message],[data-chat-story-message]")
       || targetEl.closest(".chat-message-attachment")
     );
   }
@@ -15133,6 +15136,7 @@
       replyTo: source.replyTo && typeof source.replyTo === "object"
         ? {
             id: String(source.replyTo.id || ""),
+            ...(source.replyTo.story?{story:source.replyTo.story}:{}),
             sender: String(source.replyTo.sender || ""),
             text: String(source.replyTo.text || ""),
           }
@@ -15187,7 +15191,7 @@
     const reply = msg.replyTo && typeof msg.replyTo === "object" ? msg.replyTo : null;
     const replyMarkup = reply
       ? `
-        <div class="chat-message-reply-snippet"${reply.id ? ` data-chat-scroll-to-message="${escapeHtml(reply.id)}"` : ""}>
+        <div class="chat-message-reply-snippet"${reply.story ? ` data-chat-story-message="${escapeHtml(msg.id)}" role="button" tabindex="0"` : reply.id ? ` data-chat-scroll-to-message="${escapeHtml(reply.id)}"` : ""}>${reply.story?`<img class="story-reply-thumb" src="${escapeHtml(reply.story.slides?.find(slide=>slide.id===reply.story.slideId)?.image_url || '')}" alt="">`:''}
           <div class="chat-message-reply-name">${escapeHtml(reply.sender || "Сообщение")}</div>
           <div class="chat-message-reply-line">${escapeHtml(getReplyPreviewText(reply.text || ""))}</div>
         </div>
@@ -16214,6 +16218,7 @@
     const clearCaption = options.clearCaption !== false;
     const clearPersistedDraft = options.clearPersistedDraft !== false;
     const overlay = dom.center.attachPreviewOverlay;
+    if(!options.afterAnimation && overlay && !overlay.classList.contains('hidden') && window.AppModal?.animateClose(overlay.querySelector('.chat-attach-preview-card'),{backdrop:overlay,onFinish:()=>closeAttachPreview({...options,afterAnimation:true})}))return;
     if (overlay) {
       overlay.classList.add("hidden");
       overlay.setAttribute("aria-hidden", "true");
@@ -16314,8 +16319,10 @@
     overlay.style.setProperty("--chat-image-viewer-target-height", targetHeight + "px");
   }
 
-  function closeMessageImageViewer() {
+  function closeMessageImageViewer(immediate=false) {
     if (!dom.center.imageViewerOverlay) return;
+    const overlay=dom.center.imageViewerOverlay;
+    if(immediate!==true && !overlay.classList.contains('hidden') && window.AppModal?.animateClose(overlay.querySelector('.chat-image-viewer-card'),{backdrop:overlay,onFinish:()=>closeMessageImageViewer(true)}))return;
     dom.center.imageViewerOverlay.classList.add("hidden");
     dom.center.imageViewerOverlay.setAttribute("aria-hidden", "true");
     if (dom.center.imageViewerImage) {
@@ -16332,6 +16339,7 @@
     dom.center.imageViewerImage.src = src;
     dom.center.imageViewerImage.alt = String(imageAlt || "Image preview");
     dom.center.imageViewerOverlay.classList.remove("hidden");
+    window.AppModal?.animateOpen(dom.center.imageViewerOverlay.querySelector('.chat-image-viewer-card'),{backdrop:dom.center.imageViewerOverlay});
     dom.center.imageViewerOverlay.setAttribute("aria-hidden", "false");
     if (dom.center.imageViewerImage.complete) {
       updateMessageImageViewerLayout();
@@ -16431,6 +16439,7 @@
 
     renderAttachPreview();
     dom.center.attachPreviewOverlay.classList.remove("hidden");
+    window.AppModal?.animateOpen(dom.center.attachPreviewOverlay.querySelector('.chat-attach-preview-card'),{backdrop:dom.center.attachPreviewOverlay});
     dom.center.attachPreviewOverlay.setAttribute("aria-hidden", "false");
     if (dom.center.attachPreviewCaption) {
       focusChatTextField(dom.center.attachPreviewCaption, { moveCaretToEnd: false });
@@ -16814,6 +16823,10 @@
       };
     }, { passive: true, capture: true });
 
+    dom.center.messages.addEventListener('keydown',event=>{
+      const quote=event.target.closest('[data-chat-story-message]');
+      if(quote && (event.key==='Enter'||event.key===' ')){event.preventDefault();quote.click();}
+    });
     dom.center.messages.addEventListener("click", (event) => {
       if (Date.now() < Number(suppressTouchClickUntil || 0)) {
         event.preventDefault();
@@ -16821,6 +16834,8 @@
         return;
       }
 
+      const storyReply=event.target.closest('[data-chat-story-message]');
+      if(storyReply){event.preventDefault();event.stopPropagation();const message=getVisibleThread(state.activeClientId).find(item=>String(item.id)===storyReply.dataset.chatStoryMessage);if(message?.replyTo?.story)void window.SharedMarketingBanner.openStoryReply(message.replyTo.story).catch(console.error);return;}
       const replyJump = event.target.closest("[data-chat-scroll-to-message]");
       if (replyJump) {
         const targetId = replyJump.getAttribute("data-chat-scroll-to-message");

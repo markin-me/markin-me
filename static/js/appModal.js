@@ -89,7 +89,7 @@
   }
 
   function canAnimate(target) {
-    return target && document.body.matches(".page-shop:not(.page-kso)")
+    return target && document.body.matches(".page-shop:not(.page-kso),[data-admin-active-page]")
       && !window.matchMedia("(prefers-reduced-motion: reduce)").matches
       && !target.classList.contains("shop-profile-instant-return");
   }
