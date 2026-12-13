@@ -363,7 +363,7 @@
             <div class="order-col team-entity-copy">
               <div class="product-title">${escapeHtml(item.name || 'Без имени')}</div>
               <div class="muted">${escapeHtml(item.login || item.email || 'Без логина')} · ${escapeHtml(roles)}</div>
-              <div class="muted">${escapeHtml(item.phone || 'Телефон не указан')}</div>
+              <div class="muted">${window.AdminPhoneLinks.html(item.phone, item.phone || 'Телефон не указан', '', 'span')}</div>
             </div>
             <div class="order-col team-employee-badge"><span class="badge ${item.employee_status === 'active' ? '' : 'is-muted'}">${employeeStatusLabels[item.employee_status]}</span></div>
             </button>
@@ -1124,7 +1124,8 @@
   }
 
   function setSinglePermissionEnabled(tab, nodeId, key, enabled) {
-    const keys = enabled ? [key, ...nodeAncestorAccessKeys(nodeId)] : [key];
+    const independent = rbacNodeById.get(nodeId)?.specialActions?.some((action) => action.key === key && action.independent);
+    const keys = enabled && !independent ? [key, ...nodeAncestorAccessKeys(nodeId)] : [key];
     setPermissionsEnabled(tab, Array.from(new Set(keys)), enabled);
   }
 

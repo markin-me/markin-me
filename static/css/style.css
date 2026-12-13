@@ -4938,6 +4938,10 @@ body.page-clients .shop-chip-btn.important-recipient-mode-btn.is-active{
 .order-client-photo{width:18px;height:18px;border-radius:50%;object-fit:cover;flex-shrink:0;}
 .customer-photo-placeholder{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;flex-shrink:0;color:var(--color-text-muted);font-size:14px;}
 .customer-name-with-photo{display:inline-flex;align-items:center;gap:6px;min-width:0;vertical-align:middle;}
+.admin-phone-link{color:inherit;text-decoration:none;cursor:pointer;}
+.admin-phone-link:hover{text-decoration:underline;}
+.customer-card-link{color:inherit;text-decoration:none;cursor:pointer;}
+.customer-card-link:hover{text-decoration:underline;}
 .order-client-phone i,.order-client-telegram i,.order-address-line i,.order-address-comment i,.order-address-courier i{margin-right:6px;color:var(--color-text-muted)}
 
 body.page-orders .orders-list .order-col.order-client,

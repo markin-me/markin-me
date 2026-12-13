@@ -184,6 +184,7 @@
     const headers = {
       ...(opts.body ? { "Content-Type": "application/json" } : {}),
       "x-rbac-context": isCourierWorkspace ? "courier" : "orders",
+      "x-client-card-node": isCourierWorkspace ? 'courier.orders' : 'orders.list',
       ...(opts.headers || {}),
     };
 
@@ -2701,6 +2702,7 @@
   }
 
   async function ensureClientTab({ clientId = null, clientPhone = "", clientName = "", activate = true, openMobile = false, fallbackOrder = null } = {}) {
+    if (!await sharedOrderPanel.requireCustomerCardAccess()) return null;
     let normalizedClientId = Number(clientId || 0);
     const normalizedPhone = String(clientPhone || "").trim();
     const fallbackSnapshot = buildClientFallbackSnapshot(fallbackOrder, clientName, normalizedPhone);
@@ -5687,6 +5689,7 @@
     if (domRefs.infoPhone) {
       const phoneValue = client?.phone || fallbackPhone || "—";
       domRefs.infoPhone.textContent = formatPhoneDigitsToRU(phoneValue);
+      window.AdminPhoneLinks.set(domRefs.infoPhone, phoneValue);
     }
     if (domRefs.infoBirthday) domRefs.infoBirthday.textContent = formatClientDate(client?.birthday);
     setClientPhoto(client?.photo || "", domRefs);
@@ -5794,6 +5797,7 @@
   }
 
   async function activateClientTab(tab, { openMobile = false, forceReload = false } = {}) {
+    if (!await sharedOrderPanel.requireCustomerCardAccess()) return;
     if (!tab || tab.type !== "client") return;
     const clientsApi = window.__clientsDashboardApi;
     if (clientsApi && typeof clientsApi.openClientPassport === "function" && Number(tab.clientId || 0) > 0) {
@@ -5924,8 +5928,9 @@
     const clientPhoneRaw = String(order.customer_phone || "").trim();
     const clientPhoneValue = clientPhoneRaw === "?" ? "" : clientPhoneRaw;
     const canOpenClientTab = (Number.isFinite(clientId) && clientId > 0) || !!clientPhoneValue;
-    setAttrAll(infoEls.clientPhone, "href", canOpenClientTab ? "#" : null);
-    setAttrAll(infoEls.clientPhone, "data-action", canOpenClientTab ? "open-client" : null);
+    infoEls.clientName.forEach((element) => sharedOrderPanel.setCustomerLink(element, order, canOpenClientTab));
+    infoEls.clientPhone.forEach((element) => window.AdminPhoneLinks.set(element, clientPhoneValue));
+    setAttrAll(infoEls.clientPhone, "data-action", null);
     setAttrAll(infoEls.clientPhone, "data-client-id", canOpenClientTab && clientId > 0 ? String(clientId) : null);
     setAttrAll(infoEls.clientPhone, "data-client-phone", canOpenClientTab ? clientPhoneValue : null);
     setAttrAll(infoEls.clientPhone, "data-client-name", canOpenClientTab ? String(clientName || "").trim() : null);

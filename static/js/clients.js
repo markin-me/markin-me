@@ -49,6 +49,7 @@
       "x-tenant-id": String(tenantId),
       "x-store-id": storeId,
       "x-rbac-context": "marketing",
+      "x-client-card-node": window.SharedOrderPanel.getCustomerCardNode(),
       ...(activeRbacNode ? { "x-rbac-node": activeRbacNode } : {}),
       ...(opts.body ? { "Content-Type": "application/json" } : {}),
       ...(opts.headers || {}),
@@ -4189,6 +4190,7 @@
   async function setActiveTabKey(key) {
     const tab = tabsState.tabs.find((t) => t.key === key);
     if (!tab) return;
+    if (tab.type === 'client' && !await window.SharedOrderPanel.requireCustomerCardAccess(tab.customerCardNode)) return;
     if (document.body.classList.contains('page-clients')) {
       const originView = state.currentView;
       window.__adminMobilePages?.rememberRightView('clients:' + key, () => setActiveTabKey(key), () => {
@@ -4433,6 +4435,16 @@
     });
   }
 
+  document.addEventListener('keydown', (e) => {
+    if (!document.body?.classList?.contains('page-clients')) return;
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const trigger = e.target.closest('a[data-action="open-client"]');
+    if (!trigger) return;
+    e.preventDefault();
+    e.stopPropagation();
+    trigger.click();
+  }, true);
+
   document.addEventListener('click', (e) => {
     if (!document.body?.classList?.contains('page-clients')) return;
     const trigger = e.target.closest('[data-action="open-client"]');
@@ -4454,7 +4466,7 @@
     }
 
     openClientPassport(clientId, { source: "marketing" }).catch(console.error);
-  });
+  }, true);
 
   document.addEventListener('click', (e) => {
     if (!clientOrderInfoWrap) return;
@@ -13664,7 +13676,7 @@
       row.innerHTML = `
         <div class="order-icon"><i class="fas ${escapeHtml(icon)}"></i></div>
         <div class="order-mid">
-          <strong class="customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(eventItem.clientPhoto)}${escapeHtml(eventItem.clientName)}</strong>
+          <strong>${window.SharedOrderPanel.buildCustomerNameHtml({ customer_name: eventItem.clientName, customer_phone: eventItem.phone, customer_photo: eventItem.clientPhoto })}</strong>
           <div class="muted">${escapeHtml(eventItem.action)} • ${escapeHtml(eventItem.status)}</div>
           <div class="muted">${escapeHtml(metaParts.join(' • '))}</div>
         </div>
@@ -13959,12 +13971,12 @@
         <div class="order-icon"><i class="fas fa-user-friends"></i></div>
         <div class="order-mid bonus-referral-row-grid">
           <div>
-            <strong class="customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(eventItem.inviterPhoto)}${escapeHtml(eventItem.inviterName || 'Без приглашения')}</strong>
-            <div class="muted">${escapeHtml(eventItem.inviterPhone || '—')}</div>
+            <strong>${window.SharedOrderPanel.buildCustomerNameHtml({ customer_name: eventItem.inviterName || 'Без приглашения', customer_phone: eventItem.inviterPhone, customer_photo: eventItem.inviterPhoto })}</strong>
+            <div class="muted">${window.AdminPhoneLinks.html(eventItem.inviterPhone, eventItem.inviterPhone || '—')}</div>
           </div>
           <div>
-            <strong class="customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(eventItem.referralPhoto)}${escapeHtml(eventItem.referralName || 'Клиент')}</strong>
-            <div class="muted">${escapeHtml(eventItem.referralPhone || '—')}</div>
+            <strong>${window.SharedOrderPanel.buildCustomerNameHtml({ customer_name: eventItem.referralName, customer_phone: eventItem.referralPhone, customer_photo: eventItem.referralPhoto })}</strong>
+            <div class="muted">${window.AdminPhoneLinks.html(eventItem.referralPhone, eventItem.referralPhone || '—')}</div>
           </div>
           <div>
             <strong>${escapeHtml(eventItem.relation || '—')}</strong>
@@ -14935,7 +14947,7 @@
 
       row.innerHTML = `
         <div class="order-row-info">
-          <div class="order-row-title customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(order.customer_photo)}${escapeHtml(order.customer_name || order.customer_phone || 'Без имени')}</div>
+          ${window.SharedOrderPanel.buildCustomerNameHtml(order, 'order-row-title')}
           <div class="order-row-meta">${date}</div>
         </div>
         <div class="order-row-right">
@@ -21121,15 +21133,17 @@
 
       const customerMeta = document.createElement('div');
       customerMeta.className = 'discount-progress-customer-meta';
-      const nameEl = document.createElement('div');
+      const nameEl = document.createElement('a');
       nameEl.className = 'discount-progress-customer-name';
       window.SharedOrderPanel.setCustomerNameWithPhoto(nameEl, customer.name || customer.phone || (Number(customer.id || 0) > 0 ? `Клиент #${customer.id}` : 'Клиент'), customer.photo);
+      window.SharedOrderPanel.setCustomerLink(nameEl, { customer_id: customer.id, customer_name: customer.name, customer_phone: customer.phone });
       customerMeta.appendChild(nameEl);
 
       if (customer.phone) {
         const phoneEl = document.createElement('div');
         phoneEl.className = 'discount-progress-customer-phone';
         phoneEl.textContent = customer.phone;
+        window.AdminPhoneLinks.set(phoneEl, customer.phone);
         customerMeta.appendChild(phoneEl);
       }
 
@@ -21262,7 +21276,7 @@
 
       row.innerHTML = `
         <div class="order-row-info">
-          <div class="order-row-title customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(order.customer_photo)}${escapeHtml(order.customer_name || order.customer_phone || 'Без имени')}</div>
+          ${window.SharedOrderPanel.buildCustomerNameHtml(order, 'order-row-title')}
           <div class="order-row-meta">${date}</div>
         </div>
         <div class="order-row-right">
@@ -23297,7 +23311,7 @@
         <label class="option-picker-row${isChecked ? ' is-selected' : ''}">
           <input type="checkbox" data-key="${key}" ${isChecked ? 'checked' : ''} />
           <span class="option-picker-title customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(cust.photo)}${escapeHtml(cust.name || 'Без имени')}</span>
-          <span class="option-picker-price">${escapeHtml(cust.phone || '')}</span>
+          <span class="option-picker-price">${window.AdminPhoneLinks.html(cust.phone, cust.phone || '', '', 'span')}</span>
         </label>
       `;
     }).join('');
@@ -23454,7 +23468,7 @@
         <div class="discount-chip discount-audience-item${item.type === 'category' ? ' is-category' : ''}" data-type="${escapeHtml(item.type)}" data-id="${Number(item.id || 0)}">
           <div class="discount-audience-item-meta">
             <span class="discount-audience-item-title customer-name-with-photo">${item.type !== 'category' ? window.SharedOrderPanel.buildCustomerPhotoHtml(item.photo) : ''}${escapeHtml(title)}</span>
-            ${secondaryText ? `<span class="discount-audience-item-secondary">${escapeHtml(secondaryText)}</span>` : ''}
+            ${secondaryText ? `<span class="discount-audience-item-secondary">${item.type !== 'category' ? window.AdminPhoneLinks.html(secondaryText, secondaryText, '', 'span') : escapeHtml(secondaryText)}</span>` : ''}
           </div>
           <span class="discount-chip-remove"><i class="fas fa-times"></i></span>
         </div>
@@ -23858,8 +23872,8 @@
           <span>${escapeHtml(subscriptionStatusText(item.status))}</span>
         </div>
         <div class="order-mid">
-          <strong class="customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(item.customer_photo)}${escapeHtml(item.customer_name || 'Клиент')}</strong>
-          <div><i class="fas fa-phone"></i> ${escapeHtml(item.customer_phone || '')}</div>
+          <strong>${window.SharedOrderPanel.buildCustomerNameHtml(item)}</strong>
+          <div><i class="fas fa-phone"></i> ${window.AdminPhoneLinks.html(item.customer_phone, item.customer_phone || '')}</div>
           <div>${escapeHtml(item.plan_title || 'Подписка')}</div>
           <div>${escapeHtml(subscriptionProgressText(item))}</div>
         </div>
@@ -24044,8 +24058,8 @@
           <div class="bonus-tariff-settings-head">
             <div class="bonus-tariff-settings-icon"><i class="fas fa-user"></i></div>
             <div class="bonus-tariff-settings-info">
-              <div class="bonus-tariff-settings-title customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(item.customer_photo)}${escapeHtml(item.customer_name || 'Клиент')}</div>
-              <div class="bonus-tariff-settings-subtitle">${escapeHtml(item.customer_phone || '')}</div>
+              ${window.SharedOrderPanel.buildCustomerNameHtml(item, 'bonus-tariff-settings-title')}
+              <div class="bonus-tariff-settings-subtitle">${window.AdminPhoneLinks.html(item.customer_phone, item.customer_phone || '')}</div>
             </div>
           </div>
           <div class="bonus-tariff-settings-body subscription-detail-grid">
@@ -26563,7 +26577,7 @@
       </div>
       <div class="order-mid">
         <div class="order-line"><strong>${escapeHtml(c.name || "—")}</strong>${getClientPresenceBadgeHtml(c.id)}</div>
-        <div class="order-line muted"><i class="fas fa-phone"></i> <span class="client-phone" style="white-space:nowrap;display:inline-block;overflow:hidden;text-overflow:ellipsis;max-width:220px;">${escapeHtml(formatPhoneDigitsToRU(c.phone))}</span></div>
+        <div class="order-line muted"><i class="fas fa-phone"></i> <span style="white-space:nowrap;display:inline-block;overflow:hidden;text-overflow:ellipsis;max-width:220px;">${window.AdminPhoneLinks.html(c.phone, formatPhoneDigitsToRU(c.phone), 'client-phone')}</span></div>
       </div>
       <div class="order-actions">
         <button
@@ -27539,13 +27553,14 @@
     const clientPhoneView = clientDigits.length === 11 ? formatPhoneDigitsToRU(clientDigits) : (clientPhoneRaw || "—");
     const clientId = Number(order.customer_id || 0);
     setNodesText(orderInfoEls.clientName, clientName);
+    orderInfoEls.clientName.forEach((node) => window.SharedOrderPanel.setCustomerLink(node, order));
     setNodesText(orderInfoEls.clientPhone, clientPhoneView);
     orderInfoEls.clientPhone.forEach((node) => {
       if (!node) return;
       const canOpenClient = (Number.isFinite(clientId) && clientId > 0) || !!clientPhoneRaw;
       if (canOpenClient) {
-        node.setAttribute("href", "#");
-        node.setAttribute("data-action", "open-client");
+        window.AdminPhoneLinks.set(node, clientPhoneRaw);
+        node.removeAttribute("data-action");
         if (clientId > 0) node.setAttribute("data-client-id", String(clientId));
         else node.removeAttribute("data-client-id");
         node.setAttribute("data-client-phone", clientPhoneRaw);
@@ -28128,6 +28143,7 @@
   // Open client
   // -----------------------------
   async function openClientById(id) {
+    if (!await window.SharedOrderPanel.requireCustomerCardAccess()) return;
     closeClientBenefitsOverlay();
     const requestToken = ++clientProfileRequestToken;
     const clientId = Number(id) || null;
@@ -28286,6 +28302,7 @@
   }
 
   async function openGuestClientById(id, preferredTitle = "") {
+    if (!await window.SharedOrderPanel.requireCustomerCardAccess()) return;
     closeClientBenefitsOverlay();
     const requestToken = ++clientProfileRequestToken;
     const clientId = Number(id) || null;
@@ -28373,7 +28390,19 @@
   });
   void window.AdminPersistentCache?.clientData?.ensureSync().catch(console.error);
 
+  function getCurrentMarketingCardNode() {
+    return {
+      discounts: 'marketing.discounts',
+      'bonus-cards': 'marketing.bonus_base',
+      'bonus-referrals': 'marketing.referrals',
+      'subscription-history': 'marketing.subscription_history',
+    }[state.currentView] || 'marketing.clients';
+  }
+
   async function selectClient(id, preferredTitle = "", options = {}) {
+    const cardNode = document.body.classList.contains('page-clients')
+      ? getCurrentMarketingCardNode() : window.SharedOrderPanel.getCustomerCardNode();
+    if (!await window.SharedOrderPanel.requireCustomerCardAccess(cardNode)) return;
     const clientId = Number(id) || null;
     if (!clientId) return;
     const opts = options && typeof options === "object" ? options : {};
@@ -28397,6 +28426,7 @@
       activate: false,
     });
     if (tab?.key) {
+      tab.customerCardNode = cardNode;
       await setActiveTabKey(tab.key);
     }
 
@@ -32612,6 +32642,10 @@
   });
   }
   window.__clientsDashboardApi = {
+    getCustomerCardNode() {
+      const tab = tabsState.tabs.find((entry) => entry.key === tabsState.activeKey);
+      return tab?.type === 'client' && tab.customerCardNode ? tab.customerCardNode : getCurrentMarketingCardNode();
+    },
     openClientPassport(id, context = {}) {
       return openClientPassport(id, context);
     },

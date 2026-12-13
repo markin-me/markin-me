@@ -7,7 +7,17 @@ const BASE_ACTION_LABELS = Object.freeze({
   delete: 'Удаление',
 });
 
+const CUSTOMER_CARD_NODES = new Set([
+  'cash.journal', 'cash.money', 'orders.list', 'courier.orders', 'marketing.clients',
+  'marketing.discounts', 'marketing.bonus_base', 'marketing.referrals',
+  'marketing.subscription_history', 'chat.threads',
+]);
+
 function node(id, parentId, navKey, label, accessKey, actions = {}, specialActions = []) {
+  if (CUSTOMER_CARD_NODES.has(id)) specialActions = [
+    { key: id + '.card.read', label: 'Просмотр карточки клиента', independent: true, customerCard: true },
+    ...specialActions,
+  ];
   return Object.freeze({ id, parentId, navKey, label, accessKey, actions: Object.freeze(actions), specialActions: Object.freeze(specialActions) });
 }
 
@@ -148,6 +158,10 @@ function resolveAdminPermission({ path, method, headers = {}, query = {}, body =
   const route = String(path || '').toLowerCase();
   const action = methodAction(method);
   const context = String(headers['x-rbac-context'] || '').trim().toLowerCase();
+  const cardNode = String(headers['x-client-card-node'] || ({
+    orders: 'orders.list', courier: 'courier.orders', cash: 'cash.journal', chat: 'chat.threads',
+  }[context]) || 'marketing.clients');
+  const cardPermission = CUSTOMER_CARD_NODES.has(cardNode) ? cardNode + '.card.read' : 'rbac.action_not_supported';
   const byAction = (nodeId, overrideAction = action) => permissionForNodeAction(nodeId, overrideAction) || 'rbac.action_not_supported';
 
   if (route.startsWith('/team')) return null;
@@ -184,10 +198,12 @@ function resolveAdminPermission({ path, method, headers = {}, query = {}, body =
   if (route === '/clients/filters/preview-count') return byAction('marketing.segments', 'read');
   if (route.startsWith('/clients/filters')) return byAction('marketing.segments');
   if (route.startsWith('/clients')) {
-    if (context === 'chat' && action === 'read' && /^\/clients\/chat-guests\/[0-9]+$/.test(route)) return 'chat.threads.read';
-    if (context === 'chat' && action === 'read' && /^\/clients\/[^/]+(?:\/orders(?:\/header-candidate)?)?$/.test(route)) {
-      return 'chat.threads.read';
-    }
+    if (route === '/clients/sync/events' && action === 'read') return cardPermission;
+    // Order previews belong to the conversation; opening the full customer card is separate.
+    if (context === 'chat' && action === 'read' && (/^\/clients\/[0-9]+\/orders(?:\/header-candidate)?$/.test(route)
+        || (/^\/clients\/chat-guests\/[0-9]+$/.test(route) && (query.view === 'header' || query.ids != null)))) return 'chat.threads.read';
+    if (action === 'read' && (/^\/clients\/[0-9]+(?:\/|$)/.test(route)
+        || /^\/clients\/chat-guests\/[0-9]+$/.test(route))) return cardPermission;
     if (/^\/clients\/[^/]+\/shop-session$/.test(route)) return 'marketing.clients.shop_session';
     if (/^\/clients\/[^/]+\/benefits\/issue$/.test(route)) return 'marketing.clients.benefits';
     if (action !== 'read' && route !== '/clients') return 'marketing.clients.update';

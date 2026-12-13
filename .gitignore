@@ -15,6 +15,7 @@ migrations/*
 !migrations/009-employee-corporate-logins.js
 !migrations/010-employee-lifecycle.js
 !migrations/011-employee-customers.js
+!migrations/012-customer-card-permission.sql
 !migrations/2026-10-24_unified_messenger_auth.sql
 !migrations/2026-10-24_tenant_telegram_bot_contacts.sql
 !migrations/2026-10-25_browser_messenger_auth.sql
