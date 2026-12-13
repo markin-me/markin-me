@@ -34,6 +34,18 @@ function normalizeAction(input = {}) {
   }
   return action;
 }
+function normalizeButton(input = {}, defaultEnabled = false) {
+  return {enabled:input.enabled == null ? defaultEnabled : input.enabled===true,text:String(input.text || '').slice(0,120),
+    color:/^#[0-9a-f]{6}$/i.test(input.color)?input.color:'#ff6b00',textColor:/^#[0-9a-f]{6}$/i.test(input.textColor)?input.textColor:'#ffffff',action:normalizeAction(input.action)};
+}
+async function validateMarketingAction(conn,tenantId,action){
+  const table=['category','categories'].includes(action.type)?'prod_categories':action.type==='product' && action.entityType==='combo'?'prod_combos':['collection','product'].includes(action.type)?'prod_products':null;
+  if(!table)return;
+  const targets=['collection','categories'].includes(action.type)?action.ids:[action.id];
+  const [matched]=await conn.query(`SELECT id FROM ${table} WHERE tenant_id=? AND id IN (?)`,[tenantId,targets]);
+  if(matched.length!==targets.length)fail('BANNER_TARGET_UNAVAILABLE');
+  if(action.type==='product' && action.entityType!=='combo' && action.configuration)action.configuration=await require('../api/helpers/orderOnlinePricing').normalizeProductConfiguration(conn,tenantId,action.id,action.configuration);
+}
 function normalizeSlides(items) {
   if (!Array.isArray(items) || items.length > 100) fail('INVALID_BANNER_SLIDES');
   return items.map((slide, index) => ({
@@ -82,9 +94,7 @@ function normalizeBanner(item) {
     previewPhoto: imageUrl(item.previewPhoto ?? photos[0]), contentImage: imageUrl(item.contentImage ?? photos[0]),
     contentImageOriginal:item.source?'':imageUrl(item.contentImageOriginal),
     slides: normalizeSlides(item.slides || []),
-    button: { enabled:item.button?.enabled == null ? Boolean(item.source) : item.button.enabled === true, text:String(item.button?.text || '').slice(0,120),
-      color:color(item.button?.color,'#ff6b00'), textColor:color(item.button?.textColor,'#ffffff'),
-      action:normalizeAction(item.button?.action) },
+    button: normalizeButton(item.button,Boolean(item.source)),
   };
 }
 
@@ -199,14 +209,7 @@ async function saveBanners(db, tenantId, storeId, body, authorize) {
       if (JSON.stringify(previous?.source || null) !== JSON.stringify(banner.source)) fail('BANNER_SOURCE_CANNOT_BE_CHANGED');
       if (banner.source && !visible.has(banner.id)) fail('BANNER_SOURCE_UNAVAILABLE',409);
       const actions = [banner.button.action,...banner.slides.map(slide => slide.action)];
-      for (const action of actions) {
-        const table = ['category','categories'].includes(action.type) ? 'prod_categories' : action.type==='product' && action.entityType==='combo' ? 'prod_combos' : ['collection','product'].includes(action.type) ? 'prod_products' : null;
-        if (!table) continue;
-        const targets = ['collection','categories'].includes(action.type) ? action.ids : [action.id];
-        const [matched] = await conn.query(`SELECT id FROM ${table} WHERE tenant_id=? AND id IN (?)`,[tenantId,targets]);
-        if (matched.length !== targets.length) fail('BANNER_TARGET_UNAVAILABLE');
-        if(action.type==='product' && action.entityType!=='combo' && action.configuration)action.configuration=await require('../api/helpers/orderOnlinePricing').normalizeProductConfiguration(conn,tenantId,action.id,action.configuration);
-      }
+      for(const action of actions)await validateMarketingAction(conn,tenantId,action);
       if (previous && JSON.stringify(normalizeBanner(previous)) === JSON.stringify(banner)) continue;
       await conn.query(
         `INSERT INTO mkt_banners (tenant_id,store_id,banner_id,content_json) VALUES (?,?,?,?)
@@ -328,4 +331,111 @@ async function notifyBannersChanged({ db, tenantId, storeId, ordersEvents, prepa
   ordersEvents?.publish(tenantId, 0, 'reference.changed', { names: ['marketing-banners'], store_id: storeId });
 }
 
-module.exports = { readBanners, saveBanners, notifyBannersChanged, syncSourceBanner, normalizeAction, publishPreparedBanners, readPreparedBanners, recordBannerEvent, bannerViewerKey, changeBannerArchive };
+async function publishPreparedPromos(db, tenantId, storeId, ordersEvents) {
+  const conn=await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.query('INSERT IGNORE INTO mkt_promo_publications (tenant_id,store_id) VALUES (?,?)',[tenantId,storeId]);
+    const [[publication]]=await conn.query('SELECT settings_json,prepared_json FROM mkt_promo_publications WHERE tenant_id=? AND store_id=? FOR UPDATE',[tenantId,storeId]);
+    const [rows]=await conn.query(`SELECT id,type,title,body,image_url,link_url,button_json,action_type,product_id,promo_code,promo_code_mode,promo_discount_id,promo_code_id,is_pinned,published_at,created_at,updated_at,recipient_mode,storefront_sort_order
+      FROM mkt_important_messages WHERE tenant_id=? AND store_id=? AND archived_at IS NULL AND is_published=1 AND is_hidden=0
+      ORDER BY is_pinned DESC,storefront_sort_order,COALESCE(published_at,updated_at) DESC,id DESC`,[tenantId,storeId]);
+    const items=[];
+    for(const row of rows){
+      const [products]=await conn.query(`SELECT mp.product_id AS id,p.name AS title,p.price,p.is_active
+        FROM mkt_important_message_products mp JOIN prod_products p ON p.tenant_id=mp.tenant_id AND p.id=mp.product_id
+        WHERE mp.tenant_id=? AND mp.store_id=? AND mp.message_id=? ORDER BY mp.sort_order,mp.id`,[tenantId,storeId,row.id]);
+      const item={...row,products:products.map(product=>({...product,id:Number(product.id),price:product.price==null?null:Number(product.price),is_active:Number(product.is_active)===1}))};
+      item.button=decode(row.button_json || null);delete item.button_json;
+      if(item.promo_code_mode==='none' && item.promo_code)item.promo_code_mode='shared';
+      if(item.action_type==='none')item.action_type=item.product_id?'product':products.length?'product_collection':item.promo_code_mode!=='none'?'promo_code':'none';
+      item.passport_revision=require('crypto').createHash('sha256').update(JSON.stringify(item)).digest('hex');
+      items.push(item);
+    }
+    const settings={...engagementDefaults,...decode(publication.settings_json || {})};
+    const [[tenant]]=await conn.query('SELECT is_active,important_messages_enabled FROM ten_tenants WHERE id=?',[tenantId]);
+    const enabled=Number(tenant?.is_active)===1 && Number(tenant?.important_messages_enabled)!==0;
+    const [audiences]=await conn.query('SELECT message_id,customer_id FROM mkt_important_message_recipients WHERE tenant_id=? AND store_id=? ORDER BY message_id,customer_id',[tenantId,storeId]);
+    const revision=require('crypto').createHash('sha256').update(JSON.stringify([items,settings,enabled,audiences])).digest('hex');
+    if(decode(publication.prepared_json || {})?.revision===revision){await conn.commit();return revision;}
+    await conn.query('UPDATE mkt_promo_publications SET prepared_json=? WHERE tenant_id=? AND store_id=?',[JSON.stringify({revision,items,settings}),tenantId,storeId]);
+    await conn.commit();
+    ordersEvents?.publish(tenantId,storeId,'promo.published',{revision});
+    return revision;
+  }catch(error){await conn.rollback();throw error;}finally{conn.release();}
+}
+
+async function readPreparedPromos(db,tenantId,storeId,customerId=0) {
+  const [[row]]=await db.query('SELECT prepared_json FROM mkt_promo_publications WHERE tenant_id=? AND store_id=?',[tenantId,storeId]);
+  if(!row?.prepared_json)fail('PROMOS_NOT_PREPARED',503);
+  const data=decode(row.prepared_json);
+  const [recipients]=customerId>0?await db.query('SELECT message_id FROM mkt_important_message_recipients WHERE tenant_id=? AND store_id=? AND customer_id=?',[tenantId,storeId,customerId]):[[]];
+  const allowed=new Set(recipients.map(item=>Number(item.message_id)));
+  const items=data.items.filter(item=>item.recipient_mode==='all' || allowed.has(Number(item.id)));
+  return {...data,items,revision:require('crypto').createHash('sha256').update(JSON.stringify([data.revision,items.map(item=>item.id)])).digest('hex')};
+}
+
+async function readPromoStats(db,tenantId,storeId,viewerKey='') {
+  const [rows]=await db.query(`SELECT message_id,COUNT(viewed_at) AS views,SUM(reaction='like') AS likes,SUM(reaction='dislike') AS dislikes,
+    MAX(CASE WHEN viewer_key=? THEN reaction END) AS reaction,MAX(CASE WHEN viewer_key=? THEN viewed_at END) AS viewed_at
+    FROM mkt_promo_viewers WHERE tenant_id=? AND store_id=? GROUP BY message_id`,[viewerKey,viewerKey,tenantId,storeId]);
+  return rows.map(row=>({id:Number(row.message_id),views:Number(row.views),likes:Number(row.likes || 0),dislikes:Number(row.dislikes || 0),reaction:row.reaction || null,viewed:!!row.viewed_at}));
+}
+
+async function appendPromoEvent(conn,tenantId,storeId,customerId,viewerKey,item,eventType,context={},requestKey=null){
+  const snapshot={preview_version:1,button:item.button || decode(item.button_json || null),id:Number(item.id),title:item.title,body:item.body || '',image_url:item.image_url || '',link_url:item.link_url || '',
+    action_type:item.action_type || 'none',promo_code_mode:item.promo_code_mode || 'none',promo_code:item.promo_code_mode==='unique'?'':item.promo_code || '',
+    product_id:item.product_id || null,product_title:item.product_title || '',product_ids:item.product_ids || (item.products || []).map(product=>Number(product.id)),products:item.products || []};
+  const safeContext={visitor_type:context.visitor_type || (customerId?'customer':'anonymous'),name:context.name || null,phone:context.phone || null,photo:context.photo || null,
+    placement:context.placement==='banner'?'banner':'promo',page:typeof context.page==='string' && context.page.startsWith('/')?context.page.split(/[?#]/)[0].slice(0,256):null,
+    action:context.action || null,button_action:context.button_action || null,entity_type:context.entity_type || null,target_id:Number(context.target_id) || null};
+  if(requestKey && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestKey))fail('INVALID_PROMO_REQUEST');
+  try{
+    const [result]=await conn.query('INSERT INTO mkt_promo_events (tenant_id,store_id,message_id,viewer_key,customer_id,event_type,message_title,event_json,context_json,request_key) VALUES (?,?,?,?,?,?,?,?,?,?)',
+      [tenantId,storeId,item.id,viewerKey,customerId || null,eventType,item.title,JSON.stringify(snapshot),JSON.stringify(safeContext),requestKey]);
+    return Number(result.insertId || 0);
+  }catch(error){if(error.code==='ER_DUP_ENTRY')return 0;throw error;}
+
+}
+async function recordPromoEvent(db,tenantId,storeId,customerId,viewerKey,id,eventType,ordersEvents,context={},requestKey=null) {
+  if(!['view','like','dislike','none','button_click'].includes(eventType))fail('INVALID_PROMO_EVENT');
+  if(requestKey && !/^[0-9a-f-]{36}$/i.test(requestKey))fail('INVALID_PROMO_REQUEST');
+  const prepared=await readPreparedPromos(db,tenantId,storeId,customerId);
+  const item=prepared.items.find(item=>Number(item.id)===Number(id));
+  if(!item)fail('PROMO_UNAVAILABLE',404);
+  if(eventType==='like' && !prepared.settings.showLikes || eventType==='dislike' && !prepared.settings.showDislikes)fail('PROMO_REACTION_DISABLED');
+  if(eventType==='button_click'){
+    if(context.action==='button'){
+      const action=item.button?.action;if(!item.button?.enabled || !action || action.type==='none')fail('INVALID_PROMO_ACTION');
+      context={...context,button_action:action.type,entity_type:action.entityType || null,target_id:action.id || null};
+    }
+    if(!['claim','product','link','button'].includes(context.action))fail('INVALID_PROMO_ACTION');
+    if(context.action==='claim' && item.action_type!=='promo_code' || context.action==='link' && !item.link_url)fail('INVALID_PROMO_ACTION');
+    if(context.action==='product' && ![Number(item.product_id),...(item.products || []).map(product=>Number(product.id))].includes(Number(context.target_id)))fail('INVALID_PROMO_TARGET');
+  }
+  const actorId=context.customer_id===undefined?customerId:Number(context.customer_id) || null;
+  const conn=await db.getConnection();
+  let changed=false,eventId=0;
+  try{
+    await conn.beginTransaction();
+    await conn.query('INSERT IGNORE INTO mkt_promo_viewers (tenant_id,store_id,message_id,viewer_key,customer_id) VALUES (?,?,?,?,?)',[tenantId,storeId,id,viewerKey,actorId || null]);
+    const [[viewer]]=await conn.query('SELECT viewed_at,reaction FROM mkt_promo_viewers WHERE tenant_id=? AND store_id=? AND message_id=? AND viewer_key=? FOR UPDATE',[tenantId,storeId,id,viewerKey]);
+    const [[duplicate]]=requestKey?await conn.query('SELECT id FROM mkt_promo_events WHERE tenant_id=? AND store_id=? AND viewer_key=? AND request_key=?',[tenantId,storeId,viewerKey,requestKey]):[[]];
+    changed=!duplicate && (eventType==='button_click' || (eventType==='view'?!viewer.viewed_at:(viewer.reaction || null)!==(eventType==='none'?null:eventType)));
+    if(changed){
+      if(eventType==='view')await conn.query('UPDATE mkt_promo_viewers SET viewed_at=NOW(3) WHERE tenant_id=? AND store_id=? AND message_id=? AND viewer_key=?',[tenantId,storeId,id,viewerKey]);
+      else if(eventType!=='button_click')await conn.query('UPDATE mkt_promo_viewers SET reaction=? WHERE tenant_id=? AND store_id=? AND message_id=? AND viewer_key=?',[eventType==='none'?null:eventType,tenantId,storeId,id,viewerKey]);
+      eventId=await appendPromoEvent(conn,tenantId,storeId,actorId,viewerKey,item,eventType,context,requestKey);
+    }
+    await conn.commit();
+  }catch(error){await conn.rollback();throw error;}finally{conn.release();}
+  if(eventId){
+    ordersEvents?.publish(tenantId,storeId,'promo.event.created',{message_id:Number(id),event_id:eventId,event_type:eventType});
+    if(eventType!=='button_click')ordersEvents?.publish(tenantId,storeId,'promo.stats.changed',{message_id:Number(id)});
+  }
+  if(eventType==='button_click')return {event_id:eventId};
+  const stats=(await readPromoStats(db,tenantId,storeId,viewerKey)).find(row=>row.id===Number(id));
+  return {...stats,event_id:eventId};
+}
+
+module.exports = { readBanners, saveBanners, notifyBannersChanged, syncSourceBanner, normalizeAction, normalizeButton, validateMarketingAction, publishPreparedBanners, readPreparedBanners, recordBannerEvent, bannerViewerKey, changeBannerArchive, publishPreparedPromos, readPreparedPromos, readPromoStats, recordPromoEvent, appendPromoEvent };

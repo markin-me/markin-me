@@ -7828,6 +7828,65 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     }
   });
 
+  function promoViewer(req,res,customerId){
+    if(customerId>0)return require('../../services/marketing-banners').bannerViewerKey('customer:'+customerId);
+    const token=str(req.headers['x-customer-token']);
+    if(token.startsWith('g_'))return require('../../services/marketing-banners').bannerViewerKey('guest:'+token);
+    const browser=str(req.headers['x-promo-viewer']);
+    return /^[a-f0-9]{64}$/.test(browser)?require('../../services/marketing-banners').bannerViewerKey('browser:'+browser):bannerViewer(req,res,0);
+  }
+  async function promoEventContext(req,customer){
+    const token=str(req.headers['x-customer-token']);
+    const guest=token.startsWith('g_')?await customerAuth.getGuest(db,helpers.getTenantId(req),token,false,helpers.getStoreId(req)):null;
+    const actual=token.startsWith('g_')?null:customer;
+    return {visitor_type:actual?'customer':guest?'guest':'anonymous',customer_id:Number(actual?.id || 0),name:actual?.name || guest?.name || null,
+      phone:actual?.phone || guest?.phone || null,photo:actual?.photo || null,page:req.body?.context?.page,placement:req.body?.context?.placement,
+      action:req.body?.context?.action,target_id:req.body?.context?.target_id};
+  }
+  router.post('/important-messages/prepared',async(req,res)=>{
+    try{
+      const tenantId=helpers.getTenantId(req),storeId=helpers.getStoreId(req),token=str(req.headers['x-customer-token']);
+      const customer=token?await getCustomerByToken(tenantId,token,{refreshSession:false}):null;
+      const customerId=token.startsWith('g_')?0:Number(customer?.id || 0);
+      const audienceId=customerId || (token.startsWith('g_')?await customerAuth.marketingCustomerId(db,tenantId,token,storeId):0) || 0;
+      const [[tenant]]=await db.query('SELECT is_active,important_messages_enabled FROM ten_tenants WHERE id=?',[tenantId]);
+      if(!tenant || !Number(tenant.is_active) || !isPublicImportantMessagesEnabled(tenant))return res.json({ok:true,data:[],manifest:[],revision:'disabled',settings:{},states:[]});
+      const service=require('../../services/marketing-banners');
+      const prepared=await service.readPreparedPromos(db,tenantId,storeId,audienceId);
+      const stats=await service.readPromoStats(db,tenantId,storeId,promoViewer(req,res,customerId));
+      const [claims]=customerId?await db.query('SELECT message_id,discount_id,promo_code,promo_code_id FROM mkt_important_message_promo_claims WHERE tenant_id=? AND store_id=? AND customer_id=?',[tenantId,storeId,customerId]):[[]];
+      const known=req.body?.known || {};
+      if(!known || typeof known!=='object' || Array.isArray(known))return res.status(400).json({ok:false,error:'INVALID_PROMO_VERSIONS'});
+      const items=prepared.items.map(row=>{
+        const claim=claims.find(c=>Number(c.message_id)===Number(row.id) && Number(c.discount_id)===Number(row.promo_discount_id) && (row.promo_code_mode==='unique' || Number(c.promo_code_id)===Number(row.promo_code_id)));
+        const unique=row.promo_code_mode==='unique';
+        const {recipient_mode,storefront_sort_order,...item}=row;
+        const personalRevision=require('crypto').createHash('sha256').update(JSON.stringify([row.passport_revision,claim || null])).digest('hex');
+        return {...item,id:Number(row.id),passport_revision:personalRevision,is_pinned:Number(row.is_pinned)===1,
+          product_ids:row.products.map(p=>p.id),promo_code:unique?(claim?.promo_code || ''):row.promo_code,
+          promo_code_id:unique?(claim?.promo_code_id || null):row.promo_code_id,promo_code_masked:unique&&!claim,
+          promo_claimed:!!claim,promo_claimable:unique || !!row.promo_code};
+      });
+      res.set('Cache-Control','no-store');
+      const allowedIds=new Set(items.map(item=>item.id));
+      res.json({ok:true,data:items.filter(item=>known[item.id]!==item.passport_revision),manifest:items.map(item=>({id:item.id,revision:item.passport_revision})),revision:prepared.revision,settings:prepared.settings,states:stats.filter(item=>allowedIds.has(item.id))});
+    }catch(error){console.error('PREPARED_PROMOS_READ_FAILED:',error);res.status(error.statusCode || 500).json({ok:false,error:error.statusCode?error.message:'PREPARED_PROMOS_READ_FAILED'});}
+  });
+  async function handlePromoEvent(req,res){
+    try{
+      const tenantId=helpers.getTenantId(req),storeId=helpers.getStoreId(req),token=str(req.headers['x-customer-token']);
+      const customer=token?await getCustomerByToken(tenantId,token,{refreshSession:false}):null;
+      const customerId=token.startsWith('g_')?0:Number(customer?.id || 0),id=Number(req.params.id);
+      if(!Number.isSafeInteger(id)||id<=0)return res.status(400).json({ok:false,error:'INVALID_PROMO_ID'});
+      const [[tenant]]=await db.query('SELECT is_active,important_messages_enabled FROM ten_tenants WHERE id=?',[tenantId]);
+      if(!tenant || !Number(tenant.is_active) || !isPublicImportantMessagesEnabled(tenant))return res.status(404).json({ok:false,error:'PROMO_UNAVAILABLE'});
+      const audienceId=customerId || (token.startsWith('g_')?await customerAuth.marketingCustomerId(db,tenantId,token,storeId):0) || 0;
+      const service=require('../../services/marketing-banners');
+      const data=await service.recordPromoEvent(db,tenantId,storeId,audienceId,promoViewer(req,res,customerId),id,req.body?.event_type,ordersEvents,await promoEventContext(req,customer),str(req.headers['idempotency-key']) || null);
+      res.json({ok:true,data});
+    }catch(error){console.error('PROMO_EVENT_FAILED:',error);res.status(error.statusCode || 500).json({ok:false,error:error.statusCode?error.message:'PROMO_EVENT_FAILED'});}
+  }
+  router.post('/important-messages/:id/events',handlePromoEvent);
   router.get('/important-messages/revision', async (req, res) => {
     try {
       const tenantId = helpers.getTenantId(req);
@@ -8027,7 +8086,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
               SELECT 1 FROM mkt_important_message_recipients mr
                WHERE mr.tenant_id=m.tenant_id AND mr.store_id=m.store_id AND mr.message_id=m.id AND mr.customer_id=?
             )))
-          ORDER BY is_pinned DESC, COALESCE(published_at, updated_at) DESC, id DESC
+          ORDER BY is_pinned DESC, storefront_sort_order ASC, COALESCE(published_at, updated_at) DESC, id DESC
           LIMIT ?`,
         [tenantId, storeId, audienceCustomerId, audienceCustomerId, limit]
       );
@@ -8127,6 +8186,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
             body: String(row.body || ''),
             image_url: String(row.image_url || ''),
             link_url: String(row.link_url || ''),
+            button:row.button_json == null?null:typeof row.button_json==='string'?JSON.parse(row.button_json):row.button_json,
             action_type: actionType,
             product_id: actionType === 'product' ? productId : null,
             product_ids: actionType === 'product_collection' ? productIds : [],
@@ -8153,7 +8213,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     }
   });
 
-  router.post('/important-messages/:id/claim-promo', async (req, res) => {
+  async function handlePromoClaim(req,res) {
     let conn = null;
     let uniquePromoLockName = '';
     try {
@@ -8199,7 +8259,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       await conn.beginTransaction();
 
       const [messageRows] = await conn.query(
-        `SELECT m.id, m.promo_code, m.promo_code_mode, m.promo_discount_id, m.promo_code_id
+        `SELECT m.*
            FROM mkt_important_messages m
           WHERE m.tenant_id = ? AND m.store_id = ? AND m.id = ? AND m.is_published = 1 AND COALESCE(m.is_hidden, 0) = 0
             AND (m.recipient_mode = 'all' OR EXISTS(
@@ -8424,7 +8484,10 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         });
       }
 
+      const eventService=require('../../services/marketing-banners');
+      const claimEventId=await eventService.appendPromoEvent(conn,tenantId,storeId,customerId,promoViewer(req,res,customerId),message,'claim',await promoEventContext(req,customer),str(req.headers['idempotency-key']) || require('crypto').randomUUID());
       await conn.commit();
+      if(claimEventId)ordersEvents?.publish(tenantId,storeId,'promo.event.created',{message_id:messageId,event_id:claimEventId,event_type:'claim'});
       return res.json({
         ok: true,
         data: {
@@ -8447,7 +8510,13 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         try { conn.release(); } catch {}
       }
     }
-  });
+  }
+
+  router.post('/important-messages/:id/claim-promo',handlePromoClaim);
+  router.promoCommand=async(req,res)=>{
+    req.params={id:String(req.body?.message_id || '')};
+    return req.promoCommandType==='promo.claim'?handlePromoClaim(req,res):handlePromoEvent(req,res);
+  };
 
   router.get('/auth/options', async (req, res) => {
     try {
@@ -17344,6 +17413,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         catalog_id: catalogId, revision, product_ids: productIds, category_ids: categoryIds || [],
         ...(readyRevisions ? { ready_revisions: readyRevisions } : {}),
       });
+      if(!stateOnly)void require('../../services/marketing-banners').publishPreparedPromos(db,tenantId,storeId,ordersEvents).catch(error=>console.error('PROMO_PUBLICATION_FAILED:',error));
     },
     onStatusChanged: ({ tenantId, storeId, productIds }) => {
       ordersEvents?.publish(tenantId, storeId, 'product.passports.changed', { product_ids: productIds });

@@ -1,5 +1,6 @@
 const express = require('express');
 const crypto = require('crypto');
+const {normalizeButton,validateMarketingAction}=require('../../services/marketing-banners');
 const {
   createRun: createCampaignRun,
   ensureCampaignScheduleSchema,
@@ -143,6 +144,7 @@ function normalizeRow(row) {
     body: String(row.body || ''),
     image_url: String(row.image_url || ''),
     link_url: String(row.link_url || ''),
+    button:row.button_json == null?null:typeof row.button_json==='string'?JSON.parse(row.button_json):row.button_json,
     action_type: actionType,
     product_id: productId,
     product_ids: products.map((item) => Number(item?.id || 0)).filter((id) => id > 0),
@@ -190,6 +192,17 @@ module.exports = function makeAdminImportantMessagesRouter({
   sendPushToSubscriptions,
 }) {
   const router = express.Router();
+  async function appendPinnedOrder(tenantId,storeId,id){
+    const conn=await db.getConnection();
+    try{
+      await conn.beginTransaction();
+      await conn.query('INSERT IGNORE INTO mkt_promo_publications (tenant_id,store_id) VALUES (?,?)',[tenantId,storeId]);
+      await conn.query('SELECT tenant_id FROM mkt_promo_publications WHERE tenant_id=? AND store_id=? FOR UPDATE',[tenantId,storeId]);
+      const [[last]]=await conn.query('SELECT COALESCE(MAX(storefront_sort_order),0) AS position FROM mkt_important_messages WHERE tenant_id=? AND store_id=?',[tenantId,storeId]);
+      await conn.query('UPDATE mkt_important_messages SET storefront_sort_order=? WHERE tenant_id=? AND store_id=? AND id=? AND is_pinned=1',[Number(last.position)+10,tenantId,storeId,id]);
+      await conn.commit();
+    }catch(error){await conn.rollback();throw error;}finally{conn.release();}
+  }
   async function saveBannerSource(tenantId,storeId,id,body) {
     if (!Object.prototype.hasOwnProperty.call(body || {},'use_as_banner')) return;
     const conn=await db.getConnection();
@@ -210,14 +223,86 @@ module.exports = function makeAdminImportantMessagesRouter({
 
   router.use((req, res, next) => {
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
-      res.on('finish', () => {
-        if (res.statusCode >= 200 && res.statusCode < 300) {
+      const json=res.json.bind(res);
+      res.json=body=>{
+        if(res.statusCode>=200 && res.statusCode<300 && body?.ok!==false){
+          void require('../../services/marketing-banners').publishPreparedPromos(db,helpers.getTenantId(req),helpers.getStoreId(req),ordersEvents).then(()=>{
           ordersEvents.publish(helpers.getTenantId(req), helpers.getStoreId(req), 'campaign.changed', {});
           void require('../../services/marketing-banners').notifyBannersChanged({db,tenantId:helpers.getTenantId(req),storeId:helpers.getStoreId(req),ordersEvents}).catch(error=>console.error('BANNER_PUBLICATION_FAILED:',error));
+            json(body);
+          }).catch(error=>{console.error('PROMO_PUBLICATION_FAILED:',error);res.status(503);json({ok:false,error:'PROMO_PUBLICATION_FAILED',saved:true});});
+          return res;
         }
-      });
+        return json(body);
+      };
     }
     next();
+  });
+
+  router.get('/settings',async(req,res)=>{
+    try{
+      const [[row]]=await db.query('SELECT settings_json FROM mkt_promo_publications WHERE tenant_id=? AND store_id=?',[helpers.getTenantId(req),helpers.getStoreId(req)]);
+      const value=typeof row?.settings_json==='string'?JSON.parse(row.settings_json):row?.settings_json;
+      res.json({ok:true,data:{showViews:true,showLikes:true,showDislikes:true,showReactionCounts:true,...value}});
+    }catch(error){console.error(error);res.status(500).json({ok:false,error:'PROMO_SETTINGS_FAILED'});}
+  });
+  router.put('/settings',async(req,res)=>{
+    try{
+      const settings={};
+      for(const key of ['showViews','showLikes','showDislikes','showReactionCounts']){
+        if(typeof req.body[key]!=='boolean')return res.status(400).json({ok:false,error:'INVALID_PROMO_SETTINGS'});
+        settings[key]=req.body[key];
+      }
+      await db.query('INSERT INTO mkt_promo_publications (tenant_id,store_id,settings_json) VALUES (?,?,?) ON DUPLICATE KEY UPDATE settings_json=VALUES(settings_json)',[helpers.getTenantId(req),helpers.getStoreId(req),JSON.stringify(settings)]);
+      res.json({ok:true,data:settings});
+    }catch(error){console.error(error);res.status(500).json({ok:false,error:'PROMO_SETTINGS_FAILED'});}
+  });
+  router.post('/prepare',(_req,res)=>res.json({ok:true}));
+  router.get('/engagement',async(req,res)=>{
+    try{res.json({ok:true,data:await require('../../services/marketing-banners').readPromoStats(db,helpers.getTenantId(req),helpers.getStoreId(req))});}
+    catch(error){console.error(error);res.status(500).json({ok:false,error:'PROMO_STATS_FAILED'});}
+  });
+  router.get('/events/filters',async(req,res)=>{
+    try{
+      const [rows]=await db.query(`SELECT e.message_id,e.message_title AS title FROM mkt_promo_events e
+        JOIN (SELECT message_id,MAX(id) AS id FROM mkt_promo_events WHERE tenant_id=? AND store_id=? GROUP BY message_id) latest ON latest.id=e.id ORDER BY title,e.message_id`,[helpers.getTenantId(req),helpers.getStoreId(req)]);
+      res.json({ok:true,data:rows});
+    }catch(error){console.error(error);res.status(500).json({ok:false,error:'PROMO_EVENT_FILTERS_FAILED'});}
+  });
+  router.get('/events',async(req,res)=>{
+    try{
+      const tenantId=helpers.getTenantId(req),storeId=helpers.getStoreId(req);
+      const id=Number(req.query.message_id || 0),before=Number(req.query.before || 0),after=Number(req.query.after || 0),sort=req.query.sort || 'newest';
+      if(![id,before,after].every(value=>Number.isSafeInteger(value)&&value>=0) || !['newest','oldest'].includes(sort))return res.status(400).json({ok:false,error:'INVALID_EVENT_FILTER'});
+      const params=[tenantId,storeId],conditions=['e.tenant_id=?','e.store_id=?'];
+      if(id){conditions.push('e.message_id=?');params.push(id);}
+      if(before){conditions.push('e.id'+(sort==='oldest'?'>':'<')+'?');params.push(before);}
+      if(req.query.after!=null){conditions.push('e.id>?');params.push(after);}
+      const visitor="COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.context_json,'$.visitor_type')),IF(e.customer_id IS NULL,'unknown','customer'))";
+      for(const [key,allowed,column] of [['event_type',['view','like','dislike','none','claim','button_click'],'e.event_type'],['visitor_type',['customer','guest','anonymous','unknown'],visitor],['content_type',['none','promo_code','product','product_collection'],"JSON_UNQUOTE(JSON_EXTRACT(e.event_json,'$.action_type'))"]])if(req.query[key]){
+        if(!allowed.includes(req.query[key]))return res.status(400).json({ok:false,error:'INVALID_EVENT_FILTER'});
+        conditions.push(column+'=?');params.push(req.query[key]);
+      }
+      const q=String(req.query.q || '').trim().slice(0,200);
+      if(q){conditions.push("LOCATE(LOWER(?),LOWER(CONCAT_WS(' ',e.message_title,c.name,c.phone,e.customer_id,JSON_UNQUOTE(JSON_EXTRACT(e.context_json,'$.name')),JSON_UNQUOTE(JSON_EXTRACT(e.context_json,'$.phone')))))>0");params.push(q);}
+      for(const [key,op] of [['from','>='],['to','<']])if(req.query[key]){
+        const date=new Date(String(req.query[key]));if(!Number.isFinite(date.getTime()))return res.status(400).json({ok:false,error:'INVALID_EVENT_DATE'});
+        conditions.push('e.created_at'+op+'?');params.push(date.toISOString().slice(0,19).replace('T',' '));
+      }
+      const [[cursor]]=await db.query('SELECT COALESCE(MAX(id),0) AS id FROM mkt_promo_events WHERE tenant_id=? AND store_id=?',[tenantId,storeId]);
+      const [rows]=await db.query(`SELECT e.*,c.name AS customer_name,c.phone AS customer_phone,c.photo AS customer_photo
+        FROM mkt_promo_events e LEFT JOIN cust_customers c ON c.tenant_id=e.tenant_id AND c.store_id=e.store_id AND c.id=e.customer_id
+        WHERE ${conditions.join(' AND ')} ORDER BY e.id ${req.query.after!=null || sort==='oldest'?'ASC':'DESC'} LIMIT 100`,params);
+      const decode=value=>typeof value==='string'?JSON.parse(value):value || {};
+      const data=rows.map(row=>{
+        const context=decode(row.context_json),snapshot=decode(row.event_json);
+        return {...row,viewer_key:undefined,event_json:undefined,context_json:undefined,request_key:undefined,
+          promo:Object.keys(snapshot).length?snapshot:{id:Number(row.message_id),title:row.message_title},context,visitor_id:row.viewer_key.slice(0,12),
+          visitor_type:context.visitor_type || (row.customer_id?'customer':'unknown'),customer_name:row.customer_name || context.name,
+          customer_phone:row.customer_phone || context.phone,customer_photo:row.customer_photo || context.photo};
+      });
+      res.set('Cache-Control','no-store');res.json({ok:true,data,live_cursor:Number(cursor.id),has_more:data.length===100});
+    }catch(error){console.error(error);res.status(500).json({ok:false,error:'PROMO_EVENTS_FAILED'});}
   });
 
   router.get('/sync/events', (req, res) => {
@@ -230,7 +315,7 @@ module.exports = function makeAdminImportantMessagesRouter({
       res.flush?.();
     };
     const unsubscribe = ordersEvents.subscribe(tenantId, storeId, (event) => {
-      if (['campaign.changed', 'client.changed'].includes(event.event)) send(event.data);
+      if (['campaign.changed', 'client.changed','promo.stats.changed','promo.published'].includes(event.event)) send({...event.data,event_type:event.event});
     });
     const unsubscribeTenant = ordersEvents.subscribe(tenantId, 0, (event) => {
       if (event.event === 'reference.changed' && event.data?.names?.includes('stores')) send({ resync: true });
@@ -656,7 +741,7 @@ module.exports = function makeAdminImportantMessagesRouter({
     return channels;
   }
 
-  async function getMessageById(tenantId, storeId, id) {
+  async function getMessageById(tenantId, storeId, id, {includeArchived=false}={}) {
     const [rows] = await db.query(
       `SELECT m.*,
               p.name AS product_title,
@@ -667,7 +752,7 @@ module.exports = function makeAdminImportantMessagesRouter({
          FROM mkt_important_messages m
          LEFT JOIN prod_products p
            ON p.tenant_id = m.tenant_id AND p.id = m.product_id
-        WHERE m.tenant_id = ? AND m.store_id = ? AND m.id = ? AND m.archived_at IS NULL
+        WHERE m.tenant_id = ? AND m.store_id = ? AND m.id = ? ${includeArchived?'':'AND m.archived_at IS NULL'}
         LIMIT 1`,
       [tenantId, storeId, id]
     );
@@ -703,7 +788,7 @@ module.exports = function makeAdminImportantMessagesRouter({
            LEFT JOIN prod_products p
              ON p.tenant_id = m.tenant_id AND p.id = m.product_id
           WHERE m.tenant_id = ? AND m.store_id = ? AND m.archived_at IS ${req.query?.archived === '1' ? 'NOT NULL' : 'NULL'}
-          ORDER BY m.is_pinned DESC, COALESCE(m.published_at, m.updated_at) DESC, m.id DESC
+          ORDER BY m.is_pinned DESC, m.storefront_sort_order ASC, COALESCE(m.published_at, m.updated_at) DESC, m.id DESC
           LIMIT 200`,
         [tenantId, storeId]
       );
@@ -959,6 +1044,11 @@ module.exports = function makeAdminImportantMessagesRouter({
       const type = normalizeMessageType(req.body?.type);
       const imageUrl = normalizeText(req.body?.image_url ?? req.body?.imageUrl, 1024);
       const linkUrl = normalizeText(req.body?.link_url ?? req.body?.linkUrl, 1024);
+      let button;
+      if(Object.prototype.hasOwnProperty.call(req.body || {},'button')){
+        try{button=normalizeButton(req.body.button || {});await validateMarketingAction(db,tenantId,button.action);}
+        catch(error){if(error.statusCode)return res.status(error.statusCode).json({ok:false,error:error.message});throw error;}
+      }
       const actionFields = normalizeActionFields(req.body);
       const actionError = await validateActionFields(tenantId, actionFields);
       if (actionError) return res.status(400).json({ ok: false, error: actionError });
@@ -979,10 +1069,12 @@ module.exports = function makeAdminImportantMessagesRouter({
         [tenantId, storeId, type, title, body, imageUrl, linkUrl, actionFields.actionType, actionFields.productId, actionFields.promoCode, actionFields.promoCodeMode, actionFields.promoDiscountId, actionFields.promoCodeId, publicationChannels.join(','), recipientMode, JSON.stringify(recipientChannels), webPushEnabled ? 1 : 0, isPublished ? 1 : 0, isHidden ? 1 : 0, isPinned ? 1 : 0, Number(req.user?.userId || 0) || null]
       );
       const id = Number(result?.insertId || 0);
+      if(isPinned)await appendPinnedOrder(tenantId,storeId,id);
       await replaceMessageRecipients(tenantId, storeId, id, recipientMode, recipientIds);
       if (actionFields.actionType === 'product_collection') {
         await replaceMessageProducts(tenantId, storeId, id, actionFields.productIds);
       }
+      if(button!==undefined)await db.query('UPDATE mkt_important_messages SET button_json=? WHERE tenant_id=? AND store_id=? AND id=?',[JSON.stringify(button),tenantId,storeId,id]);
       await saveBannerSource(tenantId,storeId,id,req.body);
       return res.json({ ok: true, data: await getMessageById(tenantId, storeId, id) });
     } catch (err) {
@@ -1372,7 +1464,7 @@ module.exports = function makeAdminImportantMessagesRouter({
       try {
         await conn.beginTransaction();
         for (let index = 0; index < ids.length; index += 1) {
-          await conn.query('UPDATE mkt_important_messages SET storefront_sort_order=? WHERE tenant_id=? AND store_id=? AND id=?', [(index + 1) * 10, tenantId, storeId, ids[index]]);
+          await conn.query('UPDATE mkt_important_messages SET storefront_sort_order=? WHERE tenant_id=? AND store_id=? AND id=? AND is_pinned=0', [(index + 1) * 10, tenantId, storeId, ids[index]]);
         }
         await conn.commit();
       } catch (error) {
@@ -1499,6 +1591,7 @@ module.exports = function makeAdminImportantMessagesRouter({
           WHERE tenant_id = ? AND store_id = ? AND id = ?`,
         [nextPublished, nextHidden ? 1 : 0, nextHidden ? 1 : 0, nextPinned ? 1 : 0, tenantId, storeId, id]
       );
+      if(nextPinned && !Number(existingRows[0].is_pinned))await appendPinnedOrder(tenantId,storeId,id);
       return res.json({ ok: true, data: await getMessageById(tenantId, storeId, id) });
     } catch (err) {
       console.error('POST /api/admin/important-messages/:id/state error:', err);
@@ -1550,6 +1643,11 @@ module.exports = function makeAdminImportantMessagesRouter({
       recipientMode = recipientChannels.storefront.recipient_mode;
       recipientIds = recipientChannels.storefront.recipient_ids;
       const webPushEnabled = normalizeBool(req.body?.web_push_enabled ?? req.body?.webPushEnabled, Number(existingRows[0].web_push_enabled || 0) === 1);
+      let button;
+      if(Object.prototype.hasOwnProperty.call(req.body || {},'button')){
+        try{button=normalizeButton(req.body.button || {});await validateMarketingAction(db,tenantId,button.action);}
+        catch(error){if(error.statusCode)return res.status(error.statusCode).json({ok:false,error:error.message});throw error;}
+      }
       const actionFields = normalizeActionFields(req.body);
       const actionError = await validateActionFields(tenantId, actionFields);
       if (actionError) return res.status(400).json({ ok: false, error: actionError });
@@ -1590,6 +1688,7 @@ module.exports = function makeAdminImportantMessagesRouter({
           id,
         ]
       );
+      if(isPinned && !wasPinned)await appendPinnedOrder(tenantId,storeId,id);
       await replaceMessageRecipients(tenantId, storeId, id, recipientMode, recipientIds);
       await replaceMessageProducts(
         tenantId,
@@ -1597,6 +1696,7 @@ module.exports = function makeAdminImportantMessagesRouter({
         id,
         actionFields.actionType === 'product_collection' ? actionFields.productIds : []
       );
+      if(button!==undefined)await db.query('UPDATE mkt_important_messages SET button_json=? WHERE tenant_id=? AND store_id=? AND id=?',[JSON.stringify(button),tenantId,storeId,id]);
       await saveBannerSource(tenantId,storeId,id,req.body);
       return res.json({ ok: true, data: await getMessageById(tenantId, storeId, id) });
     } catch (err) {
@@ -1633,6 +1733,21 @@ module.exports = function makeAdminImportantMessagesRouter({
       const storeId = helpers.getStoreId(req);
       const id = Number(req.params.id || 0);
       if (!Number.isFinite(id) || id <= 0) return res.status(400).json({ ok: false, error: 'ID_REQUIRED' });
+      if(req.query.permanent==='1'){
+        const conn=await db.getConnection();
+        try{
+          await conn.beginTransaction();
+          const [[message]]=await conn.query('SELECT archived_at FROM mkt_important_messages WHERE tenant_id=? AND store_id=? AND id=? FOR UPDATE',[tenantId,storeId,id]);
+          if(!message?.archived_at){await conn.rollback();return res.status(409).json({ok:false,error:'PROMO_NOT_ARCHIVED'});}
+          const [[pending]]=await conn.query(`SELECT COUNT(*) AS n FROM mkt_campaign_deliveries d JOIN mkt_campaign_runs r ON r.id=d.run_id WHERE r.tenant_id=? AND r.store_id=? AND r.message_id=? AND (d.state='processing' OR d.deletion_state IN ('pending','processing','retry'))`,[tenantId,storeId,id]);
+          if(Number(pending.n)){await conn.rollback();return res.status(409).json({ok:false,error:'PROMO_DELIVERY_BUSY'});}
+          await conn.query('DELETE FROM mkt_important_message_products WHERE tenant_id=? AND store_id=? AND message_id=?',[tenantId,storeId,id]);
+          await conn.query('DELETE FROM mkt_important_message_recipients WHERE tenant_id=? AND store_id=? AND message_id=?',[tenantId,storeId,id]);
+          await conn.query('DELETE FROM mkt_important_messages WHERE tenant_id=? AND store_id=? AND id=?',[tenantId,storeId,id]);
+          await conn.commit();
+          return res.json({ok:true,data:{deleted:true,permanent:true}});
+        }catch(error){await conn.rollback();throw error;}finally{conn.release();}
+      }
       const [[activity]] = await db.query(
         `SELECT
            EXISTS(SELECT 1 FROM mkt_campaign_runs WHERE tenant_id=? AND store_id=? AND message_id=? AND status IN ('queued','sending')) active_runs,
@@ -1671,5 +1786,13 @@ module.exports = function makeAdminImportantMessagesRouter({
     }
   });
 
+  router.get('/:id',async(req,res)=>{
+    try{
+      const id=Number(req.params.id);if(!Number.isSafeInteger(id)||id<=0)return res.status(400).json({ok:false,error:'INVALID_ID'});
+      const data=await getMessageById(helpers.getTenantId(req),helpers.getStoreId(req),id,{includeArchived:true});
+      if(!data)return res.status(404).json({ok:false,error:'NOT_FOUND'});
+      res.json({ok:true,data});
+    }catch(error){console.error('PROMO_PREVIEW_READ_FAILED:',error);res.status(500).json({ok:false,error:'PROMO_PREVIEW_READ_FAILED'});}
+  });
   return router;
 };

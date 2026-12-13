@@ -2,7 +2,7 @@
 SharedProductRuntime.register(function (runtime) {
   "use strict";
 
-async function renderProductDetailsInto(container, product, { onBack, cartKey, prefillItem, readOnly, favoriteButton, mode, onSave, cartContext, configurationOnly = false, showIngredientControls = true, expandOptions = false, giftQuantity = null, saveLabel = 'Сохранить', presentation = false, inlineActions = false, cartFlightSource = null, transformPrice = null, isCurrent } = {}) {
+async function renderProductDetailsInto(container, product, { onBack, cartKey, prefillItem, readOnly, favoriteButton, mode, onSave, cartContext, configurationOnly = false, showIngredientControls = true, expandOptions = false, giftQuantity = null, saveLabel = 'Сохранить', presentation = false, storefrontPreview = null, inlineActions = false, cartFlightSource = null, transformPrice = null, isCurrent } = {}) {
   const renderOptions = arguments[2];
   if (!container || (isCurrent && !isCurrent())) return;
   const renderGeneration = Number(container.__shopProductRenderGeneration || 0) + 1;
@@ -587,8 +587,9 @@ optionGroups.forEach((group) => {
         ${showOld ? `<span class="shop-pd-action-old">${runtime.money(totalOld)}</span>` : ""}
         <span class="shop-checkout-total shop-pd-action-price">${runtime.money(totalPrice)}</span>
       </span>
-      <span class="shop-pd-action-label">${editMode ? "Сохранить" : "в корзину"}</span>
+      <span class="shop-pd-action-label">${storefrontPreview ? "Предпросмотр" : editMode ? "Сохранить" : "в корзину"}</span>
     `;
+    if(storefrontPreview)actionBtnRef.disabled=true;
     if (isSubscriptionMode) {
       const label = actionBtnRef.querySelector('.shop-pd-action-label');
       if (label) label.textContent = isSelectionMode ? saveLabel : 'сохранить';
@@ -1635,6 +1636,7 @@ optionGroups.forEach((group) => {
   }
 
   actionBtn.addEventListener("click", async () => {
+    if(storefrontPreview)return;
     if (isReadOnlyView) {
       try {
         await giftQuantity?.save(qty);

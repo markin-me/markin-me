@@ -4393,6 +4393,16 @@
     return json;
   }
 
+  function promoViewerToken(){
+    let value=localStorage.getItem('shop_promo_viewer');
+    if(!/^[a-f0-9]{64}$/.test(value || '')){value=Array.from(crypto.getRandomValues(new Uint8Array(32)),byte=>byte.toString(16).padStart(2,'0')).join('');localStorage.setItem('shop_promo_viewer',value);}
+    return value;
+  }
+  function promoCommand(type,id,body={}){
+    if(!window.shopRealtime)return Promise.reject(new Error('PROMO_SOCKET_UNAVAILABLE'));
+    window.shopRealtime.sync();
+    return window.shopRealtime.request({type,request_id:crypto.randomUUID(),customer_token:getCustomerToken() || '',viewer_token:promoViewerToken(),body:{message_id:Number(id),...body}});
+  }
   async function importantMessagesApiJson(url, opts) {
     const options = opts || {};
     if (typeof apiJson !== "function") throw new Error("STOREFRONT_API_UNAVAILABLE");
@@ -4404,6 +4414,7 @@
       ...options,
       headers: {
         "x-chat-actor": "in",
+        "x-promo-viewer":promoViewerToken(),
         ...(options.headers || {}),
       },
     });
@@ -7510,11 +7521,11 @@
   }
 
   function getImportantMessagesCustomerIdentity() {
-    const token = String(getCustomerToken() || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32);
+    const token = String(getCustomerToken() || "").replace(/[^a-zA-Z0-9_-]/g, "");
     if (!token) return "guest";
     const customer = getCustomerCache();
     const customerId = Number(customer && customer.id || 0);
-    if (customerId > 0) return "customer_" + Math.trunc(customerId);
+    if (customerId > 0) return "customer_" + Math.trunc(customerId) + '_' + token;
     return token;
   }
 
@@ -7627,7 +7638,7 @@
       || openRaw === true
       || openRaw === 1
       || ["1", "true"].includes(String(openRaw || "").trim().toLowerCase());
-    return shouldOpen ? { messageId: messageId, storeId: storeId, productId: productId } : null;
+    return shouldOpen ? { messageId: messageId, storeId: storeId, productId: productId,button:source.button===true || String(source.important_button || '')==='1' } : null;
   }
 
   function readImportantMessagesOpenRequestFromLocation() {
@@ -7639,6 +7650,7 @@
         important_message_id: currentUrl.searchParams.get(IMPORTANT_MESSAGES_AUTO_OPEN_ID_PARAM),
         important_store_id: currentUrl.searchParams.get(IMPORTANT_MESSAGES_AUTO_OPEN_STORE_ID_PARAM),
         important_product_id: currentUrl.searchParams.get(IMPORTANT_MESSAGES_AUTO_OPEN_PRODUCT_ID_PARAM),
+        important_button:currentUrl.searchParams.get('important_button'),
       });
     } catch {
       return null;
@@ -7655,6 +7667,7 @@
         IMPORTANT_MESSAGES_AUTO_OPEN_ID_PARAM,
         IMPORTANT_MESSAGES_AUTO_OPEN_STORE_ID_PARAM,
         IMPORTANT_MESSAGES_AUTO_OPEN_PRODUCT_ID_PARAM,
+        'important_button',
       ].forEach(function (key) {
         if (!currentUrl.searchParams.has(key)) return;
         currentUrl.searchParams.delete(key);
@@ -7688,7 +7701,18 @@
     }
     openMessagesHome();
     showImportantMessagesList();
-    if (request.productId > 0) openImportantMessageProduct(request.productId);
+    if(request.button && request.messageId>0){
+      const scope=getImportantMessagesCacheKey();
+      void loadImportantMessages({force:true}).then(async()=>{
+        if(scope!==getImportantMessagesCacheKey())return;
+        const item=getImportantMessageById(request.messageId);
+        if(!item?.button?.enabled || item.button.action?.type==='none')return;
+        showImportantMessageDetails(request.messageId,{preserveHistory:true});
+        void sendPromoEvent(request.messageId,'button_click',{action:'button'});
+        await openImportantMessageAction(item.button.action,item);
+      }).catch(error=>{console.error('PROMO_BUTTON_OPEN_FAILED',error);showImportantMessageDetails(request.messageId);const note=document.createElement('div');note.className='marketing-banner-error';note.textContent='Не удалось открыть действие кнопки. Попробуйте ещё раз.';(importantMessageDetails.querySelector('[data-promo-sheet]') || importantMessageDetails).append(note);});
+    }
+    else if (request.productId > 0) openImportantMessageProduct(request.productId);
     else if (request.messageId > 0) showImportantMessageDetails(request.messageId, { forceRefresh: true });
     return true;
   }
@@ -7708,29 +7732,29 @@
     window.history.replaceState(nextHistoryState, "", window.location.href);
   }
 
-  function readImportantMessagesCache() {
-    try {
-      const parsed = JSON.parse(String(localStorage.getItem(getImportantMessagesCacheKey()) || ""));
-      if (!parsed || !Array.isArray(parsed.items)) return null;
-      return {
-        count: Math.max(0, Number(parsed.count || parsed.items.length || 0)),
-        items: parsed.items,
-        revision: String(parsed.revision || ""),
-      };
-    } catch {
-      return null;
-    }
+  const promoMemoryCache=new Map();
+  let promoCacheWrite=Promise.resolve(),promoRefreshPending=false;
+  const promoCacheHydration=new Map();
+  let promoSettings={showViews:true,showLikes:true,showDislikes:true,showReactionCounts:true};
+  async function hydratePromoCache() {
+    const key=getImportantMessagesCacheKey();
+    if(!promoCacheHydration.has(key))promoCacheHydration.set(key,readAttachmentDraftRecord(key).then(record=>{
+      if(record?.promo)promoMemoryCache.set(key,record.promo);
+    }).catch(error=>{promoCacheHydration.delete(key);console.error("PROMO_CACHE_READ_FAILED",error);}));
+    await promoCacheHydration.get(key);
   }
-
+  function readImportantMessagesCache() {
+    return promoMemoryCache.get(getImportantMessagesCacheKey()) || null;
+  }
   function saveImportantMessagesCache() {
-    try {
-      localStorage.setItem(getImportantMessagesCacheKey(), JSON.stringify({
-        count: Math.max(0, Number(importantMessagesCount || importantMessagesItems.length || 0)),
-        items: importantMessagesItems,
-        revision: String(importantMessagesRevision || ""),
-        savedAt: new Date().toISOString(),
-      }));
-    } catch {}
+    const key=getImportantMessagesCacheKey();
+    const promo={count:importantMessagesCount,items:structuredClone(importantMessagesItems),revision:importantMessagesRevision,settings:{...promoSettings}};
+    promoMemoryCache.set(key,promo);
+    promoCacheWrite=promoCacheWrite.catch(console.error).then(async()=>{
+      const db=await openAttachmentDraftDb();if(!db)throw new Error('PROMO_CACHE_UNAVAILABLE');
+      await new Promise((resolve,reject)=>{const tx=db.transaction(CHAT_ATTACHMENT_DRAFT_STORE,'readwrite');tx.objectStore(CHAT_ATTACHMENT_DRAFT_STORE).put({key,promo,updatedAt:Date.now()});tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error || new Error('PROMO_CACHE_WRITE_FAILED'));tx.onerror=()=>reject(tx.error || new Error('PROMO_CACHE_WRITE_FAILED'));});
+    });
+    void promoCacheWrite.catch(console.error);
   }
 
   function readImportantMessagesReadMap() {
@@ -7749,7 +7773,7 @@
         const id = Number(item && item.id || 0);
         if (!(id > 0)) return "";
         const key = String(Math.trunc(id));
-        return readMap[key] === getImportantMessageRevisionValue(item) ? "" : key;
+        return item.stats?.viewed && readMap[key] === getImportantMessageRevisionValue(item) ? "" : key;
       }).filter(Boolean)
     );
     importantMessagesUnreadCount = importantMessagesUnreadIds.size;
@@ -7771,6 +7795,7 @@
     importantMessagesItems = source.filter(function (item) {
       return Number(item && item.id || 0) > 0;
     });
+    if (meta?.settings)promoSettings=meta.settings;
     if (meta && Object.prototype.hasOwnProperty.call(meta, "revision")) {
       importantMessagesRevision = String(meta.revision || "");
     }
@@ -7816,7 +7841,7 @@
         ? "loading"
         : !importantMessagesItems.length
           ? "empty"
-          : "items:" + JSON.stringify(importantMessagesItems) +
+          : "items:" + JSON.stringify(importantMessagesItems.map(({stats,...item})=>item)) +
             "|unread:" + Array.from(importantMessagesUnreadIds).sort().join(",") +
             "|claiming:" + Array.from(importantMessagesClaimingIds).sort(function (a, b) { return a - b; }).join(",");
     if (nextRenderKey === importantMessagesListRenderKey) return;
@@ -7852,13 +7877,17 @@
     }).join("");
   }
 
-  function loadImportantMessages(options) {
+  async function loadImportantMessages(options) {
     const opts = options || {};
     const force = opts.force === true;
     syncImportantMessagesCacheScope();
-    if (importantMessagesLoadPromise && !force) return importantMessagesLoadPromise;
+    if (importantMessagesLoadPromise && !force) {promoRefreshPending=true;return importantMessagesLoadPromise;}
     const requestSeq = ++importantMessagesRequestSeq;
+    const requestScope=getImportantMessagesCacheKey();
+    await hydratePromoCache();
+    if(requestSeq!==importantMessagesRequestSeq || requestScope!==getImportantMessagesCacheKey())return;
     const cached = readImportantMessagesCache();
+    if(cached?.settings)promoSettings=cached.settings;
     if (cached) {
       applyImportantMessagesItems(cached.items, cached);
     }
@@ -7866,21 +7895,29 @@
     importantMessagesLoading = force || !cached;
     importantMessagesError = "";
     if (messageCenterScreen === "important-list") renderImportantMessagesList();
-    const request = importantMessagesApiJson(IMPORTANT_MESSAGES_API_BASE + "/revision?_ts=" + Date.now())
-      .then(function (json) {
-        if (requestSeq !== importantMessagesRequestSeq) return null;
-        const data = json && json.data && typeof json.data === "object" ? json.data : {};
-        const nextRevision = String(data.revision || "");
-        const nextCount = Math.max(0, Number(data.count || 0));
-        if (!force && cached && cached.revision === nextRevision && cached.count === nextCount) return null;
-        return importantMessagesApiJson(IMPORTANT_MESSAGES_API_BASE + "?limit=100&_ts=" + Date.now())
-          .then(function (listJson) {
-            if (requestSeq !== importantMessagesRequestSeq) return null;
-            const items = listJson && Array.isArray(listJson.data) ? listJson.data : [];
-            applyImportantMessagesItems(items, { revision: nextRevision, count: nextCount || items.length });
-            saveImportantMessagesCache();
-            return items;
-          });
+    const known=Object.fromEntries(importantMessagesItems.filter(item=>item.passport_revision).map(item=>[item.id,item.passport_revision]));
+    const request = importantMessagesApiJson(IMPORTANT_MESSAGES_API_BASE + '/prepared',{method:'POST',body:{known}})
+      .then(function(json){
+        if(requestSeq!==importantMessagesRequestSeq || requestScope!==getImportantMessagesCacheKey())return null;
+        const byId=new Map(importantMessagesItems.map(item=>[Number(item.id),item]));
+        for(const item of json.data || [])byId.set(Number(item.id),item);
+        const states=new Map((json.states || []).map(item=>[Number(item.id),item]));
+        const items=(json.manifest || []).map(entry=>{
+          const item=byId.get(Number(entry.id));
+          if(!item || item.passport_revision!==entry.revision)throw new Error('PROMO_PASSPORT_MISSING');
+          return {...item,stats:states.get(Number(entry.id)) || {views:0,likes:0,dislikes:0,reaction:null}};
+        });
+        promoSettings=json.settings || promoSettings;
+        const content=rows=>JSON.stringify(rows.map(({stats,...item})=>item));
+        const changed=content(items)!==content(importantMessagesItems);
+        applyImportantMessagesItems(items,{revision:json.revision,count:items.length});
+        saveImportantMessagesCache();
+        if(!changed && messageCenterScreen==='important-details')syncPromoEngagement(activeImportantMessageId);
+        if(changed && messageCenterScreen==='important-details'){
+          if(items.some(item=>Number(item.id)===activeImportantMessageId))renderImportantMessageDetails(activeImportantMessageId);
+          else leaveImportantMessageDetailsAfterScopeChange();
+        }
+        return items;
       })
       .catch(function (err) {
         if (requestSeq !== importantMessagesRequestSeq) return null;
@@ -7891,6 +7928,7 @@
         if (requestSeq === importantMessagesRequestSeq) {
           importantMessagesLoading = false;
           importantMessagesLoadPromise = null;
+          if(promoRefreshPending){promoRefreshPending=false;void loadImportantMessages().catch(console.error);}
           if (messageCenterScreen === "important-list") renderImportantMessagesList();
         }
       });
@@ -7899,26 +7937,14 @@
   }
 
   function startImportantMessagesUpdates() {
-    if (isAdminClientChatMode) return;
-    if (importantMessagesEventSource) return;
-    const source = new EventSource('/api/public/changes/stream?topic=campaigns&tenant_id=' + encodeURIComponent(tenantId) + '&store_id=' + encodeURIComponent(getActiveStoreId()));
-    importantMessagesEventSource = source;
-    const refresh = function () {
-      if (importantMessagesEventSource !== source) return;
-      loadImportantMessages({ force: true }).then(function () {
-        if (messageCenterScreen === 'important-details' && !importantMessagesItems.some(function (item) { return Number(item.id) === activeImportantMessageId; })) {
-          leaveImportantMessageDetailsAfterScopeChange();
-          renderImportantMessagesList();
-        }
-      }).catch(function (error) { console.error('Important messages SSE refresh failed:', error); });
-    };
-    source.addEventListener('ready', refresh);
-    source.addEventListener('campaign.changed', refresh);
+    if(isAdminClientChatMode || importantMessagesEventSource || !window.shopRealtime)return;
+    importantMessagesEventSource=window.shopRealtime.subscribe(message=>{
+      if(['ready','customer.ready','promo.published','promo.stats.changed'].includes(message.type) || message.type==='promo.event.created' && message.event_type==='claim')loadImportantMessages().then(()=>{if(messageCenterScreen==='important-details'){const item=getImportantMessageById(activeImportantMessageId);if(item?.stats?.viewed)markImportantMessageRead(item);else if(item)void sendPromoEvent(activeImportantMessageId,'view');}}).catch(console.error);
+    });
   }
-
   function stopImportantMessagesUpdates() {
-    if (importantMessagesEventSource) importantMessagesEventSource.close();
-    importantMessagesEventSource = null;
+    if(importantMessagesEventSource)importantMessagesEventSource();
+    importantMessagesEventSource=null;
   }
 
   function scheduleMessageCenterChatPreload() {
@@ -8103,6 +8129,16 @@
     return cards ? '<div class="shop-important-message-details__product-grid">' + cards + '</div>' : "";
   }
 
+  function syncPromoEngagement(id){
+    const stats=getImportantMessageById(id)?.stats || {};
+    const controls=importantMessageDetails.querySelector('.promo-engagement');
+    if(!controls)return;
+    const settingsKey=JSON.stringify(promoSettings);
+    if(controls.dataset.engagementSettings!==settingsKey){
+      const updated=window.SharedMarketingBanner.createEngagement(promoSettings,stats,true);
+      controls.replaceChildren(...updated.childNodes);controls.dataset.engagementSettings=settingsKey;
+    }else window.SharedMarketingBanner.syncEngagement(controls,stats);
+  }
   function renderImportantMessageDetails(itemId) {
     const safeId = Math.trunc(Number(itemId || 0));
     const item = importantMessagesItems.find(function (entry) {
@@ -8119,9 +8155,22 @@
     importantMessageDetails.innerHTML=window.SharedMarketingBanner.buildPromoContent(item,{
       imageUrl,
       actionHtml:buildImportantMessageDetailsActionHtml(item),
-      productsHtml:buildImportantMessageProductsHtml(item),
-      linkHtml:linkUrl?'<button class="shop-important-message-details__link-btn" type="button" data-important-link-url="'+escapeImportantMessageHtml(linkUrl)+'"><span>\u041e\u0442\u043a\u0440\u044b\u0442\u044c</span><i class="fas fa-arrow-right" aria-hidden="true"></i></button>':'',
+      productsHtml:item.button?'':buildImportantMessageProductsHtml(item),
+      linkHtml:!item.button && linkUrl?'<button class="shop-important-message-details__link-btn" type="button" data-important-link-url="'+escapeImportantMessageHtml(linkUrl)+'"><span>\u041e\u0442\u043a\u0440\u044b\u0442\u044c</span><i class="fas fa-arrow-right" aria-hidden="true"></i></button>':'',
     });
+    const sheet=importantMessageDetails.querySelector('[data-promo-sheet]') || importantMessageDetails;
+    if(item.button?.enabled){
+      const button=window.SharedMarketingBanner.createActionButton(item.button,action=>{
+        if(action.type==='none')return;
+        trackPromoClick(button,'button',action.id,safeId);
+        return openImportantMessageAction(action,item);
+      });sheet.append(button);
+    }
+    const stats=item.stats || {};
+    const controls=window.SharedMarketingBanner.createEngagement(promoSettings,stats,true);
+    controls.classList.add('promo-engagement');controls.dataset.engagementSettings=JSON.stringify(promoSettings);
+    sheet.append(controls);
+    controls.addEventListener('click',event=>{const button=event.target.closest('[data-banner-reaction]');if(button)void sendPromoEvent(safeId,getImportantMessageById(safeId)?.stats?.reaction===button.dataset.bannerReaction?'none':button.dataset.bannerReaction);});
     detachImportantMessageScroll=window.SharedMarketingBanner.bindPromoScroll(importantMessageDetails.querySelector('.marketing-promo-view'),modal);
   }
 
@@ -8271,10 +8320,7 @@
     const claimScopeKey = getImportantMessagesCacheKey();
     importantMessagesClaimingIds.add(safeId);
     setImportantMessageClaiming(safeId, true);
-    return importantMessagesApiJson(IMPORTANT_MESSAGES_API_BASE + "/" + encodeURIComponent(String(safeId)) + "/claim-promo", {
-      method: "POST",
-      body: {},
-    }).then(function (json) {
+    return promoCommand('promo.claim',safeId,{context:{page:location.pathname,placement:importantMessageOrigin==='banner'?'banner':'promo'}}).then(function (json) {
       if (getImportantMessagesCacheKey() !== claimScopeKey) return;
       const data = json && json.data && typeof json.data === "object" ? json.data : {};
       if (item) {
@@ -8345,8 +8391,7 @@
     document.body.classList.toggle("shop-company-messages-root-active", isMobilePage && isHome);
     if (isList) {renderImportantMessagesList();importantMessagesView.scrollTop=importantMessagesListScrollTop;}
     if (isDetails) renderImportantMessageDetails(activeImportantMessageId);
-    if (isHome || isList || messageCenterScreen === 'important-details') startImportantMessagesUpdates();
-    else stopImportantMessagesUpdates();
+    startImportantMessagesUpdates();
     if (isHome) scheduleMessageCenterChatPreload();
     else cancelMessageCenterChatPreload();
     if (!isSupport) startUnreadPolling();
@@ -8458,6 +8503,22 @@
     if (!isAdminClientChatMode) loadImportantMessages().catch(function () {});
   }
 
+  const promoEventPending=new Set();
+  async function sendPromoEvent(id,type,context={}) {
+    const pendingKey=type==='button_click'?crypto.randomUUID():id+':'+(type==='view'?'view':'reaction');
+    if(isAdminClientChatMode || promoEventPending.has(pendingKey))return;
+    const scope=getImportantMessagesCacheKey();
+    promoEventPending.add(pendingKey);
+    try{
+      const json=await promoCommand('promo.event',id,{event_type:type,context:{page:location.pathname,placement:importantMessageOrigin==='banner'?'banner':'promo',...context}});
+      if(scope!==getImportantMessagesCacheKey())return;
+      if(type==='button_click')return;
+      const item=getImportantMessageById(id);if(item){item.stats=json.data;if(type==='view' && json.data?.viewed)markImportantMessageRead(item);}
+      saveImportantMessagesCache();
+      if(messageCenterScreen==='important-details' && activeImportantMessageId===id)syncPromoEngagement(id);
+    }catch(error){console.error('PROMO_EVENT_FAILED',error);}
+    finally{promoEventPending.delete(pendingKey);}
+  }
   function showImportantMessageDetails(itemId, options) {
     const opts = options || {};
     if(messageCenterScreen==='important-list'){importantMessagesListScrollTop=importantMessagesView.scrollTop;importantMessageOrigin='list';}
@@ -8473,8 +8534,9 @@
     setMessageCenterView("important-details");
     const item = getImportantMessageById(safeId);
     if (item) {
-      markImportantMessageRead(item);
+      if(item.stats?.viewed)markImportantMessageRead(item);
       renderImportantMessageDetails(safeId);
+      if(!item.stats?.viewed)void sendPromoEvent(safeId,'view');
       const cachedProductIds = getImportantMessageActionType(item) === "product_collection" && Array.isArray(item.product_ids)
         ? item.product_ids
         : [];
@@ -8485,19 +8547,17 @@
     if (!item || opts.forceRefresh !== false) {
       if (!item) renderImportantMessageDetailsState("Загружаем сообщение", "far fa-hourglass");
       const requestScopeKey = getImportantMessagesCacheKey();
-      importantMessagesApiJson(IMPORTANT_MESSAGES_API_BASE + "?limit=100&_ts=" + Date.now())
-        .then(function (json) {
+      loadImportantMessages({force:true})
+        .then(function () {
           if (getImportantMessagesCacheKey() !== requestScopeKey) return;
-          const items = json && Array.isArray(json.data) ? json.data : [];
-          applyImportantMessagesItems(items, { count: items.length });
-          saveImportantMessagesCache();
           if (messageCenterScreen !== "important-details" || activeImportantMessageId !== safeId) return;
           const loadedItem = getImportantMessageById(safeId);
           if (!loadedItem) {
             renderImportantMessageDetailsState("Сообщение не найдено", "far fa-circle-xmark");
             return;
           }
-          markImportantMessageRead(loadedItem);
+          if(!loadedItem.stats?.viewed)void sendPromoEvent(safeId,'view');
+          if(loadedItem.stats?.viewed)markImportantMessageRead(loadedItem);
           renderImportantMessageDetails(safeId);
           const loadedProductIds = getImportantMessageActionType(loadedItem) === "product_collection" && Array.isArray(loadedItem.product_ids)
             ? loadedItem.product_ids
@@ -8514,7 +8574,7 @@
         });
       return;
     }
-    markImportantMessageRead(item);
+    if(item?.stats?.viewed)markImportantMessageRead(item);
     const productIds = item && getImportantMessageActionType(item) === "product_collection" && Array.isArray(item.product_ids)
       ? item.product_ids
       : [];
@@ -8591,30 +8651,24 @@
     overlay.hidden = true;
     document.body.classList.remove("shop-company-chat-open", "shop-company-chat-page-active", "shop-company-messages-root-active");
     unlockBackgroundPageScrollForChat();
-    stopImportantMessagesUpdates();
     syncOpenButtonActiveState();
   }
 
   function openImportantMessageProduct(productId) {
-    const safeId = Math.trunc(Number(productId || 0));
-    if (!(safeId > 0) || typeof openProductDetails !== "function") return;
-    const returnScreen = messageCenterScreen === "important-list" ? "important-list" : "important-details";
-    const returnMessageId = activeImportantMessageId;
-    const returnScopeKey = getImportantMessagesCacheKey();
-    const restoreMessageCenter = function () {
-      const scopeMatches = getImportantMessagesCacheKey() === returnScopeKey;
-      const nextScreen = returnScreen === "important-details" && !scopeMatches ? "important-list" : returnScreen;
-      suspendedMessageCenterScreen = "";
-      suspendedImportantMessageId = 0;
-      showMessageCenterOverlay(nextScreen, { preserveHistory: true });
-      if (nextScreen === "important-details" && returnMessageId > 0) {
-        showImportantMessageDetails(returnMessageId, { preserveHistory: true });
-      }
+    const id=Math.trunc(Number(productId || 0));if(id>0)void openImportantMessageAction({type:'product',id});
+  }
+  async function openImportantMessageAction(action,item){
+    if(action.type==='link')return window.executeMarketingBannerAction(action,{banner:item});
+    const returnScreen=messageCenterScreen==='important-list'?'important-list':'important-details',returnMessageId=activeImportantMessageId,returnScopeKey=getImportantMessagesCacheKey();
+    const restoreMessageCenter=()=>{
+      const nextScreen=returnScreen==='important-details' && getImportantMessagesCacheKey()!==returnScopeKey?'important-list':returnScreen;
+      suspendedMessageCenterScreen='';suspendedImportantMessageId=0;
+      showMessageCenterOverlay(nextScreen,{preserveHistory:true});
+      if(nextScreen==='important-details' && returnMessageId>0)showImportantMessageDetails(returnMessageId,{preserveHistory:true});
     };
     suspendMessageCenterForExternalView();
-    Promise.resolve(openProductDetails(safeId, {
-      onBack: restoreMessageCenter,
-    })).catch(restoreMessageCenter);
+    try{await window.executeMarketingBannerAction(action,{banner:item,onBack:restoreMessageCenter});}
+    catch(error){restoreMessageCenter();throw error;}
   }
 
   function openCompanyChat() {
@@ -8802,7 +8856,6 @@
       && document.body.classList.contains("shop-company-chat-page-active");
     if (!isSupportChatOpen()) {
       supportChatOpenGeneration += 1;
-      stopImportantMessagesUpdates();
       cancelMessageCenterChatPreload();
       overlay.classList.remove("is-open", "is-messages-home", "is-important-message-details");
       overlay.setAttribute("aria-hidden", "true");
@@ -8863,7 +8916,6 @@
     suspendedMessageCenterScreen = "";
     suspendedImportantMessageId = 0;
     modalBody.classList.remove("is-message-center-mode", "is-support-chat-mode");
-    stopImportantMessagesUpdates();
     cancelMessageCenterChatPreload();
     unlockBackgroundPageScrollForChat();
     unbindMobileKeyboardViewportSync();
@@ -14775,11 +14827,17 @@
     openCompanyChat();
   });
 
+  function trackPromoClick(button,action,targetId=null,messageId=null){
+    const card=button.closest('.shop-important-message-card');
+    const id=Number(messageId || card?.querySelector('[data-important-message-id]')?.dataset.importantMessageId || (importantMessageDetailsView.contains(button)?activeImportantMessageId:0));
+    if(id>0)void sendPromoEvent(id,'button_click',{action,target_id:Number(targetId) || null});
+  }
   function handleImportantMessagesAction(event) {
     const claimButton = event.target.closest("[data-important-claim-id]");
     if (claimButton) {
       event.preventDefault();
       event.stopPropagation();
+      trackPromoClick(claimButton,'claim',null,claimButton.dataset.importantClaimId);
       claimImportantMessagePromo(claimButton.dataset.importantClaimId);
       return;
     }
@@ -14787,6 +14845,7 @@
     if (productButton) {
       event.preventDefault();
       event.stopPropagation();
+      trackPromoClick(productButton,'product',productButton.dataset.importantProductId);
       openImportantMessageProduct(productButton.dataset.importantProductId);
       return;
     }
@@ -14794,7 +14853,7 @@
     if (linkButton) {
       event.preventDefault();
       const url = String(linkButton.dataset.importantLinkUrl || "").trim();
-      if (url) window.open(url, "_blank", "noopener,noreferrer");
+      if (url) {trackPromoClick(linkButton,'link');window.open(url, "_blank", "noopener,noreferrer");}
       return;
     }
     const messageButton = event.target.closest("[data-important-message-id]");
@@ -16211,6 +16270,10 @@
     unsubscribeWebPushNotifications().catch(function () {});
   }
 
+  startImportantMessagesUpdates();
+  window.addEventListener('pagehide',stopImportantMessagesUpdates);
+  window.addEventListener('pageshow',()=>{startImportantMessagesUpdates();void loadImportantMessages().catch(console.error);});
+  void loadImportantMessages().catch(console.error);
   syncServerChatIdentity();
 })();
 

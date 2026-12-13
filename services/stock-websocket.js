@@ -9,7 +9,7 @@ function positiveId(value) {
   return Number.isFinite(number) && number > 0 ? Math.trunc(number) : null;
 }
 
-function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustomer, submitOrder, loadCheckoutSettings }) {
+function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustomer, submitOrder, submitPromo, loadCheckoutSettings }) {
   const rooms = new Map();
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
 
@@ -28,7 +28,9 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
     if (rooms.has(key)) return rooms.get(key);
     const room = { tenantId, storeId, sockets: new Set(), revision, unsubscribe: null };
     room.unsubscribe = ordersEvents?.subscribe?.(tenantId, storeId, (event) => {
-      if (event?.event === "stock.changed") {
+      if (['promo.published','promo.stats.changed','promo.event.created'].includes(event?.event)) {
+        broadcast(room,{type:event.event,...event.data});
+      } else if (event?.event === "stock.changed") {
         broadcast(room, { type: "stock.changed", cursor: event.id, ...(event.data || {}) });
       } else if (['catalog.published', 'catalog.state.changed'].includes(event?.event)) {
         room.sockets.forEach(client => {
@@ -115,6 +117,7 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
     socket.on("pong", () => { socket.isAlive = true; });
     let authVersion = 0;
     let commandRunning = false;
+    const promoRequests=new Set();
     let settingsLoading = false;
     let catalogLoading = false;
     socket.customerId = null;
@@ -190,6 +193,24 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
             const settings=await loadCheckoutSettings({tenantId:room.tenantId,storeId:room.storeId});
             send(socket,{type:'checkout.settings.snapshot',data:settings});
           } finally { settingsLoading=false; }
+          return;
+        }
+        if(['promo.event','promo.claim'].includes(message.type) && submitPromo){
+          const requestId=String(message.request_id || '');
+          if(!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId) || !positiveId(message.body?.message_id)){
+            socket.close(1008,'Invalid promo command');return;
+          }
+          if(promoRequests.has(requestId) || promoRequests.size>=16){send(socket,{type:'order.result',request_id:requestId,status:429,payload:{ok:false,error:'PROMO_COMMAND_BUSY'}});return;}
+          promoRequests.add(requestId);
+          let status=200;
+          const response={status(code){status=code;return this;},cookie(){return this;},json(payload){send(socket,{type:'order.result',request_id:requestId,status,payload});return this;}};
+          try{
+            const token=String(message.customer_token || '').trim();
+            const authenticated=!token || (token.startsWith('g_')?await require('../api/helpers/customerAuth').getGuest(db,room.tenantId,token,false,room.storeId):await authenticateCustomer(room.tenantId,token));
+            if(!authenticated){response.status(401).json({ok:false,error:'UNAUTHORIZED'});return;}
+            await submitPromo({headers:{'x-tenant-id':String(room.tenantId),'x-store-id':String(room.storeId),'x-customer-token':token,'x-promo-viewer':String(message.viewer_token || ''),'idempotency-key':requestId},query:{},body:message.body,promoCommandType:message.type},response);
+          }catch(error){console.error('PROMO_COMMAND_FAILED:',error);response.status(500).json({ok:false,error:'PROMO_COMMAND_FAILED'});}
+          finally{promoRequests.delete(requestId);}
           return;
         }
         if (message.type !== "order.create" || !submitOrder) return;
@@ -373,13 +394,13 @@ function createAdminOrderCommandsHub({ server, dispatch, ordersEvents }) {
     socket.on('message', async raw => {
       let message;
       try { message = JSON.parse(String(raw)); } catch (_) { socket.close(1008, 'Invalid command'); return; }
-      if (['orders.unsubscribe', 'clients.unsubscribe', 'references.unsubscribe', 'banners.unsubscribe', 'print.unsubscribe'].includes(message?.type)) {
+      if (['orders.unsubscribe', 'clients.unsubscribe', 'references.unsubscribe', 'banners.unsubscribe', 'promos.unsubscribe', 'print.unsubscribe'].includes(message?.type)) {
         const topic = message.type.split('.')[0];
         if (topic === 'print') { printUnsubscribe?.(); printUnsubscribe = null; }
         else { dataRequests.delete(topic); dataSubscriptions.get(topic)?.(); dataSubscriptions.delete(topic); }
         return;
       }
-      if (['orders.subscribe', 'clients.subscribe', 'references.subscribe', 'banners.subscribe'].includes(message?.type)) {
+      if (['orders.subscribe', 'clients.subscribe', 'references.subscribe', 'banners.subscribe', 'promos.subscribe'].includes(message?.type)) {
         const topic = message.type.split('.')[0];
         if (typeof message.token !== 'string' || message.token.length > 8192 || !positiveId(message.store_id)) {
           socket.close(1008, 'Invalid subscription'); return;
@@ -404,6 +425,7 @@ function createAdminOrderCommandsHub({ server, dispatch, ordersEvents }) {
             const restricted = payload.data.restricted === true;
             const accepts = event => topic === 'orders' ? /^order\./.test(event.event)
               : topic === 'clients' ? event.event === 'client.changed'
+              : topic === 'promos' ? ['promo.published','promo.stats.changed','promo.event.created','campaign.changed','client.changed'].includes(event.event)
               : topic==='banners' && event.event==='banner.stats.changed' && Number(event.data.store_id)===storeId
               || event.event === 'reference.changed' && (topic !== 'banners'
                 || (event.data?.names?.includes('marketing-banners') && Number(event.data.store_id) === storeId));

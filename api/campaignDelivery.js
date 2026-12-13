@@ -577,7 +577,7 @@ async function tickCampaignSchedules(db, options = {}) {
         );
       }
       if (schedule) await refreshCampaignLifecycle(db, schedule.tenant_id, schedule.store_id, schedule.message_id);
-      if (schedule && typeof options.onProgress === 'function') options.onProgress({ tenantId: schedule.tenant_id, storeId: schedule.store_id, messageId: schedule.message_id });
+      if (schedule && typeof options.onProgress === 'function') options.onProgress({ tenantId: schedule.tenant_id, storeId: schedule.store_id, messageId: schedule.message_id,storefrontChanged:schedule.channel==='storefront' });
     }
   }
 
@@ -609,7 +609,7 @@ async function tickCampaignSchedules(db, options = {}) {
     [schedule.tenant_id, schedule.store_id, schedule.message_id, schedule.channel, 'channel_ended', JSON.stringify({ schedule_id: endId, end_action: schedule.end_action })]
   );
   await refreshCampaignLifecycle(db, schedule.tenant_id, schedule.store_id, schedule.message_id);
-  if (typeof options.onProgress === 'function') options.onProgress({ tenantId: schedule.tenant_id, storeId: schedule.store_id, messageId: schedule.message_id });
+  if (typeof options.onProgress === 'function') options.onProgress({ tenantId: schedule.tenant_id, storeId: schedule.store_id, messageId: schedule.message_id,storefrontChanged:schedule.channel==='storefront' });
 }
 
 function createCampaignDeliveryWorker(db, options = {}) {

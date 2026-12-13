@@ -383,16 +383,12 @@
         <div id="importantMessagesEditor" class="promo-messages-editor-body"></div>
       </section>
       <div class="panel-footer hidden" id="importantMessagesFooter">
-        <div class="product-footer-actions promo-messages-editor-actions">
+        <div class="product-footer-actions"><div class="product-footer-view promo-messages-editor-actions">
+          <button class="product-footer-btn product-footer-delete" type="button" data-important-action="delete" id="promoFooterDelete" title="В архив" aria-label="В архив"><i class="fas fa-trash"></i></button>
+          <button class="product-footer-btn product-footer-save" type="button" data-important-action="preview" id="promoFooterPreview">Предпросмотр</button>
           <button class="product-footer-btn product-footer-save" type="button" data-important-action="edit" id="importantMessagesFooterEdit">Редактировать</button>
-          <button class="product-footer-btn product-footer-cancel hidden" type="button" data-important-action="cancel" id="importantMessagesFooterCancel" title="Отмена" aria-label="Отмена">
-            <i class="fas fa-times"></i>
-          </button>
-          <button class="product-footer-btn product-footer-save hidden" type="button" data-important-action="save" id="importantMessagesFooterSave">Сохранить</button>
-          <button class="product-footer-btn product-footer-save hidden" type="button" data-important-action="resume" id="importantMessagesFooterResume">Возобновить</button>
-          <button class="product-footer-btn product-footer-save hidden" type="button" data-important-action="copy" id="importantMessagesFooterCopy">Создать копию</button>
-          <button class="product-footer-btn product-footer-save hidden" type="button" data-important-action="launch" id="importantMessagesFooterStart">Старт</button>
-        </div>
+          <button class="product-footer-btn product-footer-save banner-save-icon hidden" type="button" data-important-action="save" id="importantMessagesFooterSave" title="Сохранить" aria-label="Сохранить"><i class="fas fa-check" aria-hidden="true"></i></button>
+        </div></div>
       </div>
     </div>
 

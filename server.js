@@ -93,7 +93,10 @@ const telegramPolling = createTelegramPolling(db, async (token, update) => {
   }, namespace, { legacyNamespaces: await telegramLegacyNamespaces(db, token) });
 });
 const campaignDeliveryWorker = createCampaignDeliveryWorker(db, {
-  onProgress: ({ tenantId, storeId, messageId }) => ordersEvents.publish(tenantId, storeId, 'campaign.changed', { message_id: messageId }),
+  onProgress: ({ tenantId, storeId, messageId, storefrontChanged }) => {
+    ordersEvents.publish(tenantId, storeId, 'campaign.changed', { message_id: messageId });
+    if(storefrontChanged)void require('./services/marketing-banners').publishPreparedPromos(db,tenantId,storeId,ordersEvents).catch(error=>console.error('PROMO_PUBLICATION_FAILED:',error));
+  },
   onStorefrontStarted: ({ tenantId, storeId, message }) => sendImportantMessagePush({
     db,
     ensurePushSubscriptionsTable: makeChatTempRouter.ensurePushSubscriptionsTable,
@@ -3033,7 +3036,7 @@ const listenTarget = resolveListenTarget();
 const server = listenTarget.path
   ? app.listen(listenTarget.path)
   : app.listen(listenTarget.port, listenTarget.host);
-createStockWebSocketHub({ server, db, ordersEvents, authenticateCustomer: publicShopRouter.authenticateCustomer, submitOrder: publicShopRouter.submitOrder, loadCheckoutSettings: publicShopRouter.loadCheckoutSettings });
+createStockWebSocketHub({ server, db, ordersEvents, authenticateCustomer: publicShopRouter.authenticateCustomer, submitOrder: publicShopRouter.submitOrder, submitPromo:publicShopRouter.promoCommand, loadCheckoutSettings: publicShopRouter.loadCheckoutSettings });
 createOrdersWebSocketHub({ server, db, ordersEvents, authenticateCustomer: publicShopRouter.authenticateCustomer });
 const adminCheckoutStep = Symbol('adminCheckoutStep');
 createAdminOrderCommandsHub({ server, ordersEvents, dispatch: dispatchAdminOrderCommand });
@@ -3042,8 +3045,8 @@ function dispatchAdminOrderCommand(message, res) {
   return new Promise((resolve, reject) => {
     res.once('finish', resolve);
     const creating = message.type === 'order.create';
-    const subscription = ['orders.subscribe', 'clients.subscribe', 'references.subscribe', 'banners.subscribe'].includes(message.type);
-    const subscriptionPath = message.type === 'banners.subscribe' ? '/banners' : message.type === 'clients.subscribe' ? '/clients' : '/orders/changes';
+    const subscription = ['orders.subscribe', 'clients.subscribe', 'references.subscribe', 'banners.subscribe', 'promos.subscribe'].includes(message.type);
+    const subscriptionPath = message.type === 'promos.subscribe' ? '/important-messages/events' : message.type === 'banners.subscribe' ? '/banners' : message.type === 'clients.subscribe' ? '/clients' : '/orders/changes';
     const req = {
       app, method: subscription ? 'GET' : creating ? 'POST' : 'PUT',
       url: subscription ? subscriptionPath : creating ? '/orders' : `/orders/${Number(message.order_id)}`,
@@ -3052,7 +3055,7 @@ function dispatchAdminOrderCommand(message, res) {
       validateCheckout: typeof message.validateCheckout === 'function' ? message.validateCheckout : null,
       headers: {
         authorization: `Bearer ${String(message.token || '')}`,
-        'x-store-id': String(message.store_id), 'x-rbac-context': subscription ? (['courier', 'cash'].includes(message.context) ? message.context : message.type === 'clients.subscribe' ? 'marketing' : 'orders') : 'new-order',
+        'x-store-id': String(message.store_id), 'x-rbac-context': subscription ? (['courier', 'cash'].includes(message.context) ? message.context : ['clients.subscribe','promos.subscribe'].includes(message.type) ? 'marketing' : 'orders') : 'new-order',
         'idempotency-key': message.request_id,
       },
       get(name) { return this.headers[String(name).toLowerCase()]; },

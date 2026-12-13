@@ -74,7 +74,8 @@ function buildProductUrl(campaignUrl, productId) {
 async function prepareCampaignAction(db, { tenantId, storeId, message }) {
   const actionType = normalizeActionType(message);
   const explicitUrl = normalizeHttpsUrl(message?.link_url);
-  const requiresCampaignUrl = actionType !== 'none';
+  const configuredButton=message.button ?? (typeof message.button_json==='string'?JSON.parse(message.button_json):message.button_json);
+  const requiresCampaignUrl = actionType !== 'none' || configuredButton?.enabled && configuredButton.action?.type!=='none';
   const shopBaseUrl = requiresCampaignUrl ? await resolveTenantShopBaseUrl(db, tenantId) : '';
   const campaignUrl = requiresCampaignUrl ? buildCampaignUrl(shopBaseUrl, message, storeId) : '';
   if (requiresCampaignUrl && !campaignUrl) {
@@ -86,7 +87,11 @@ async function prepareCampaignAction(db, { tenantId, storeId, message }) {
     product_collection: 'Открыть подборку',
   };
   const buttons = [];
-  if (campaignUrl) buttons.push({ type: actionType, text: labels[actionType], url: campaignUrl });
+  if(configuredButton?.enabled && configuredButton.action?.type!=='none'){
+    const buttonUrl=new URL(campaignUrl);buttonUrl.searchParams.set('important_button','1');
+    buttons.push({type:'button',text:configuredButton.text || 'Подробнее',url:buttonUrl.href});
+  }
+  if (campaignUrl && actionType!=='none') buttons.push({ type: actionType, text: labels[actionType], url: campaignUrl });
   if (actionType === 'product_collection') {
     for (const product of (Array.isArray(message.products) ? message.products : [])) {
       const productId = Number(product?.id || 0);

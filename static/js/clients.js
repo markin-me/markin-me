@@ -4470,7 +4470,7 @@
           ? tabsState.tabs.filter((tab) => ['subscription-history', 'subscription-plan', 'subscription-global-settings', 'subscription-info'].includes(tab.type))
         : tabsState.tabs;
     const hasVisibleTabs = visibleTabs.length > 0;
-    clientTabsHeader.classList.toggle("hidden", !hasVisibleTabs || state.currentView === 'important-messages');
+    clientTabsHeader.classList.toggle("hidden", !hasVisibleTabs);
     if (clientTabsHomeBtn) {
       clientTabsHomeBtn.classList.toggle('hidden', !isHomeBtnView);
       clientTabsHomeBtn.classList.toggle('is-active', isHomeBtnView && !hasVisibleTabs);
@@ -4513,6 +4513,7 @@
   }
 
   async function setActiveTabKey(key) {
+    if(promoSaving && key!==tabsState.activeKey)return;
     const tab = tabsState.tabs.find((t) => t.key === key);
     if (!tab) return;
     if (document.body.classList.contains('page-clients')) {
@@ -4529,11 +4530,9 @@
       if(previousTab?.type==='banner' && ['banner_action','story_action'].includes(state.discountPickerTarget))closeDiscountPicker();
       if(previousTab?.type==='banner-event')document.getElementById('bannerEngagementSettings')?.__shopProductPresentationCleanup?.();
     }
+    if(previousTab?.type==='campaign-source'){syncImportantMessageDraftFromForm();persistPromoDraft();if(state.discountPickerTarget==='promo_button')closeDiscountPicker();}
     if (previousTab?.retainedView === 'banners') {
-      if (previousTab.type === 'campaign-source') {
-        syncImportantMessageDraftFromForm();
-        previousTab.sourceDraft = structuredClone(state.importantMessageDraft);
-      } else if (['subscription-global-settings','subscription-info'].includes(previousTab.type)) {
+      if (['subscription-global-settings','subscription-info'].includes(previousTab.type)) {
         previousTab.sourceDraft = structuredClone(state.subscriptionStorefrontSettingsDraft);
       }
     }
@@ -4562,7 +4561,8 @@
           : tab.type === 'subscription-info'
             ? 'subscription-info'
           : 'clients');
-    if (state.currentView !== targetView) {
+    const promoPanelTab=tab.type==='campaign-source' || tab.type.startsWith('promo-');
+    if (!promoPanelTab && state.currentView !== targetView) {
       switchView(targetView);
     }
 
@@ -4625,6 +4625,11 @@
     let idx = tabsState.tabs.findIndex((t) => t.key === key);
     if (idx === -1) return;
     const closedTab = tabsState.tabs[idx];
+    if(promoSaving && (closedTab.type==='campaign-source' || closedTab.type.startsWith('promo-')))return;
+    if(closedTab.type==='campaign-source'){
+      if(tabsState.activeKey===key){state.importantMessagesEditingId=null;state.importantMessageDraft=null;}
+      if(tabsState.activeKey===key && state.discountPickerTarget==='promo_button')closeDiscountPicker();
+    }
     if(closedTab.type==='banner-settings'){
       if(bannerSettingsSaving)return;
       await persistBannerSettingsDraft(null);
@@ -7706,7 +7711,7 @@
   }
 
   function syncImportantMessageDraftFromForm() {
-    if (state.importantMessagesEditingId === null || !state.importantMessageDraft) return;
+    if (state.importantMessagesEditingId === null || !state.importantMessageDraft || !elImportantMessagesEditor?.querySelector('[data-important-field="title"]')) return;
     const root = elImportantMessagesEditor;
     const promoCodeField = root?.querySelector('[data-important-field="promo_code"]');
     const publicationChannels = Array.from(root?.querySelectorAll('[data-important-channel]:checked') || [])
@@ -7715,7 +7720,7 @@
     state.importantMessageDraft = {
       ...state.importantMessageDraft,
       title: root?.querySelector('[data-important-field="title"]')?.value || '',
-      use_as_banner:root?.querySelector('[data-important-field="use_as_banner"]')?.checked === true,
+      use_as_banner:publicationChannels.includes('storefront') && root?.querySelector('[data-important-field="use_as_banner"]')?.checked === true,
       body: root?.querySelector('[data-important-field="body"]')?.value || '',
       link_url: root?.querySelector('[data-important-field="link_url"]')?.value ?? state.importantMessageDraft.link_url ?? '',
       action_type: root?.querySelector('[data-important-field="action_type"]')?.value
@@ -7729,8 +7734,8 @@
       promo_code_mode: root?.querySelector('[data-important-field="promo_code_mode"]')?.value || 'none',
       promo_discount_id: Number(root?.querySelector('[data-important-field="promo_discount_id"]')?.value || 0) || null,
       promo_code_id: Number(root?.querySelector('[data-important-field="promo_code_id"]')?.value || 0) || null,
-      publication_channels: publicationChannels.length ? publicationChannels : ['storefront'],
-      web_push_enabled: root?.querySelector('[data-important-field="web_push_enabled"]')?.checked === true,
+      publication_channels: publicationChannels,
+      web_push_enabled: publicationChannels.includes('storefront') && root?.querySelector('[data-important-field="web_push_enabled"]')?.checked === true,
       recipient_mode: state.importantMessageDraft.recipient_mode === 'selected' ? 'selected' : 'all',
       recipient_ids: Array.isArray(state.importantMessageDraft.recipient_ids) ? state.importantMessageDraft.recipient_ids : [],
       recipients: Array.isArray(state.importantMessageDraft.recipients) ? state.importantMessageDraft.recipients : [],
@@ -7757,7 +7762,7 @@
       return [state.importantMessageDraft, ...list];
     }
     return list.map((item) => (
-      Number(item?.id || 0) === editingId ? state.importantMessageDraft : item
+      Number(item?.id || 0) === editingId ? {...state.importantMessageDraft,is_pinned:item.is_pinned,storefront_sort_order:item.storefront_sort_order,lifecycle_status:item.lifecycle_status} : item
     ));
   }
 
@@ -7785,8 +7790,10 @@
         if (!item) continue;
         item.site_audience_count = progress.site_audience_count;
         item.site_available_count = progress.site_available_count;
+        const draft=Number(state.importantMessagesEditingId)===progress.id?state.importantMessageDraft:null;
+        if(draft){draft.site_audience_count=progress.site_audience_count;draft.site_available_count=progress.site_available_count;}
         for (const channel of ['storefront', 'telegram', 'max']) {
-          const count = elImportantMessagesList?.querySelector(`[data-important-id="${progress.id}"] [data-important-count="${channel}"]`);
+          const count = elImportantMessagesEditor?.querySelector(`[data-important-id="${progress.id}"] [data-important-count="${channel}"]`);
           if (!count) continue;
           const delivery = progress.deliveries.find((row) => row.channel === channel);
           const sent = Number(delivery?.sent_count || 0);
@@ -7797,6 +7804,8 @@
             schedule.successful_count = sent;
             schedule.deleted_count = deleted;
             schedule.deletion_pending_count = deletionPending;
+            const draftSchedule=draft?.channel_schedules?.find(row=>row.channel===channel);
+            if(draftSchedule)Object.assign(draftSchedule,{successful_count:sent,deleted_count:deleted,deletion_pending_count:deletionPending});
           }
           const text = channel === 'storefront'
             ? `${progress.site_audience_count}/${progress.site_available_count}`
@@ -7830,29 +7839,42 @@
     }
   }
 
+  let promoSocketCursor=0,promoSocketEpoch=null,promoSocketScope='';
   function syncImportantMessagesProgressStream() {
-    const token = localStorage.getItem('authToken');
-    const storeId = localStorage.getItem('activeStoreId') || '1';
-    const scope = state.currentView === 'important-messages' && !document.hidden && token ? storeId + ':' + token : '';
-    if (importantMessagesProgressSource && scope === importantMessagesProgressScope) return;
-    importantMessagesProgressSource?.close();
-    importantMessagesProgressSource = null;
-    importantMessagesProgressScope = scope;
-    if (!scope) return;
-    const source = new EventSource('/api/admin/important-messages/sync/events?store_id=' + encodeURIComponent(storeId)
-      + '&token=' + encodeURIComponent(token) + '&rbac_node=marketing.broadcasts');
-    importantMessagesProgressSource = source;
-    source.onmessage = () => {
-      if (source === importantMessagesProgressSource) void refreshImportantMessagesProgress();
-    };
+    const token=localStorage.getItem('authToken'),baseScope=promoScope().namespace+':'+token;
+    const active=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey);
+    const visible=(state.currentView==='important-messages' || active?.type==='campaign-source' || active?.type?.startsWith('promo-')) && !document.hidden && token;
+    const scope=visible?baseScope:'';
+    if(importantMessagesProgressSource && scope===importantMessagesProgressScope)return;
+    importantMessagesProgressSource?.();importantMessagesProgressSource=null;importantMessagesProgressScope=scope;
+    if(!scope)return;
+    if(promoSocketScope!==baseScope){promoSocketScope=baseScope;promoSocketCursor=0;promoSocketEpoch=null;}
+    importantMessagesProgressSource=window.AdminPersistentCache.realtime.subscribe('promos',()=>({since:promoSocketCursor,epoch:promoSocketEpoch}),async message=>{
+      if(importantMessagesProgressScope!==scope)return;
+      if(message.type==='promos.error'){console.error('PROMO_SUBSCRIPTION_FAILED',message.error);showToast('Нет подключения к событиям промо');return;}
+      const ready=message.type==='promos.ready',invalidate=message.type==='promos.invalidate';
+      const events=ready?message.changes || []:message.type==='promos.event'?[message.event]:[];
+      if(ready){promoSocketEpoch=message.epoch;promoSocketCursor=Number(message.cursor || 0);}
+      for(const event of events)promoSocketCursor=Math.max(promoSocketCursor,Number(event.id || 0));
+      if(ready || invalidate || events.some(event=>event.event==='promo.stats.changed')){
+        await loadPromoStats();if(importantMessagesProgressScope!==scope)return;
+        elImportantMessagesList?.querySelectorAll('[data-important-id] [data-promo-stat]').forEach(node=>{const id=Number(node.closest('[data-important-id]').dataset.importantId);node.textContent=Number(promoStats.get(id)?.[node.dataset.promoStat] || 0);});
+      }
+      if(isPromoJournalView() && (ready || invalidate || events.some(event=>event.event==='promo.event.created'))){
+        if(events.some(event=>event.event==='promo.event.created' && !promoFilterOptions.some(row=>Number(row.message_id)===Number(event.data?.message_id)))){promoFilterScope='';syncPromoJournalToolbar();}
+        void renderPromoJournal();
+      }
+      if(ready || events.some(event=>['campaign.changed','client.changed'].includes(event.event)))void refreshImportantMessagesProgress();
+      if((invalidate || events.some(event=>event.event==='promo.published')) && state.currentView==='important-messages' && state.importantMessagesTab!=='events')void loadImportantMessages({silent:true});
+      const tab=tabsState.tabs.find(item=>item.key===tabsState.activeKey);
+      if(tab?.type==='promo-stats' && (ready || events.some(event=>event.event==='promo.event.created'))){
+        const response=await apiJson('/api/admin/important-messages/events?message_id='+Number(tab.id));
+        if(importantMessagesProgressScope===scope && tabsState.activeKey===tab.key){tab.events=response.data;renderPromoAux(tab);}
+      }
+    });
   }
-
-  document.addEventListener('visibilitychange', syncImportantMessagesProgressStream);
-  window.addEventListener('pagehide', () => {
-    importantMessagesProgressSource?.close();
-    importantMessagesProgressSource = null;
-    importantMessagesProgressScope = '';
-  });
+  document.addEventListener('visibilitychange',syncImportantMessagesProgressStream);
+  window.addEventListener('pagehide',()=>{importantMessagesProgressSource?.();importantMessagesProgressSource=null;importantMessagesProgressScope='';});
   const importantMessagePhotoUploadingIds = new Set();
 
   async function loadImportantMessages({ silent = false } = {}) {
@@ -7862,7 +7884,13 @@
       renderImportantMessages();
     }
     try {
+      const cache=promoScope(),listKey=state.importantMessagesTab==='deleted'?'archive':'active';
+      const cached=await cache.get(listKey);
+      if(cached && requestSeq===importantMessagesLoadRequestSeq){state.importantMessages=cached;state.importantMessagesLoading=false;renderImportantMessages();}
       const json = await apiJson(`/api/admin/important-messages${state.importantMessagesTab === 'deleted' ? '?archived=1' : ''}`);
+      if(cache.namespace!==promoScope().namespace)return;
+      await cache.set(listKey,json.data || []);
+      await loadPromoStats();
       if (requestSeq !== importantMessagesLoadRequestSeq) return;
       state.importantMessages = Array.isArray(json.data) ? json.data : [];
       state.importantMessagesTimezone = String(json.timezone || 'UTC');
@@ -7898,38 +7926,140 @@
     }
   }
 
-  function openImportantMessageEditor(id = null) {
-    if (state.importantMessagesTab === 'deleted') {
-      state.importantMessagesTab = 'active';
-      state.importantMessages = [];
-      loadImportantMessages().catch(console.error);
-    }
-    const numericId = Number(id || 0) || 0;
-    if (numericId === 0) {
-      ensureImportantMessageDraft(true);
-    } else {
-      const existing = state.importantMessages.find((item) => Number(item?.id || 0) === numericId);
-      ensureImportantMessageDraft(true, existing || null);
-    }
-    state.importantMessagesSelectedId = numericId > 0 ? numericId : null;
-    state.importantMessagesEditingId = numericId;
-    state.importantPromoSourcePickerOpen = false;
-    renderImportantMessages();
-    if (document.body.classList.contains('admin-mobile-pages')) {
-      if (numericId > 0) window.__adminMobilePages?.openRight('Promo');
-    }
-    loadImportantMessagesAudienceCount().then(() => {
-      if (state.currentView === 'important-messages' && state.importantMessagesEditingId === numericId) {
-        renderImportantMessages();
-      }
-    }).catch(console.error);
-    loadImportantPromoSources().then(() => {
-      if (state.currentView === 'important-messages' && state.importantMessagesEditingId === numericId) {
-        renderImportantMessages();
-      }
-    }).catch(console.error);
-  }
+  const promoScope=()=>window.AdminPersistentCache.scope({domain:'marketing:promos',version:1});
+  const promoStats=new Map();
+  let promoStatsReadSerial=0;
+  let promoSaving=false,promoWrite=Promise.resolve();
+  function persistPromoDraft(){
+    const tab=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey);
+    if(tab?.type!=='campaign-source' || state.importantMessagesEditingId===null || Number(tab.id)!==Number(state.importantMessagesEditingId))return;
+    tab.sourceDraft=structuredClone(state.importantMessageDraft);
 
+  }
+  function openImportantMessageEditor(id=null,options={}) {
+    const numericId=Number(id || 0),retainedView=options.retainedView || 'important-messages';
+    ensureTab({type:'campaign-source',id:numericId,title:numericId?(state.importantMessages.find(item=>Number(item.id)===numericId)?.title || 'Промо'):'Новое промо',retainedView,onActivate:async()=>{
+      const key=tabsState.activeKey,cache=promoScope();
+      const saved=await cache.get('saved:'+numericId);
+      if(key!==tabsState.activeKey || cache.namespace!==promoScope().namespace)return;
+      const tab=tabsState.tabs.find(tab=>tab.key===key);
+      if(!state.importantMessages.some(item=>Number(item.id)===numericId) && numericId)await loadImportantMessages({silent:true});
+      if(key!==tabsState.activeKey || cache.namespace!==promoScope().namespace)return;
+      const existing=state.importantMessages.find(item=>Number(item.id)===numericId);
+      state.importantMessagesSelectedId=numericId || null;
+      state.importantMessagesEditingId=numericId;
+      state.importantMessageDraft=structuredClone(tab.sourceDraft || options.draft || existing || saved || createImportantMessageEmptyDraft());
+      state.importantPromoSourcePickerOpen=false;
+      renderImportantMessages();updateRightPanel();
+      void loadImportantMessagesAudienceCount().then(()=>{if(key===tabsState.activeKey)renderImportantMessageEditor();}).catch(console.error);
+      void loadImportantPromoSources().then(()=>{if(key===tabsState.activeKey)renderImportantMessageEditor();}).catch(console.error);
+    }});
+  }
+  async function loadPromoStats(){
+    const scope=promoScope().namespace,serial=++promoStatsReadSerial;
+    const json=await apiJson('/api/admin/important-messages/engagement');
+    if(scope!==promoScope().namespace || serial!==promoStatsReadSerial)return;
+    promoStats.clear();for(const row of json.data || [])promoStats.set(Number(row.id),row);
+  }
+  const promoEventLabels={view:'Просмотр',like:'Нравится',dislike:'Не нравится',none:'Реакция снята',claim:'Забрал промокод',button_click:'Нажал кнопку'};
+  const promoEventsById=new Map(),promoJournalFeeds=new Map(),promoJournalPending=new Map();
+  const promoEventFilters={q:'',sort:'newest',period:'',from:'',to:'',content_type:'',event_type:'',visitor_type:'',message_id:''};
+  let promoJournalGeneration=0,promoJournalKey='';
+  function isPromoJournalView(){return state.currentView==='important-messages' && state.importantMessagesTab==='events';}
+  function promoEventLabel(row){
+    const action=row.context?.action==='button'?row.message?.button?.text || ({product:'Товар / комбо',categories:'Подборка товаров',collection:'Подборка товаров',link:'Открыть ссылку',subscription:'Открыть подписку'}[row.context.button_action]):{claim:'Забрать промокод',product:'Заказать товар',link:'Открыть ссылку'}[row.context?.action];
+    return row.event_type==='button_click' && action?'Нажал «'+action+'»':promoEventLabels[row.event_type] || row.event_type;
+  }
+  function promoEventRow(row){
+    promoEventsById.set(Number(row.id),row);
+    const icon={view:'eye',like:'thumbs-up',dislike:'thumbs-down',none:'minus',claim:'ticket-alt',button_click:'hand-pointer'}[row.event_type] || 'circle';
+    const promo=row.promo || {id:row.message_id,title:row.message_title},type={none:'Информация',promo_code:'Промокод',product:'Товар',product_collection:'Подборка'}[promo.action_type] || 'Промо';
+    return `<tr data-promo-event-id="${row.id}"><td><div class="banner-event-person"><span class="client-avatar banner-event-avatar">${row.customer_photo?`<img src="${escapeHtml(row.customer_photo)}" alt="">`:'<i class="fas fa-user"></i>'}<i class="fas fa-${icon} banner-event-mark" data-event-type="${row.event_type}" aria-hidden="true"></i></span><span>${escapeHtml(row.customer_name || bannerVisitorLabel(row))}<br><span class="muted">${escapeHtml(row.customer_phone || '')}</span></span></div></td><td>${escapeHtml(promoEventLabel(row))}</td><td><button class="btn banner-event-card" type="button" data-promo-event-preview><span class="promo-event-thumb">${promo.image_url?`<img src="${escapeHtml(promo.image_url)}" alt="">`:'<i class="fas fa-image"></i>'}</span><span>${escapeHtml(promo.title || row.message_title)}<br><small class="muted">${type}</small></span></button></td><td>${escapeHtml(new Date(row.created_at).toLocaleString('ru-RU'))}</td></tr>`;
+  }
+  function promoEventTable(rows){
+    return '<table class="settings-print-api-table" data-promo-journal><thead><tr><th>Клиент</th><th>Событие</th><th>Промо</th><th>Время</th></tr></thead><tbody>'+rows.map(promoEventRow).join('')+'</tbody></table>';
+  }
+  function openPromoEventTarget(event){
+    const node=event.target.closest('[data-promo-event-id]');if(!node)return false;
+    const row=promoEventsById.get(Number(node.dataset.promoEventId));if(!row)return false;
+    if(event.target.closest('[data-promo-event-preview]')){event.stopPropagation();void openImportantMessageModal(row.message_id,{draft:row.promo?.preview_version===1?row.promo:null,loadFull:row.promo?.preview_version!==1}).catch(error=>{console.error(error);showToast('Не удалось открыть предпросмотр промо');});return true;}
+    ensureTab({type:'promo-event',id:row.id,title:promoEventLabel(row),retainedView:state.currentView,onActivate:()=>{const tab=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey);tab.event=row;renderPromoAux(tab);updateRightPanel();}});
+    return true;
+  }
+  function paintPromoJournal(feed,reset){
+    const host=elImportantMessagesList,viewport=host.scrollHeight>host.clientHeight?host:host.closest('.panel-body') || host;
+    const anchor=!reset?[...host.querySelectorAll('[data-promo-event-id]')].find(row=>row.getBoundingClientRect().bottom>viewport.getBoundingClientRect().top):null;
+    const top=anchor?.getBoundingClientRect().top;
+    if(reset)host.innerHTML=promoEventTable([]);
+    const body=host.querySelector('tbody');
+    const direction=promoEventFilters.sort==='oldest'?1:-1;
+    for(const row of feed.rows){
+      if(body.querySelector('[data-promo-event-id="'+row.id+'"]'))continue;
+      const fragment=document.createElement('tbody');fragment.innerHTML=promoEventRow(row);const element=fragment.firstElementChild;
+      const next=[...body.children].find(node=>direction*(Number(row.id)-Number(node.dataset.promoEventId))<0);
+      body.insertBefore(element,next || null);
+    }
+    if(anchor)viewport.scrollTop+=anchor.getBoundingClientRect().top-top;
+    host.querySelector('[data-promo-more]')?.remove();host.querySelector('.empty-hint')?.remove();
+    if(!feed.rows.length)host.insertAdjacentHTML('beforeend','<div class="empty-hint">Событий пока нет</div>');
+    if(feed.hasMore){const more=document.createElement('button');more.className='btn';more.type='button';more.dataset.promoMore='';more.textContent='Показать ещё';more.onclick=()=>{more.disabled=true;void renderPromoJournal(true);};host.append(more);}
+  }
+  async function renderPromoJournal(more=false){
+    if(!isPromoJournalView())return;
+    const cache=promoScope(),query=bannerJournalQuery(promoEventFilters),key=cache.namespace+':'+query.toString();
+    if(promoJournalPending.has(key)){const pending=promoJournalPending.get(key);pending.again=true;pending.more ||= more;return;}
+    const job={again:false};promoJournalPending.set(key,job);
+    const generation=promoJournalGeneration;
+    try{
+      let feed=promoJournalFeeds.get(key);
+      if(!feed){feed=await cache.get('journal:'+query.toString());if(feed)promoJournalFeeds.set(key,feed);}
+      if(generation!==promoJournalGeneration || cache.namespace!==promoScope().namespace || !isPromoJournalView())return;
+      const reset=promoJournalKey!==key || !elImportantMessagesList.querySelector('[data-promo-journal]');promoJournalKey=key;
+      if(feed)paintPromoJournal(feed,reset);else if(reset)elImportantMessagesList.innerHTML=promoEventTable([]);
+      const before=more && feed?.hasMore?feed.moreCursor:0,incremental=!before && !!feed;
+      if(before)query.set('before',String(before));else if(incremental)query.set('after',String(feed.cursor || 0));
+      const result=await apiJson('/api/admin/important-messages/events?'+query);
+      if(generation!==promoJournalGeneration || cache.namespace!==promoScope().namespace || key!==promoScope().namespace+':'+bannerJournalQuery(promoEventFilters).toString() || !isPromoJournalView())return;
+      const byId=new Map((feed?.rows || []).map(row=>[Number(row.id),row]));for(const row of result.data)byId.set(Number(row.id),row);
+      const direction=promoEventFilters.sort==='oldest'?1:-1;
+      const cursor=incremental && result.data.length===100?Number(result.data[result.data.length-1].id):Math.max(Number(feed?.cursor || 0),Number(result.live_cursor || 0));
+      feed={rows:[...byId.values()].sort((a,b)=>direction*(Number(a.id)-Number(b.id))),cursor,
+        hasMore:incremental?feed.hasMore:result.has_more,moreCursor:incremental?feed.moreCursor:result.data[result.data.length-1]?.id || feed?.moreCursor || 0};
+      promoJournalFeeds.set(key,feed);
+      paintPromoJournal(feed,!elImportantMessagesList.querySelector('[data-promo-journal]'));
+      await cache.set('journal:'+bannerJournalQuery(promoEventFilters).toString(),feed);
+      if(incremental && result.data.length===100)job.again=true;
+    }catch(error){console.error('PROMO_JOURNAL_FAILED:',error);showToast('Не удалось обновить журнал промо');}
+    finally{promoJournalPending.delete(key);if(job.again && isPromoJournalView())void renderPromoJournal(job.more===true);}
+  }
+  async function openPromoAux(type,id=0){
+    syncImportantMessageDraftFromForm();persistPromoDraft();
+    const owner=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey && tab.type==='campaign-source');
+    ensureTab({type:'promo-'+type,id,title:{settings:'Настройки промо',stats:'Статистика промо'}[type],retainedView:'important-messages',onActivate:async()=>{
+      const tab=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey);tab.ownerKey=owner?.key || tab.ownerKey;
+      if(type==='settings')tab.settings ||= (await apiJson('/api/admin/important-messages/settings')).data;
+      if(type==='stats'){await loadPromoStats();tab.events=(await apiJson('/api/admin/important-messages/events?message_id='+id)).data;tab.management=await openImportantMessageManagement(id,{returnContent:true});}
+      if(tabsState.activeKey!==tab.key)return;
+      renderImportantMessageEditor();updateRightPanel();
+    }});
+  }
+  function renderPromoAux(tab){
+    elImportantMessagesRightWrap.classList.remove('hidden');elImportantMessagesFooter.classList.add('hidden');
+    if(tab.type==='promo-settings'){
+      elImportantMessagesEditor.innerHTML='<div class="promo-settings-form"><h3>Настройки промо</h3>'+Object.entries(bannerEngagementLabels).map(([key,label])=>`<label class="switch"><input class="switch-input" type="checkbox" data-promo-setting="${key}"${tab.settings?.[key]?' checked':''}><span class="switch-ui"></span><span class="switch-text">${label}</span></label>`).join('')+'<button class="btn btn-primary" type="button" data-promo-settings-save>Сохранить</button><button class="btn" type="button" data-promo-prepare>Подготовить промо витрины</button></div>';
+    }else if(tab.type==='promo-event'){
+      const row=tab.event;if(!row){elImportantMessagesEditor.textContent='Загрузка события…';return;}
+      const fields=[['Событие',promoEventLabel(row)],['Дата и время',new Date(row.created_at).toLocaleString('ru-RU')],['Тип посетителя',bannerVisitorLabel(row)],['Имя',row.customer_name],['Телефон',row.customer_phone],['ID клиента',row.customer_id],['ID посетителя',row.visitor_id],['Магазин',row.store_id],['Размещение',row.context?.placement],['Страница',row.context?.page],['ID товара',row.context?.target_id],['ID события',row.id]];
+      elImportantMessagesEditor.innerHTML='<section class="banner-event-details promo-event-details"><h3>'+escapeHtml(promoEventLabel(row))+'</h3>'+fields.map(([label,value])=>`<div class="discount-info-row"><span class="discount-info-row-label">${escapeHtml(label)}</span><span class="discount-info-row-value">${escapeHtml(String(value || '—'))}</span></div>`).join('')+'</section>';
+      const template=document.createElement('tbody');template.innerHTML=promoEventRow(row);
+      const preview=document.createElement('div');preview.className='promo-event-preview';preview.dataset.promoEventId=String(row.id);preview.append(template.querySelector('[data-promo-event-preview]'));
+      elImportantMessagesEditor.querySelector('.promo-event-details').append(preview);
+    }else if(tab.type==='promo-stats'){
+      const stats=promoStats.get(Number(tab.id)) || {};
+      elImportantMessagesEditor.innerHTML=`<section class="promo-stats-panel"><h3>Статистика промо</h3><div class="promo-engagement">👁 ${Number(stats.views || 0)}　👍 ${Number(stats.likes || 0)}　👎 ${Number(stats.dislikes || 0)}</div>${promoEventTable(tab.events || [])}</section>`;
+      if(tab.management)elImportantMessagesEditor.querySelector('.promo-stats-panel').append(tab.management);
+    }
+  }
   function openImportantMessagePreview(id) {
     const numericId = Number(id || 0);
     if (!numericId) return;
@@ -7962,7 +8092,7 @@
               <button class="important-message-modal-claim-btn" type="button" tabindex="-1" aria-disabled="true">Забрать</button>
             </div>
           ` : ''}
-          ${actionType === 'product' ? `
+          ${!item.button && actionType === 'product' ? `
             <div class="important-message-modal-promo">
               <span>Товар</span>
               <strong>${escapeHtml(productTitle)}</strong>
@@ -7980,22 +8110,55 @@
             `).join('')}</div>` : ''}
           ` : ''}
       `,
-      productsHtml:actionType==='product_collection' && collectionCardsHtml?`<div class="important-message-modal-product-grid">${collectionCardsHtml}</div>`:'',
-      linkHtml:/^https?:\/\//i.test(item.link_url || '')?'<button class="shop-important-message-details__link-btn" type="button" aria-disabled="true"><span>Открыть</span><i class="fas fa-arrow-right" aria-hidden="true"></i></button>':'',
+      productsHtml:!item.button && actionType==='product_collection' && collectionCardsHtml?`<div class="important-message-modal-product-grid">${collectionCardsHtml}</div>`:'',
+      linkHtml:!item.button && /^https?:\/\//i.test(item.link_url || '')?'<button class="shop-important-message-details__link-btn" type="button" aria-disabled="true"><span>Открыть</span><i class="fas fa-arrow-right" aria-hidden="true"></i></button>':'',
     });
   }
 
-  function openImportantMessageModal(id) {
-    const numericId = Number(id || 0);
-    const item = state.importantMessages.find((entry) => Number(entry?.id || 0) === numericId);
+  function createMarketingStorefrontPreview(){
+    const scope=String(tenantId)+':'+String(localStorage.getItem('activeStoreId') || '1'),passports=new Map();
+    let catalogId=null;
+    const current=()=>scope===String(tenantId)+':'+String(localStorage.getItem('activeStoreId') || '1');
+    return {
+      request:(url,options)=>{if(!current())throw new Error('CATALOG_SCOPE_CHANGED');return apiJson(url,options);},
+      getPassport:id=>current()?passports.get(Number(id)) || null:null,
+      getUnitConversions:()=>[...passports.values()].find(passport=>Array.isArray(passport.unitConversions))?.unitConversions || [],
+      getRounding:()=>state.discountPickerTenantRounding,
+      async ensurePassports(ids){
+        if(!current())throw new Error('CATALOG_SCOPE_CHANGED');
+        const missing=[...new Set(ids.map(Number))].filter(id=>id>0 && !passports.has(id));
+        if(!missing.length)return;
+        await ensureDiscountPickerTenantPriceRoundingSettings();
+        for(let offset=0;offset<missing.length;offset+=100){
+          const batch=missing.slice(offset,offset+100);
+          const result=await apiJson('/api/public/products/batch/passports',{method:'POST',body:{ids:batch,prepared_catalog:true,...(catalogId?{catalog_id:catalogId}:{})}});
+          if(!current())throw new Error('CATALOG_SCOPE_CHANGED');
+          if(!result.catalog_id || catalogId && String(result.catalog_id)!==String(catalogId))throw new Error('CATALOG_SNAPSHOT_CHANGED');
+          catalogId=result.catalog_id;
+          for(const id of batch){const passport=result.data?.[id];if(!passport?.product || !Array.isArray(passport.variants) || !Array.isArray(passport.optionGroups) || !passport.defaultConfig)throw new Error('PRODUCT_STOREFRONT_PASSPORT_UNAVAILABLE:'+id);passports.set(id,passport);}
+        }
+      }
+    };
+  }
+  async function openImportantMessageModal(id,{draft=null,loadFull=false}={}) {
+    const numericId = Number(id || 0),scope=promoScope().namespace;
+    const item = loadFull?(await apiJson('/api/admin/important-messages/'+numericId)).data:draft || state.importantMessages.find((entry) => Number(entry?.id || 0) === numericId);
+    if(scope!==promoScope().namespace)return;
     if (!item || !window.AppModal || typeof window.AppModal.open !== 'function') return;
     const modalEl = document.getElementById('appModal');
     const modalBodyEl=document.createElement('div');
     modalBodyEl.className='marketing-banner-content marketing-banner-photo important-message-app-modal-body';
     modalBodyEl.innerHTML=buildImportantMessageModalContent(item);
+    if(item.button?.enabled){
+      const button=window.SharedMarketingBanner.createActionButton(item.button,async action=>{
+        if(['product','categories','collection'].includes(action.type))return previewActiveBanner({navigation:modalBodyEl}, {contentType:'catalog',title:item.title,button:{...item.button,action}});
+        if(action.type==='none')return;
+        showToast('Предпросмотр: '+(action.type==='link'?'переход по ссылке':'открыть подписку'));
+      });modalBodyEl.querySelector('[data-promo-sheet]').append(button);
+    }
     let detachPromoParallax = null;
     window.SharedProductDetails.open({
-      presentation:true,
+      presentation:true,storefrontPreview:createMarketingStorefrontPreview(),
       title: 'Promo рассылка',
       content: modalBodyEl,
       onBack: () => {
@@ -8010,6 +8173,8 @@
   }
 
   function closeImportantMessageEditor() {
+    const tab=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey && tab.type==='campaign-source');
+    if(tab){tab.sourceDraft=null;void promoWrite.then(()=>promoScope().remove('draft:'+tab.id)).catch(console.error);}
     clearImportantMessageDraft();
     state.importantMessagesEditingId = null;
     renderImportantMessages();
@@ -8027,10 +8192,11 @@
       .map((input) => String(input.getAttribute('data-important-channel') || '').trim())
       .filter(Boolean);
     return {
+      button:structuredClone(draft.button || {enabled:false,action:{type:"none"}}),
       title: root?.querySelector('[data-important-field="title"]')?.value || '',
-      use_as_banner:root?.querySelector('[data-important-field="use_as_banner"]')?.checked === true,
+      use_as_banner:publicationChannels.includes('storefront') && root?.querySelector('[data-important-field="use_as_banner"]')?.checked === true,
       body: root?.querySelector('[data-important-field="body"]')?.value || '',
-      link_url: root?.querySelector('[data-important-field="link_url"]')?.value ?? draft.link_url ?? '',
+      link_url: '',
       image_url: root?.querySelector('[data-important-field="image_url"]')?.value
         || draft.image_url
         || draft.imageUrl
@@ -8038,13 +8204,13 @@
       action_type: root?.querySelector('[data-important-field="action_type"]')?.value
         || normalizeImportantActionType(draft),
       product_id: Number(root?.querySelector('[data-important-field="product_id"]')?.value || 0) || null,
-      product_ids: Array.isArray(draft.product_ids) ? draft.product_ids : [],
+      product_ids: [],
       promo_code: String(draft.promo_code || draft.promoCode || ''),
       promo_code_mode: root?.querySelector('[data-important-field="promo_code_mode"]')?.value || 'none',
       promo_discount_id: Number(root?.querySelector('[data-important-field="promo_discount_id"]')?.value || 0) || null,
       promo_code_id: Number(root?.querySelector('[data-important-field="promo_code_id"]')?.value || 0) || null,
       publication_channels: publicationChannels,
-      web_push_enabled: root?.querySelector('[data-important-field="web_push_enabled"]')?.checked === true,
+      web_push_enabled: publicationChannels.includes('storefront') && root?.querySelector('[data-important-field="web_push_enabled"]')?.checked === true,
       recipient_mode: draft.recipient_mode === 'selected' ? 'selected' : 'all',
       recipient_ids: Array.isArray(draft.recipient_ids) ? draft.recipient_ids : [],
       recipient_channels: Object.fromEntries(['storefront', 'telegram', 'max'].map((channel) => [channel, getImportantChannelAudience(draft, channel)])),
@@ -8054,7 +8220,9 @@
   }
 
   async function saveImportantMessage(options = {}) {
+    if(promoSaving || importantMessagePhotoUploadingIds.has(Number(state.importantMessagesEditingId || 0)))return;
     const id = Number(state.importantMessagesEditingId || 0);
+    const cache=promoScope();
     const payload = collectImportantMessageForm();
     const existingDraft = getImportantMessageDraft(id);
     const applySchedule = options.applySchedule === true
@@ -8093,12 +8261,17 @@
       return;
     }
     payload.is_published = id > 0 && isImportantMessagePublished(existingDraft);
+    promoSaving=true;
+    const panel=elImportantMessagesRightWrap.closest('.client-info-panel');
+    const overlay=ensureBonusConfigSavingOverlay(panel);overlay.classList.add('banner-tab-saving-overlay');overlay.classList.remove('hidden');elImportantMessagesRightWrap.inert=true;
     try {
+      syncImportantMessageDraftFromForm();persistPromoDraft();await promoWrite;
       const json = await apiJson(id > 0 ? `/api/admin/important-messages/${id}` : '/api/admin/important-messages', {
         method: id > 0 ? 'PUT' : 'POST',
         body: payload,
       });
       const savedId = Number(json?.data?.id || id || 0);
+      if(cache.namespace!==promoScope().namespace)return savedId;
       if (applySchedule) {
         try {
           await apiJson(`/api/admin/important-messages/${savedId}/schedule`, {
@@ -8120,23 +8293,29 @@
           return savedId;
         }
       }
-      clearImportantMessageDraft();
-      state.importantMessagesEditingId = null;
-      if (savedId > 0) state.importantMessagesSelectedId = savedId;
-      await loadImportantMessages({ silent: true });
+      await cache.remove('draft:'+id);
       const sourceTab=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey && tab.type==='campaign-source');
       if(sourceTab){
-        sourceTab.sourceDraft=null;
-        state.importantMessagesEditingId=savedId;
-        state.importantMessageDraft={...getImportantMessageDraft(savedId)};
-        renderImportantMessageEditor();
+        sourceTab.id=savedId;sourceTab.key=buildTabKey('campaign-source',savedId);tabsState.activeKey=sourceTab.key;
+      }
+      state.importantMessagesSelectedId=savedId;
+      state.importantMessagesEditingId=savedId;
+      state.importantMessageDraft={...existingDraft,...json.data,id:savedId,__draft:true};
+      await loadImportantMessages({silent:true});
+      if(cache.namespace!==promoScope().namespace)return savedId;
+      if(sourceTab){
+        const savedMessage=state.importantMessages.find(item=>Number(item.id)===savedId);
+        if(savedMessage)state.importantMessageDraft={...savedMessage,__draft:true};
+        sourceTab.sourceDraft=structuredClone(state.importantMessageDraft);
+        await cache.set('saved:'+savedId,sourceTab.sourceDraft);
+        openImportantMessageEditor(savedId,{retainedView:sourceTab.retainedView});
         void loadBannerStorage().catch(console.error);
       }
       return savedId;
     } catch (err) {
       console.error('save important message error:', err);
-      alert('Не удалось сохранить Promo рассылку');
-    }
+      alert(err.message==='PROMO_PUBLICATION_FAILED'?'Данные сохранены, но публикация промо не подготовлена. Повторите подготовку в настройках.':'Не удалось сохранить Promo рассылку');
+    }finally{promoSaving=false;elImportantMessagesRightWrap.inert=false;overlay.classList.add('hidden');}
   }
 
   function getImportantChannelAudience(message, channel) {
@@ -8306,15 +8485,17 @@
     });
     state.importantMessagesSelectedId = null;
     state.importantMessagesEditingId = 0;
-    renderImportantMessages();
+    openImportantMessageEditor(0,{draft:structuredClone(state.importantMessageDraft)});
   }
 
   async function deleteImportantMessage(id) {
     const numericId = Number(id || 0);
     if (!numericId) return;
-    if (!await window.AppModal.confirm({ message: 'Перенести кампанию во вкладку «Удалённые»? Будущие запуски и ожидающие отправки будут остановлены. Ранее отправленные сообщения останутся у получателей, а история доставки будет сохранена.' })) return;
+    if (!await window.AppModal.confirm({ message: 'Перенести кампанию в архив? Будущие запуски и ожидающие отправки будут остановлены. Ранее отправленные сообщения останутся у получателей, а история доставки будет сохранена.' })) return;
     try {
       await apiJson(`/api/admin/important-messages/${numericId}?confirmed=1`, { method: 'DELETE' });
+      for(const tab of [...tabsState.tabs].filter(tab=>tab.type==='campaign-source' && Number(tab.id)===numericId)){tab.sourceDraft=null;state.importantMessagesEditingId=null;await closeTab(tab.key);}
+      await promoScope().remove('draft:'+numericId);
       state.importantMessages = state.importantMessages.filter((item) => Number(item?.id || 0) !== numericId);
       if (Number(state.importantMessagesSelectedId || 0) === numericId) state.importantMessagesSelectedId = null;
       if (Number(state.importantMessagesEditingId || 0) === numericId) state.importantMessagesEditingId = null;
@@ -8325,7 +8506,7 @@
     }
   }
 
-  async function openImportantMessageManagement(id) {
+  async function openImportantMessageManagement(id,{returnContent=false}={}) {
     const numericId = Number(id || 0);
     const message = state.importantMessages.find((item) => Number(item?.id || 0) === numericId);
     if (!message || !window.AppModal?.open) return;
@@ -8378,6 +8559,7 @@
       const result = await apiJson(`/api/admin/important-messages/${numericId}/delete-deliveries`, { method: 'POST', body: { confirmed: true, channels } });
       alert(`Удаление поставлено в очередь: ${Number(result?.data?.requested || 0)}.`);
     });
+    if(returnContent)return content;
     window.AppModal.open({ title: 'Управление рассылкой', content, saveText: 'Закрыть' });
   }
 
@@ -8448,7 +8630,9 @@
     if (!numericId) return;
     const existing = state.importantMessages.find((item) => Number(item?.id || 0) === numericId);
     if (!existing) return;
+    syncImportantMessageDraftFromForm();
     const optimistic = { ...existing, ...patch };
+    if(Object.prototype.hasOwnProperty.call(patch,'is_pinned') && Number(state.importantMessagesEditingId)===numericId && state.importantMessageDraft){state.importantMessageDraft.is_pinned=patch.is_pinned;}
     const payload = {
       title: existing.title || '',
       body: existing.body || '',
@@ -8487,6 +8671,7 @@
           },
         });
       } catch (stateErr) {
+        if(Object.prototype.hasOwnProperty.call(patch,'is_pinned'))throw stateErr;
         console.warn('important message state endpoint failed, fallback to full update:', stateErr);
         json = await apiJson(`/api/admin/important-messages/${numericId}`, {
           method: 'PUT',
@@ -8498,6 +8683,10 @@
         });
       }
       if (json?.data) {
+        if(Number(state.importantMessagesEditingId)===numericId && state.importantMessageDraft){
+          state.importantMessageDraft.is_pinned=json.data.is_pinned;state.importantMessageDraft.storefront_sort_order=json.data.storefront_sort_order;
+          for(const key of ['is_published','is_hidden','lifecycle_status'])state.importantMessageDraft[key]=json.data[key];
+        }
         state.importantMessages = state.importantMessages.map((item) => (
           Number(item?.id || 0) === numericId ? { ...item, ...json.data, channel_schedules: item.channel_schedules || [] } : item
         ));
@@ -8505,6 +8694,8 @@
       }
       return;
     } catch (err) {
+      state.importantMessages=state.importantMessages.map(item=>Number(item.id)===numericId?existing:item);
+      if(Number(state.importantMessagesEditingId)===numericId && state.importantMessageDraft)state.importantMessageDraft.is_pinned=existing.is_pinned;
       console.error('quick update important message state error:', err);
       alert('Не удалось обновить Promo рассылку');
       renderImportantMessages();
@@ -8564,44 +8755,9 @@
   }
 
   function handleImportantMessagePhotoInputChange(photoInput) {
-    if (!photoInput) return;
-    if (photoInput.dataset.importantUploadHandled === '1') return;
-    const row = photoInput.closest?.('[data-important-id]');
-    const id = Number(row?.getAttribute('data-important-id') || photoInput.getAttribute('data-important-id') || 0);
-    const isDraftPhoto = state.importantMessagesEditingId !== null
-      && id === Number(state.importantMessagesEditingId || 0)
-      && !!state.importantMessageDraft;
-    const file = photoInput.files && photoInput.files[0] ? photoInput.files[0] : null;
-    photoInput.dataset.importantUploadHandled = '1';
-    photoInput.value = '';
-    if (!file || (!id && !isDraftPhoto)) {
-      delete photoInput.dataset.importantUploadHandled;
-      return;
-    }
-    syncImportantMessageDraftFromForm();
-    importantMessagePhotoUploadingIds.add(id);
-    renderImportantMessages();
-    uploadTenantAsset('important_message_image', file)
-      .then((uploaded) => {
-        if (isDraftPhoto) {
-          state.importantMessageDraft = {
-            ...ensureImportantMessageDraft(),
-            image_url: uploaded.url || '',
-          };
-          renderImportantMessages();
-          return null;
-        }
-        return updateImportantMessageQuick(id, { image_url: uploaded.url || '' });
-      })
-      .catch((err) => {
-        console.error('important message image upload error:', err);
-        alert(`Не удалось загрузить фото: ${err?.message || 'UPLOAD_ERROR'}`);
-      })
-      .finally(() => {
-        importantMessagePhotoUploadingIds.delete(id);
-        delete photoInput.dataset.importantUploadHandled;
-        renderImportantMessages();
-      });
+    const file=photoInput?.files?.[0];
+    if(photoInput)photoInput.value='';
+    if(file)void updatePromoPhoto(file);
   }
 
   function normalizeImportantPromoMode(value) {
@@ -8643,12 +8799,13 @@
     syncImportantMessageDraftFromForm();
     state.importantMessageDraft = {
       ...ensureImportantMessageDraft(),
+      action_type:'none',promo_code_mode:'none',
       promo_code: '',
       promo_discount_id: null,
       promo_code_id: null,
     };
     state.importantPromoSourcePickerOpen = false;
-    renderImportantMessages();
+    renderImportantMessageEditor();
   }
 
   function clearImportantProduct() {
@@ -8749,12 +8906,12 @@
     `;
   }
 
-  async function loadImportantPromoSources(forceReload = false) {
+  async function loadImportantPromoSources(forceReload = false, {throwOnError=false} = {}) {
     state.importantPromoSourcesLoading = true;
     try {
       await Promise.all([
-        loadDiscountSharedPromoSources(forceReload),
-        loadDiscountLoyaltyPromoSources(forceReload),
+        loadDiscountSharedPromoSources(forceReload,{throwOnError}),
+        loadDiscountLoyaltyPromoSources(forceReload,{throwOnError}),
       ]);
     } finally {
       state.importantPromoSourcesLoading = false;
@@ -8818,9 +8975,9 @@
     return title ? `${title} • доступно ${available}/${total}` : 'Выберите пул уникальных кодов';
   }
 
-  function buildImportantPromoPickerHtml(draft) {
-    const mode = normalizeImportantPromoMode(draft?.promo_code_mode || (draft?.promo_code ? 'shared' : 'none'));
-    if (!state.importantPromoSourcePickerOpen || mode === 'none') return '';
+  function buildImportantPromoPickerHtml(draft,modeOverride=null) {
+    const mode = normalizeImportantPromoMode(modeOverride || draft?.promo_code_mode || (draft?.promo_code ? 'shared' : 'none'));
+    if ((!modeOverride && !state.importantPromoSourcePickerOpen) || mode === 'none') return '';
     const rows = getImportantPromoSourceRows(mode);
     const selectedKey = getImportantPromoSourceKey(getImportantPromoDraftSource(draft));
     if (state.importantPromoSourcesLoading) {
@@ -8857,13 +9014,43 @@
     `;
   }
 
+  async function openImportantPromoSourcePicker(){
+    syncImportantMessageDraftFromForm();persistPromoDraft();
+    const owner=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey && tab.type==='campaign-source');
+    if(!owner)return;
+    const scope=promoScope().namespace,content=document.createElement('div');content.className='promo-source-picker';
+    let mode=state.importantMessageDraft?.promo_code_mode==='unique'?'unique':'shared',alive=true,loading=true,error='';
+    const current=()=>alive && tabsState.tabs.includes(owner) && tabsState.activeKey===owner.key && scope===promoScope().namespace;
+    const render=()=>{
+      content.innerHTML='<h3>Выбрать промокод</h3><div class="option-picker-tabs" role="tablist" aria-label="Тип промокода">'+[['shared','Общие'],['unique','Индивидуальные']].map(([value,label])=>`<button class="shop-chip-btn${mode===value?' is-active':''}" type="button" role="tab" aria-selected="${mode===value}" data-promo-source-tab="${value}">${label}</button>`).join('')+'</div>'+
+        (error?'<div class="discount-audience-empty" role="alert">Не удалось загрузить промокоды. <button class="btn btn-sm" type="button" data-promo-source-retry>Повторить</button></div>':loading?'<div class="discount-audience-empty">Загружаем промокоды...</div>':buildImportantPromoPickerHtml(state.importantMessageDraft,mode));
+    };
+    const load=async()=>{
+      loading=true;error='';render();
+      try{await loadImportantPromoSources(true,{throwOnError:true});}
+      catch(err){console.error('PROMO_SOURCE_PICKER_FAILED:',err);error=err.message;}
+      finally{loading=false;if(current())render();}
+    };
+    content.addEventListener('click',event=>{
+      if(!current())return;
+      const tab=event.target.closest('[data-promo-source-tab]');
+      if(tab){mode=tab.dataset.promoSourceTab;render();return;}
+      if(event.target.closest('[data-promo-source-retry]')){void load();return;}
+      const selected=event.target.closest('[data-important-promo-source-key]');
+      if(selected && !loading && !error){applyImportantPromoSource(selected.dataset.importantPromoSourceKey);persistPromoDraft();window.AppModal.close('select');}
+    });
+    render();
+    window.AppModal.open({title:'Выбрать промокод',content,presentationClass:'marketing-banner-presentation',hideFooter:true,showSave:false,showCancel:false,onClose:()=>{alive=false;}});
+    await load();
+  }
+
   function applyImportantPromoMode(modeValue) {
     syncImportantMessageDraftFromForm();
     const mode = normalizeImportantPromoMode(modeValue);
     const draft = ensureImportantMessageDraft();
     state.importantMessageDraft = {
       ...draft,
-      action_type: mode === 'none' ? normalizeImportantActionType(draft) : 'promo_code',
+      action_type: mode === 'none' ? 'none' : 'promo_code',
       promo_code_mode: mode,
       promo_code: mode === 'shared' ? String(draft.promo_code || '').trim() : '',
       promo_discount_id: null,
@@ -8893,7 +9080,7 @@
       promo_code_id: mode === 'shared' ? (Number(source.source_promo_code_id || 0) || null) : null,
     };
     state.importantPromoSourcePickerOpen = false;
-    renderImportantMessages();
+    renderImportantMessageEditor();
   }
 
   async function generateImportantPromoCodes() {
@@ -8916,356 +9103,18 @@
     renderImportantMessages();
   }
 
-  let importantTypeLabelObserver;
-
-  function fitImportantTypeLabels(row) {
-    if (!row?.isConnected || !row.clientWidth) return;
-    let size = parseFloat(getComputedStyle(row).getPropertyValue('--important-type-font-max')) || 10;
-    for (const label of row.querySelectorAll('.important-action-type-btn > span')) {
-      const width = Math.max(label.scrollWidth, label.getBoundingClientRect().width);
-      const button = label.parentElement;
-      const style = getComputedStyle(button);
-      const available = button.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 1;
-      if (width > 0 && available > 0) {
-        size = Math.min(size, parseFloat(getComputedStyle(label).fontSize) * available / width);
-      }
-    }
-    const fontSize = `${Math.floor(size * 10) / 10}px`;
-    if (row.style.getPropertyValue('--important-type-font-size') !== fontSize) {
-      row.style.setProperty('--important-type-font-size', fontSize);
-    }
+  function promoChannelIcon(channel){
+    if(channel==='storefront')return state.importantMessagesSiteIconUrl?`<img class="important-message-channel-provider-icon" src="${escapeHtml(state.importantMessagesSiteIconUrl)}" alt="">`:'<i class="fas fa-store" aria-hidden="true"></i>';
+    return `<img class="important-message-channel-provider-icon" src="/static/uploads/auth/${channel==='telegram'?'telegram':'max'}-auth.png" alt="">`;
   }
-
-  function renderImportantMessageEditor() {
-    importantTypeLabelObserver?.disconnect();
-    if (!elImportantMessagesEditor) return;
-    const isImportantMessagesView = (state.currentView === 'important-messages' || tabsState.tabs.find(tab=>tab.key===tabsState.activeKey)?.type==='campaign-source') && state.importantMessagesTab !== 'deleted';
-    const selectedId = Number(state.importantMessagesSelectedId || 0);
-    const selected = selectedId > 0
-      ? state.importantMessages.find((item) => Number(item?.id || 0) === selectedId)
-      : null;
-    const isEditing = state.importantMessagesEditingId !== null;
-    const importantProductPickerOpen = state.discountPickerLevel === 'products'
-      && (state.discountPickerTarget === 'important_message_product' || state.discountPickerTarget === 'important_message_products');
-    const importantCustomerPickerOpen = state.discountPickerLevel === 'customers'
-      && state.discountPickerTarget === 'important_message_customers';
-    const importantPickerOpen = importantProductPickerOpen || importantCustomerPickerOpen;
-    if (elImportantMessagesRightWrap) {
-      elImportantMessagesRightWrap.classList.toggle('hidden', !isImportantMessagesView || importantPickerOpen);
-    }
-    if (elImportantMessagesFooter) {
-      elImportantMessagesFooter.classList.toggle('hidden', !isImportantMessagesView || importantPickerOpen || (!isEditing && !selected));
-    }
-    if (elImportantMessagesFooterEdit) elImportantMessagesFooterEdit.classList.toggle('hidden', !isImportantMessagesView || isEditing || !selected);
-    if (elImportantMessagesFooterCancel) elImportantMessagesFooterCancel.classList.toggle('hidden', !isImportantMessagesView || !isEditing);
-    if (elImportantMessagesFooterSave) elImportantMessagesFooterSave.classList.toggle('hidden', !isImportantMessagesView || !isEditing);
-    const editorCampaign = isEditing ? getImportantMessageDraft(state.importantMessagesEditingId) : selected;
-    const lifecycle = String(editorCampaign?.lifecycle_status || 'draft');
-    if (elImportantMessagesFooterPause) elImportantMessagesFooterPause.classList.toggle('hidden', isEditing || !['scheduled', 'active'].includes(lifecycle));
-    if (elImportantMessagesFooterResume) elImportantMessagesFooterResume.classList.toggle('hidden', isEditing || lifecycle !== 'paused');
-    if (elImportantMessagesFooterComplete) elImportantMessagesFooterComplete.classList.toggle('hidden', isEditing || !['scheduled', 'active', 'paused'].includes(lifecycle));
-    if (elImportantMessagesFooterCopy) elImportantMessagesFooterCopy.classList.toggle('hidden', isEditing || lifecycle !== 'completed');
-    if (elImportantMessagesFooterStart) elImportantMessagesFooterStart.classList.toggle('hidden', isEditing || lifecycle !== 'completed');
-    if (!isImportantMessagesView) return;
-    if (!isEditing) {
-      if (selected) {
-        elImportantMessagesEditor.innerHTML = `
-          <div class="promo-messages-editor-form">
-            <div class="settings-site-field">
-              <label class="field-label">ЗАГОЛОВОК</label>
-              <div class="control promo-messages-editor-readonly">${escapeHtml(selected.title || 'Без заголовка')}</div>
-            </div>
-            <div class="settings-site-field">
-              <label class="field-label">ТЕКСТ</label>
-              <div class="control promo-messages-editor-readonly promo-messages-editor-readonly-body">${escapeHtml(String(selected.body || ''))}</div>
-            </div>
-          </div>
-        `;
-        return;
-      }
-      elImportantMessagesEditor.innerHTML = `
-        <div class="promo-messages-editor-empty">
-          <div class="empty-title">Выберите сообщение слева или нажмите «+»</div>
-          <div class="empty-text">Здесь откроется форма для создания Promo рассылки.</div>
-        </div>
-      `;
-      return;
-    }
-    const draft = getImportantMessageDraft(state.importantMessagesEditingId);
-    const draftPinned = isImportantMessagePinned(draft);
-    const draftActionType = normalizeImportantActionType(draft);
-    const normalizedDraftPromoMode = normalizeImportantPromoMode(draft.promo_code_mode || (draft.promo_code ? 'shared' : 'none'));
-    const draftPromoMode = draftActionType === 'promo_code' && normalizedDraftPromoMode === 'none'
-      ? 'shared'
-      : normalizedDraftPromoMode;
-    const draftPromoSource = getImportantPromoDraftSource(draft);
-    const uniqueAvailableCount = Math.max(0, Number(draftPromoSource?.available_codes_count || 0));
-    const uniqueAudienceCount = Math.max(0, Number(state.importantMessagesAudienceCount || 0));
-    const uniqueGenerateDefault = Math.max(1, Math.min(500, uniqueAudienceCount - uniqueAvailableCount));
-    const draftChannels = Array.isArray(draft.publication_channels) && draft.publication_channels.length
-      ? draft.publication_channels
-      : ['storefront'];
-    const channelAvailability = state.importantMessagesAudience || {};
-    const siteAudience = getImportantChannelAudience(draft, 'storefront');
-    const siteAudienceCount = siteAudience.recipient_mode === 'selected'
-      ? siteAudience.recipient_ids.length
-      : Math.max(0, Number(channelAvailability.site?.recipients || 0));
-    const existingSchedules = Array.isArray(draft.channel_schedules) ? draft.channel_schedules : [];
-    const scheduleRowsHtml = draftChannels.map((channel) => {
-      const schedule = existingSchedules.find((item) => item.channel === channel) || {};
-      const label = channel === 'storefront' ? 'Сайт' : channel === 'telegram' ? 'Telegram' : 'MAX';
-      const icon = channel === 'storefront' ? 'fa-store' : channel === 'telegram' ? 'fa-paper-plane' : 'fa-comment';
-      const startMode = schedule.start_mode === 'scheduled' ? 'scheduled' : 'immediate';
-      const endMode = schedule.end_mode === 'scheduled' ? 'scheduled' : 'none';
-      return `
-        <div class="important-schedule-channel" data-important-schedule-channel="${channel}">
-          <button class="important-schedule-channel-toggle" type="button" data-important-schedule-toggle aria-expanded="false">
-            <span><i class="fas ${icon}" aria-hidden="true"></i>${label}</span><i class="fas fa-chevron-down" aria-hidden="true"></i>
-          </button>
-          <div class="important-schedule-channel-body">
-            <label><span>Начало</span><select class="control" data-important-schedule-start-mode><option value="immediate"${startMode === 'immediate' ? ' selected' : ''}>Сразу</option><option value="scheduled"${startMode === 'scheduled' ? ' selected' : ''}>По расписанию</option></select></label>
-            <label class="${startMode === 'scheduled' ? '' : 'hidden'}" data-important-schedule-start-wrap><span>Дата начала</span><input class="control" type="datetime-local" data-important-schedule-start value="${escapeHtml(schedule.start_local || formatImportantScheduleLocal(schedule.start_at))}" /></label>
-            <label><span>Завершение</span><select class="control" data-important-schedule-end-mode><option value="none"${endMode === 'none' ? ' selected' : ''}>Без даты</option><option value="scheduled"${endMode === 'scheduled' ? ' selected' : ''}>По расписанию</option></select></label>
-            <label class="${endMode === 'scheduled' ? '' : 'hidden'}" data-important-schedule-end-wrap><span>Дата завершения</span><input class="control" type="datetime-local" data-important-schedule-end value="${escapeHtml(schedule.end_local || formatImportantScheduleLocal(schedule.end_at))}" /></label>
-            ${channel === 'storefront' ? '' : `<label><span>После завершения</span><select class="control" data-important-schedule-end-action><option value="keep"${schedule.end_action !== 'delete' ? ' selected' : ''}>Оставить сообщения</option><option value="delete"${schedule.end_action === 'delete' ? ' selected' : ''}>Попытаться удалить</option></select></label>`}
-          </div>
-        </div>`;
-    }).join('');
-    elImportantMessagesEditor.innerHTML = `
-      <div class="promo-messages-editor-form">
-        <div class="important-editor-heading">
-          <div><strong>${Number(draft.id || 0) > 0 ? 'Редактор кампании' : 'Новая кампания'}</strong><span>Одна акция — несколько каналов</span></div>
-        </div>
-        <label class="switch"><input class="switch-input" type="checkbox" data-important-field="use_as_banner"${draft.use_as_banner?' checked':''}><span class="switch-ui"></span><span>Использовать как баннер</span></label>
-        <div class="settings-site-field important-editor-channels">
-          <label class="field-label">КАНАЛЫ ПУБЛИКАЦИИ</label>
-          <div class="important-channel-recipient-list">
-            ${[
-              ['storefront', 'Сайт'],
-              ['telegram', 'Telegram'],
-              ['max', 'MAX']
-            ].map(([channel, label]) => {
-              const status = channel === 'storefront' ? { connected: true } : channelAvailability[channel];
-              const connected = status?.connected === true;
-              const pickerButton = `<button type="button" class="shop-chip-btn" data-important-action="recipient-picker" data-recipient-channel="${channel}"${connected ? '' : ' disabled'}>Выбрать получателей</button>`;
-              const hint = channel === 'storefront' ? '' : (status ? (connected ? '' : `${label}: бот не подключён`) : `${label}: проверка подключения…`);
-              if (channel === 'storefront') {
-                const selected = draftChannels.includes(channel);
-                return `
-                  <div class="important-channel-recipient-group"><div class="shop-chip-btn important-channel-choice important-channel-choice-storefront${selected ? ' is-active' : ''}">
-                    <label class="important-channel-choice-main">
-                      <input type="checkbox" data-important-channel="${channel}"${selected ? ' checked' : ''} />
-                      ${label}
-                    </label>
-                    <label class="switch important-channel-push-switch">
-                      <input class="switch-input" data-important-field="web_push_enabled" type="checkbox"${draft.web_push_enabled ? ' checked' : ''}${selected ? '' : ' disabled'} />
-                      <span class="switch-ui"></span>
-                      <span class="switch-text">push</span>
-                    </label>
-                  </div>${pickerButton}</div>
-                `;
-              }
-              return `
-              <div class="important-channel-recipient-group"><label class="shop-chip-btn important-channel-choice${draftChannels.includes(channel) && connected ? ' is-active' : ''}${connected ? '' : ' is-disabled'}"${hint ? ` title="${escapeHtml(hint)}"` : ''}>
-                <input type="checkbox" data-important-channel="${channel}"${draftChannels.includes(channel) && connected ? ' checked' : ''}${connected ? '' : ' disabled'} />
-                ${label}
-              </label>${pickerButton}</div>
-            `;
-            }).join('')}
-          </div>
-        </div>
-        <div class="settings-site-field important-editor-schedule">
-          <label class="field-label">РАСПИСАНИЕ ПУБЛИКАЦИИ</label>
-          <div class="field-hint">Время магазина: ${escapeHtml(state.importantMessagesTimezone)}</div>
-          <div class="important-schedule-list">${scheduleRowsHtml}</div>
-        </div>
-        <div class="settings-site-field important-editor-types">
-          <label class="field-label">ТИП ПУБЛИКАЦИИ</label>
-          <div class="important-action-type-row">
-            ${['none', 'promo_code', 'product', 'product_collection'].map((actionType) => `
-              <button type="button" class="shop-chip-btn important-action-type-btn${draftActionType === actionType ? ' is-active' : ''}" data-important-action-type="${actionType}" aria-pressed="${draftActionType === actionType ? 'true' : 'false'}">
-                <i class="fas ${actionType === 'none' ? 'fa-info-circle' : actionType === 'promo_code' ? 'fa-percent' : actionType === 'product' ? 'fa-box' : 'fa-layer-group'}"></i>
-                <span>${actionType === 'none' ? 'Информация' : actionType === 'promo_code' ? 'Промокод' : actionType === 'product' ? 'Товар' : 'Подборка'}</span>
-              </button>
-            `).join('')}
-          </div>
-          <input data-important-field="action_type" type="hidden" value="${escapeHtml(draftActionType)}" />
-          <input data-important-field="product_id" type="hidden" value="${escapeHtml(draft.product_id || '')}" />
-          <input data-important-field="promo_code_mode" type="hidden" value="${escapeHtml(draftPromoMode)}" />
-          <input data-important-field="promo_discount_id" type="hidden" value="${escapeHtml(draft.promo_discount_id || '')}" />
-          <input data-important-field="promo_code_id" type="hidden" value="${escapeHtml(draft.promo_code_id || '')}" />
-        </div>
-        ${draftActionType === 'promo_code' ? `
-          <div class="settings-site-field">
-            <label class="field-label">ПРОМОКОД</label>
-            <div class="important-promo-mode-row">
-              ${['shared', 'unique'].map((mode) => `
-                <button type="button" class="shop-chip-btn important-promo-mode-btn${draftPromoMode === mode ? ' is-active' : ''}" data-important-promo-mode="${mode}">
-                  ${mode === 'shared' ? 'Общий' : 'Индивидуальный'}
-                </button>
-              `).join('')}
-            </div>
-            <div class="important-promo-source-summary">
-              <span>${escapeHtml(getImportantPromoSummaryText(draft))}</span>
-              <button type="button" class="btn btn-sm" data-important-action="promo-picker">${state.importantPromoSourcePickerOpen ? 'Скрыть' : 'Выбрать'}</button>
-              <button type="button" class="btn btn-sm" data-important-action="promo-clear">Очистить</button>
-            </div>
-            ${buildImportantPromoPickerHtml(draft)}
-            ${draftPromoMode === 'unique' ? `
-              <div class="important-promo-generate-row">
-                <span>Клиентов: ${uniqueAudienceCount || '...'} · доступно кодов: ${uniqueAvailableCount}</span>
-                <input class="control" data-important-field="promo_generate_count" type="number" min="1" max="500" step="1" value="${uniqueGenerateDefault}" />
-                <button type="button" class="btn btn-sm" data-important-action="promo-generate">Сгенерировать</button>
-              </div>
-            ` : ''}
-          </div>
-        ` : ''}
-        ${draftActionType === 'product' ? `
-          <div class="settings-site-field">
-            <label class="field-label">ТОВАР</label>
-            <div class="important-product-summary${Number(draft.product_id || 0) > 0 ? ' has-product' : ''}">
-              <span class="important-product-summary-main">
-                <strong>${escapeHtml(getImportantProductSummaryText(draft))}</strong>
-                ${getImportantProductMetaText(draft) ? `<small>${escapeHtml(getImportantProductMetaText(draft))}</small>` : ''}
-              </span>
-              <button type="button" class="btn btn-sm" data-important-action="product-picker">${Number(draft.product_id || 0) > 0 ? 'Изменить' : 'Выбрать'}</button>
-              ${Number(draft.product_id || 0) > 0 ? '<button type="button" class="btn btn-sm" data-important-action="product-clear">Очистить</button>' : ''}
-            </div>
-          </div>
-        ` : ''}
-        ${draftActionType === 'product_collection' ? `
-          <div class="settings-site-field">
-            <label class="field-label">ПОДБОРКА ТОВАРОВ</label>
-            <div class="important-product-summary${(Array.isArray(draft.products) && draft.products.length) || (Array.isArray(draft.product_ids) && draft.product_ids.length) ? ' has-product' : ''}">
-              <span class="important-product-summary-main">
-                <strong>${escapeHtml(getImportantProductCollectionSummaryText(draft))}</strong>
-                ${getImportantProductCollectionItems(draft).length ? `<small>${escapeHtml(getImportantProductCollectionItems(draft).map((item) => String(item?.title || `Товар #${Number(item?.id || 0)}`).trim()).filter(Boolean).slice(0, 4).join(' • '))}</small>` : ''}
-              </span>
-              <button type="button" class="btn btn-sm" data-important-action="product-collection-picker">${(Array.isArray(draft.products) && draft.products.length) || (Array.isArray(draft.product_ids) && draft.product_ids.length) ? 'Изменить' : 'Выбрать'}</button>
-              ${(Array.isArray(draft.products) && draft.products.length) || (Array.isArray(draft.product_ids) && draft.product_ids.length) ? '<button type="button" class="btn btn-sm" data-important-action="product-clear">Очистить</button>' : ''}
-            </div>
-          </div>
-        ` : ''}
-        <div class="settings-site-field">
-          <label class="field-label">ЗАГОЛОВОК</label>
-          <input class="control" data-important-field="title" type="text" value="${escapeHtml(draft.title || '')}" maxlength="180" />
-        </div>
-        <div class="settings-site-field promo-messages-editor-text-field">
-          <label class="field-label">ТЕКСТ</label>
-          <textarea class="control promo-messages-editor-textarea" data-important-field="body" rows="12">${escapeHtml(draft.body || '')}</textarea>
-        </div>
-        <div class="important-editor-counts">
-          <div><span>Telegram</span><strong>${draftChannels.includes('telegram') ? Number(channelAvailability.telegram?.recipients || 0) : '—'}</strong><small>получателей</small></div>
-          <div><span>MAX</span><strong>${draftChannels.includes('max') ? Number(channelAvailability.max?.recipients || 0) : '—'}</strong><small>получателей</small></div>
-          <div><span>Сайт</span><strong>${draftChannels.includes('storefront') ? siteAudienceCount : '—'}</strong><small>получателей</small></div>
-        </div>
-        <input type="hidden" data-important-field="is_published" value="${isImportantMessagePublished(draft) ? '1' : '0'}" />
-        <input type="hidden" data-important-field="is_pinned" value="${draftPinned ? '1' : '0'}" />
-      </div>
-    `;
-    const typeRow = elImportantMessagesEditor.querySelector('.important-editor-types .important-action-type-row');
-    if (typeRow) {
-      importantTypeLabelObserver ??= new ResizeObserver(([{ target }]) => fitImportantTypeLabels(target));
-      importantTypeLabelObserver.observe(typeRow);
-      fitImportantTypeLabels(typeRow);
-      document.fonts?.ready.then(() => fitImportantTypeLabels(typeRow));
-    }
-  }
-
-  function renderImportantMessages() {
-    syncImportantMessagesProgressStream();
-    document.querySelectorAll('[data-important-tab]').forEach((button) => {
-      const selected = button.dataset.importantTab === state.importantMessagesTab;
-      button.classList.toggle('is-active', selected);
-      button.setAttribute('aria-selected', String(selected));
-    });
-    renderImportantMessageEditor();
-    if (!elImportantMessagesList) return;
-    const hasImportantMessageDraft = Number(state.importantMessagesEditingId || 0) === 0 && !!state.importantMessageDraft;
-    if (state.importantMessagesLoading && !hasImportantMessageDraft) {
-      elImportantMessagesList.innerHTML = '<div class="empty-hint">Загружаем Promo рассылки...</div>';
-      if (elImportantMessagesEmptyHint) elImportantMessagesEmptyHint.classList.add('hidden');
-      return;
-    }
-    const sourceList = getImportantMessagesRenderList();
-    const search = String(state.importantMessagesSearch || '').trim().toLowerCase();
-    const list = sourceList.filter((item) => {
-      const actionType = normalizeImportantActionType(item);
-      const publicationChannels = Array.isArray(item.publication_channels) ? item.publication_channels : [];
-      if (state.importantMessagesTypeFilters.size && !state.importantMessagesTypeFilters.has(actionType)) return false;
-      if (state.importantMessagesChannelFilters.size && !publicationChannels.some((channel) => state.importantMessagesChannelFilters.has(channel))) return false;
-      if (state.importantMessagesStatusFilters.size && !state.importantMessagesStatusFilters.has(String(item.lifecycle_status || 'draft'))) return false;
-      if (state.importantMessagesVisibilityFilters.size) {
-        const visibility = isImportantMessagePublished(item) && !isImportantMessageHidden(item) ? 'visible' : 'hidden';
-        if (!state.importantMessagesVisibilityFilters.has(visibility)) return false;
-      }
-      if (search && !`${item.title || ''} ${item.body || ''}`.toLowerCase().includes(search)) return false;
-      return true;
-    });
-    const sort = state.importantMessagesSort || 'storefront';
-    list.sort((left, right) => {
-      if (sort === 'title') return String(left.title || '').localeCompare(String(right.title || ''), 'ru');
-      if (sort === 'newest' || sort === 'oldest') {
-        const delta = new Date(left.created_at || 0).getTime() - new Date(right.created_at || 0).getTime();
-        return sort === 'oldest' ? delta : -delta;
-      }
-      if (sort === 'nearest') {
-        const nextStart = (item) => Math.min(...(Array.isArray(item.channel_schedules) ? item.channel_schedules : [])
-          .filter((schedule) => schedule.state === 'pending' && schedule.start_at)
-          .map((schedule) => new Date(schedule.start_at).getTime())
-          .filter(Number.isFinite), Number.MAX_SAFE_INTEGER);
-        return nextStart(left) - nextStart(right);
-      }
-      return Number(left.storefront_sort_order || 0) - Number(right.storefront_sort_order || 0)
-        || Number(right.is_pinned || 0) - Number(left.is_pinned || 0)
-        || Number(right.id || 0) - Number(left.id || 0);
-    });
-    const savedMessages = (Array.isArray(state.importantMessages) ? state.importantMessages : []);
-    if (elImportantMessagesTotalCount) elImportantMessagesTotalCount.textContent = String(savedMessages.length);
-    if (elImportantMessagesPublishedCount) elImportantMessagesPublishedCount.textContent = String(savedMessages.filter((item) => isImportantMessagePublished(item) && !isImportantMessageHidden(item)).length);
-    if (elImportantMessagesLaunchCount) elImportantMessagesLaunchCount.textContent = String(savedMessages.reduce((sum, item) => sum + Number(item.launch_count || 0), 0));
-    if (elImportantMessagesEmptyHint) {
-      elImportantMessagesEmptyHint.classList.toggle('hidden', list.length > 0);
-      elImportantMessagesEmptyHint.textContent = state.importantMessagesTab === 'deleted'
-        ? 'Удалённых кампаний пока нет.' : 'Пока нет Promo рассылок. Нажмите «+», чтобы создать новую рассылку.';
-    }
-    elImportantMessagesList.innerHTML = list.map((item) => {
-      const isDeleted = state.importantMessagesTab === 'deleted';
-      const isPublished = isImportantMessagePublished(item);
-      const isHidden = isImportantMessageHidden(item);
-      const isPinned = isImportantMessagePinned(item);
-      const status = getImportantMessageStatus(item);
-      const itemId = Number(item.id || 0);
-      const isDraftRow = itemId <= 0 && item?.__draft === true;
-      const canEditPhoto = !isDeleted && state.importantMessagesEditingId !== null && Number(state.importantMessagesEditingId || 0) === itemId;
-      const imageUrl = String(item.image_url || item.imageUrl || '').trim();
-      const actionType = normalizeImportantActionType(item);
-      const publicationTypeLabel = actionType === 'promo_code'
-        ? 'Промокод'
-        : actionType === 'product'
-          ? 'Товар'
-          : actionType === 'product_collection'
-            ? 'Подборка'
-            : 'Информация';
-      const publicationTypeIcon = actionType === 'promo_code'
-        ? 'fa-percent'
-        : actionType === 'product'
-          ? 'fa-box'
-          : actionType === 'product_collection'
-            ? 'fa-layer-group'
-            : 'fa-info-circle';
-      const publicationChannels = Array.isArray(item.publication_channels) ? item.publication_channels : [];
-      const hasDeliveryErrors = (Array.isArray(item.channel_schedules) ? item.channel_schedules : [])
-        .some((schedule) => schedule.state === 'failed' || Number(schedule.failed_count || 0) > 0 || schedule.last_error_code);
-      const channelRows = ['storefront', 'telegram', 'max'].map((channel) => {
+  function buildPromoChannelRows(item){
+    const isDeleted=!!item.archived_at,isPublished=isImportantMessagePublished(item),isHidden=isImportantMessageHidden(item);
+    const publicationChannels=Array.isArray(item.publication_channels)?item.publication_channels:[];
+    return ['storefront', 'telegram', 'max'].map((channel) => {
         const isStorefront = channel === 'storefront';
         const schedule = (Array.isArray(item.channel_schedules) ? item.channel_schedules : []).find((entry) => entry.channel === channel) || {};
         const label = isStorefront ? 'Сайт' : channel === 'telegram' ? 'Telegram' : 'MAX';
-        const channelIcon = isStorefront
-          ? (state.importantMessagesSiteIconUrl
-            ? `<img class="important-message-channel-provider-icon" src="${escapeHtml(state.importantMessagesSiteIconUrl)}" alt="" />`
-            : '<i class="fas fa-store" aria-hidden="true"></i>')
-          : `<img class="important-message-channel-provider-icon" src="/static/uploads/auth/${channel === 'telegram' ? 'telegram' : 'max'}-auth.png" alt="" />`;
+        const channelIcon=promoChannelIcon(channel);
         if (!publicationChannels.includes(channel)) {
           return `<div class="important-message-channel-row is-unpublished">
             <strong class="important-message-channel-name">${channelIcon}${label}</strong>
@@ -9306,53 +9155,337 @@
           ${isDeleted ? '<span class="important-message-channel-visibility" aria-hidden="true"><i class="fas fa-eye-slash"></i></span>' : `<button class="icon-btn important-message-channel-visibility" type="button" data-important-action="channel-visibility" data-important-channel="${channel}" ${!isStorefront && !channelVisible && !messengerCanResend ? 'disabled' : ''} title="${escapeHtml(channelActionTitle)}" aria-label="${escapeHtml(channelActionTitle)}"><i class="fas ${channelVisible ? 'fa-eye' : 'fa-eye-slash'}"></i></button>`}
         </div>`;
       }).join('');
-      const lifecycle = String(item.lifecycle_status || 'draft');
-      const lifecycleActions = lifecycle === 'completed'
-        ? '<button class="important-message-card-launch" type="button" data-important-action="launch"><i class="fas fa-play" aria-hidden="true"></i>Старт</button><button class="important-message-card-secondary" type="button" data-important-action="copy">Создать копию</button>'
-        : lifecycle === 'paused'
-          ? '<button class="important-message-card-secondary" type="button" data-important-action="resume"><i class="fas fa-play" aria-hidden="true"></i>Возобновить</button><button class="important-message-card-secondary" type="button" data-important-action="complete"><i class="fas fa-stop" aria-hidden="true"></i>Завершить</button>'
-          : lifecycle === 'scheduled' || lifecycle === 'active'
-            ? '<button class="important-message-card-secondary" type="button" data-important-action="pause"><i class="fas fa-pause" aria-hidden="true"></i>Приостановить</button><button class="important-message-card-secondary" type="button" data-important-action="complete"><i class="fas fa-stop" aria-hidden="true"></i>Завершить</button>'
-            : '<button class="important-message-card-launch" type="button" data-important-action="launch"><i class="fas fa-play" aria-hidden="true"></i>Запустить рассылку</button>';
-      const isPhotoUploading = importantMessagePhotoUploadingIds.has(itemId);
+  }
+  function buildPromoPhoto(draft){
+    return `<div class="promo-inline-photo" data-promo-photo-preview>
+      ${draft.image_url?`<img class="promo-editor-photo" src="${escapeHtml(draft.image_url)}" alt="Фото промо">`:'<div class="promo-photo-empty"><i class="fas fa-image" aria-hidden="true"></i></div>'}
+      <div class="promo-photo-actions">
+        <button class="icon-btn" type="button" data-promo-photo-crop title="Кадрировать" aria-label="Кадрировать"${draft.image_url?'':' disabled'}><i class="fas fa-crop-alt" aria-hidden="true"></i></button>
+        <button class="icon-btn" type="button" data-promo-photo-replace title="${draft.image_url?'Заменить':'Загрузить'}" aria-label="${draft.image_url?'Заменить':'Загрузить'}"><i class="fas fa-upload" aria-hidden="true"></i></button>
+        <button class="icon-btn" type="button" data-promo-photo-remove title="Удалить фото" aria-label="Удалить фото"${draft.image_url?'':' disabled'}><i class="fas fa-trash" aria-hidden="true"></i></button>
+      </div>
+      <input type="file" class="hidden" accept="image/*" data-promo-photo>
+    </div>`;
+  }
+  function syncPromoPhotoPreview(){
+    const node=elImportantMessagesEditor?.querySelector('[data-promo-photo-preview]');
+    if(node && state.importantMessageDraft)node.outerHTML=buildPromoPhoto(state.importantMessageDraft);
+  }
+  async function updatePromoPhoto(file){
+    const owner=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey && tab.type==='campaign-source'),cache=promoScope();
+    if(!owner || importantMessagePhotoUploadingIds.has(Number(owner.id)))return;
+    syncImportantMessageDraftFromForm();persistPromoDraft();
+    const id=Number(owner.id),key=owner.key,imageUrl=state.importantMessageDraft?.image_url;
+    importantMessagePhotoUploadingIds.add(id);
+    elImportantMessagesEditor.querySelectorAll('.promo-photo-actions button').forEach(button=>button.disabled=true);
+    try{
+      if(!file){
+        if(!imageUrl)return;
+        const response=await fetch(imageUrl);if(!response.ok)throw new Error('PHOTO_READ_FAILED');
+        const blob=await response.blob();file=new File([blob],'promo-photo',{type:blob.type});
+      }
+      const cropped=await cropBannerCover(file,{aspectRatio:3/4,outputWidth:1200,title:'Фото промо',cornerRadius:30});
+      if(!cropped || cache.namespace!==promoScope().namespace || !tabsState.tabs.includes(owner))return;
+      const uploaded=await uploadTenantAsset('important_message_image',cropped);
+      if(cache.namespace!==promoScope().namespace || !tabsState.tabs.includes(owner))return;
+      owner.sourceDraft={...owner.sourceDraft,image_url:uploaded.url};
+      if(tabsState.activeKey===key){state.importantMessageDraft.image_url=uploaded.url;syncPromoPhotoPreview();}
+
+    }catch(error){alert('Не удалось подготовить фото: '+error.message);}
+    finally{importantMessagePhotoUploadingIds.delete(id);if(tabsState.activeKey===key)syncPromoPhotoPreview();}
+  }
+
+  function renderImportantMessageEditor() {
+    elImportantMessagesEditor?.querySelector('.promo-button-settings')?.__marketingButtonEditor?.destroy();
+    const promoTab=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey);
+    if(promoTab?.type?.startsWith('promo-')){renderPromoAux(promoTab);return;}
+    if (!elImportantMessagesEditor) return;
+    const isImportantMessagesView = promoTab?.type==='campaign-source' || (!promoTab && state.currentView === 'important-messages' && state.importantMessagesTab !== 'deleted');
+    const selectedId = Number(state.importantMessagesSelectedId || 0);
+    const selected = selectedId > 0
+      ? state.importantMessages.find((item) => Number(item?.id || 0) === selectedId)
+      : null;
+    const isEditing = state.importantMessagesEditingId !== null;
+    const importantProductPickerOpen = state.discountPickerLevel === 'products'
+      && (state.discountPickerTarget === 'important_message_product' || state.discountPickerTarget === 'important_message_products' || state.discountPickerTarget === 'promo_button');
+    const importantCustomerPickerOpen = state.discountPickerLevel === 'customers'
+      && state.discountPickerTarget === 'important_message_customers';
+    const importantPickerOpen = importantProductPickerOpen || importantCustomerPickerOpen;
+    if (elImportantMessagesRightWrap) {
+      elImportantMessagesRightWrap.classList.toggle('hidden', !isImportantMessagesView || importantPickerOpen);
+    }
+    if (elImportantMessagesFooter) {
+      elImportantMessagesFooter.classList.toggle('hidden', !isImportantMessagesView || importantPickerOpen || (!isEditing && !selected));
+    }
+    if (elImportantMessagesFooterEdit) elImportantMessagesFooterEdit.classList.toggle('hidden', !isImportantMessagesView || isEditing || !selected);
+    if (elImportantMessagesFooterCancel) elImportantMessagesFooterCancel.classList.toggle('hidden', !isImportantMessagesView || !isEditing);
+    if (elImportantMessagesFooterSave) elImportantMessagesFooterSave.classList.toggle('hidden', !isImportantMessagesView || !isEditing);
+    const editorCampaign = isEditing ? getImportantMessageDraft(state.importantMessagesEditingId) : selected;
+    const lifecycle = String(editorCampaign?.lifecycle_status || 'draft');
+    if (elImportantMessagesFooterPause) elImportantMessagesFooterPause.classList.toggle('hidden', isEditing || !['scheduled', 'active'].includes(lifecycle));
+    if (elImportantMessagesFooterResume) elImportantMessagesFooterResume.classList.toggle('hidden', isEditing || lifecycle !== 'paused');
+    if (elImportantMessagesFooterComplete) elImportantMessagesFooterComplete.classList.toggle('hidden', isEditing || !['scheduled', 'active', 'paused'].includes(lifecycle));
+    if (elImportantMessagesFooterCopy) elImportantMessagesFooterCopy.classList.toggle('hidden', isEditing || lifecycle !== 'completed');
+    if (elImportantMessagesFooterStart) elImportantMessagesFooterStart.classList.toggle('hidden', isEditing || lifecycle !== 'completed');
+    document.getElementById('promoFooterDelete')?.classList.toggle('hidden',!Number(editorCampaign?.id));
+    if (!isImportantMessagesView) return;
+    if (!isEditing) {
+      if (selected) {
+        elImportantMessagesEditor.innerHTML = `
+          <div class="promo-messages-editor-form">
+            <div class="settings-site-field">
+              <label class="field-label">ЗАГОЛОВОК</label>
+              <div class="control promo-messages-editor-readonly">${escapeHtml(selected.title || 'Без заголовка')}</div>
+            </div>
+            <div class="settings-site-field">
+              <label class="field-label">ТЕКСТ</label>
+              <div class="control promo-messages-editor-readonly promo-messages-editor-readonly-body">${escapeHtml(String(selected.body || ''))}</div>
+            </div>
+          </div>
+        `;
+        return;
+      }
+      elImportantMessagesEditor.innerHTML = `
+        <div class="promo-messages-editor-empty">
+          <div class="empty-title">Выберите сообщение слева или нажмите «+»</div>
+          <div class="empty-text">Здесь откроется форма для создания Promo рассылки.</div>
+        </div>
+      `;
+      return;
+    }
+    const draft = getImportantMessageDraft(state.importantMessagesEditingId);
+    const draftPinned = isImportantMessagePinned(draft);
+    draft.button ||= {enabled:['product','product_collection'].includes(normalizeImportantActionType(draft)) || Boolean(draft.link_url),text:'Подробнее',color:'#ff6b00',textColor:'#ffffff',action:normalizeImportantActionType(draft)==='product'?{type:'product',id:Number(draft.product_id)}:normalizeImportantActionType(draft)==='product_collection'?{type:'collection',ids:draft.product_ids || []}:draft.link_url?{type:'link',url:draft.link_url}:{type:'none'}};
+    state.importantMessageDraft.button=draft.button;
+    const draftActionType = (draft.promo_code_mode && draft.promo_code_mode!=='none') || draft.promo_code ? 'promo_code' : 'none';
+    const normalizedDraftPromoMode = normalizeImportantPromoMode(draft.promo_code_mode || (draft.promo_code ? 'shared' : 'none'));
+    const draftPromoMode = draftActionType === 'promo_code' && normalizedDraftPromoMode === 'none'
+      ? 'shared'
+      : normalizedDraftPromoMode;
+    const draftPromoSource = getImportantPromoDraftSource(draft);
+    const uniqueAvailableCount = Math.max(0, Number(draftPromoSource?.available_codes_count || 0));
+    const uniqueAudienceCount = Math.max(0, Number(state.importantMessagesAudienceCount || 0));
+    const uniqueGenerateDefault = Math.max(1, Math.min(500, uniqueAudienceCount - uniqueAvailableCount));
+    const draftChannels = Array.isArray(draft.publication_channels)
+      ? draft.publication_channels
+      : ['storefront'];
+    const channelAvailability = state.importantMessagesAudience || {};
+    const siteAudience = getImportantChannelAudience(draft, 'storefront');
+    const siteAudienceCount = siteAudience.recipient_mode === 'selected'
+      ? siteAudience.recipient_ids.length
+      : Math.max(0, Number(channelAvailability.site?.recipients || 0));
+    const existingSchedules = Array.isArray(draft.channel_schedules) ? draft.channel_schedules : [];
+    const scheduleRowsHtml = draftChannels.map((channel) => {
+      const schedule = existingSchedules.find((item) => item.channel === channel) || {};
+      const label = channel === 'storefront' ? 'Сайт' : channel === 'telegram' ? 'Telegram' : 'MAX';
+      const icon = channel === 'storefront' ? 'fa-store' : channel === 'telegram' ? 'fa-paper-plane' : 'fa-comment';
+      const startMode = schedule.start_mode === 'scheduled' ? 'scheduled' : 'immediate';
+      const endMode = schedule.end_mode === 'scheduled' ? 'scheduled' : 'none';
       return `
-      <div class="order-row important-message-preview-row${itemId > 0 && itemId === Number(state.importantMessagesSelectedId || 0) ? ' is-selected' : ''}" data-important-id="${itemId}">
-        <div class="important-message-card-main"${itemId > 0 && !isDeleted ? ' draggable="true"' : ''}>
-          <div class="important-message-card-summary">
-            <div class="important-message-preview-media ${isPhotoUploading ? 'is-loading' : ''}" title="${isPhotoUploading ? 'Загружается фото' : 'Открыть Promo рассылку'}">
-              ${isPhotoUploading ? '<div class="important-message-preview-media-loading" aria-hidden="true"><span></span></div>' : (imageUrl ? `<img class="important-message-preview-media-img" src="${escapeHtml(imageUrl)}" alt="" />` : '<div class="important-message-preview-media-fallback"><i class="fas fa-image"></i></div>')}
-              ${canEditPhoto ? `<div class="important-message-preview-media-actions" data-important-action="photo-upload" title="${imageUrl ? 'Заменить изображение' : 'Загрузить изображение'}" aria-label="${imageUrl ? 'Заменить изображение' : 'Загрузить изображение'}" role="button" tabindex="0">${isPhotoUploading ? '' : (imageUrl ? '<button class="important-message-preview-media-action" type="button" data-important-action="photo-upload" title="Заменить изображение" aria-label="Заменить изображение"><i class="fas fa-download"></i></button>' : '<button class="important-message-preview-media-upload" type="button" data-important-action="photo-upload" title="Загрузить изображение" aria-label="Загрузить изображение"><i class="fas fa-download"></i></button>')}</div>` : ''}
-              ${canEditPhoto && imageUrl && !isPhotoUploading ? '<button class="important-message-preview-media-remove" type="button" data-important-action="photo-remove" title="Удалить изображение" aria-label="Удалить изображение"><i class="fas fa-times"></i></button>' : ''}
-            </div>
-            <div class="important-message-preview-content">
-              <div class="important-message-preview-type"><i class="fas ${publicationTypeIcon}" aria-hidden="true"></i><span>${escapeHtml(publicationTypeLabel)}</span></div>
-              <div class="order-row-title important-message-preview-title"><span class="important-message-preview-title-text">${escapeHtml(item.title || 'Без заголовка')}</span>${isPublished && isPinned ? '<span class="important-message-preview-pin" title="Закреплено" aria-label="Закреплено"><i class="fas fa-thumbtack"></i></span>' : ''}</div>
-              <div class="order-row-subtitle important-message-preview-body">${escapeHtml(String(item.body || ''))}</div>
-              ${actionType === 'product_collection' ? `<div class="important-message-preview-selection">${escapeHtml(getImportantProductCollectionSummaryText(item))}</div>` : ''}
-            </div>
+        <div class="important-schedule-channel" data-important-schedule-channel="${channel}">
+          <button class="important-schedule-channel-toggle" type="button" data-important-schedule-toggle aria-expanded="false">
+            <span><i class="fas ${icon}" aria-hidden="true"></i>${label}</span><i class="fas fa-chevron-down" aria-hidden="true"></i>
+          </button>
+          <div class="important-schedule-channel-body">
+            <label><span>Начало</span><select class="control" data-important-schedule-start-mode><option value="immediate"${startMode === 'immediate' ? ' selected' : ''}>Сразу</option><option value="scheduled"${startMode === 'scheduled' ? ' selected' : ''}>По расписанию</option></select></label>
+            <label class="${startMode === 'scheduled' ? '' : 'hidden'}" data-important-schedule-start-wrap><span>Дата начала</span><input class="control" type="datetime-local" data-important-schedule-start value="${escapeHtml(schedule.start_local || formatImportantScheduleLocal(schedule.start_at))}" /></label>
+            <label><span>Завершение</span><select class="control" data-important-schedule-end-mode><option value="none"${endMode === 'none' ? ' selected' : ''}>Без даты</option><option value="scheduled"${endMode === 'scheduled' ? ' selected' : ''}>По расписанию</option></select></label>
+            <label class="${endMode === 'scheduled' ? '' : 'hidden'}" data-important-schedule-end-wrap><span>Дата завершения</span><input class="control" type="datetime-local" data-important-schedule-end value="${escapeHtml(schedule.end_local || formatImportantScheduleLocal(schedule.end_at))}" /></label>
+            ${channel === 'storefront' ? '' : `<label><span>После завершения</span><select class="control" data-important-schedule-end-action><option value="keep"${schedule.end_action !== 'delete' ? ' selected' : ''}>Оставить сообщения</option><option value="delete"${schedule.end_action === 'delete' ? ' selected' : ''}>Попытаться удалить</option></select></label>`}
           </div>
-          <input class="hidden" type="file" data-important-list-photo-input accept="image/png,image/jpeg,image/webp,image/*" />
-          <div class="important-message-preview-controls">
-            ${isDraftRow || isDeleted ? '' : `<button class="icon-btn important-message-preview-pin-btn ${isPinned ? 'is-active' : ''}" type="button" data-important-action="pin" title="${isPinned ? 'Открепить' : 'Закрепить'}" aria-label="${isPinned ? 'Открепить' : 'Закрепить'}"><i class="fas fa-thumbtack"></i></button>`}
-            <div class="important-message-preview-icon-actions">
-              ${isDraftRow || isDeleted ? '' : '<button class="icon-btn important-message-preview-edit-btn" type="button" data-important-action="edit" title="Редактировать" aria-label="Редактировать"><i class="fas fa-pen"></i></button>'}
-            </div>
+        </div>`;
+    }).join('');
+    elImportantMessagesEditor.innerHTML = `
+      <div class="promo-messages-editor-form">
+        ${buildPromoPhoto(draft)}
+        <div class="settings-site-field important-editor-channels">
+          <label class="field-label">КАНАЛЫ ПУБЛИКАЦИИ</label>
+          <div class="important-channel-recipient-list">
+            ${[
+              ['storefront', 'Сайт'],
+              ['telegram', 'Telegram'],
+              ['max', 'MAX']
+            ].map(([channel, label]) => {
+              const status = channel === 'storefront' ? { connected: true } : channelAvailability[channel];
+              const connected = status?.connected === true;
+              const pickerButton = `<button type="button" class="shop-chip-btn" data-important-action="recipient-picker" data-recipient-channel="${channel}"${connected ? '' : ' disabled'}>Выбрать получателей</button>`;
+              const hint = channel === 'storefront' ? '' : (status ? (connected ? '' : `${label}: бот не подключён`) : `${label}: проверка подключения…`);
+              if (channel === 'storefront') {
+                const selected = draftChannels.includes(channel);
+                return `
+                  <div class="important-channel-recipient-group"><div class="shop-chip-btn important-channel-choice important-channel-choice-storefront${selected ? ' is-active' : ''}">
+                    <label class="important-channel-choice-main">
+                      <input class="product-row-select-input" type="checkbox" data-important-channel="${channel}"${selected ? ' checked' : ''} /><span class="product-row-select-box" aria-hidden="true"></span>
+                      ${label}
+                    </label>
+                    <label class="important-channel-choice-main promo-channel-push${selected?'':' is-disabled'}">
+                      <input data-important-field="web_push_enabled" class="product-row-select-input" type="checkbox"${draft.web_push_enabled ? ' checked' : ''}${selected ? '' : ' disabled'} /><span class="product-row-select-box" aria-hidden="true"></span>
+                      <span>push</span>
+                    </label>
+                    <label class="important-channel-choice-main promo-channel-banner${selected?'':' is-disabled'}" title="Получатели и расписание канала «Сайт»">
+                      <input class="product-row-select-input" type="checkbox" data-important-field="use_as_banner"${draft.use_as_banner?' checked':''}${selected?'':' disabled'} /><span class="product-row-select-box" aria-hidden="true"></span><span>Баннер</span>
+                    </label>
+                  </div>${pickerButton}</div>
+                `;
+              }
+              return `
+              <div class="important-channel-recipient-group"><label class="shop-chip-btn important-channel-choice${draftChannels.includes(channel) && connected ? ' is-active' : ''}${connected ? '' : ' is-disabled'}"${hint ? ` title="${escapeHtml(hint)}"` : ''}>
+                <input class="product-row-select-input" type="checkbox" data-important-channel="${channel}"${draftChannels.includes(channel) && connected ? ' checked' : ''}${connected ? '' : ' disabled'} /><span class="product-row-select-box" aria-hidden="true"></span>
+                ${label}
+              </label>${pickerButton}</div>
+            `;
+            }).join('')}
           </div>
         </div>
-        <div class="important-message-card-publication">
-          <div class="important-message-publication-summary">
-            <div class="important-message-publication-status"><div class="important-message-preview-status ${status.className}"><span aria-hidden="true">●</span>${status.text}</div></div>
-            ${isDeleted ? '<div class="important-message-card-lifecycle-actions"><button class="important-message-card-secondary" type="button" data-important-action="restore">Восстановить</button></div>' : isDraftRow ? '' : `<div class="important-message-card-lifecycle-actions">${lifecycleActions}<button class="important-message-card-secondary" type="button" data-important-action="delete" title="Перенести в удалённые"><i class="fas fa-trash" aria-hidden="true"></i>Удалить</button></div>`}
-          </div>
-          ${hasDeliveryErrors ? '<div class="important-message-delivery-warning"><i class="fas fa-exclamation-triangle" aria-hidden="true"></i>Есть ошибки доставки</div>' : ''}
-          <div class="important-message-channel-list">
-            <div class="important-message-channel-columns" aria-hidden="true"><span>Канал</span><span>Аудитория</span><span>Старт и окончание</span><span></span></div>
-            ${channelRows || '<div class="important-message-channel-empty">Каналы не выбраны</div>'}
-          </div>
+        <div class="settings-site-field important-editor-schedule">
+          <label class="field-label">РАСПИСАНИЕ ПУБЛИКАЦИИ</label>
+          <div class="field-hint">Время магазина: ${escapeHtml(state.importantMessagesTimezone)}</div>
+          <div class="important-schedule-list">${scheduleRowsHtml}</div>
         </div>
+        <div class="settings-site-field important-editor-types">
+          <input data-important-field="action_type" type="hidden" value="${draftActionType}" />
+          <input data-important-field="promo_code_mode" type="hidden" value="${escapeHtml(draftPromoMode)}" />
+          <input data-important-field="promo_discount_id" type="hidden" value="${escapeHtml(draft.promo_discount_id || '')}" />
+          <input data-important-field="promo_code_id" type="hidden" value="${escapeHtml(draft.promo_code_id || '')}" />
+        </div>
+        ${true ? `
+          <div class="settings-site-field">
+            <label class="field-label">ПРОМОКОД</label>
+            <div class="important-promo-mode-row">
+              <button type="button" class="shop-chip-btn important-promo-mode-btn${draftPromoMode==='none'?' is-active':''}" data-important-action="promo-clear">Без промокода</button>
+              <button type="button" class="shop-chip-btn important-promo-mode-btn${draftPromoMode!=='none'?' is-active':''}" data-important-action="promo-picker">${draftPromoMode!=='none'?'Изменить промокод':'Выбрать промокод'}</button>
+            </div>
+            ${draftPromoMode!=='none'?`<div class="important-promo-source-summary"><span>${escapeHtml(getImportantPromoSummaryText(draft))}</span></div>`:''}
+            ${draftPromoMode === 'unique' ? `
+              <div class="important-promo-generate-row">
+                <span>Клиентов: ${uniqueAudienceCount || '...'} · доступно кодов: ${uniqueAvailableCount}</span>
+                <input class="control" data-important-field="promo_generate_count" type="number" min="1" max="500" step="1" value="${uniqueGenerateDefault}" />
+                <button type="button" class="btn btn-sm" data-important-action="promo-generate">Сгенерировать</button>
+              </div>
+            ` : ''}
+          </div>
+        ` : ''}
+        <div class="settings-site-field">
+          <label class="field-label">ЗАГОЛОВОК</label>
+          <input class="banner-title-input" data-important-field="title" type="text" value="${escapeHtml(draft.title || '')}" maxlength="180" />
+        </div>
+        <div class="settings-site-field">
+          <label class="field-label">ТЕКСТ</label>
+          <textarea class="banner-description-input" data-important-field="body" rows="1">${escapeHtml(draft.body || '')}</textarea>
+        </div>
+        <div class="important-editor-counts">
+          <div><span>Telegram</span><strong>${draftChannels.includes('telegram') ? Number(channelAvailability.telegram?.recipients || 0) : '—'}</strong><small>получателей</small></div>
+          <div><span>MAX</span><strong>${draftChannels.includes('max') ? Number(channelAvailability.max?.recipients || 0) : '—'}</strong><small>получателей</small></div>
+          <div><span>Сайт</span><strong>${draftChannels.includes('storefront') ? siteAudienceCount : '—'}</strong><small>получателей</small></div>
+        </div>
+        <div class="promo-editor-channel-summary" data-important-id="${Number(draft.id || 0)}"><div class="important-message-channel-columns"><span>Канал</span><span>Аудитория</span><span>Старт и окончание</span><span></span></div>${buildPromoChannelRows(draft)}</div>
+        <input type="hidden" data-important-field="is_published" value="${isImportantMessagePublished(draft) ? '1' : '0'}" />
+        <input type="hidden" data-important-field="is_pinned" value="${draftPinned ? '1' : '0'}" />
       </div>
     `;
-    }).join('');
+    const buttonHost=document.createElement('div');buttonHost.className='promo-button-settings';
+    const bodyField=elImportantMessagesEditor.querySelector('[data-important-field="body"]').closest('.settings-site-field');
+    bodyField.after(buttonHost);
+    mountMarketingButtonEditor(buttonHost,()=>state.importantMessageDraft,'promo_button',true);
+    const form=buttonHost.parentElement,titleField=form.querySelector('[data-important-field="title"]').closest('.settings-site-field');
+    form.querySelector('.important-editor-types').before(titleField,bodyField,buttonHost);
+    form.querySelector('.important-editor-counts').before(form.querySelector('.important-editor-channels'),form.querySelector('.important-editor-schedule'));
+    adjustBannerDescriptionHeight(elImportantMessagesEditor.querySelector('[data-important-field="body"]'));
+    persistPromoDraft();
+  }
+
+  function renderImportantMessages() {
+    syncImportantMessagesProgressStream();
+    document.querySelectorAll('[data-important-tab]').forEach((button) => {
+      const selected = button.dataset.importantTab === state.importantMessagesTab;
+      button.classList.toggle('is-active', selected);
+      button.setAttribute('aria-selected', String(selected));
+    });
+    renderImportantMessageEditor();
+    if (!elImportantMessagesList) return;
+    document.querySelectorAll('[data-promo-nav]').forEach(button=>button.classList.toggle('is-active',button.dataset.promoNav===state.importantMessagesTab));
+    if(state.importantMessagesTab==='events'){void renderPromoJournal();return;}
+    const hasImportantMessageDraft = Number(state.importantMessagesEditingId || 0) === 0 && !!state.importantMessageDraft;
+    if (state.importantMessagesLoading && !hasImportantMessageDraft) {
+      elImportantMessagesList.innerHTML = '<div class="empty-hint">Загружаем Promo рассылки...</div>';
+      if (elImportantMessagesEmptyHint) elImportantMessagesEmptyHint.classList.add('hidden');
+      return;
+    }
+    const sourceList = getImportantMessagesRenderList();
+    const search = String(state.importantMessagesSearch || '').trim().toLowerCase();
+    const list = sourceList.filter((item) => {
+      const actionType = normalizeImportantActionType(item);
+      const publicationChannels = Array.isArray(item.publication_channels) ? item.publication_channels : [];
+      if (state.importantMessagesTypeFilters.size && !state.importantMessagesTypeFilters.has(actionType)) return false;
+      if (state.importantMessagesChannelFilters.size && !publicationChannels.some((channel) => state.importantMessagesChannelFilters.has(channel))) return false;
+      if (state.importantMessagesStatusFilters.size && !state.importantMessagesStatusFilters.has(String(item.lifecycle_status || 'draft'))) return false;
+      if (state.importantMessagesVisibilityFilters.size) {
+        const visibility = isImportantMessagePublished(item) && !isImportantMessageHidden(item) ? 'visible' : 'hidden';
+        if (!state.importantMessagesVisibilityFilters.has(visibility)) return false;
+      }
+      if (search && !`${item.title || ''} ${item.body || ''}`.toLowerCase().includes(search)) return false;
+      return true;
+    });
+    const sort = state.importantMessagesSort || 'storefront';
+    list.sort((left, right) => {
+      const pinDelta=Number(isImportantMessagePinned(right))-Number(isImportantMessagePinned(left));
+      if(pinDelta)return pinDelta;
+      if(isImportantMessagePinned(left))return Number(left.storefront_sort_order || 0)-Number(right.storefront_sort_order || 0) || Number(left.id)-Number(right.id);
+      if (sort === 'title') return String(left.title || '').localeCompare(String(right.title || ''), 'ru');
+      if (sort === 'newest' || sort === 'oldest') {
+        const delta = new Date(left.created_at || 0).getTime() - new Date(right.created_at || 0).getTime();
+        return sort === 'oldest' ? delta : -delta;
+      }
+      if (sort === 'nearest') {
+        const nextStart = (item) => Math.min(...(Array.isArray(item.channel_schedules) ? item.channel_schedules : [])
+          .filter((schedule) => schedule.state === 'pending' && schedule.start_at)
+          .map((schedule) => new Date(schedule.start_at).getTime())
+          .filter(Number.isFinite), Number.MAX_SAFE_INTEGER);
+        return nextStart(left) - nextStart(right);
+      }
+      return Number(left.storefront_sort_order || 0) - Number(right.storefront_sort_order || 0)
+        || Number(right.is_pinned || 0) - Number(left.is_pinned || 0)
+        || Number(right.id || 0) - Number(left.id || 0);
+    });
+    const savedMessages = (Array.isArray(state.importantMessages) ? state.importantMessages : []);
+    if (elImportantMessagesTotalCount) elImportantMessagesTotalCount.textContent = String(savedMessages.length);
+    if (elImportantMessagesPublishedCount) elImportantMessagesPublishedCount.textContent = String(savedMessages.filter((item) => isImportantMessagePublished(item) && !isImportantMessageHidden(item)).length);
+    if (elImportantMessagesLaunchCount) elImportantMessagesLaunchCount.textContent = String(savedMessages.reduce((sum, item) => sum + Number(item.launch_count || 0), 0));
+    if (elImportantMessagesEmptyHint) {
+      elImportantMessagesEmptyHint.classList.toggle('hidden', list.length > 0);
+      elImportantMessagesEmptyHint.textContent = state.importantMessagesTab === 'deleted'
+        ? 'Удалённых кампаний пока нет.' : 'Пока нет Promo рассылок. Нажмите «+», чтобы создать новую рассылку.';
+    }
+    elImportantMessagesList.innerHTML = '<table class="settings-print-api-table promo-list-table"><thead><tr><th>Фото</th><th>Название</th><th>Тип</th><th>Статус</th><th>Каналы</th><th title="Просмотры"><i class="fas fa-eye"></i></th><th title="Нравится"><i class="fas fa-thumbs-up"></i></th><th title="Не нравится"><i class="fas fa-thumbs-down"></i></th><th>Действия</th></tr></thead><tbody>'+list.map((item) => {
+      const isDeleted = state.importantMessagesTab === 'deleted';
+      const isPinned = isImportantMessagePinned(item);
+      const status = getImportantMessageStatus(item);
+      const itemId = Number(item.id || 0);
+      const isDraftRow = itemId <= 0 && item?.__draft === true;
+      const imageUrl = String(item.image_url || item.imageUrl || '').trim();
+      const actionType = normalizeImportantActionType(item);
+      const publicationTypeLabel = actionType === 'promo_code'
+        ? 'Промокод'
+        : actionType === 'product'
+          ? 'Товар'
+          : actionType === 'product_collection'
+            ? 'Подборка'
+            : 'Информация';
+      const publicationChannels = Array.isArray(item.publication_channels) ? item.publication_channels : [];
+      const lifecycle = String(item.lifecycle_status || 'draft');
+      const actionButton=(action,icon,title,active=false)=>`<button class="icon-btn${active?' is-active':''}" type="button" data-important-action="${action}" title="${title}" aria-label="${title}"${isDraftRow?' disabled':''}><i class="fas fa-${icon}" aria-hidden="true"></i></button>`;
+      const pauseAction=lifecycle==='paused'?'resume':['active','scheduled'].includes(lifecycle)?'pause':'launch';
+      const channels=publicationChannels.map(channel=>`<span class="promo-channel-icon" title="${channel==='storefront'?'Сайт':channel==='telegram'?'Telegram':'MAX'}">${promoChannelIcon(channel)}</span>`).join('');
+      const stats=promoStats.get(itemId) || {};
+      return `<tr class="promo-list-row${isPinned?' is-pinned':''}" data-important-id="${itemId}"${itemId>0 && !isPinned && !isDeleted?' draggable="true"':''}>
+        <td><button class="important-message-preview-media promo-table-thumb" type="button" title="Предпросмотр" aria-label="Предпросмотр">${imageUrl?`<img src="${escapeHtml(imageUrl)}" alt="">`:'<i class="fas fa-image"></i>'}${isPinned?'<span class="promo-thumb-pin" title="Закреплено"><i class="fas fa-thumbtack" aria-hidden="true"></i></span>':''}</button></td>
+        <td class="promo-table-title" title="${escapeHtml(item.title || 'Новое промо')}"><strong>${escapeHtml(item.title || 'Новое промо')}</strong></td>
+        <td>${escapeHtml(publicationTypeLabel)}</td><td><span class="${status.className}">${status.text}</span></td>
+        <td><div class="promo-table-channels">${channels}</div></td>
+        ${['views','likes','dislikes'].map(key=>`<td><button class="promo-stat-value" type="button" data-important-action="stats" data-promo-stat="${key}" title="Статистика">${Number(stats[key] || 0)}</button></td>`).join('')}
+        <td><div class="promo-table-actions">${isDeleted?actionButton('restore','undo','Восстановить')+actionButton('permanent','trash','Удалить окончательно'):actionButton('pin','thumbtack',isPinned?'Открепить':'Закрепить',isPinned)+actionButton(pauseAction,lifecycle==='active'||lifecycle==='scheduled'?'pause':'play',lifecycle==='paused'?'Возобновить':lifecycle==='active'||lifecycle==='scheduled'?'Приостановить':'Запустить')+actionButton('delete','trash','В архив')}</div></td>
+      </tr>`;
+    }).join('')+'</tbody></table>';
   }
 
   function normalizeImportantMessagesEnabled(value) {
@@ -10329,7 +10462,31 @@
     syncBannerToolbar();
   }
 
+  let promoFilterOptions=[],promoFilterScope='',promoFilterLoading='';
+  function syncPromoJournalToolbar(){
+    const host=document.getElementById('bannerToolbarControls');if(!host)return;
+    host.classList.remove('hidden');elImportantMessagesSearchWrap?.classList.add('hidden');elImportantMessagesFilterWrap?.classList.add('hidden');elImportantMessagesSwitchWrap?.classList.add('hidden');elAddBtn?.classList.add('hidden');
+    if(elToolbarText)elToolbarText.textContent='Журнал событий';
+    const input=host.querySelector('[data-banner-search]');if(document.activeElement!==input)input.value=promoEventFilters.q;input.placeholder='Название, имя, телефон, ID';
+    const cache=promoScope(),scope=cache.namespace;
+    if(promoFilterScope!==scope && promoFilterLoading!==scope){
+      promoFilterLoading=scope;promoFilterOptions=[];
+      void cache.get('journal-filter-options').then(cached=>{if(cached && scope===promoScope().namespace){promoFilterOptions=cached;if(isPromoJournalView())syncPromoJournalToolbar();}return apiJson('/api/admin/important-messages/events/filters');}).then(async result=>{if(scope!==promoScope().namespace)return;promoFilterOptions=result.data;promoFilterScope=scope;await cache.set('journal-filter-options',result.data);if(isPromoJournalView())syncPromoJournalToolbar();}).catch(error=>{console.error(error);showToast('Не удалось загрузить фильтр промо');}).finally(()=>{if(promoFilterLoading===scope)promoFilterLoading='';});
+    }
+    const signature='promos:'+JSON.stringify([promoEventFilters,promoFilterOptions]);if(signature===bannerToolbarSignature)return;bannerToolbarSignature=signature;
+    const select=(key,title,options)=>`<label class="field-label">${title}<select class="control" data-banner-table-filter="${key}"><option value="">Все</option>${options.map(([value,label])=>`<option value="${escapeHtml(String(value))}"${String(promoEventFilters[key])===String(value)?' selected':''}>${escapeHtml(label)}</option>`).join('')}</select></label>`;
+    let markup=select('period','Период',[['today','Сегодня'],['yesterday','Вчера'],['week','Последние 7 дней'],['month','Последние 30 дней'],['custom','Свой диапазон']]);
+    if(promoEventFilters.period==='custom')markup+=`<label class="field-label">С даты<input class="control" type="date" data-banner-table-filter="from" value="${escapeHtml(promoEventFilters.from)}"></label><label class="field-label">По дату включительно<input class="control" type="date" data-banner-table-filter="to" value="${escapeHtml(promoEventFilters.to)}"></label>`;
+    markup+=select('content_type','Тип промо',[['none','Информация'],['promo_code','Промокод'],['product','Товар'],['product_collection','Подборка']]);
+    markup+=select('event_type','Событие',Object.entries(promoEventLabels));
+    markup+=select('visitor_type','Посетитель',[['customer','Клиент'],['guest','Гость'],['anonymous','Аноним'],['unknown','Тип не записан']]);
+    markup+=select('message_id','Промо',promoFilterOptions.map(row=>[row.message_id,row.title]));
+    const menu=host.querySelector('[data-banner-filter-menu]');menu.innerHTML=markup+'<button type="button" class="btn" data-banner-filter-reset>Сбросить фильтры</button>';syncDiscountEditorCustomSelects(menu,'select');
+    host.querySelector('[data-banner-filter-toggle]').dataset.filterCount=String(['period','content_type','event_type','visitor_type','message_id'].filter(key=>promoEventFilters[key]).length);
+    host.querySelector('[data-banner-sort-menu]').innerHTML=[['newest','Сначала новые'],['oldest','Сначала старые']].map(([value,label])=>`<button class="cl-sort-option${promoEventFilters.sort===value?' is-active':''}" type="button" data-banner-table-sort="${value}">${label}</button>`).join('');
+  }
   function syncBannerToolbar(force=false) {
+    if(isPromoJournalView()){syncPromoJournalToolbar();return;}
     const host=document.getElementById('bannerToolbarControls');if(!host)return;
     const visible=state.currentView==='banners';host.classList.toggle('hidden',!visible);
     elBannersSwitchWrap?.classList.toggle('hidden',!visible || state.bannerJournalOpen===true || state.bannerArchiveOpen===true);
@@ -10380,15 +10537,16 @@
     host.querySelector('[data-banner-sort-menu]').innerHTML=sorts.map(([value,label])=>`<button type="button" class="cl-sort-option${filters.sort===value?' is-active':''}" data-banner-table-sort="${value}">${label}</button>`).join('');
   }
   function refreshBannerTable() {
+    if(isPromoJournalView()){promoJournalGeneration++;promoJournalKey='';syncPromoJournalToolbar();void renderPromoJournal();return;}
     clearTimeout(bannerSearchTimer);
     if(state.currentView!=='banners')return;
     syncBannerToolbar();
     if(state.bannerJournalOpen)void openBannerJournal().catch(error=>{console.error(error);showToast('Не удалось загрузить события');});
     else renderBannerList();
   }
-  function bannerJournalQuery() {
-    const filters=bannerEventFilters,query=new URLSearchParams();
-    for(const key of ['q','content_type','event_type','visitor_type','banner_id','sort'])if(filters[key])query.set(key,filters[key]);
+  function bannerJournalQuery(filters=bannerEventFilters) {
+    const query=new URLSearchParams();
+    for(const key of ['q','content_type','event_type','visitor_type','banner_id','message_id','sort'])if(filters[key])query.set(key,filters[key]);
     let from=null,to=null;
     if(filters.period==='custom'){
       if(filters.from)from=new Date(filters.from+'T00:00:00');
@@ -10406,16 +10564,16 @@
   bannerTableToolbar?.addEventListener('submit',event=>event.preventDefault());
   bannerTableToolbar?.addEventListener('input',event=>{
     if(!event.target.matches('[data-banner-search]'))return;
-    const filters=state.bannerJournalOpen?bannerEventFilters:bannerListFilters;filters.q=event.target.value.trim();
+    const filters=isPromoJournalView()?promoEventFilters:state.bannerJournalOpen?bannerEventFilters:bannerListFilters;filters.q=event.target.value.trim();
     clearTimeout(bannerSearchTimer);bannerSearchTimer=setTimeout(refreshBannerTable,250);
   });
   bannerTableToolbar?.addEventListener('change',event=>{
     const key=event.target.dataset.bannerTableFilter;if(!key)return;
-    const filters=state.bannerJournalOpen?bannerEventFilters:bannerListFilters;filters[key]=event.target.value;
+    const filters=isPromoJournalView()?promoEventFilters:state.bannerJournalOpen?bannerEventFilters:bannerListFilters;filters[key]=event.target.value;
     refreshBannerTable();
   });
   bannerTableToolbar?.addEventListener('click',event=>{
-    const host=bannerTableToolbar,filters=state.bannerJournalOpen?bannerEventFilters:bannerListFilters;
+    const host=bannerTableToolbar,filters=isPromoJournalView()?promoEventFilters:state.bannerJournalOpen?bannerEventFilters:bannerListFilters;
     const searchToggle=event.target.closest('[data-banner-search-toggle]');
     if(searchToggle){const wrap=host.querySelector('[data-banner-search-wrap]'),open=wrap.classList.toggle('is-open');searchToggle.setAttribute('aria-expanded',String(open));const input=host.querySelector('[data-banner-search]');input.tabIndex=open?0:-1;if(open)input.focus();return;}
     const toggle=event.target.closest('[data-banner-filter-toggle],[data-banner-sort-toggle]');
@@ -15211,10 +15369,10 @@
     closeBannerPicker();
   }
 
-  function adjustBannerDescriptionHeight() {
-    if (!bannerDescriptionInput) return;
-    bannerDescriptionInput.style.height = 'auto';
-    bannerDescriptionInput.style.height = `${bannerDescriptionInput.scrollHeight}px`;
+  function adjustBannerDescriptionHeight(input=bannerDescriptionInput) {
+    if (!input) return;
+    input.style.height = 'auto';
+    input.style.height = `${input.scrollHeight}px`;
   }
 
   function adjustBonusLevelDescriptionHeight() {
@@ -15331,7 +15489,7 @@
     }
   }
 
-  async function cropBannerCover(file,{aspectRatio=16/9,outputWidth=1600,title='Обложка баннера'}={}) {
+  async function cropBannerCover(file,{aspectRatio=16/9,outputWidth=1600,title='Обложка баннера',cornerRadius=null}={}) {
     const controller=new AbortController();
     const content=document.createElement('div');
     content.className='marketing-banner-content banner-cover-crop';
@@ -15348,7 +15506,7 @@
       onBack:()=>{controller.abort();confirm.remove();modal?.classList.remove('banner-cover-crop-dialog');},
     });
     try {
-      return await window.cropProfilePhoto(file,{container:content,saveButton:confirm,signal:controller.signal,aspectRatio,outputWidth,cornerRadius:parseFloat(getComputedStyle(content).getPropertyValue('--marketing-banner-radius'))});
+      return await window.cropProfilePhoto(file,{container:content,saveButton:confirm,signal:controller.signal,aspectRatio,outputWidth,cornerRadius:cornerRadius ?? parseFloat(getComputedStyle(content).getPropertyValue('--marketing-banner-radius'))});
     } finally {
       if(!controller.signal.aborted)await window.AppModal.close('crop');
     }
@@ -15451,7 +15609,7 @@
 
   let bannerCatalogPicker = null;
   let bannerPickerGeneration = 0;
-  function isBannerCatalogPicker() { return state.discountPickerLevel==='products' && state.discountPickerTarget==='banner_action' && bannerCatalogPicker; }
+  function isBannerCatalogPicker() { return state.discountPickerLevel==='products' && ['banner_action','promo_button'].includes(state.discountPickerTarget) && bannerCatalogPicker; }
 
   async function prepareBannerCatalogProducts(ids, context=bannerCatalogPicker) {
     if(!context)return;
@@ -15645,6 +15803,10 @@
   function renderBannerActionTargets(host,banner,editing) {
     const action=banner.button?.action || {type:'none'};
     const ids=action.type==='product'?(action.id?[action.id]:[]):action.ids || [];
+    if(action.type==='collection'){
+      const targets=host.querySelector('.banner-catalog-targets');
+      ids.forEach(id=>{const slot=document.createElement('div');slot.innerHTML='<div data-banner-product-row></div>';targets.append(slot);renderBannerActionTargets(slot,{button:{action:{type:'product',id}}},editing);});return;
+    }
     if(action.type==='product' && action.entityType==='combo' && ids.length){
       const slot=host.querySelector('[data-banner-product-row]');
       void window.CatalogRepository.ensureCombos(ids,{requiredCompleteness:'editor-ready'}).then(async()=>{
@@ -15692,10 +15854,29 @@
       void renderBannerCategoryTargets(targets,action,editing).catch(error=>{console.error(error);if(targets.isConnected)targets.textContent='\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c \u043a\u0430\u0442\u0435\u0433\u043e\u0440\u0438\u0438';});
     }
   }
+  function marketingButtonOwner(target){return target==='promo_button'?state.importantMessageDraft:getBannerDraftById(state.activeBannerId);}
+  function mountMarketingButtonEditor(host,getOwner,target,editing,catalog=false){
+    window.SharedMarketingButtonEditor.mount(host,{
+      editable:editing,catalog,getButton:()=>getOwner().button,
+      onChange:button=>{getOwner().button=button;if(target==='promo_button')persistPromoDraft();else persistBannerStorage();},
+      syncSelects:root=>syncDiscountEditorCustomSelects(root,'select[data-marketing-action-type]'),
+      renderTargets:(root,button,editable)=>renderBannerActionTargets(root,{button},editable),
+      onPick:()=>openDiscountProductPicker(target,['category','categories'].includes(getOwner().button.action.type)?'category':'product'),
+      onRemove:node=>{
+        const action=getOwner().button.action,root=Number(node.dataset.bannerCategoryRemoveRoot),child=Number(node.dataset.bannerCategoryRemoveChild);
+        if(root)action.ids=(action.ids || []).filter(id=>Number(id)!==root && !state.catalogCategories.some(category=>Number(category.id)===Number(id) && Number(category.parent_id)===root));
+        else if(child)action.ids=changeBannerCategorySelection(action.ids || [],child,false);
+        else if(action.type==='product'){delete action.id;delete action.configuration;delete action.entityType;}
+        else action.ids=(action.ids || []).filter(id=>Number(id)!==Number(node.dataset.bannerTargetRemove));
+        if(target==='promo_button')persistPromoDraft();else persistBannerStorage();
+      }
+    });
+  }
   function renderBannerContentSettings(banner,editing) {
     renderBannerEngagementIndividual(banner);
     const host=document.getElementById('bannerContentSettings');
     if(!host || !banner)return;
+    host.querySelector('.marketing-button-settings')?.__marketingButtonEditor?.destroy();
     const button=banner.button || {},action=button.action || {type:'none'},disabled=editing?'':' disabled';
     const source=banner.source;
     const typeSettings=`
@@ -15706,51 +15887,20 @@
     const previewActions='';
     if(source || banner.contentType==='stories'){host.innerHTML=typeSettings;syncDiscountEditorCustomSelects(host,'select[data-banner-field]');syncInlineBannerStories(true);return;}
     if(banner.contentType==='catalog'){
-      host.innerHTML=typeSettings+`<div class="banner-catalog-event-row"><label class="field-label">Событие<select class="control" data-banner-field="action.type"${disabled}>${[['product','Товар / комбо'],['categories','Подборка товаров']].map(([type,label])=>`<option value="${type}"${action.type===type?' selected':''}>${label}</option>`).join('')}</select></label><button type="button" class="btn btn-icon acc-add banner-catalog-add" data-banner-picker aria-label="Добавить"${disabled}><i class="fas fa-plus" aria-hidden="true"></i></button></div>
-        ${bannerActionTargetsMarkup(action)}`;
+      host.innerHTML=typeSettings+'<div class="marketing-button-settings"></div>';
       syncDiscountEditorCustomSelects(host,'select[data-banner-field]');syncInlineBannerStories();
-      renderBannerActionTargets(host,banner,editing);
-      return;
+      mountMarketingButtonEditor(host.querySelector('.marketing-button-settings'),()=>banner,'banner_action',editing,true);return;
     }
     host.innerHTML=typeSettings+`
       ${!source&&banner.contentType==='photo'?`<div class="field-label">Фото содержимого — 3:4</div><label class="btn">Загрузить фото<input type="file" accept="image/*" class="hidden" data-banner-asset="contentImage"${disabled}></label>${banner.contentImage?`<div class="banner-content-photo"><img class="banner-content-image" src="${escapeHtml(banner.contentImage)}" alt=""><button type="button" class="btn btn-icon" data-banner-content-crop aria-label="\u041a\u0430\u0434\u0440\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u0435"${disabled}><i class="fas fa-crop-alt" aria-hidden="true"></i></button></div>`:''}`:''}
-      <label class="switch"><input class="switch-input" type="checkbox" data-banner-field="button.enabled"${button.enabled?' checked':''}${disabled}><span class="switch-ui"></span><span>Показывать кнопку</span></label>
-      <div class="banner-title-input-wrap banner-button-editor${button.enabled?'':' hidden'}">
-        <span class="marketing-banner-button" data-banner-button-preview><span role="textbox" aria-label="Текст кнопки" contenteditable="${editing?'plaintext-only':'false'}" data-banner-field="button.text">${escapeHtml(button.text || '')}</span></span>
-        <button type="button" class="banner-title-more-btn" data-banner-button-settings aria-label="Настройки кнопки"${disabled}><i class="fas fa-ellipsis-h" aria-hidden="true"></i></button>
-        <div class="banner-title-popover hidden" data-banner-button-popover>
-          <label class="banner-title-color-row"><span class="banner-title-color-label">Цвет текста</span><input class="banner-title-color-input" type="color" data-banner-field="button.textColor" value="${escapeHtml(button.textColor || '#ffffff')}"${disabled}></label>
-          <label class="banner-title-color-row"><span class="banner-title-color-label">Цвет кнопки</span><input class="banner-title-color-input" type="color" data-banner-field="button.color" value="${escapeHtml(button.color || '#ff6b00')}"${disabled}></label>
-        </div>
-      </div>
-      ${button.enabled?`<div class="banner-catalog-event-row"><label class="field-label">Событие кнопки<select class="control" data-banner-field="action.type"${disabled}>${[['none','Не выбрано'],['link','Внешняя ссылка'],['product','Товар / комбо'],['categories','Подборка товаров'],['subscription','Открыть подписку']].map(([type,label])=>`<option value="${type}"${action.type===type?' selected':''}>${label}</option>`).join('')}</select></label>${['product','categories'].includes(action.type)?`<button type="button" class="btn btn-icon acc-add banner-catalog-add" data-banner-picker aria-label="Добавить"${disabled}><i class="fas fa-plus" aria-hidden="true"></i></button>`:''}</div>
-        ${action.type==='link'?`<input class="control" type="url" data-banner-field="action.url" placeholder="https://" value="${escapeHtml(action.url || '')}"${disabled}>`:''}
-        ${['product','categories'].includes(action.type)?bannerActionTargetsMarkup(action):''}`:''}
-`+previewActions;
-    syncDiscountEditorCustomSelects(host,'select[data-banner-field]');
-    syncInlineBannerStories();
-    syncBannerButtonAppearance(banner);
-    if(button.enabled && ['product','categories'].includes(action.type))renderBannerActionTargets(host,banner,editing);
-  }
-  function syncBannerButtonAppearance(banner) {
-    const preview=document.getElementById('bannerContentSettings')?.querySelector('[data-banner-button-preview]');
-    if(!preview)return;
-    preview.style.background=banner.button?.color || '#ff6b00';
-    preview.style.color=banner.button?.textColor || '#ffffff';
+      <div class="marketing-button-settings"></div>`+previewActions;
+    syncDiscountEditorCustomSelects(host,'select[data-banner-field]');syncInlineBannerStories();
+    mountMarketingButtonEditor(host.querySelector('.marketing-button-settings'),()=>banner,'banner_action',editing);
   }
   function editBannerSource(banner) {
     const source=banner.source;if(!source)return;
     if(source.type==='campaign'){
-      ensureTab({type:'campaign-source',id:source.id,title:'Публикация ↗',retainedView:'banners',onActivate:async()=>{
-        const key=tabsState.activeKey;
-        await loadImportantMessages({silent:true});if(tabsState.activeKey!==key)return;
-        state.importantMessagesEditingId=source.id;
-        state.importantMessagesSelectedId=source.id;
-        const tab=tabsState.tabs.find(item=>item.key===tabsState.activeKey);
-        state.importantMessageDraft=null;
-        state.importantMessageDraft=tab?.sourceDraft ? structuredClone(tab.sourceDraft) : {...getImportantMessageDraft(source.id)};
-        renderImportantMessageEditor();updateRightPanel();
-      }});
+      openImportantMessageEditor(source.id,{retainedView:'banners'});
     }else ensureTab({type:source.type==='subscription'?'subscription-global-settings':'subscription-info',id:source.type==='subscription'?'settings':'about',title:source.type==='subscription'?'Настройки подписки ↗':'Истории подписки ↗',retainedView:'banners',onActivate:async()=>{
       const tab=tabsState.tabs.find(item=>item.key===tabsState.activeKey);
       await loadSubscriptionStorefrontSettings({isCurrent:()=>tabsState.activeKey===tab?.key});
@@ -15761,46 +15911,6 @@
     }});
   }
   const bannerContentSettings=document.getElementById('bannerContentSettings');
-  function positionBannerButtonPopover() {
-    const popover=bannerContentSettings?.querySelector('[data-banner-button-popover]');
-    const trigger=bannerContentSettings?.querySelector('[data-banner-button-settings]');
-    if(!popover || !trigger || popover.classList.contains('hidden'))return;
-    const bounds=trigger.getBoundingClientRect(),panel=bannerContentSettings.getBoundingClientRect();
-    const viewport=window.visualViewport;
-    const left=viewport?.offsetLeft || 0,top=viewport?.offsetTop || 0;
-    const right=left+(viewport?.width || window.innerWidth),bottom=top+(viewport?.height || window.innerHeight);
-    const minLeft=Math.max(left+8,panel.left+8),maxRight=Math.min(right-8,panel.right-8);
-    popover.style.width=Math.max(0,Math.min(240,maxRight-minLeft))+'px';
-    popover.style.maxHeight=Math.max(0,bottom-top-16)+'px';
-    const size=popover.getBoundingClientRect();
-    popover.style.left=Math.max(minLeft,Math.min(bounds.right-size.width,maxRight-size.width))+'px';
-    const below=bounds.bottom+8;
-    popover.style.top=Math.max(top+8,Math.min(below+size.height<=bottom-8?below:bounds.top-size.height-8,bottom-size.height-8))+'px';
-  }
-  window.addEventListener('resize',positionBannerButtonPopover);
-  window.visualViewport?.addEventListener('resize',positionBannerButtonPopover);
-  document.addEventListener('scroll',positionBannerButtonPopover,true);
-  bannerContentSettings?.addEventListener('input',event=>{
-    const field=event.target.dataset.bannerField;
-    if(!['button.text','button.color','button.textColor'].includes(field))return;
-    const banner=getBannerDraftById(state.activeBannerId);
-    if(!banner || state.editingBannerId!==banner.id)return;
-    banner.button={...banner.button,[field.slice(7)]:field==='button.text'?event.target.textContent:event.target.value};
-    persistBannerStorage();
-    syncBannerButtonAppearance(banner);
-  });
-  bannerContentSettings?.addEventListener('keydown',event=>{
-    if(event.target.matches('[contenteditable][data-banner-field="button.text"]') && event.key==='Enter'){
-      event.preventDefault();event.target.blur();
-    }
-  });
-  bannerContentSettings?.addEventListener('focusout',event=>{
-    if(event.target.matches('[contenteditable][data-banner-field="button.text"]'))renderBannerPlacement();
-  });
-  document.addEventListener('click',event=>{
-    if(event.target.closest('[data-banner-button-settings],[data-banner-button-popover]'))return;
-    bannerContentSettings?.querySelector('[data-banner-button-popover]')?.classList.add('hidden');
-  });
   bannerContentSettings?.addEventListener('change',async event=>{
     const banner=getBannerDraftById(state.activeBannerId);if(!banner || state.editingBannerId!==banner.id)return;
     const scope=bannerScope().namespace;
@@ -15814,49 +15924,22 @@
     const field=event.target.dataset.bannerField;
     if(field==='contentType'){banner.contentType=event.target.value;if(banner.contentType==='catalog')banner.button={...banner.button,enabled:false,action:{type:'product'}};}
     else if(field==='sourcePreview')banner.previewMode=event.target.checked?'source':'image';
-    else if(field?.startsWith('button.'))banner.button={...banner.button,[field.slice(7)]:event.target.type==='checkbox'?event.target.checked:event.target.value};
-    else if(field==='action.type')banner.button={...banner.button,action:{type:event.target.value}};
-    else if(field==='action.url')banner.button.action={...banner.button.action,url:event.target.value};
+    else if(!asset)return;
     persistBannerStorage();
-    if(asset || ['contentType','sourcePreview','button.enabled','action.type'].includes(field))renderBannerContentSettings(banner,true);
-    if(['button.color','button.textColor'].includes(field))syncBannerButtonAppearance(banner);
+    if(asset || ['contentType','sourcePreview'].includes(field))renderBannerContentSettings(banner,true);
     renderBannerPlacement();
   });
   bannerContentSettings?.addEventListener('click',async event=>{
     const banner=getBannerDraftById(state.activeBannerId);if(!banner)return;
     if(event.target.closest('[data-banner-content-crop]'))return updateBannerContentImage();
-    const buttonPreview=event.target.closest('[data-banner-button-preview]');
-    if(buttonPreview && state.editingBannerId===banner.id){
-      buttonPreview.querySelector('[contenteditable]')?.focus();
-      return;
-    }
-    if(event.target.closest('[data-banner-button-settings]')){
-      if(state.editingBannerId!==banner.id)return;
-      event.preventDefault();
-      bannerContentSettings.querySelector('[data-banner-button-popover]')?.classList.toggle('hidden');
-      positionBannerButtonPopover();
-      return;
-    }
     if(event.target.closest('[data-banner-source]'))return editBannerSource(banner);
-    if(event.target.closest('[data-banner-picker]'))return openDiscountProductPicker('banner_action',['category','categories'].includes(banner.button.action.type)?'category':'product');
-    if(event.target.closest('[data-option-open-product]') && state.editingBannerId===banner.id)return openDiscountProductPicker('banner_action','product');
-    const categoryRemove=event.target.closest('[data-banner-category-remove-root],[data-banner-category-remove-child]');
-    if(categoryRemove && state.editingBannerId===banner.id){
-      event.preventDefault();event.stopPropagation();
-      const action=banner.button.action,root=Number(categoryRemove.dataset.bannerCategoryRemoveRoot),child=Number(categoryRemove.dataset.bannerCategoryRemoveChild);
-      if(root)action.ids=(action.ids || []).filter(id=>Number(id)!==root && !state.catalogCategories.some(category=>Number(category.id)===Number(id) && Number(category.parent_id)===root));
-      else action.ids=changeBannerCategorySelection(action.ids || [],child,false);
-      persistBannerStorage();
-      void renderBannerCategoryTargets(bannerContentSettings.querySelector('.banner-catalog-targets'),action,true).catch(console.error);return;
-    }
-    const targetRemove=event.target.closest('[data-banner-target-remove]');
-    if(targetRemove && state.editingBannerId===banner.id){const action=banner.button.action;if(action.type==='product')delete action.id;else action.ids=(action.ids || []).filter(id=>Number(id)!==Number(targetRemove.dataset.bannerTargetRemove));persistBannerStorage();renderBannerContentSettings(banner,true);return;}
     const remove=event.target.closest('[data-banner-remove-asset]');
     if(remove && state.editingBannerId===banner.id){banner[remove.dataset.bannerRemoveAsset]='';persistBannerStorage();renderBannerContentSettings(banner,true);}
   });
 
   async function previewActiveBanner(view = {}, snapshot = null) {
     const banner=snapshot || getBannerDraftById(state.activeBannerId);if(!banner)return;
+    const storefrontPreview=createMarketingStorefrontPreview();
       if(banner.contentType==='catalog'){
         await window.CatalogRepository.init();
         window.SharedProductDetails.configure({
@@ -15873,7 +15956,20 @@
               cartContext:{getItems:()=>[],getRemaining:productId=>window.CatalogRepository.getProductPassport(productId)?.stock?.stock_qty ?? Infinity},onSave:async()=>true});
           }
           if(view.navigation)return view.navigation.openProduct(Number(action.id),action.configuration || null);
-          return window.SharedProductDetails.open({presentation:true,productId:Number(action.id),mode:'readonly',readOnly:true,showIngredientControls:false,initialValue:action.configuration || null});
+          return window.SharedProductDetails.open({presentation:true,storefrontPreview,productId:Number(action.id),mode:'cart',showIngredientControls:true,initialValue:action.configuration || null});
+        }
+        if(action.type==='collection'){
+          const ids=action.ids || [];
+          await window.CatalogRepository.ensureProducts(ids,{requiredCompleteness:'order-ready'});
+          await window.CatalogRepository.loadPassports();
+          window.SharedProductDetails.prepare(Object.fromEntries(ids.map(id=>[id,window.CatalogRepository.getProductPassport(id)]).filter(([,passport])=>passport)));
+          await window.SharedProductDetails.prepareSelections(ids);
+          const content=document.createElement('div');content.className='marketing-banner-content marketing-banner-collection';
+          const heading=document.createElement('h1');heading.textContent=banner.title;content.append(heading);
+          const grid=document.createElement('div');grid.className='shop-products-grid';content.append(grid);
+          ids.forEach(id=>{const product=window.CatalogRepository.getProduct(id);if(!product)throw new Error('PRODUCT_UNAVAILABLE');const open=()=>content.openProduct(Number(id));grid.append(window.SharedProductDetails.createCard(product,{getQty:()=>0,getAggregate:()=>({qty:0,total:0,oldTotal:0}),onOpen:open,onAdd:open,onRemove:open}));});
+          if(view.navigation)return view.navigation.openContent(content);
+          return window.SharedProductDetails.open({presentation:true,storefrontPreview,title:banner.title,content});
         }
         await loadCatalogCategories();
         const groups=window.SharedMarketingBanner.resolveCategoryGroups(action.ids,state.catalogCategories.filter(category=>Number(category.is_active ?? 1)===1 && Number(category.site_visibility ?? 1)===1));
@@ -15913,7 +16009,7 @@
           onOpenProduct:product=>product.__bannerCombo?content.openCombo(Number(product.id)):content.openProduct(Number(product.id)),
         });
         if(view.navigation)return view.navigation.openContent(content);
-        return window.SharedProductDetails.open({presentation:true,title:banner.title,content});
+        return window.SharedProductDetails.open({presentation:true,storefrontPreview,title:banner.title,content});
       }
       if(banner.sourceReadable===false){alert('Нет права на чтение источника баннера.');return;}
       if(banner.source?.type==='campaign'){
@@ -15924,7 +16020,7 @@
       }
       const content=window.SharedMarketingBanner.createContent(banner,{preview:true,onClose:()=>window.AppModal.close('stories'),
         onAction:action=>previewActiveBanner({navigation:content},{...banner,contentType:'catalog',button:{...banner.button,action}})});
-      return window.SharedProductDetails.open({presentation:true,title:banner.title,content});
+      return window.SharedProductDetails.open({presentation:true,storefrontPreview,title:banner.title,content});
   }
   document.getElementById('bannerInfoPreviewBtn')?.addEventListener('click',()=>{void previewActiveBanner().catch(console.error);});
 
@@ -17688,7 +17784,7 @@
     return title ? `${title} • ${code}` : (code || 'Промокод');
   }
 
-  async function loadDiscountSharedPromoSources(forceReload = false) {
+  async function loadDiscountSharedPromoSources(forceReload = false, {throwOnError=false} = {}) {
     if (!forceReload && state.discountSharedPromoSourcesLoaded) {
       return state.discountSharedPromoSources;
     }
@@ -17698,6 +17794,7 @@
         ? json.sources.map((item) => cloneDiscountPromoSource(item)).filter(Boolean)
         : [];
     } catch (err) {
+      if(throwOnError)throw err;
       console.error('loadDiscountSharedPromoSources error:', err);
       state.discountSharedPromoSources = [];
     }
@@ -17705,7 +17802,7 @@
     return state.discountSharedPromoSources;
   }
 
-  async function loadDiscountLoyaltyPromoSources(forceReload = false) {
+  async function loadDiscountLoyaltyPromoSources(forceReload = false, {throwOnError=false} = {}) {
     if (!forceReload && state.discountLoyaltyPromoSourcesLoaded) {
       return state.discountLoyaltyPromoSources;
     }
@@ -17715,6 +17812,7 @@
         ? json.sources.map((item) => cloneDiscountPromoSource(item)).filter(Boolean)
         : [];
     } catch (err) {
+      if(throwOnError)throw err;
       console.error('loadDiscountLoyaltyPromoSources error:', err);
       state.discountLoyaltyPromoSources = [];
     }
@@ -23697,8 +23795,8 @@
       const action=getStoryPickerSlide()?.action || {};
       return (action.type==='category'?(action.id?[action.id]:[]):action.ids || []).map(id=>({id,type:action.type==='category'?'category':'product',title:'#'+id}));
     }
-    if(target==='banner_action'){
-      const banner=getBannerDraftById(state.activeBannerId),action=banner?.button?.action || {};
+    if(['banner_action','promo_button'].includes(target)){
+      const banner=marketingButtonOwner(target),action=banner?.button?.action || {};
       return (['category','product'].includes(action.type)?(action.id?[action.id]:[]):action.ids || []).map(id=>({id,type:['category','categories'].includes(action.type)?'category':action.entityType==='combo'?'combo':'product',title:'#'+id}));
     }
     if (target === 'important_message_product') {
@@ -23749,7 +23847,7 @@
 
   function isDiscountPickerSingleSelectionMode() {
     if(state.discountPickerTarget==='story_action')return getStoryPickerSlide()?.action?.type==='category';
-    if(state.discountPickerTarget==='banner_action')return ['category','product'].includes(getBannerDraftById(state.activeBannerId)?.button?.action?.type);
+    if(['banner_action','promo_button'].includes(state.discountPickerTarget))return ['category','product'].includes(marketingButtonOwner(state.discountPickerTarget)?.button?.action?.type);
     if (state.discountPickerLevel !== 'products') return false;
     if (state.discountPickerTarget === 'important_message_product') return true;
     if (state.discountPickerTarget === 'important_message_products') return false;
@@ -23790,15 +23888,15 @@
       slide.action=slide.action.type==='category'?{type:'category',id:Number(items[0]?.id || 0)}:{type:'collection',ids:items.map(item=>Number(item.id)).slice(0,100)};
       persistOwnBannerStories(storyPickerContext?.bannerId?getBannerDraftById(storyPickerContext.bannerId):null);renderSubscriptionInfoSlides();return;
     }
-    if(target==='banner_action'){
-      const banner=getBannerDraftById(state.activeBannerId);if(!banner)return;
+    if(['banner_action','promo_button'].includes(target)){
+      const banner=marketingButtonOwner(target);if(!banner)return;
       const selected=(items || []).filter(item=>Number(item.id)>0);
       const type=banner.button.action.type;
       banner.button.action=['category','product'].includes(type)?{type,id:Number(selected[0]?.id || 0)}:{type:type==='categories'?'categories':'collection',ids:selected.map(item=>Number(item.id)).slice(0,100)};
       if(type==='product' && selected[0]?.type==='combo')banner.button.action.entityType='combo';
       if(type==='product' && isBannerCatalogPicker())banner.button.action.configuration=bannerCatalogPicker.configurations.get(selected[0]?.type==='combo'?'combo:'+Number(selected[0]?.id):Number(selected[0]?.id)) || null;
       banner.targetLabel=selected.map(item=>item.title).join(', ');
-      persistBannerStorage();renderBannerContentSettings(banner,true);return;
+      if(target==='promo_button'){persistPromoDraft();}else{persistBannerStorage();renderBannerContentSettings(banner,true);}return;
     }
     if (target === 'important_message_product') {
       const product = (Array.isArray(items) ? items : [])
@@ -23922,23 +24020,24 @@
   }
 
   async function openDiscountProductPicker(target = 'discount_products', entityType = 'product') {
-    const bannerOwner=target==='banner_action'?tabsState.tabs.find(tab=>tab.key===tabsState.activeKey && tab.type==='banner'):null;
-    const bannerRequest=target==='banner_action'?++bannerPickerGeneration:0;
-    const bannerRequestCurrent=()=>target!=='banner_action' || bannerOwner && tabsState.tabs.includes(bannerOwner) && tabsState.activeKey===bannerOwner.key && bannerRequest===bannerPickerGeneration;
+    const sharedAction=['banner_action','promo_button'].includes(target);
+    const bannerOwner=sharedAction?tabsState.tabs.find(tab=>tab.key===tabsState.activeKey && tab.type===(target==='promo_button'?'campaign-source':'banner')):null;
+    const bannerRequest=sharedAction?++bannerPickerGeneration:0;
+    const bannerRequestCurrent=()=>!sharedAction || bannerOwner && tabsState.tabs.includes(bannerOwner) && tabsState.activeKey===bannerOwner.key && bannerRequest===bannerPickerGeneration;
     if(!bannerRequestCurrent())return;
     closeDiscountThresholdRewardPicker();
     closeDiscountSlotPicker();
-    if(target==='banner_action' && ['product','categories'].includes(getBannerDraftById(state.activeBannerId)?.button?.action?.type)){
+    if(sharedAction && ['product','categories','collection'].includes(marketingButtonOwner(target)?.button?.action?.type)){
       await window.CatalogRepository.init();
       await Promise.all([window.CatalogRepository.loadCategories(),window.CatalogRepository.loadProducts(),window.CatalogRepository.ensureAllCombos({requiredCompleteness:'definition'}),ensureDiscountPickerTenantPriceRoundingSettings()]);
       if(!bannerRequestCurrent())return;
-      const action=getBannerDraftById(state.activeBannerId).button.action;
+      const action=marketingButtonOwner(target).button.action;
       bannerCatalogPicker={configurations:new Map(action.type==='product' && action.configuration?[[action.entityType==='combo'?'combo:'+Number(action.id):Number(action.id),action.configuration]]:[]),ready:new Set(),loading:new Set(),expanded:new Set(),parentId:null,observer:null};
       state.catalogCategories=window.CatalogRepository.getAllCategories().map(category=>({...category,title:category.title || category.name,parent_id:Number(category.parentId ?? category.parent_id)||null}));
       window.SharedProductDetails.configure({getRounding:()=>state.discountPickerTenantRounding},{merge:true});
     }
     if(target==='story_action')storyPickerContext={bannerId:getInlineStoryBanner()?.id || null,subscriptionDraft:state.subscriptionStorefrontSettingsDraft,slideId:activeSubscriptionInfoSlideId,scope:bannerScope().namespace};
-    const isImportantMessageProductPicker = target === 'important_message_product' || target === 'important_message_products';
+    const isImportantMessageProductPicker = target === 'important_message_product' || target === 'important_message_products' || target==='promo_button';
     if (isImportantMessageProductPicker) syncImportantMessageDraftFromForm();
     state.discountPickerLevel = 'products';
     state.discountPickerTarget = target;
@@ -23984,7 +24083,7 @@
       if (elDiscountEditorFooter) elDiscountEditorFooter.classList.add('hidden');
     }
     if (elDiscountProductPicker){elDiscountProductPicker.classList.remove('hidden');elDiscountProductPicker.toggleAttribute('data-product-option-items-picker',!!isBannerCatalogPicker());}
-    if(target==='banner_action'){bannerInfoWrap?.classList.add('hidden');bannerInfoFooter?.classList.add('hidden');}
+    if(['banner_action','promo_button'].includes(target)){bannerInfoWrap?.classList.add('hidden');bannerInfoFooter?.classList.add('hidden');}
     if(target==='story_action'){subscriptionInfoSlidesWrap?.classList.add('hidden');subscriptionInfoSlidesFooter?.classList.add('hidden');if(getInlineStoryBanner()){bannerInfoWrap?.classList.add('hidden');bannerInfoFooter?.classList.add('hidden');}}
     elDiscountPickerCancelBtn?.classList.toggle('product-footer-btn', !!isBannerCatalogPicker());
     elDiscountPickerCancelBtn?.classList.toggle('product-footer-cancel', !!isBannerCatalogPicker());
@@ -24077,7 +24176,7 @@
     elDiscountProductPicker?.removeAttribute('data-product-option-items-picker');
     const wasBannerPicker=['banner_action','story_action'].includes(state.discountPickerTarget);
     const wasImportantMessageProductPicker = state.discountPickerLevel === 'products'
-      && (state.discountPickerTarget === 'important_message_product' || state.discountPickerTarget === 'important_message_products');
+      && (state.discountPickerTarget === 'important_message_product' || state.discountPickerTarget === 'important_message_products' || state.discountPickerTarget === 'promo_button');
     const wasImportantMessageCustomerPicker = state.discountPickerLevel === 'customers'
       && state.discountPickerTarget === 'important_message_customers';
     importantProductPickerRequestSeq += 1;
@@ -24149,7 +24248,7 @@
     if (state.discountPickerLevel === 'products') {
       // Конвертируем Set обратно в массив объектов
       const newSelection = [];
-      const isImportantMessageProductPicker = state.discountPickerTarget === 'important_message_product' || state.discountPickerTarget === 'important_message_products';
+      const isImportantMessageProductPicker = state.discountPickerTarget === 'important_message_product' || state.discountPickerTarget === 'important_message_products' || state.discountPickerTarget === 'promo_button';
       const currentMode = isImportantMessageProductPicker
         ? 'any'
         : getDiscountProductConfigModeForTarget(state.discountPickerTarget);
@@ -24315,7 +24414,7 @@
       renderDiscountPickerList();
       return;
     }
-    if (state.discountPickerTarget === 'important_message_product' || state.discountPickerTarget === 'important_message_products') {
+    if (state.discountPickerTarget === 'important_message_product' || state.discountPickerTarget === 'important_message_products' || state.discountPickerTarget === 'promo_button') {
       await loadImportantMessageProductPickerProducts();
       return;
     }
@@ -24557,7 +24656,7 @@
       return;
     }
 
-    if (state.discountPickerTarget === 'important_message_product' || state.discountPickerTarget === 'important_message_products') {
+    if (state.discountPickerTarget === 'important_message_product' || state.discountPickerTarget === 'important_message_products' || state.discountPickerTarget === 'promo_button') {
       const items = state.catalogProducts;
       if (!items.length && state.importantProductPickerLoading) {
         elDiscountPickerList.innerHTML = '<div class="option-picker-empty">Загрузка товаров...</div>';
@@ -27240,12 +27339,18 @@
     document.getElementById('bannerEngagementSettings')?.classList.toggle('hidden',!bannerSettingsTab);
     document.getElementById('bannerEngagementSettings')?.classList.toggle('banner-event-view',tabsState.tabs.find(tab=>tab.key===tabsState.activeKey)?.type==='banner-event');
     document.getElementById('clientsBannerSettingsBtn')?.classList.toggle('hidden',state.currentView!=='banners');
+    document.getElementById('clientsPromoSettingsBtn')?.classList.toggle('hidden',state.currentView!=='important-messages' || isPromoJournalView());
     syncDiscountToolbarState();
     syncBannerTabSaving();
     const inlineBannerStories=syncInlineBannerStories();
     const sourceTab=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey);
+    if(state.currentView==='important-messages' && !sourceTab){state.importantMessagesSelectedId=null;state.importantMessagesEditingId=null;renderImportantMessageEditor();}
     const sourceInfo=sourceTab?.retainedView==='banners' && ['subscription-global-settings','subscription-info'].includes(sourceTab.type);
-    const sourceCampaign=sourceTab?.type==='campaign-source';
+    const sourceCampaign=sourceTab?.type==='campaign-source' || sourceTab?.type?.startsWith('promo-');
+    if(!sourceCampaign && (sourceTab || state.currentView!=='important-messages')){
+      elImportantMessagesRightWrap?.classList.add('hidden');
+      elImportantMessagesFooter?.classList.add('hidden');
+    }
     const isBonusCardsView = state.currentView === 'bonus-cards';
     const isBonusReferralsView = state.currentView === 'bonus-referrals';
     const isBonusSettingsView = state.currentView === 'bonus-settings';
@@ -27260,7 +27365,7 @@
     const isHomeBtnView = isBonusReferralsView || isBonusSettingsView;
     const hasVisibleHomeBtnTab = isBonusReferralsView ? hasBonusReferralCardTab : isBonusSettingsView ? (hasBonusSettingsBrandTab || hasBonusSettingsCoinTab || hasBonusSettingsFavoriteCategoriesTab || hasBonusSettingsModalsTab) : false;
     if (clientTabsHeader) {
-      clientTabsHeader.classList.toggle('hidden', state.currentView === 'important-messages' || (isHomeBtnView ? !hasVisibleHomeBtnTab : tabsState.tabs.length === 0));
+      clientTabsHeader.classList.toggle('hidden', (isHomeBtnView ? !hasVisibleHomeBtnTab : tabsState.tabs.length === 0));
     }
     if (clientTabsHomeBtn) {
       clientTabsHomeBtn.classList.toggle('hidden', !isHomeBtnView);
@@ -30357,7 +30462,7 @@
 
   if (elImportantMessagesBtn) {
     elImportantMessagesBtn.addEventListener('click', () => {
-      openMarketingCenter('important-messages', 'Promo рассылки');
+      // Accordion navigation is handled by its child buttons.
     });
   }
 
@@ -30916,6 +31021,8 @@
     elImportantMessagesRightWrap.addEventListener('click', (event) => {
       const actionTarget = event.target.closest?.('[data-important-action]');
       const action = actionTarget?.getAttribute('data-important-action') || '';
+      if(action==='preview'){syncImportantMessageDraftFromForm();const draft=state.importantMessageDraft;const id=Number(state.importantMessagesSelectedId || 0);if(draft && state.importantMessagesEditingId!==null)openImportantMessageModal(id,{draft});else openImportantMessageModal(id);return;}
+      if(action==='channel-visibility'){void toggleImportantMessageChannelVisibility(Number(state.importantMessagesEditingId || 0),actionTarget.dataset.importantChannel).catch(error=>alert('Не удалось изменить публикацию: '+error.message));return;}
       if (action === 'edit') {
         const id = Number(actionTarget?.getAttribute('data-important-id') || state.importantMessagesSelectedId || 0);
         if (id > 0) openImportantMessageEditor(id);
@@ -30973,12 +31080,7 @@
         return;
       }
       if (action === 'promo-picker') {
-        syncImportantMessageDraftFromForm();
-        state.importantPromoSourcePickerOpen = !state.importantPromoSourcePickerOpen;
-        renderImportantMessages();
-        if (state.importantPromoSourcePickerOpen) {
-          loadImportantPromoSources().then(renderImportantMessages).catch(console.error);
-        }
+        openImportantPromoSourcePicker().catch(console.error);
         return;
       }
       if (action === 'recipient-picker') {
@@ -31027,6 +31129,7 @@
       }
       const channelInput = event.target.closest?.('[data-important-channel]');
       if (channelInput) {
+        if(channelInput.dataset.importantChannel==='storefront' && !channelInput.checked)elImportantMessagesEditor.querySelectorAll('[data-important-field="web_push_enabled"],[data-important-field="use_as_banner"]').forEach(input=>input.checked=false);
         syncImportantMessageDraftFromForm();
         renderImportantMessages();
         return;
@@ -31085,9 +31188,9 @@
     });
     elImportantMessagesList.addEventListener('drop', (event) => {
       const targetId = Number(event.target.closest?.('[data-important-id]')?.getAttribute('data-important-id') || 0);
-      if (!draggedImportantMessageId || !targetId || targetId === draggedImportantMessageId) return;
+      if (!draggedImportantMessageId || !targetId || targetId === draggedImportantMessageId || isImportantMessagePinned(state.importantMessages.find(item=>Number(item.id)===targetId))) return;
       event.preventDefault();
-      const ids = Array.from(elImportantMessagesList.querySelectorAll('[data-important-id]')).map((row) => Number(row.getAttribute('data-important-id'))).filter(Boolean);
+      const ids = Array.from(elImportantMessagesList.querySelectorAll('[data-important-id][draggable="true"]')).map((row) => Number(row.getAttribute('data-important-id'))).filter(Boolean);
       const fromIndex = ids.indexOf(draggedImportantMessageId);
       const toIndex = ids.indexOf(targetId);
       if (fromIndex < 0 || toIndex < 0) return;
@@ -31103,7 +31206,18 @@
     });
     elImportantMessagesList.addEventListener('dragend', () => { draggedImportantMessageId = 0; });
     elImportantMessagesList.addEventListener('click', (event) => {
+      if(openPromoEventTarget(event))return;
+      const promoAction=event.target.closest('[data-important-action]')?.dataset.importantAction;
+      const promoId=Number(event.target.closest('[data-important-id]')?.dataset.importantId || 0);
+      if(promoAction==='stats'){void openPromoAux('stats',promoId);return;}
+      if(promoAction==='permanent'){
+        void window.AppModal.confirm({message:'Удалить промо окончательно? История событий и выданные промокоды сохранятся.'}).then(async accepted=>{if(accepted){await apiJson('/api/admin/important-messages/'+promoId+'?permanent=1',{method:'DELETE'});await loadImportantMessages({silent:true});}}).catch(error=>alert('Не удалось удалить промо: '+error.message));return;
+      }
+      if(promoAction==='edit'){openImportantMessageEditor(promoId);return;}
+      if(promoAction==='pin'){const item=state.importantMessages.find(item=>Number(item.id)===promoId);void updateImportantMessageStateQuick(promoId,{is_pinned:!isImportantMessagePinned(item)}).catch(console.error);return;}
+
       if (state.importantMessagesTab === 'deleted') {
+        if(event.target.closest('.important-message-preview-media')){openImportantMessageModal(promoId);return;}
         const button = event.target.closest('[data-important-action="restore"]');
         if (button && !button.disabled) {
           const id = Number(button.closest('[data-important-id]')?.dataset.importantId || 0);
@@ -31286,6 +31400,49 @@
       }
     });
   }
+
+  document.addEventListener('tenantStoreChanged',()=>{
+    importantMessagesLoadRequestSeq++;promoJournalGeneration++;promoStats.clear();promoJournalFeeds.clear();promoEventsById.clear();promoJournalKey='';
+    state.importantMessages=[];state.importantMessageDraft=null;state.importantMessagesEditingId=null;state.importantMessagesSelectedId=null;
+    state.importantMessagesLoaded=false;state.importantMessagesLoading=false;state.importantMessagesAudienceCount=null;state.importantMessagesAudience=null;
+    tabsState.tabs=tabsState.tabs.filter(tab=>tab.type!=='campaign-source' && !tab.type.startsWith('promo-'));
+    if(!tabsState.tabs.some(tab=>tab.key===tabsState.activeKey))tabsState.activeKey=null;
+    if(state.currentView==='important-messages'){renderTabs();void loadImportantMessages().catch(console.error);}
+  });
+  document.querySelectorAll('[data-promo-nav]').forEach(button=>button.addEventListener('click',()=>{
+    promoJournalGeneration++;promoJournalKey='';importantMessagesLoadRequestSeq++;state.importantMessagesLoading=false;
+    state.importantMessagesTab=button.dataset.promoNav;
+    state.importantMessages=[];
+    openMarketingCenter('important-messages',state.importantMessagesTab==='events'?'Журнал событий':state.importantMessagesTab==='deleted'?'Архив промо':'Промо-рассылки');
+    if(state.importantMessagesTab==='events')void renderPromoJournal();else void loadImportantMessages();
+  }));
+  document.getElementById('clientsPromoSettingsBtn')?.addEventListener('click',()=>void openPromoAux('settings').catch(console.error));
+  elImportantMessagesEditor?.addEventListener('input',event=>{if(event.target.matches('[data-important-field="body"]'))adjustBannerDescriptionHeight(event.target);syncImportantMessageDraftFromForm();persistPromoDraft();});
+  elImportantMessagesEditor?.addEventListener('change',async event=>{
+    const tab=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey);
+    if(event.target.dataset.promoSetting){tab.settings[event.target.dataset.promoSetting]=event.target.checked;return;}
+    if(!event.target.matches('[data-promo-photo]'))return;
+    handleImportantMessagePhotoInputChange(event.target);
+  });
+  elImportantMessagesEditor?.addEventListener('click',async event=>{
+    if(openPromoEventTarget(event))return;
+    const tab=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey);
+    if(tab?.type==='campaign-source'){
+      if(event.target.closest('[data-promo-photo-replace]'))elImportantMessagesEditor.querySelector('[data-promo-photo]')?.click();
+      if(event.target.closest('[data-promo-photo-crop]'))void updatePromoPhoto();
+      if(event.target.closest('[data-promo-photo-remove]')){syncImportantMessageDraftFromForm();state.importantMessageDraft.image_url='';persistPromoDraft();syncPromoPhotoPreview();}
+      return;
+    }
+    if(!tab?.type?.startsWith('promo-'))return;
+    try{
+      if(event.target.closest('[data-promo-settings-save],[data-promo-prepare]')){
+        if(promoSaving)return;promoSaving=true;elImportantMessagesRightWrap.inert=true;
+        const overlay=ensureBonusConfigSavingOverlay(elImportantMessagesRightWrap.closest('.client-info-panel'));overlay.classList.add('banner-tab-saving-overlay');overlay.classList.remove('hidden');
+        try{await apiJson('/api/admin/important-messages/'+(event.target.closest('[data-promo-prepare]')?'prepare':'settings'),{method:event.target.closest('[data-promo-prepare]')?'POST':'PUT',body:tab.settings});}
+        finally{promoSaving=false;elImportantMessagesRightWrap.inert=false;overlay.classList.add('hidden');}
+      }
+    }catch(error){alert('Не удалось сохранить: '+error.message);}
+  });
 
   let importantMessagesSearchTimer = null;
   const closeImportantMessagesSearch = () => {
@@ -33322,7 +33479,8 @@
   if (elDiscountPickerSearch) {
     elDiscountPickerSearch.addEventListener('input', (e) => {
       state.discountPickerQuery = e.target.value;
-      if (state.discountPickerTarget === 'important_message_product' || state.discountPickerTarget === 'important_message_products') {
+      if(isBannerCatalogPicker()){renderBannerCatalogPicker();return;}
+      if (state.discountPickerTarget === 'important_message_product' || state.discountPickerTarget === 'important_message_products' || state.discountPickerTarget === 'promo_button') {
         if (importantProductSearchDebounce) clearTimeout(importantProductSearchDebounce);
         importantProductSearchDebounce = setTimeout(() => {
           importantProductSearchDebounce = null;

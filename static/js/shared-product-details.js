@@ -14,11 +14,12 @@
   const preloaded = new Set();
   const normalizeIds = (ids) => [...new Set((Array.isArray(ids) ? ids : [ids]).map(Number).filter(id => id > 0))];
   const nativeRuntime = () => document.body.classList.contains("page-shop") && typeof window.getSharedShopProductRuntime === "function" ? window.getSharedShopProductRuntime() : null;
-  const getPassport = (id) => source.getPassport?.(Number(id)) || nativeRuntime()?.getProductPassport(Number(id)) || passportPayloads.get(Number(id)) || null;
-  const getProduct = (id) => source.getProduct?.(Number(id)) || nativeRuntime()?.state.productCache.get(Number(id)) || getPassport(id)?.product || null;
+  const getPassport = (id) => currentOptions.storefrontPreview ? currentOptions.storefrontPreview.getPassport(Number(id)) : source.getPassport?.(Number(id)) || nativeRuntime()?.getProductPassport(Number(id)) || passportPayloads.get(Number(id)) || null;
+  const getProduct = (id) => currentOptions.storefrontPreview ? getPassport(id)?.product || null : source.getProduct?.(Number(id)) || nativeRuntime()?.state.productCache.get(Number(id)) || getPassport(id)?.product || null;
   const getCartItems = () => currentOptions.cartContext?.getItems() || [];
 
   async function request(url, options = {}) {
+    if(currentOptions.storefrontPreview?.request)return currentOptions.storefrontPreview.request(url,options);
     if (source.request) return source.request(url, options);
     const response = await fetch(url, {
       ...options, credentials: "same-origin",
@@ -32,8 +33,10 @@
 
   async function fetchPassports(productIds) {
     const ids = normalizeIds(productIds);
+    const preview=currentOptions.storefrontPreview,requests=preview?(preview.requests ||= new Map()):passportRequests;
+    const passportFor=id=>preview?preview.getPassport(Number(id)):getPassport(id);
     const incomplete = ids.filter(id => {
-      const passport = getPassport(id);
+      const passport = passportFor(id);
       return !passport || !Object.prototype.hasOwnProperty.call(passport.product || {}, "cost_price") || !['order', 'preorder'].includes(passport.product?.sale_mode)
         || !Array.isArray(passport.optionGroups || passport.options)
         || !Array.isArray(passport.ingredients) || !Array.isArray(passport.variants)
@@ -41,26 +44,27 @@
     });
     if (document.body.matches(".page-shop:not(.page-kso)")) {
       if (incomplete.length) await window.preloadProductPassportsBatch(incomplete, { details: true });
-      ids.forEach(id => { if (!getPassport(id)) throw new Error(`PRODUCT_PASSPORT_UNAVAILABLE:${id}`); });
+      ids.forEach(id => { if (!passportFor(id)) throw new Error(`PRODUCT_PASSPORT_UNAVAILABLE:${id}`); });
       return;
     }
-    const missing = incomplete.filter(id => !passportRequests.has(id));
+    const missing = incomplete.filter(id => !requests.has(id));
     if (missing.length) {
       const task = (async () => {
         for (let offset = 0; offset < missing.length; offset += 100) {
           const chunk = missing.slice(offset, offset + 100);
-          if (source.ensurePassports) await source.ensurePassports(chunk);
+          if(preview)await preview.ensurePassports(chunk);
+          else if (source.ensurePassports) await source.ensurePassports(chunk);
           else if (nativeRuntime()) await window.preloadProductPassportsBatch(chunk, { details: true });
           else {
             const json = await request("/api/public/products/batch/passports", { method: "POST", body: { ids: chunk } });
             Object.entries(json.data || {}).forEach(([id, passport]) => passportPayloads.set(Number(id), passport));
           }
         }
-      })().finally(() => missing.forEach(id => passportRequests.delete(id)));
-      missing.forEach(id => passportRequests.set(id, task));
+      })().finally(() => missing.forEach(id => requests.delete(id)));
+      missing.forEach(id => requests.set(id, task));
     }
-    await Promise.all([...new Set(incomplete.map(id => passportRequests.get(id)).filter(Boolean))]);
-    ids.forEach(id => { if (!getPassport(id)) throw new Error(`PRODUCT_PASSPORT_UNAVAILABLE:${id}`); });
+    await Promise.all([...new Set(incomplete.map(id => requests.get(id)).filter(Boolean))]);
+    ids.forEach(id => { if (!passportFor(id)) throw new Error(`PRODUCT_PASSPORT_UNAVAILABLE:${id}`); });
   }
 
   function loadScript(name) {
@@ -84,6 +88,10 @@
   }
 
   function getStockEntry(id) {
+    if(currentOptions.storefrontPreview){
+      const product=getPassport(id)?.product;
+      return product?{qty:product.stock_qty,isUnlimited:product.stock_qty==null,isAvailable:product.is_available!==false}:null;
+    }
     if (source.getStock) return source.getStock(Number(id));
     const passport = getPassport(id);
     if (!passport?.stock) return null;
@@ -113,7 +121,7 @@
     const data = {
       productCache: { get: getProduct, has: id => !!getProduct(id) },
       get cart() { return getCartItems(); },
-      get unitConversions() { return source.getUnitConversions?.() || [...passportPayloads.values()].find(p => p.unitConversions)?.unitConversions || []; },
+      get unitConversions() { return currentOptions.storefrontPreview?.getUnitConversions() || source.getUnitConversions?.() || [...passportPayloads.values()].find(p => p.unitConversions)?.unitConversions || []; },
       get autoAdd() { return source.getAutoAdd?.(); },
     };
     runtime = window.SharedProductRuntime.create({
@@ -126,7 +134,7 @@
       moneyFmt: new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }),
       get showPreorderMediaLabel() { return source.showPreorderMediaLabel === true; },
       getPreorderToday: () => source.getPreorderToday?.(),
-      get priceRoundingRuntime() { return source.getRounding?.() || { mode: "none", precision: 2 }; },
+      get priceRoundingRuntime() { return currentOptions.storefrontPreview?.getRounding() || source.getRounding?.() || { mode: "none", precision: 2 }; },
       get openProductCtx() { return productContext; },
       set openProductCtx(value) { productContext = value; },
       getProductPassport: getPassport,
@@ -392,7 +400,7 @@
 
   let overlayGeneration = 0;
   let closeSelectionOverlay = null;
-  function bindCollectionNavigation({collection,container,shell,title,isCurrent,onStepBack,readOnly=false,nested=false,loadCombo,renderCombo}) {
+  function bindCollectionNavigation({collection,container,shell,title,isCurrent,onStepBack,readOnly=false,nested=false,loadCombo,renderCombo,storefrontPreview=null}) {
     let generation=0, productHost=null, disposed=false, scrollTop=0, nestedBack=null;
     const promoPresentation=shell.classList.contains('marketing-promo-presentation') || collection.classList.contains('marketing-banner-photo');
     const titleNode=shell.querySelector('.app-modal-title,.shop-details-page-header-title');
@@ -437,14 +445,14 @@
       container.replaceChildren(productHost);
       shell.classList.remove('marketing-promo-presentation');
       if(backButton)backButton.innerHTML='<i class="fas fa-arrow-left" aria-hidden="true"></i>';
-      const detach=bindCollectionNavigation({collection:next,container:productHost,shell,title:next.querySelector('h1')?.textContent || title,isCurrent,onStepBack:callback=>{nestedBack=callback;},readOnly,nested:true,loadCombo,renderCombo});
+      const detach=bindCollectionNavigation({collection:next,container:productHost,shell,title:next.querySelector('h1')?.textContent || title,isCurrent,onStepBack:callback=>{nestedBack=callback;},readOnly,nested:true,loadCombo,renderCombo,storefrontPreview});
       productHost.__shopProductPresentationCleanup=()=>{detach();next.dispose?.();};
       onStepBack?.(()=>{(nestedBack || restore)();});
     };
     collection.openProduct=async (productId,configuration=null)=>{
       const request=++generation;
       if(nativeRuntime())await fetchPassports([productId]);
-      else await prepareSelections([productId]);
+      else if(!storefrontPreview)await prepareSelections([productId]);
       if(disposed || request!==generation || !isCurrent())return;
       scrollTop=collection.scrollTop;
       productHost=document.createElement('div');
@@ -454,9 +462,9 @@
       if(backButton)backButton.innerHTML='<i class="fas fa-arrow-left" aria-hidden="true"></i>';
       onStepBack?.(restore);
       try {
-        await mount({productId,container:productHost,presentation:true,inlineActions:true,mode:readOnly?'readonly':'cart',readOnly,
+        await mount({productId,container:productHost,presentation:true,inlineActions:true,mode:readOnly && !storefrontPreview?'readonly':'cart',readOnly:readOnly && !storefrontPreview,storefrontPreview,
           prefillItem:configuration,
-          showIngredientControls:false,cartFlightSource:collection.querySelector(`.sp-card[data-product-id="${Number(productId)}"] .sp-media`),onBack:restore,isCurrent:()=>!disposed && request===generation && isCurrent()});
+          showIngredientControls:!!storefrontPreview,cartFlightSource:collection.querySelector(`.sp-card[data-product-id="${Number(productId)}"] .sp-media`),onBack:restore,isCurrent:()=>!disposed && request===generation && isCurrent()});
       } catch(error){
         if(!disposed && request===generation && isCurrent())restore();
         throw error;
@@ -552,7 +560,7 @@
       content.replaceChildren(options.content);
       if ((options.content.classList.contains('marketing-banner-collection') || options.content.classList.contains('marketing-banner-photo'))) {
         content.__shopProductPresentationCleanup = bindCollectionNavigation({collection:options.content,
-          container:content,shell:modal,title:options.title,isCurrent:current,onStepBack:setStepBack,readOnly:true});
+          container:content,shell:modal,title:options.title,isCurrent:current,onStepBack:setStepBack,readOnly:true,storefrontPreview:options.storefrontPreview});
       }
       options.content.setNavigationHandler?.(callback=>setStepBack(callback || close));
       mobilePresentation = window.__adminMobilePages?.openSubview(options.title || '', close, {
@@ -1038,8 +1046,12 @@
     if (!(id > 0) || !options.container) throw new Error("INVALID_PRODUCT_DETAILS_TARGET");
     if (options.passports) prepare(options.passports);
     const native = document.body.classList.contains("page-shop") && typeof window.getSharedShopProductRuntime === "function";
+    if(options.storefrontPreview)options.container.__shopProductPresentationCleanup?.();
+    const previousOptions=currentOptions;
+    if(options.storefrontPreview){currentOptions=options;defaultPrices.clear();}
+    try {
     await Promise.all([ensureDetails(), options.presentation && !native ? prepareSelections([id]) : fetchPassports([id])]);
-    if (options.isCurrent && !options.isCurrent()) return null;
+    if (options.isCurrent && !options.isCurrent()){if(options.storefrontPreview && currentOptions===options)currentOptions=previousOptions;return null;}
     currentOptions = options;
     const renderer = native ? window.getSharedShopProductRuntime() : getRuntime();
     let target = options.container;
@@ -1056,7 +1068,12 @@
       prefillItem: options.initialValue || options.prefillItem || null,
       readOnly: options.mode === "readonly" || options.readOnly === true,
     });
+    if(options.storefrontPreview){
+      const cleanup=target.__shopProductPresentationCleanup;
+      target.__shopProductPresentationCleanup=()=>{delete target.__shopProductPresentationCleanup;cleanup?.();if(currentOptions===options){currentOptions=previousOptions;defaultPrices.clear();}};
+    }
     return { productId: id, product };
+    }catch(error){if(options.storefrontPreview && currentOptions===options)currentOptions=previousOptions;throw error;}
   }
 
   function prepare(passports) {

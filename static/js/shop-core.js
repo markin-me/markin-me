@@ -4177,7 +4177,7 @@
     host.__resetBannerAuto();
   }
 
-  async function executeMarketingBannerAction(action,{navigate,banner,content:currentContent}={}) {
+  async function executeMarketingBannerAction(action,{navigate,banner,content:currentContent,onBack}={}) {
     if(!action || action.type==='none')return;
     if(action.type==='link'){const url=new URL(action.url);if(!['http:','https:'].includes(url.protocol))throw new Error('INVALID_BANNER_LINK');window.open(url.href,'_blank','noopener');return;}
     if(action.type==='notification'){
@@ -4185,10 +4185,10 @@
       return openSubscriptionInterestPrompt(action.slide,(slide,eventType)=>apiJson('/api/public/bonus/subscription-info-events',{method:'POST',body:{slide_id:slide.id,event_type:eventType}}));
     }
     const open=async()=>{
-      if(action.type==='subscription')return openSubscriptionPage({fromBanner:true});
+      if(action.type==='subscription')return openSubscriptionPage({fromBanner:true,onBack});
       if(action.type==='product'){
-        if(action.entityType==='combo')return currentContent?currentContent.openCombo(action.id,action.configuration || null):window.openComboDetails(action.id,{prefillItem:action.configuration || null});
-        return currentContent?currentContent.openProduct(action.id,action.configuration || null):window.openProductDetails(action.id,{prefillItem:action.configuration || null});
+        if(action.entityType==='combo')return currentContent?currentContent.openCombo(action.id,action.configuration || null):window.openComboDetails(action.id,{prefillItem:action.configuration || null,onBack});
+        return currentContent?currentContent.openProduct(action.id,action.configuration || null):window.openProductDetails(action.id,{prefillItem:action.configuration || null,onBack});
       }
       if(action.type==='categories'){
         const categories=state.categories.flatMap(category=>[category,...getCategoryChildren(category)]);
@@ -4205,7 +4205,7 @@
           onOpenProduct:product=>product.__bannerCombo?content.openCombo(Number(product.id)):content.openProduct(Number(product.id)),
         });
         if(currentContent)return currentContent.openContent(content);
-        return window.openProductDetails(null,{presentationContent:content,presentationTitle:banner?.title || '\u041f\u043e\u0434\u0431\u043e\u0440\u043a\u0430 \u0442\u043e\u0432\u0430\u0440\u043e\u0432'});
+        return window.openProductDetails(null,{presentationContent:content,onBack,presentationTitle:banner?.title || '\u041f\u043e\u0434\u0431\u043e\u0440\u043a\u0430 \u0442\u043e\u0432\u0430\u0440\u043e\u0432'});
       }
       if(action.type==='category'){
         const parentCategory=state.categories.find(item=>getCategoryChildren(item).some(child=>Number(child.id)===Number(action.id)));
@@ -4228,7 +4228,7 @@
           grid.append(createCatalogProductCard(product,{onOpen:()=>content.openProduct(Number(product.id))}));
         });
         if(currentContent)return currentContent.openContent(content);
-        return window.openProductDetails(null,{presentationContent:content,presentationTitle:'Подборка товаров'});
+        return window.openProductDetails(null,{presentationContent:content,onBack,presentationTitle:'Подборка товаров'});
       }
       if(action.type==='campaign'){
         await ensureShopChatLoaded();await window.__shopChatReady;
@@ -4239,6 +4239,7 @@
     if(currentContent && ['product','categories','collection'].includes(action.type))await open();
     else if(navigate)navigate(open);else await open();
   }
+  window.executeMarketingBannerAction=executeMarketingBannerAction;
   const marketingBannerCustomerId=()=>getCustomerToken() && !getCustomerToken().startsWith('g_') ? Number(getCustomerCache()?.id || 0) : 0;
   const marketingBannersScope=()=>checkoutSettingsScope()+':customer:'+marketingBannerCustomerId();
   window.addEventListener('shop:customer-profile-changed',()=>{void ensureShopBanners({refresh:true}).catch(console.error);});
@@ -20644,7 +20645,7 @@ function updateCartBadge() {
     else{subscriptionStoryCloseFromHistory=cleanup;window.history.pushState({...window.history.state,shopBonusProgramPage:true,shopBonusProgramScreen:'subscription',shopSubscriptionStory:true},'',window.location.href);}
   }
 
-  function openSubscriptionPage({ fromBanner = false } = {}) {
+  function openSubscriptionPage({ fromBanner = false, onBack } = {}) {
     const storefront = state.homeBonusConfig?.subscription_storefront || {};
     const buildFaqContent = () => {
       const { content, notificationSlide } = window.SharedMarketingBanner.createSubscriptionContent(storefront, {
@@ -20722,7 +20723,7 @@ function updateCartBadge() {
       return ensureShopLateLoaded().then(() => {
         const content = buildFaqContent();
         content.classList.add('shop-banner-details', 'shop-banner-details--subscription');
-        return window.openProductDetails(null, { presentationContent: content, presentationTitle: 'Подписка' });
+        return window.openProductDetails(null, { presentationContent: content, presentationTitle: 'Подписка',onBack });
       });
     }
     const isDesktopModal = window.matchMedia?.("(min-width: 769px)").matches === true
@@ -20764,7 +20765,7 @@ function updateCartBadge() {
     showBonusProgramPage({
       title: "Подписка",
       content: buildFaqContent(),
-      onBack: closeBonusProgramPageToProfile,
+      onBack: onBack || closeBonusProgramPageToProfile,
       screen: "subscription",
     });
   }

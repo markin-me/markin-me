@@ -96,7 +96,7 @@
     const title=header?.querySelector('.app-modal-title,#shopCompanyChatTitle,.shop-company-chat-modal__title,.shop-details-page-header-title');
     const previousTitle=title?.textContent;
     if(title){title.textContent=sheet?.querySelector('.important-message-modal-title')?.textContent || previousTitle;title.classList.add('marketing-promo-header-title');}
-    const action=body.querySelector('.shop-important-message-details__link-btn');
+    const action=sheet?.querySelector(':scope > .marketing-banner-button,:scope > .shop-important-message-details__link-btn');
     const wrapper=body.parentElement;
     let actions;
     if(action && wrapper?.classList.contains('marketing-banner-photo')){
@@ -139,7 +139,7 @@
         animation=requestAnimationFrame(step);
       },700);
     }
-    return ()=>{stop();observer.disconnect();body.removeEventListener('scroll',schedule);body.removeEventListener('keydown',onKey);for(const type of ['pointerdown','touchstart','wheel'])body.removeEventListener(type,stop);if(frame)cancelAnimationFrame(frame);if(image)image.style.transform='';if(title){title.classList.remove('marketing-promo-header-title');title.textContent=previousTitle;}actions?.remove();};
+    return ()=>{stop();observer.disconnect();body.removeEventListener('scroll',schedule);body.removeEventListener('keydown',onKey);for(const type of ['pointerdown','touchstart','wheel'])body.removeEventListener(type,stop);if(frame)cancelAnimationFrame(frame);if(image)image.style.transform='';if(title){title.classList.remove('marketing-promo-header-title');title.textContent=previousTitle;}if(actions){actions.remove();wrapper.classList.remove('has-photo-action');}};
   }
   function actionFor(banner) {
     if (!banner.source) return banner.button?.action || {type:'none'};
@@ -149,6 +149,14 @@
       return {type:'campaign',id:Number(data.id)};
     }
     return banner.button?.action || {type:'none'};
+  }
+  function createActionButton(settings,onAction){
+    const node=el('button','marketing-banner-button',settings.text || 'Подробнее');node.type='button';
+    node.style.background=settings.color || '#ff6b00';node.style.color=settings.textColor || '#fff';
+    node.addEventListener('click',async()=>{node.disabled=true;try{await onAction(settings.action || {type:'none'});}catch(error){
+      console.error(error);let note=node.parentElement?.querySelector('.marketing-banner-error');if(!note){note=el('div','marketing-banner-error');node.after(note);}note.textContent='Не удалось выполнить действие. Попробуйте ещё раз.';
+    }finally{node.disabled=false;}});
+    return node;
   }
   function createContent(banner, options={}) {
     const root=el('article','marketing-banner-content');
@@ -162,12 +170,7 @@
       if(action.type==='link' && !safeLink(action.url))throw new Error('INVALID_BANNER_LINK');
       await options.onAction?.(action);
     };
-    function button(settings, action) {
-      const node=el('button','marketing-banner-button',settings.text || 'Подробнее');node.type='button';
-      node.style.background=settings.color || '#ff6b00';node.style.color=settings.textColor || '#fff';
-      node.addEventListener('click',async()=>{node.disabled=true;try{await execute(action);}catch(error){const note=el('div','marketing-banner-error','Не удалось выполнить действие. Попробуйте ещё раз.');root.append(note);console.error(error);}finally{node.disabled=false;}});
-      return node;
-    }
+    function button(settings,action){return createActionButton({...settings,action},execute);}
     const data=banner.sourceData || {};
     const title=banner.source ? data.title || banner.title : banner.title;
     const description=banner.source ? data.description || '' : banner.description || '';
@@ -395,5 +398,5 @@
     root.ready=show(activeGroup,(activeGroup.children || []).find(child=>Number(child.id)===Number(initialChildId)) || null).then(()=>{if(!disposed)root.scrollTop=initialScrollTop;});
     return root;
   }
-  window.SharedMarketingBanner=Object.freeze({createSubscriptionContent,createContent,actionFor,buildPromoContent,syncPromoHeader,bindPromoScroll,openStoryReply,createCollectionContent,resolveCategoryGroups,formatCount,syncEngagement,createEngagement});
+  window.SharedMarketingBanner=Object.freeze({createActionButton,createSubscriptionContent,createContent,actionFor,buildPromoContent,syncPromoHeader,bindPromoScroll,openStoryReply,createCollectionContent,resolveCategoryGroups,formatCount,syncEngagement,createEngagement});
 })(window);
