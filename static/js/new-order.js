@@ -8371,16 +8371,7 @@
   }
 
   function getStoreIdFromStorage() {
-    try {
-      const activeStoreId = Number(localStorage.getItem("activeStoreId") || 0);
-      if (Number.isFinite(activeStoreId) && activeStoreId > 0) return activeStoreId;
-    } catch {}
-    try {
-      const storeId = Number(localStorage.getItem("store_id") || 0);
-      return Number.isFinite(storeId) && storeId > 0 ? storeId : 0;
-    } catch {
-      return 0;
-    }
+    return window.getActiveStoreId();
   }
 
   function newOrderCacheScopeKey() {

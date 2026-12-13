@@ -113,7 +113,6 @@
         background-repeat:no-repeat;
       }
       html.shop-splash-photo body{background:transparent}
-      html.shop-splash-photo #shopSplash{background-color:transparent!important}
     </style>
   </div>
   <script>
@@ -196,9 +195,11 @@
         var iosFullDisplay = window.navigator.standalone === true;
         frameWidth = iosFullDisplay ? Math.max(window.innerWidth, portrait.matches ? shortEdge : longEdge) : window.innerWidth;
         frameHeight = iosFullDisplay ? Math.max(window.innerHeight, portrait.matches ? longEdge : shortEdge) : window.innerHeight;
-        splash.style.inset = '0 auto auto 0';
-        splash.style.width = frameWidth + 'px';
-        splash.style.height = frameHeight + 'px';
+        if (iosFullDisplay) {
+          splash.style.inset = '0 auto auto 0';
+          splash.style.width = frameWidth + 'px';
+          splash.style.height = frameHeight + 'px';
+        }
       }
       function syncPhotoBackdrop() {
         if (!standalone || !objectUrl || !photo.naturalWidth || !photo.naturalHeight) return;
@@ -323,8 +324,14 @@
       }
       if (portrait.addEventListener) portrait.addEventListener('change', loadPhoto);
       else portrait.addListener(loadPhoto);
+      function resizePhotoFrame() {
+        sizePhotoFrame();
+        syncPhotoBackdrop();
+      }
+      window.addEventListener('resize', resizePhotoFrame);
       function cleanup() {
         stopped = true;
+        window.removeEventListener('resize', resizePhotoFrame);
         clearPhotoBackdrop();
         splash.removeAttribute('data-theme-color');
         if (objectUrl) URL.revokeObjectURL(objectUrl);
@@ -428,6 +435,7 @@
   <script>
     window.__shopLateUrl = "<%= assetUrl('/static/js/shop-late.js?v=20260930-option-defaults-card-v3') %>";
     window.__PRODUCT_DETAIL_ASSET_URLS__ = {
+      sharedProductDetailsStyles: <%- JSON.stringify(assetUrl('/static/css/shared-product-details.css')) %>,
       sharedProductConfigurator: <%- JSON.stringify(assetUrl('/static/js/shared-product-configurator.js')) %>,
       sharedProductDetailsContent: <%- JSON.stringify(assetUrl('/static/js/shared-product-details-content.js')) %>
     };

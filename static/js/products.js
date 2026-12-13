@@ -3797,6 +3797,11 @@
       }
       details = await optionDetailRequests.get(cacheKey);
     }
+    if (tabsState.activeKey !== activeTabKey) return;
+    const itemProductIds = (details?.items || [])
+      .map(item => Number(item.target_product_id ?? item.product_id))
+      .filter(id => id > 0);
+    if (itemProductIds.length) await ensureSelectionProducts(itemProductIds);
     if (generation !== optionCacheGeneration) {
       if (tabsState.activeKey !== activeTabKey) return;
       return loadOptionGroupDetails(id, { productId, force: true });
