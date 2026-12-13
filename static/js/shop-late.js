@@ -2304,7 +2304,7 @@ async function mountProductDetails(options = {}) {
   }
 
   function finishStandaloneDetailsClose({ restore = true, immediate = false } = {}) {
-    if (restore && !immediate && window.AppModal?.animateClose(standaloneDetailsPage, {
+    if (restore && !immediate && !standaloneDetailsPage.classList.contains('is-banner-page') && window.AppModal?.animateClose(standaloneDetailsPage, {
       onFinish: () => {
         if (document.body.classList.contains("shop-details-page-active")) finishStandaloneDetailsClose({ restore, immediate: true });
       },
@@ -2315,7 +2315,7 @@ async function mountProductDetails(options = {}) {
     const returnTarget = standaloneDetailsReturnTarget;
     const wasImmersiveProduct = standaloneDetailsPage?.classList.contains('shop-product-immersive');
     standaloneDetailsContent?.__shopProductPresentationCleanup?.();
-    standaloneDetailsPage?.classList.remove('shop-product-immersive');
+    standaloneDetailsPage?.classList.remove('shop-product-immersive','is-banner-page');
     document.body?.classList.remove("shop-details-page-active");
     standaloneDetailsPage?.classList.remove("is-combo-picker");
     standaloneDetailsPage?.classList.add("hidden");
@@ -2353,7 +2353,7 @@ async function mountProductDetails(options = {}) {
     finishStandaloneDetailsClose({ immediate });
   }
 
-  function prepareStandaloneDetailsPage({ title, onBack, returnTarget }) {
+  function prepareStandaloneDetailsPage({ title, onBack, returnTarget, bannerPage=false }) {
     if (!standaloneDetailsPage || !standaloneDetailsContent) return null;
     standaloneDetailsContent.__shopProductPresentationCleanup?.();
     standaloneDetailsPage.classList.remove('shop-product-immersive');
@@ -2364,7 +2364,8 @@ async function mountProductDetails(options = {}) {
     if (standaloneDetailsTitle) standaloneDetailsTitle.textContent = String(title || "");
     document.body?.classList.add("shop-details-page-active");
     standaloneDetailsPage.classList.remove("hidden");
-    window.AppModal?.animateOpen(standaloneDetailsPage);
+    standaloneDetailsPage.classList.toggle('is-banner-page',bannerPage);
+    if(!bannerPage)window.AppModal?.animateOpen(standaloneDetailsPage);
     standaloneDetailsContent.scrollTop = 0;
     window.history.pushState(
       { ...(window.history.state || {}), shopDetailsPage: true },
@@ -2376,7 +2377,12 @@ async function mountProductDetails(options = {}) {
 
   function openStandaloneDetailsStep({ title, onBack, step = "combo-picker" }) {
     if (!standaloneDetailsPage || !document.body?.classList.contains("shop-details-page-active")) return false;
-    standaloneDetailsStepBackHandler = typeof onBack === "function" ? onBack : null;
+    const parentStep=standaloneDetailsPage.classList.contains('is-banner-page') && step==='subscription-story'
+      ? standaloneDetailsStepBackHandler : null;
+    standaloneDetailsStepBackHandler = parentStep ? ()=>{
+      standaloneDetailsStepBackHandler=parentStep;
+      onBack?.();
+    } : typeof onBack === "function" ? onBack : null;
     standaloneDetailsPage.classList.add("is-combo-picker");
     if (standaloneDetailsTitle) standaloneDetailsTitle.textContent = String(title || "");
     if (elMobileProductActions) elMobileProductActions.classList.add("hidden");
@@ -2529,26 +2535,41 @@ async function mountProductDetails(options = {}) {
 
     if (isMobile || isKsoPage) {
       if (presentationContent) {
-        const favoriteButton = prepareStandaloneDetailsPage({ title: presentationTitle, onBack, returnTarget: 'catalog' });
+        const mobileBanner=isMobile && !isKsoPage;
+        const favoriteButton = prepareStandaloneDetailsPage({ title: presentationTitle, onBack, returnTarget: 'catalog', bannerPage:mobileBanner });
         const favoriteWasHidden = favoriteButton?.classList.contains('hidden');
         favoriteButton?.classList.add('hidden');
         standaloneDetailsPage.classList.add('shop-product-immersive');
         elMobileProductActions?.classList.add('hidden');
+        if(presentationContent.classList.contains('marketing-banner-photo')){
+          standaloneDetailsPage.classList.add('marketing-promo-presentation');
+          standaloneDetailsPage.querySelector('.shop-details-page-header')?.style.setProperty('--promo-header-progress','0');
+        }
         standaloneDetailsContent.replaceChildren(presentationContent);
-        const collectionBack = (presentationContent.classList.contains('marketing-banner-collection') || presentationContent.classList.contains('marketing-banner-photo'))
-          ? standaloneDetailsPage.querySelector('#shopDetailsPageBackBtn i') : null;
-        const collectionBackClass = collectionBack?.className;
-        if (collectionBack) collectionBack.className = 'fas fa-xmark';
+        let bannerDepth=0;
+        const enterBannerStep=restore=>{
+          const parent=standaloneDetailsStepBackHandler;
+          openStandaloneDetailsStep({
+            title:standaloneDetailsTitle.textContent,
+            step:'banner-'+(++bannerDepth),
+            onBack:()=>{
+              bannerDepth--;
+              standaloneDetailsStepBackHandler=parent;
+              restore();
+            },
+          });
+          return closeStandaloneDetailsPage;
+        };
         standaloneDetailsPage.style.setProperty('--product-header-progress', '0');
         presentationContent.addEventListener('scroll', () => {
           standaloneDetailsPage.style.setProperty('--product-header-progress', String(Math.min(1, presentationContent.scrollTop / 80)));
         }, { passive: true });
-        const cleanupCollection = (presentationContent.classList.contains('marketing-banner-collection') || presentationContent.classList.contains('marketing-banner-photo'))
+        const cleanupCollection = (presentationContent.classList.contains('marketing-banner-collection') || presentationContent.classList.contains('marketing-banner-photo')
+          || (mobileBanner && presentationContent.classList.contains('marketing-banner-content--stories')))
           ? window.SharedProductDetails.bindCollectionNavigation({collection:presentationContent,container:standaloneDetailsContent,
-            shell:standaloneDetailsPage,title:presentationTitle,loadCombo:resolveComboDetails,renderCombo:renderComboDetailsInto,isCurrent:()=>loadSeq===standaloneComboLoadSeq && standaloneDetailsContent.isConnected}) : null;
+            shell:standaloneDetailsPage,title:presentationTitle,enterStep:mobileBanner?enterBannerStep:null,loadCombo:resolveComboDetails,renderCombo:renderComboDetailsInto,isCurrent:()=>loadSeq===standaloneComboLoadSeq && standaloneDetailsContent.isConnected}) : null;
         standaloneDetailsContent.__shopProductPresentationCleanup = () => {
           cleanupCollection?.();
-          if (collectionBack) collectionBack.className = collectionBackClass;
           presentationContent.dispose?.();
           standaloneDetailsPage.style.removeProperty('--product-header-progress');
           favoriteButton?.classList.toggle('hidden', favoriteWasHidden);

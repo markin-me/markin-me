@@ -95,12 +95,12 @@ const telegramPolling = createTelegramPolling(db, async (token, update) => {
 const campaignDeliveryWorker = createCampaignDeliveryWorker(db, {
   onProgress: ({ tenantId, storeId, messageId, storefrontChanged }) => {
     ordersEvents.publish(tenantId, storeId, 'campaign.changed', { message_id: messageId });
-    if(storefrontChanged)void require('./services/marketing-banners').publishPreparedPromos(db,tenantId,storeId,ordersEvents).catch(error=>console.error('PROMO_PUBLICATION_FAILED:',error));
+    if(storefrontChanged)return require('./services/marketing-banners').publishPreparedPromos(db,tenantId,storeId,ordersEvents);
   },
   onStorefrontStarted: ({ tenantId, storeId, message }) => sendImportantMessagePush({
     db,
     ensurePushSubscriptionsTable: makeChatTempRouter.ensurePushSubscriptionsTable,
-    sendPushToSubscriptions: makeChatTempRouter.sendPushToSubscriptions,
+    sendPushToSubscriptions: (rows,payload)=>makeChatTempRouter.sendPushToSubscriptions(rows,payload,{strictErrors:true}),
     tenantId,
     storeId,
     message,
@@ -2415,6 +2415,7 @@ app.use('/api/admin/banners', authMiddleware, require('./api/admin/banners')({ d
 app.use('/api/admin/discounts', authMiddleware, makeAdminDiscountsRouter({ db, helpers, ordersEvents }));
 app.use('/api/admin/important-messages', authMiddleware, makeAdminImportantMessagesRouter({
   db,
+  wakeCampaignSchedules: campaignDeliveryWorker.wake,
   helpers,
   ordersEvents,
   ensurePushSubscriptionsTable: makeChatTempRouter.ensurePushSubscriptionsTable,
@@ -3153,7 +3154,7 @@ server.on('listening', () => {
   } else {
     console.log('Messenger cleanup worker disabled for this process.');
   }
-  if (String(process.env.ENABLE_CAMPAIGN_DELIVERY_WORKER || '').trim() === '1') {
+  if (String(process.env.ENABLE_CAMPAIGN_DELIVERY_WORKER ?? '1').trim() === '1') {
     campaignDeliveryWorker.start();
   } else {
     console.log('Campaign delivery worker disabled for this process.');

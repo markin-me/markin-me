@@ -370,7 +370,7 @@ async function deleteMaxMessages(token, messageIds) {
   }
 }
 
-async function createRun(db, { tenantId, storeId, message, channels, idempotencyKey, userId }) {
+async function createRun(db, { tenantId, storeId, message, channels, idempotencyKey, userId, scheduleLease }) {
   const selectedChannels = normalizeChannels(channels);
   if (!selectedChannels.length) throw Object.assign(new Error('BOT_CHANNEL_REQUIRED'), { status: 400, code: 'BOT_CHANNEL_REQUIRED' });
   if (!/^[0-9a-f-]{36}$/i.test(String(idempotencyKey || ''))) {
@@ -446,6 +446,13 @@ async function createRun(db, { tenantId, storeId, message, channels, idempotency
     } else {
       await conn.query("UPDATE mkt_campaign_runs SET status='completed',started_at=NOW(3),completed_at=NOW(3) WHERE id=?", [runId]);
     }
+    if(scheduleLease){
+      const [activated]=await conn.query(
+        `UPDATE mkt_campaign_channel_schedules SET state='active',run_id=?,actual_started_at=COALESCE(actual_started_at,?),
+          lease_token=NULL,lease_until=NULL WHERE id=? AND lease_token=? AND state='pending'`,
+        [runId,new Date(),scheduleLease.id,scheduleLease.token]);
+      if(!activated.affectedRows){await conn.rollback();return {cancelled:true};}
+    }
     await conn.commit();
     return { runId, recipients: recipients.length };
   } catch (error) {
@@ -518,9 +525,11 @@ async function tickCampaignSchedules(db, options = {}) {
   const [startRows] = await db.query(
     `SELECT s.id FROM mkt_campaign_channel_schedules s
       JOIN mkt_important_messages m ON m.id=s.message_id AND m.tenant_id=s.tenant_id AND m.store_id=s.store_id
-     WHERE s.state='pending' AND s.start_at<=NOW(3) AND s.lease_token IS NULL
+     WHERE s.state='pending' AND (s.start_mode='immediate' OR s.start_at<=?) AND s.lease_token IS NULL
+       AND m.archived_at IS NULL
        AND m.lifecycle_status IN ('scheduled','active')
-     ORDER BY s.start_at,s.id LIMIT 1`
+     ORDER BY s.start_at,(s.channel='storefront') DESC,s.id LIMIT 1`,
+    [new Date()] // Same mysql2 Date conversion as start_at and end_at on schedule save.
   );
   const startId = Number(startRows?.[0]?.id || 0);
   if (startId) {
@@ -531,25 +540,22 @@ async function tickCampaignSchedules(db, options = {}) {
     if (claim.affectedRows) {
       const [rows] = await db.query('SELECT * FROM mkt_campaign_channel_schedules WHERE id=? AND lease_token=? LIMIT 1', [startId, lease]);
       const schedule = rows?.[0];
+      let storefrontStarted=false;
       const missedExpired = Boolean(schedule?.end_at && new Date(schedule.end_at).getTime() <= Date.now());
       try {
         if (missedExpired) {
           await db.query("UPDATE mkt_campaign_channel_schedules SET state='skipped',actual_ended_at=NOW(3),last_error_code='MISSED_EXPIRED',lease_token=NULL,lease_until=NULL WHERE id=? AND lease_token=?", [startId, lease]);
         } else if (schedule.channel === 'storefront') {
-          await db.query(
-            `UPDATE mkt_important_messages SET is_published=1,is_hidden=IF(manual_hidden=1,1,0),published_at=COALESCE(published_at,NOW(3))
-              WHERE tenant_id=? AND store_id=? AND id=? AND lifecycle_status<>'completed'`,
-            [schedule.tenant_id, schedule.store_id, schedule.message_id]
-          );
-          await db.query("UPDATE mkt_campaign_channel_schedules SET state='active',actual_started_at=COALESCE(actual_started_at,NOW(3)),lease_token=NULL,lease_until=NULL WHERE id=? AND lease_token=?", [startId, lease]);
-          if (typeof options.onStorefrontStarted === 'function') {
-            const message = await loadScheduledMessage(db, schedule);
-            try {
-              await options.onStorefrontStarted({ tenantId: schedule.tenant_id, storeId: schedule.store_id, message });
-            } catch (pushError) {
-              await db.query('UPDATE mkt_campaign_channel_schedules SET last_error_code=? WHERE id=?', [safeErrorCode(pushError), startId]);
-            }
-          }
+          const now=new Date();
+          const [activated]=await db.query(
+            `UPDATE mkt_campaign_channel_schedules s
+             JOIN mkt_important_messages m ON m.id=s.message_id AND m.tenant_id=s.tenant_id AND m.store_id=s.store_id
+             SET m.is_published=1,m.is_hidden=IF(m.manual_hidden=1,1,0),m.published_at=COALESCE(m.published_at,?),
+                 s.state='active',s.actual_started_at=COALESCE(s.actual_started_at,?),s.lease_token=NULL,s.lease_until=NULL
+             WHERE s.id=? AND s.lease_token=? AND s.state='pending' AND m.archived_at IS NULL
+               AND m.lifecycle_status IN ('scheduled','active')`,[now,now,startId,lease]);
+          if(!activated.affectedRows)return;
+          storefrontStarted=true;
         } else {
           const message = await loadScheduledMessage(db, schedule);
           if (!message) throw Object.assign(new Error('CAMPAIGN_NOT_FOUND'), { code: 'CAMPAIGN_NOT_FOUND' });
@@ -559,9 +565,11 @@ async function tickCampaignSchedules(db, options = {}) {
             message,
             channels: [schedule.channel],
             idempotencyKey: schedule.launch_key,
+            scheduleLease:{id:startId,token:lease},
             userId: schedule.created_by,
           });
-          await db.query("UPDATE mkt_campaign_channel_schedules SET state='active',run_id=?,actual_started_at=COALESCE(actual_started_at,NOW(3)),lease_token=NULL,lease_until=NULL WHERE id=? AND lease_token=?", [run.runId, startId, lease]);
+          if(run.cancelled)return;
+          if(run.duplicate)await db.query("UPDATE mkt_campaign_channel_schedules SET state='active',run_id=?,actual_started_at=COALESCE(actual_started_at,?),lease_token=NULL,lease_until=NULL WHERE id=? AND lease_token=?", [run.runId, new Date(), startId, lease]);
         }
         await db.query(
           `INSERT INTO mkt_campaign_lifecycle_audit (tenant_id,store_id,message_id,channel,action,to_status,details_json,actor_user_id)
@@ -577,14 +585,15 @@ async function tickCampaignSchedules(db, options = {}) {
         );
       }
       if (schedule) await refreshCampaignLifecycle(db, schedule.tenant_id, schedule.store_id, schedule.message_id);
-      if (schedule && typeof options.onProgress === 'function') options.onProgress({ tenantId: schedule.tenant_id, storeId: schedule.store_id, messageId: schedule.message_id,storefrontChanged:schedule.channel==='storefront' });
+      if (schedule && typeof options.onProgress === 'function') await options.onProgress({ tenantId: schedule.tenant_id, storeId: schedule.store_id, messageId: schedule.message_id,storefrontChanged:schedule.channel==='storefront' });
+      if(storefrontStarted && options.onStorefrontStarted)options.onStorefrontStarted(schedule);
     }
   }
 
   const endLease = crypto.randomUUID();
-  const [endRows] = await db.query("SELECT id FROM mkt_campaign_channel_schedules WHERE state='active' AND end_mode='scheduled' AND end_at<=NOW(3) AND lease_token IS NULL ORDER BY end_at,id LIMIT 1");
+  const [endRows] = await db.query("SELECT id FROM mkt_campaign_channel_schedules WHERE state='active' AND end_mode='scheduled' AND end_at<=? AND lease_token IS NULL ORDER BY end_at,id LIMIT 1", [new Date()]);
   const endId = Number(endRows?.[0]?.id || 0);
-  if (!endId) return;
+  if (!endId) return !!startId;
   const [endClaim] = await db.query("UPDATE mkt_campaign_channel_schedules SET lease_token=?,lease_until=DATE_ADD(NOW(3),INTERVAL 60 SECOND) WHERE id=? AND state='active' AND lease_token IS NULL", [endLease, endId]);
   if (!endClaim.affectedRows) return;
   const [endSchedules] = await db.query('SELECT * FROM mkt_campaign_channel_schedules WHERE id=? AND lease_token=? LIMIT 1', [endId, endLease]);
@@ -602,14 +611,14 @@ async function tickCampaignSchedules(db, options = {}) {
       );
     }
   }
-  await db.query("UPDATE mkt_campaign_channel_schedules SET state='completed',actual_ended_at=NOW(3),lease_token=NULL,lease_until=NULL WHERE id=? AND lease_token=?", [endId, endLease]);
+  await db.query("UPDATE mkt_campaign_channel_schedules SET state='completed',actual_ended_at=?,lease_token=NULL,lease_until=NULL WHERE id=? AND lease_token=?", [new Date(), endId, endLease]);
   await db.query(
     `INSERT INTO mkt_campaign_lifecycle_audit (tenant_id,store_id,message_id,channel,action,from_status,to_status,details_json)
      VALUES (?,?,?,?,?,'active','completed',?)`,
     [schedule.tenant_id, schedule.store_id, schedule.message_id, schedule.channel, 'channel_ended', JSON.stringify({ schedule_id: endId, end_action: schedule.end_action })]
   );
   await refreshCampaignLifecycle(db, schedule.tenant_id, schedule.store_id, schedule.message_id);
-  if (typeof options.onProgress === 'function') options.onProgress({ tenantId: schedule.tenant_id, storeId: schedule.store_id, messageId: schedule.message_id,storefrontChanged:schedule.channel==='storefront' });
+  if (typeof options.onProgress === 'function') await options.onProgress({ tenantId: schedule.tenant_id, storeId: schedule.store_id, messageId: schedule.message_id,storefrontChanged:schedule.channel==='storefront' });
 }
 
 function createCampaignDeliveryWorker(db, options = {}) {
@@ -643,6 +652,7 @@ function createCampaignDeliveryWorker(db, options = {}) {
   }
 
   async function tick() {
+    await ensureCampaignScheduleSchema(db);
     await ensureDeletionSchema();
     const lease = crypto.randomUUID();
     await db.query(
@@ -797,16 +807,54 @@ function createCampaignDeliveryWorker(db, options = {}) {
     }
   }
 
+  const pendingPushes=new Set();
+  function startPromoPush(schedule) {
+    const task=loadScheduledMessage(db,schedule).then(message=>{
+      if(!message?.is_published || message.is_hidden || !message.web_push_enabled)return;
+      return options.onStorefrontStarted({tenantId:schedule.tenant_id,storeId:schedule.store_id,message});
+    }).catch(async error=>{
+      const code=safeErrorCode(error);
+      console.error('PROMO_PUSH_FAILED',schedule.id,code);
+      await db.query("UPDATE mkt_campaign_channel_schedules SET last_error_code=? WHERE id=? AND launch_key=? AND state='active'",
+        [code,schedule.id,schedule.launch_key]);
+    }).catch(error=>console.error('PROMO_PUSH_STATUS_FAILED',safeErrorCode(error)))
+      .finally(()=>pendingPushes.delete(task));
+    pendingPushes.add(task);
+  }
+
+  // Keep schedule checks independent of messenger requests. Only one check can run at a time.
+  let scheduleTimer,checking=null,wakeRequested=false;
+  function checkSchedules(delay){
+    if(stopped)return;
+    if(checking){wakeRequested=true;return;}
+    clearTimeout(scheduleTimer);
+    scheduleTimer=setTimeout(()=>{
+      wakeRequested=false;
+      checking=tickCampaignSchedules(db,{...options,onStorefrontStarted:options.onStorefrontStarted && startPromoPush})
+        .then(started=>{if(started)wakeRequested=true;})
+        .catch(error=>console.error('CAMPAIGN_SCHEDULE_FAILED',safeErrorCode(error)))
+        .finally(()=>{checking=null;checkSchedules(wakeRequested?0:1000);});
+    },delay);
+    scheduleTimer.unref();
+  }
+
   function schedule(delay) {
     if (stopped) return;
     timer = setTimeout(() => {
-      active = tickCampaignSchedules(db, options).then(tick).then(tickDeletion).catch((error) => console.error('CAMPAIGN_DELIVERY_WORKER_FAILED', safeErrorCode(error))).finally(() => schedule(1000));
+      active = tick().then(tickDeletion).catch((error) => console.error('CAMPAIGN_DELIVERY_WORKER_FAILED', safeErrorCode(error))).finally(() => schedule(1000));
     }, delay);
     timer.unref();
   }
   return {
-    start() { if (stopped) { stopped = false; schedule(0); } },
-    async stop() { stopped = true; clearTimeout(timer); await active; },
+    start() { if (stopped) { stopped = false; checkSchedules(0); schedule(0); } },
+    wake() { checkSchedules(0); },
+    async stop() {
+      stopped=true;
+      clearTimeout(scheduleTimer);
+      clearTimeout(timer);
+      await Promise.all([active,checking]);
+      await Promise.all(pendingPushes);
+    },
   };
 }
 

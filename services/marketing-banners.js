@@ -337,7 +337,7 @@ async function publishPreparedPromos(db, tenantId, storeId, ordersEvents) {
     await conn.beginTransaction();
     await conn.query('INSERT IGNORE INTO mkt_promo_publications (tenant_id,store_id) VALUES (?,?)',[tenantId,storeId]);
     const [[publication]]=await conn.query('SELECT settings_json,prepared_json FROM mkt_promo_publications WHERE tenant_id=? AND store_id=? FOR UPDATE',[tenantId,storeId]);
-    const [rows]=await conn.query(`SELECT id,type,title,body,image_url,link_url,button_json,action_type,product_id,promo_code,promo_code_mode,promo_discount_id,promo_code_id,is_pinned,published_at,created_at,updated_at,recipient_mode,storefront_sort_order
+    const [rows]=await conn.query(`SELECT id,type,title,body,image_url,link_url,button_json,scratch_enabled,action_type,product_id,promo_code,promo_code_mode,promo_discount_id,promo_code_id,is_pinned,published_at,created_at,updated_at,recipient_mode,storefront_sort_order
       FROM mkt_important_messages WHERE tenant_id=? AND store_id=? AND archived_at IS NULL AND is_published=1 AND is_hidden=0
       ORDER BY is_pinned DESC,storefront_sort_order,COALESCE(published_at,updated_at) DESC,id DESC`,[tenantId,storeId]);
     const items=[];
@@ -346,6 +346,7 @@ async function publishPreparedPromos(db, tenantId, storeId, ordersEvents) {
         FROM mkt_important_message_products mp JOIN prod_products p ON p.tenant_id=mp.tenant_id AND p.id=mp.product_id
         WHERE mp.tenant_id=? AND mp.store_id=? AND mp.message_id=? ORDER BY mp.sort_order,mp.id`,[tenantId,storeId,row.id]);
       const item={...row,products:products.map(product=>({...product,id:Number(product.id),price:product.price==null?null:Number(product.price),is_active:Number(product.is_active)===1}))};
+      item.scratch_enabled=Number(row.scratch_enabled)===1;
       item.button=decode(row.button_json || null);delete item.button_json;
       if(item.promo_code_mode==='none' && item.promo_code)item.promo_code_mode='shared';
       if(item.action_type==='none')item.action_type=item.product_id?'product':products.length?'product_collection':item.promo_code_mode!=='none'?'promo_code':'none';
@@ -377,13 +378,13 @@ async function readPreparedPromos(db,tenantId,storeId,customerId=0) {
 
 async function readPromoStats(db,tenantId,storeId,viewerKey='') {
   const [rows]=await db.query(`SELECT message_id,COUNT(viewed_at) AS views,SUM(reaction='like') AS likes,SUM(reaction='dislike') AS dislikes,
-    MAX(CASE WHEN viewer_key=? THEN reaction END) AS reaction,MAX(CASE WHEN viewer_key=? THEN viewed_at END) AS viewed_at
-    FROM mkt_promo_viewers WHERE tenant_id=? AND store_id=? GROUP BY message_id`,[viewerKey,viewerKey,tenantId,storeId]);
-  return rows.map(row=>({id:Number(row.message_id),views:Number(row.views),likes:Number(row.likes || 0),dislikes:Number(row.dislikes || 0),reaction:row.reaction || null,viewed:!!row.viewed_at}));
+    MAX(CASE WHEN viewer_key=? THEN reaction END) AS reaction,MAX(CASE WHEN viewer_key=? THEN viewed_at END) AS viewed_at,MAX(CASE WHEN viewer_key=? THEN scratched_at END) AS scratched_at
+    FROM mkt_promo_viewers WHERE tenant_id=? AND store_id=? GROUP BY message_id`,[viewerKey,viewerKey,viewerKey,tenantId,storeId]);
+  return rows.map(row=>({id:Number(row.message_id),scratched:!!row.scratched_at,views:Number(row.views),likes:Number(row.likes || 0),dislikes:Number(row.dislikes || 0),reaction:row.reaction || null,viewed:!!row.viewed_at}));
 }
 
 async function appendPromoEvent(conn,tenantId,storeId,customerId,viewerKey,item,eventType,context={},requestKey=null){
-  const snapshot={preview_version:1,button:item.button || decode(item.button_json || null),id:Number(item.id),title:item.title,body:item.body || '',image_url:item.image_url || '',link_url:item.link_url || '',
+  const snapshot={preview_version:1,scratch_enabled:!!item.scratch_enabled,button:item.button || decode(item.button_json || null),id:Number(item.id),title:item.title,body:item.body || '',image_url:item.image_url || '',link_url:item.link_url || '',
     action_type:item.action_type || 'none',promo_code_mode:item.promo_code_mode || 'none',promo_code:item.promo_code_mode==='unique'?'':item.promo_code || '',
     product_id:item.product_id || null,product_title:item.product_title || '',product_ids:item.product_ids || (item.products || []).map(product=>Number(product.id)),products:item.products || []};
   const safeContext={visitor_type:context.visitor_type || (customerId?'customer':'anonymous'),name:context.name || null,phone:context.phone || null,photo:context.photo || null,
@@ -398,11 +399,18 @@ async function appendPromoEvent(conn,tenantId,storeId,customerId,viewerKey,item,
 
 }
 async function recordPromoEvent(db,tenantId,storeId,customerId,viewerKey,id,eventType,ordersEvents,context={},requestKey=null) {
-  if(!['view','like','dislike','none','button_click'].includes(eventType))fail('INVALID_PROMO_EVENT');
+  if(!['view','like','dislike','none','button_click','scratch'].includes(eventType))fail('INVALID_PROMO_EVENT');
   if(requestKey && !/^[0-9a-f-]{36}$/i.test(requestKey))fail('INVALID_PROMO_REQUEST');
   const prepared=await readPreparedPromos(db,tenantId,storeId,customerId);
   const item=prepared.items.find(item=>Number(item.id)===Number(id));
   if(!item)fail('PROMO_UNAVAILABLE',404);
+  if(eventType==='scratch'){
+    if(item.action_type!=='promo_code')fail('INVALID_PROMO_ACTION');
+    await db.query(`INSERT INTO mkt_promo_viewers (tenant_id,store_id,message_id,viewer_key,customer_id,scratched_at)
+      VALUES (?,?,?,?,?,NOW(3)) ON DUPLICATE KEY UPDATE scratched_at=COALESCE(scratched_at,NOW(3))`,
+      [tenantId,storeId,id,viewerKey,context.customer_id===undefined?customerId:context.customer_id || null]);
+    return {scratched:true};
+  }
   if(eventType==='like' && !prepared.settings.showLikes || eventType==='dislike' && !prepared.settings.showDislikes)fail('PROMO_REACTION_DISABLED');
   if(eventType==='button_click'){
     if(context.action==='button'){

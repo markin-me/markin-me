@@ -7816,23 +7816,55 @@
       '</div>';
   }
 
+  function needsPromoScratch(item) {
+    return getImportantMessageActionType(item)==='promo_code' && item.promo_claimable!==false
+      && !item.promo_claimed && !item.stats?.scratched && !importantMessagesClaimingIds.has(Number(item.id));
+  }
+
+  function enablePromoCopy(host,item){
+    if(!host || !item?.promo_claimed || item.promo_code_masked || !item.promo_code || host.querySelector('[data-copy-promo]'))return;
+    const button=document.createElement('button');
+    button.type='button';
+    button.dataset.copyPromo=String(item.id);
+    button.setAttribute('aria-label','Скопировать промокод '+item.promo_code);
+    button.innerHTML='<i class="far fa-copy" aria-hidden="true"></i>';
+    host.append(button);
+  }
+
+  function promoListCoupon(item){
+    if(getImportantMessageActionType(item)!=='promo_code')return '';
+    if(item.promo_claimed && !item.promo_code_masked && item.promo_code){
+      return '<div class="promo-list-coupon" data-received-promo="'+Number(item.id)+'"><strong>'+escapeImportantMessageHtml(item.promo_code)+'</strong></div>';
+    }
+    if(item.promo_claimable===false)return '<div class="promo-list-coupon">Промокод недоступен</div>';
+    return '<div class="promo-list-coupon scratch-promo"><div class="important-message-modal-promo-pill"><strong>Промокод внутри</strong></div></div>';
+  }
+
+  const promoDemos=new Map();
+  const promoDemoObserver=new IntersectionObserver(entries=>{
+    for(const {target,isIntersecting} of entries){
+      if(isIntersecting && target.isConnected && isCompanyChatPageMode() && !window.matchMedia('(prefers-reduced-motion: reduce)').matches){
+        if(!promoDemos.has(target))promoDemos.set(target,window.SharedMarketingBanner.ScratchPromoCode(target,null,{demo:true}));
+      }else{
+        promoDemos.get(target)?.();
+        promoDemos.delete(target);
+      }
+    }
+  });
+
   function buildImportantMessagePromoHtml(item, itemId) {
     const actionType = getImportantMessageActionType(item);
-    if (actionType === "promo_code") {
-      const hasPromo = item.promo_claimable === true || !!String(item.promo_code || "").trim() || item.promo_code_masked === true;
-      if (!hasPromo) return "";
-      const code = item.promo_code_masked ? "*****" : String(item.promo_code || "").trim();
-      const disabled = item.promo_claimed === true || item.promo_claimable === false;
-      const label = item.promo_claimed ? "Забрано" : item.promo_claimable === false ? "Закончились" : "Забрать";
-      return '<div class="shop-important-message-card__action-slot">' +
-        '<div class="shop-important-message-card__promo-pill"><span class="shop-important-message-card__promo-label">Промокод</span><strong class="shop-important-message-card__promo-code">' + escapeImportantMessageHtml(code) + '</strong></div>' +
-        '<button class="shop-important-message-card__action-btn' + (disabled ? ' is-disabled' : '') + '" type="button" data-important-claim-id="' + itemId + '"' + (disabled ? ' disabled' : '') + '>' + escapeImportantMessageHtml(label) + '</button>' +
-      '</div>';
-    }
+    if (actionType === "promo_code") return "";
     const productId = actionType === "product" ? Number(item.product_id || 0) : 0;
     if (!(productId > 0)) return "";
     return '<div class="shop-important-message-card__action-slot"><button class="shop-important-message-card__action-btn" type="button" data-important-product-id="' + Math.trunc(productId) + '">Заказать</button></div>';
   }
+
+  function syncPromoListHeader(){
+    if(messageCenterScreen==='important-list' && modalHeader)
+      modalHeader.style.setProperty('--list-header-progress',String(Math.min(1,Math.max(0,importantMessagesView.scrollTop/80))));
+  }
+  importantMessagesView?.addEventListener('scroll',syncPromoListHeader,{passive:true});
 
   function renderImportantMessagesList() {
     const nextRenderKey = importantMessagesError && !importantMessagesItems.length
@@ -7846,6 +7878,11 @@
             "|claiming:" + Array.from(importantMessagesClaimingIds).sort(function (a, b) { return a - b; }).join(",");
     if (nextRenderKey === importantMessagesListRenderKey) return;
     importantMessagesListRenderKey = nextRenderKey;
+    if(!importantMessagesItems.length){
+      promoDemoObserver.disconnect();
+      promoDemos.forEach(dispose=>dispose());
+      promoDemos.clear();
+    }
     if (importantMessagesError && !importantMessagesItems.length) {
       renderImportantMessagesState("fas fa-cloud-arrow-down", "Не удалось загрузить сообщения", "");
       return;
@@ -7855,13 +7892,22 @@
       return;
     }
     if (!importantMessagesItems.length) {
-      renderImportantMessagesState("far fa-bell", "Пока нет PROMO сообщений", "Новости, скидки и посты от компании скоро появятся здесь");
+      renderImportantMessagesState("far fa-bell", "Пока нет новых предложений", "Здесь появятся акции, скидки и промокоды.");
       return;
     }
-    importantMessagesList.innerHTML = importantMessagesItems.map(function (item) {
+    const rows=importantMessagesList.children;
+    const sameOrder=rows.length===importantMessagesItems.length && importantMessagesItems.every((item,i)=>
+      rows[i].querySelector('[data-important-message-id]')?.dataset.importantMessageId===String(item.id));
+    if(!sameOrder){
+      promoDemoObserver.disconnect();
+      promoDemos.forEach(dispose=>dispose());
+      promoDemos.clear();
+      importantMessagesList.replaceChildren();
+    }
+    importantMessagesItems.forEach(function (item,index) {
       const itemId = Math.trunc(Number(item.id || 0));
       const imageUrl = resolveImportantMessageAssetUrl(item.image_url);
-      return '<article class="shop-important-message-card">' +
+      const html='<article class="shop-important-message-card">' +
         (importantMessagesUnreadIds.has(String(itemId)) ? '<span class="shop-important-message-card__unread" aria-label="Непрочитано"></span>' : '') +
         '<button class="shop-important-message-card__preview" type="button" data-important-message-id="' + itemId + '" aria-label="Открыть сообщение ' + escapeImportantMessageHtml(item.title) + '"></button>' +
           '<div class="shop-important-message-card__row">' +
@@ -7871,10 +7917,23 @@
               '</div>' +
               buildImportantMessagePromoHtml(item, itemId) +
             '</div>' +
-            '<div class="shop-important-message-card__content"><strong class="shop-important-message-card__title">' + escapeImportantMessageHtml(item.title) + '</strong><span class="shop-important-message-card__body">' + escapeImportantMessageHtml(item.body) + '</span></div>' +
+            '<div class="shop-important-message-card__content"><strong class="shop-important-message-card__title">' + escapeImportantMessageHtml(item.title) + '</strong><span class="shop-important-message-card__body">' + escapeImportantMessageHtml(item.body) + '</span>'+promoListCoupon(item)+'</div>' +
           '</div>' +
       '</article>';
-    }).join("");
+      const old=rows[index];
+      if(old?.promoHtml===html)return;
+      if(old){
+        const demo=old.querySelector('.promo-list-coupon.scratch-promo');
+        if(demo){promoDemoObserver.unobserve(demo);promoDemos.get(demo)?.();promoDemos.delete(demo);}
+        old.outerHTML=html;
+      }else importantMessagesList.insertAdjacentHTML('beforeend',html);
+      const row=rows[index];
+      row.promoHtml=html;
+      const received=row.querySelector('[data-received-promo]');
+      if(received)enablePromoCopy(received,item);
+      const demo=row.querySelector('.promo-list-coupon.scratch-promo');
+      if(demo)promoDemoObserver.observe(demo);
+    });
   }
 
   async function loadImportantMessages(options) {
@@ -7900,16 +7959,20 @@
       .then(function(json){
         if(requestSeq!==importantMessagesRequestSeq || requestScope!==getImportantMessagesCacheKey())return null;
         const byId=new Map(importantMessagesItems.map(item=>[Number(item.id),item]));
+        const scratched=new Set(importantMessagesItems.filter(item=>item.stats?.scratched).map(item=>Number(item.id)));
         for(const item of json.data || [])byId.set(Number(item.id),item);
         const states=new Map((json.states || []).map(item=>[Number(item.id),item]));
         const items=(json.manifest || []).map(entry=>{
           const item=byId.get(Number(entry.id));
           if(!item || item.passport_revision!==entry.revision)throw new Error('PROMO_PASSPORT_MISSING');
-          return {...item,stats:states.get(Number(entry.id)) || {views:0,likes:0,dislikes:0,reaction:null}};
+          const stats=states.get(Number(entry.id)) || {views:0,likes:0,dislikes:0,reaction:null};
+          if(scratched.has(Number(entry.id)))stats.scratched=true;
+          return {...item,stats};
         });
         promoSettings=json.settings || promoSettings;
         const content=rows=>JSON.stringify(rows.map(({stats,...item})=>item));
-        const changed=content(items)!==content(importantMessagesItems);
+        const changed=content(items)!==content(importantMessagesItems)
+          || items.some(item=>item.id===activeImportantMessageId && item.stats.scratched && !scratched.has(item.id));
         applyImportantMessagesItems(items,{revision:json.revision,count:items.length});
         saveImportantMessagesCache();
         if(!changed && messageCenterScreen==='important-details')syncPromoEngagement(activeImportantMessageId);
@@ -8076,9 +8139,11 @@
       const hasPromo = item.promo_claimable === true || !!String(item.promo_code || "").trim() || item.promo_code_masked === true;
       if (!hasPromo) return "";
       const code = item.promo_code_masked ? "*****" : String(item.promo_code || "").trim();
-      const disabled = item.promo_claimed === true || item.promo_claimable === false;
-      const label = item.promo_claimed ? "Забрано" : item.promo_claimable === false ? "Закончились" : "Забрать";
-      return '<div class="shop-important-message-details__promo-block important-message-modal-promo"><div class="shop-important-message-card__promo-pill important-message-modal-promo-pill"><span class="shop-important-message-card__promo-label">Промокод</span><strong class="shop-important-message-card__promo-code">' + escapeImportantMessageHtml(code) + '</strong></div><button class="important-message-modal-claim-btn shop-important-message-card__action-btn' + (disabled ? ' is-disabled' : '') + '" type="button" data-important-claim-id="' + itemId + '"' + (disabled ? ' disabled' : '') + '>' + escapeImportantMessageHtml(label) + '</button></div>';
+      const busy=importantMessagesClaimingIds.has(itemId);
+      const retry=!item.promo_claimed && item.promo_claimable!==false && item.stats?.scratched && !busy;
+      const label=item.promo_claimed?'Промокод получен':item.promo_claimable===false?'Промокод недоступен':
+        busy?'Получаем промокод…':retry?'Получение не подтверждено':'Промокод';
+      return window.SharedMarketingBanner.promoScratchHtml(code,label,retry?itemId:0);
     }
     const productId = actionType === "product" ? Number(item.product_id || 0) : 0;
     if (productId > 0) {
@@ -8150,14 +8215,23 @@
     }
     const imageUrl = resolveImportantMessageAssetUrl(item.image_url);
     const linkUrl = resolveImportantMessageLinkUrl(item.link_url);
-    detachImportantMessageScroll?.();detachImportantMessageScroll=null;
-    importantMessageDetails.classList.add('marketing-banner-photo');
-    importantMessageDetails.innerHTML=window.SharedMarketingBanner.buildPromoContent(item,{
+    const previous=detachImportantMessageScroll && importantMessageDetails.dataset.promoId===String(safeId)
+      ?importantMessageDetails.querySelector('.marketing-promo-view'):null;
+    const html=window.SharedMarketingBanner.buildPromoContent(item,{
       imageUrl,
       actionHtml:buildImportantMessageDetailsActionHtml(item),
       productsHtml:item.button?'':buildImportantMessageProductsHtml(item),
       linkHtml:!item.button && linkUrl?'<button class="shop-important-message-details__link-btn" type="button" data-important-link-url="'+escapeImportantMessageHtml(linkUrl)+'"><span>\u041e\u0442\u043a\u0440\u044b\u0442\u044c</span><i class="fas fa-arrow-right" aria-hidden="true"></i></button>':'',
     });
+    const key=JSON.stringify([html,item.button,item.promo_claimed,item.stats?.scratched]);
+    if(previous && importantMessageDetails.promoKey===key){syncPromoEngagement(safeId);return;}
+    const offset=previous?.scrollTop;
+    detachImportantMessageScroll?.();detachImportantMessageScroll=null;
+    importantMessageDetails.classList.add('marketing-banner-photo');
+    importantMessageDetails.dataset.promoId=String(safeId);
+    importantMessageDetails.promoKey=key;
+    importantMessageDetails.innerHTML=html;
+    enablePromoCopy(importantMessageDetails.querySelector('.scratch-promo .important-message-modal-promo-pill'),item);
     const sheet=importantMessageDetails.querySelector('[data-promo-sheet]') || importantMessageDetails;
     if(item.button?.enabled){
       const button=window.SharedMarketingBanner.createActionButton(item.button,action=>{
@@ -8171,7 +8245,18 @@
     controls.classList.add('promo-engagement');controls.dataset.engagementSettings=JSON.stringify(promoSettings);
     sheet.append(controls);
     controls.addEventListener('click',event=>{const button=event.target.closest('[data-banner-reaction]');if(button)void sendPromoEvent(safeId,getImportantMessageById(safeId)?.stats?.reaction===button.dataset.bannerReaction?'none':button.dataset.bannerReaction);});
-    detachImportantMessageScroll=window.SharedMarketingBanner.bindPromoScroll(importantMessageDetails.querySelector('.marketing-promo-view'),modal);
+    const detachScroll=window.SharedMarketingBanner.bindPromoScroll(importantMessageDetails.querySelector('.marketing-promo-view'),modal,{initialScrollTop:offset});
+    const scope=getImportantMessagesCacheKey();
+    const scratch=needsPromoScratch(item) && window.SharedMarketingBanner.ScratchPromoCode(importantMessageDetails,()=>{
+      if(scope!==getImportantMessagesCacheKey())return;
+      const current=getImportantMessageById(safeId);
+      if(!current)return;
+      current.stats={...current.stats,scratched:true};
+      saveImportantMessagesCache();
+      void sendPromoEvent(safeId,'scratch');
+      void claimImportantMessagePromo(safeId);
+    });
+    detachImportantMessageScroll=()=>{if(scratch)scratch();detachScroll?.();};
   }
 
   function syncImportantMessageHeroParallax() {
@@ -8323,11 +8408,13 @@
     return promoCommand('promo.claim',safeId,{context:{page:location.pathname,placement:importantMessageOrigin==='banner'?'banner':'promo'}}).then(function (json) {
       if (getImportantMessagesCacheKey() !== claimScopeKey) return;
       const data = json && json.data && typeof json.data === "object" ? json.data : {};
-      if (item) {
-        item.promo_code = String(data.promo_code || item.promo_code || "");
-        item.promo_code_id = data.promo_code_id == null ? item.promo_code_id : data.promo_code_id;
-        item.promo_code_masked = false;
-        item.promo_claimed = true;
+      if(data.promo_claimed!==true || !String(data.promo_code || '').trim())throw new Error('PROMO_CLAIM_NOT_CONFIRMED');
+      const current=getImportantMessageById(safeId);
+      if (current) {
+        current.promo_code = String(data.promo_code);
+        current.promo_code_id = data.promo_code_id == null ? current.promo_code_id : data.promo_code_id;
+        current.promo_code_masked = false;
+        current.promo_claimed = true;
         saveImportantMessagesCache();
       } else {
         loadImportantMessages({ force: true }).catch(function () {});
@@ -8347,19 +8434,33 @@
         requestImportantPromoLogin(safeId);
         return;
       }
-      if (item) {
-        item.promo_claimable = false;
+      const current=getImportantMessageById(safeId);
+      if(current && ['PROMO_NOT_AVAILABLE','PROMO_CLAIM_UNAVAILABLE'].includes(err?.message)){
+        current.promo_claimable=false;
+      }else{
+        console.error('PROMO_CLAIM_FAILED',err);
       }
     }).finally(function () {
       importantMessagesClaimingIds.delete(safeId);
       setImportantMessageClaiming(safeId, false);
       if (messageCenterScreen === "important-list") renderImportantMessagesList();
-      if (messageCenterScreen === "important-details" && activeImportantMessageId === safeId) renderImportantMessageDetails(safeId);
+      if (messageCenterScreen === "important-details" && activeImportantMessageId === safeId) {
+        const current=getImportantMessageById(safeId);
+        const pill=importantMessageDetails.querySelector('.scratch-promo .important-message-modal-promo-pill');
+        if(current?.promo_claimed && pill && !pill.classList.contains('scratch-active')){
+          pill.querySelector('span').textContent='Промокод получен';
+          pill.querySelector('strong').textContent=current.promo_code;
+          pill.querySelector('[data-important-claim-id]')?.remove();
+          enablePromoCopy(pill,current);
+        }else renderImportantMessageDetails(safeId);
+      }
     });
   }
 
-  function setMessageCenterView(screen) {
+  function setMessageCenterView(screen, { reuseDetails = false } = {}) {
     const nextScreen = String(screen || "home");
+    if(nextScreen==='important-list' && messageCenterScreen!==nextScreen)
+      importantMessagesView.classList.toggle('is-restored',messageCenterScreen==='important-details');
     messageCenterScreen = nextScreen;
     const isHome = nextScreen === "home";
     const isList = nextScreen === "important-list";
@@ -8377,20 +8478,27 @@
     modalBody.classList.toggle("is-message-center-mode", !isSupport);
     modalBody.classList.toggle("is-support-chat-mode", isSupport);
     overlay.classList.toggle("is-messages-home", isHome);
+    overlay.classList.toggle("is-important-list",isList);
     overlay.classList.toggle("is-important-message-details", isDetails);
     modal.classList.toggle('marketing-promo-presentation',isDetails);
     if(!isDetails){detachImportantMessageScroll?.();detachImportantMessageScroll=null;}
     closeBtn.classList.toggle('hidden',isDetails);
-    messagesBackBtn.innerHTML=isDetails && importantMessageOrigin==='banner'?'<i class="fas fa-xmark" aria-hidden="true"></i>':'<i class="fas fa-arrow-left" aria-hidden="true"></i>';
-    messagesBackBtn.setAttribute('aria-label',isDetails && importantMessageOrigin==='banner'?'\u0417\u0430\u043a\u0440\u044b\u0442\u044c':'\u041d\u0430\u0437\u0430\u0434');
+    const closeBanner=isDetails && importantMessageOrigin==='banner' && !isCompanyChatPageMode();
+    messagesBackBtn.innerHTML=closeBanner?'<i class="fas fa-xmark" aria-hidden="true"></i>':'<i class="fas fa-arrow-left" aria-hidden="true"></i>';
+    messagesBackBtn.setAttribute('aria-label',closeBanner?'\u0417\u0430\u043a\u0440\u044b\u0442\u044c':'\u041d\u0430\u0437\u0430\u0434');
 
     messagesBackBtn.classList.toggle("hidden", isHome || (isAdminClientChatMode && isSupport && !chatOrderDetailsActive));
     modalTitle.textContent = isHome ? "Сообщения" : isList ? "PROMO сообщения" : isDetails ? "Важное сообщение" : initialModalTitleText;
     const isMobilePage = isCompanyChatPageMode();
     document.body.classList.toggle("shop-company-chat-page-active", isMobilePage);
     document.body.classList.toggle("shop-company-messages-root-active", isMobilePage && isHome);
-    if (isList) {renderImportantMessagesList();importantMessagesView.scrollTop=importantMessagesListScrollTop;}
-    if (isDetails) renderImportantMessageDetails(activeImportantMessageId);
+    if (isList) {
+      if(modalHeader.offsetHeight)importantMessagesView.style.setProperty('--list-header-height',modalHeader.offsetHeight+'px');
+      renderImportantMessagesList();
+      importantMessagesView.scrollTop=importantMessagesListScrollTop;
+      syncPromoListHeader();
+    }
+    if (isDetails && !reuseDetails) renderImportantMessageDetails(activeImportantMessageId);
     startImportantMessagesUpdates();
     if (isHome) scheduleMessageCenterChatPreload();
     else cancelMessageCenterChatPreload();
@@ -8457,8 +8565,13 @@
         pushMessageCenterHistoryState(screen || "home", activeImportantMessageId);
       }
     }
-    setMessageCenterView(screen || "home");
+    setMessageCenterView(screen || "home",opts);
     overlay.hidden = false;
+    if(screen==='important-list'){
+      importantMessagesView.style.setProperty('--list-header-height',modalHeader.offsetHeight+'px');
+      importantMessagesView.scrollTop=importantMessagesListScrollTop;
+      syncPromoListHeader();
+    }
     void overlay.offsetWidth;
     overlay.classList.add("is-open");
     if (!isCompanyChatPageMode()) window.AppModal?.animateOpen(modal, { backdrop: overlay });
@@ -8496,24 +8609,25 @@
   }
 
   function showImportantMessagesList(options) {
+    const returning=messageCenterScreen==='important-details' && importantMessageOrigin==='list' && importantMessagesItems.length>0;
     importantMessageOrigin='list';
     const opts = options || {};
     if (opts.preserveHistory !== true) pushMessageCenterHistoryState("important-list", 0);
     setMessageCenterView("important-list");
-    if (!isAdminClientChatMode) loadImportantMessages().catch(function () {});
+    if (!returning && !isAdminClientChatMode) loadImportantMessages().catch(function () {});
   }
 
   const promoEventPending=new Set();
   async function sendPromoEvent(id,type,context={}) {
-    const pendingKey=type==='button_click'?crypto.randomUUID():id+':'+(type==='view'?'view':'reaction');
+    const pendingKey=type==='button_click'?crypto.randomUUID():id+':'+(type==='view'||type==='scratch'?type:'reaction');
     if(isAdminClientChatMode || promoEventPending.has(pendingKey))return;
     const scope=getImportantMessagesCacheKey();
     promoEventPending.add(pendingKey);
     try{
       const json=await promoCommand('promo.event',id,{event_type:type,context:{page:location.pathname,placement:importantMessageOrigin==='banner'?'banner':'promo',...context}});
       if(scope!==getImportantMessagesCacheKey())return;
-      if(type==='button_click')return;
-      const item=getImportantMessageById(id);if(item){item.stats=json.data;if(type==='view' && json.data?.viewed)markImportantMessageRead(item);}
+      if(type==='button_click' || type==='scratch')return;
+      const item=getImportantMessageById(id);if(item){item.stats={...json.data,scratched:!!(json.data?.scratched || item.stats?.scratched)};if(type==='view' && json.data?.viewed)markImportantMessageRead(item);}
       saveImportantMessagesCache();
       if(messageCenterScreen==='important-details' && activeImportantMessageId===id)syncPromoEngagement(id);
     }catch(error){console.error('PROMO_EVENT_FAILED',error);}
@@ -8531,16 +8645,16 @@
     }
     activeImportantMessageId = safeId;
     if (opts.preserveHistory !== true) pushMessageCenterHistoryState("important-details", safeId);
-    setMessageCenterView("important-details");
+    if(messageCenterScreen!=='important-details' || !detachImportantMessageScroll || importantMessageDetails.dataset.promoId!==String(safeId))
+      setMessageCenterView("important-details");
     const item = getImportantMessageById(safeId);
     if (item) {
       if(item.stats?.viewed)markImportantMessageRead(item);
-      renderImportantMessageDetails(safeId);
       if(!item.stats?.viewed)void sendPromoEvent(safeId,'view');
       const cachedProductIds = getImportantMessageActionType(item) === "product_collection" && Array.isArray(item.product_ids)
         ? item.product_ids
         : [];
-      ensureImportantMessagesProductDetails(cachedProductIds).then(function () {
+      if(cachedProductIds.length)ensureImportantMessagesProductDetails(cachedProductIds).then(function () {
         if (messageCenterScreen === "important-details" && activeImportantMessageId === safeId) renderImportantMessageDetails(safeId);
       });
     }
@@ -8558,11 +8672,11 @@
           }
           if(!loadedItem.stats?.viewed)void sendPromoEvent(safeId,'view');
           if(loadedItem.stats?.viewed)markImportantMessageRead(loadedItem);
-          renderImportantMessageDetails(safeId);
+          if(!item && !importantMessageDetails.querySelector('.marketing-promo-view'))renderImportantMessageDetails(safeId);
           const loadedProductIds = getImportantMessageActionType(loadedItem) === "product_collection" && Array.isArray(loadedItem.product_ids)
             ? loadedItem.product_ids
             : [];
-          ensureImportantMessagesProductDetails(loadedProductIds).then(function () {
+          if(loadedProductIds.length)ensureImportantMessagesProductDetails(loadedProductIds).then(function () {
             if (messageCenterScreen === "important-details" && activeImportantMessageId === safeId) renderImportantMessageDetails(safeId);
           });
         })
@@ -8578,7 +8692,7 @@
     const productIds = item && getImportantMessageActionType(item) === "product_collection" && Array.isArray(item.product_ids)
       ? item.product_ids
       : [];
-    ensureImportantMessagesProductDetails(productIds).then(function () {
+    if(productIds.length)ensureImportantMessagesProductDetails(productIds).then(function () {
       if (messageCenterScreen === "important-details" && activeImportantMessageId === safeId) renderImportantMessageDetails(safeId);
     });
   }
@@ -8618,7 +8732,7 @@
   }
 
   function navigateMessageCenterBack() {
-    if(messageCenterScreen==='important-details' && importantMessageOrigin==='banner'){closeCompanyChat();return;}
+    if(messageCenterScreen==='important-details' && importantMessageOrigin==='banner' && !isCompanyChatPageMode()){closeCompanyChat();return;}
     if (chatOrderDetailsActive) {
       hideChatOrderDetailsView();
       return;
@@ -8660,11 +8774,15 @@
   async function openImportantMessageAction(action,item){
     if(action.type==='link')return window.executeMarketingBannerAction(action,{banner:item});
     const returnScreen=messageCenterScreen==='important-list'?'important-list':'important-details',returnMessageId=activeImportantMessageId,returnScopeKey=getImportantMessagesCacheKey();
+    const savedView=isCompanyChatPageMode()?importantMessageDetails.querySelector('.marketing-promo-view'):null;
+    const savedScroll=savedView?.scrollTop;
     const restoreMessageCenter=()=>{
       const nextScreen=returnScreen==='important-details' && getImportantMessagesCacheKey()!==returnScopeKey?'important-list':returnScreen;
       suspendedMessageCenterScreen='';suspendedImportantMessageId=0;
-      showMessageCenterOverlay(nextScreen,{preserveHistory:true});
-      if(nextScreen==='important-details' && returnMessageId>0)showImportantMessageDetails(returnMessageId,{preserveHistory:true});
+      const reuseDetails=nextScreen==='important-details' && savedView && activeImportantMessageId===returnMessageId && importantMessageDetails.contains(savedView);
+      showMessageCenterOverlay(nextScreen,{preserveHistory:true,reuseDetails});
+      if(reuseDetails)savedView.scrollTop=savedScroll;
+      else if(nextScreen==='important-details' && returnMessageId>0)showImportantMessageDetails(returnMessageId,{preserveHistory:true});
     };
     suspendMessageCenterForExternalView();
     try{await window.executeMarketingBannerAction(action,{banner:item,onBack:restoreMessageCenter});}
@@ -8738,6 +8856,11 @@
       captureMobileKeyboardViewportBaseBottom({ force: true });
     }
     overlay.hidden = false;
+    if(screen==='important-list'){
+      importantMessagesView.style.setProperty('--list-header-height',modalHeader.offsetHeight+'px');
+      importantMessagesView.scrollTop=importantMessagesListScrollTop;
+      syncPromoListHeader();
+    }
     void overlay.offsetWidth;
     overlay.classList.add("is-open");
     if (!isCompanyChatPageMode()) window.AppModal?.animateOpen(modal, { backdrop: overlay });
@@ -14832,7 +14955,24 @@
     const id=Number(messageId || card?.querySelector('[data-important-message-id]')?.dataset.importantMessageId || (importantMessageDetailsView.contains(button)?activeImportantMessageId:0));
     if(id>0)void sendPromoEvent(id,'button_click',{action,target_id:Number(targetId) || null});
   }
-  function handleImportantMessagesAction(event) {
+  async function handleImportantMessagesAction(event) {
+    const copy=event.target.closest('[data-copy-promo]');
+    if(copy){
+      event.preventDefault();
+      event.stopPropagation();
+      const item=getImportantMessageById(Number(copy.dataset.copyPromo));
+      if(!item?.promo_claimed || item.promo_code_masked || !item.promo_code)return;
+      const ok=await copyToClipboard(item.promo_code);
+      if(!copy.isConnected)return;
+      clearTimeout(copy.resetIcon);
+      copy.firstElementChild.className=ok?'fas fa-check':'fas fa-exclamation-circle';
+      copy.setAttribute('aria-label',ok?'Промокод скопирован':'Не удалось скопировать промокод');
+      copy.resetIcon=setTimeout(()=>{
+        copy.firstElementChild.className='far fa-copy';
+        copy.setAttribute('aria-label','Скопировать промокод '+item.promo_code);
+      },1500);
+      return;
+    }
     const claimButton = event.target.closest("[data-important-claim-id]");
     if (claimButton) {
       event.preventDefault();
@@ -14867,6 +15007,10 @@
     if (!usesImportantMessageParallaxCompositorScroll() || messageCenterScreen !== "important-details" || event.touches.length !== 1) return;
     const touch = event.touches[0];
     stopImportantMessageParallaxInertia();
+    if(event.target.closest('.scratch-foil')){
+      importantMessageParallaxTouch=null;
+      return;
+    }
     importantMessageParallaxTouch = {
       startY: touch.clientY,
       startOffset: importantMessageParallaxScrollOffset,

@@ -7613,7 +7613,10 @@
 
   function getImportantMessageStatus(message) {
     const lifecycle = String(message?.lifecycle_status || 'draft');
-    if (lifecycle === 'scheduled') return { className: 'is-scheduled', text: 'Запланирована' };
+    if (lifecycle === 'scheduled') {
+      const due=message.channel_schedules?.some(row=>row.state==='pending' && (row.start_mode==='immediate' || new Date(row.start_at).getTime()<=Date.now()));
+      return { className: 'is-scheduled', text: due?'Ожидает запуска':'Запланирована' };
+    }
     if (lifecycle === 'active') return { className: 'is-published', text: 'Активна' };
     if (lifecycle === 'paused') return { className: 'is-paused', text: 'Приостановлена' };
     if (lifecycle === 'completed') return { className: 'is-completed', text: 'Завершена' };
@@ -7788,6 +7791,10 @@
       for (const progress of response.data || []) {
         const item = state.importantMessages.find((entry) => Number(entry.id) === progress.id);
         if (!item) continue;
+        if(progress.lifecycle_status && item.lifecycle_status!==progress.lifecycle_status && !promoTransitions.has(progress.id)){
+          item.lifecycle_status=progress.lifecycle_status;
+          syncPromoTransition(progress.id);
+        }
         item.site_audience_count = progress.site_audience_count;
         item.site_available_count = progress.site_available_count;
         const draft=Number(state.importantMessagesEditingId)===progress.id?state.importantMessageDraft:null;
@@ -7858,7 +7865,7 @@
       for(const event of events)promoSocketCursor=Math.max(promoSocketCursor,Number(event.id || 0));
       if(ready || invalidate || events.some(event=>event.event==='promo.stats.changed')){
         await loadPromoStats();if(importantMessagesProgressScope!==scope)return;
-        elImportantMessagesList?.querySelectorAll('[data-important-id] [data-promo-stat]').forEach(node=>{const id=Number(node.closest('[data-important-id]').dataset.importantId);node.textContent=Number(promoStats.get(id)?.[node.dataset.promoStat] || 0);});
+        syncPromoListStats();
       }
       if(isPromoJournalView() && (ready || invalidate || events.some(event=>event.event==='promo.event.created'))){
         if(events.some(event=>event.event==='promo.event.created' && !promoFilterOptions.some(row=>Number(row.message_id)===Number(event.data?.message_id)))){promoFilterScope='';syncPromoJournalToolbar();}
@@ -7886,12 +7893,15 @@
     try {
       const cache=promoScope(),listKey=state.importantMessagesTab==='deleted'?'archive':'active';
       const cached=await cache.get(listKey);
-      if(cached && requestSeq===importantMessagesLoadRequestSeq){state.importantMessages=cached;state.importantMessagesLoading=false;renderImportantMessages();}
-      const json = await apiJson(`/api/admin/important-messages${state.importantMessagesTab === 'deleted' ? '?archived=1' : ''}`);
-      if(cache.namespace!==promoScope().namespace)return;
-      await cache.set(listKey,json.data || []);
-      await loadPromoStats();
-      if (requestSeq !== importantMessagesLoadRequestSeq) return;
+      if(requestSeq!==importantMessagesLoadRequestSeq || cache.namespace!==promoScope().namespace)return;
+      if(cached && !silent){state.importantMessages=cached;state.importantMessagesLoading=false;renderImportantMessages();}
+      const json = await apiJson(`/api/admin/important-messages${listKey === 'archive' ? '?archived=1' : ''}`);
+      if(cache.namespace!==promoScope().namespace || requestSeq!==importantMessagesLoadRequestSeq)return;
+      void cache.set(listKey,json.data || []).catch(error=>console.error('PROMO_LIST_CACHE_FAILED',error));
+      void loadPromoStats().then(()=>{
+        if(requestSeq!==importantMessagesLoadRequestSeq || cache.namespace!==promoScope().namespace)return;
+        syncPromoListStats();
+      }).catch(error=>console.error('PROMO_STATS_FAILED',error));
       state.importantMessages = Array.isArray(json.data) ? json.data : [];
       state.importantMessagesTimezone = String(json.timezone || 'UTC');
       void refreshImportantMessagesProgress();
@@ -7899,7 +7909,7 @@
     } catch (err) {
       if (requestSeq !== importantMessagesLoadRequestSeq) return;
       console.error('Failed to load important messages:', err);
-      state.importantMessages = [];
+      showToast('Не удалось обновить список рассылок');
       state.importantMessagesLoaded = true;
     } finally {
       if (requestSeq !== importantMessagesLoadRequestSeq) return;
@@ -7954,6 +7964,12 @@
       void loadImportantMessagesAudienceCount().then(()=>{if(key===tabsState.activeKey)renderImportantMessageEditor();}).catch(console.error);
       void loadImportantPromoSources().then(()=>{if(key===tabsState.activeKey)renderImportantMessageEditor();}).catch(console.error);
     }});
+  }
+  function syncPromoListStats(){
+    elImportantMessagesList?.querySelectorAll('[data-important-id] [data-promo-stat]').forEach(node=>{
+      const id=Number(node.closest('[data-important-id]').dataset.importantId);
+      node.textContent=Number(promoStats.get(id)?.[node.dataset.promoStat] || 0);
+    });
   }
   async function loadPromoStats(){
     const scope=promoScope().namespace,serial=++promoStatsReadSerial;
@@ -8083,15 +8099,7 @@
     return window.SharedMarketingBanner.buildPromoContent(item,{
       imageUrl,
       actionHtml:`
-          ${promoDisplayCode ? `
-            <div class="important-message-modal-promo">
-              <div class="important-message-modal-promo-pill">
-              <span>Промокод</span>
-              <strong>${escapeHtml(promoDisplayCode)}</strong>
-              </div>
-              <button class="important-message-modal-claim-btn" type="button" tabindex="-1" aria-disabled="true">Забрать</button>
-            </div>
-          ` : ''}
+          ${promoDisplayCode ? window.SharedMarketingBanner.promoScratchHtml(promoDisplayCode) : ''}
           ${!item.button && actionType === 'product' ? `
             <div class="important-message-modal-promo">
               <span>Товар</span>
@@ -8157,11 +8165,13 @@
       });modalBodyEl.querySelector('[data-promo-sheet]').append(button);
     }
     let detachPromoParallax = null;
+    const scratch = window.SharedMarketingBanner.ScratchPromoCode(modalBodyEl);
     window.SharedProductDetails.open({
       presentation:true,storefrontPreview:createMarketingStorefrontPreview(),
       title: 'Promo рассылка',
       content: modalBodyEl,
       onBack: () => {
+        if (scratch) scratch();
         if (typeof detachPromoParallax === 'function') detachPromoParallax();
         modalEl?.classList.remove('important-message-app-modal','marketing-promo-presentation');
         modalBodyEl?.classList.remove('important-message-app-modal-body');
@@ -8225,10 +8235,18 @@
     const cache=promoScope();
     const payload = collectImportantMessageForm();
     const existingDraft = getImportantMessageDraft(id);
-    const applySchedule = options.applySchedule === true
-      && id > 0
-      && ['scheduled', 'active'].includes(String(existingDraft?.lifecycle_status || 'draft'));
+    const savedRow=state.importantMessages.find(row=>Number(row.id)===id);
+    const lifecycle=savedRow?.lifecycle_status || existingDraft?.lifecycle_status || 'draft';
+    const applySchedule = options.applySchedule === true && lifecycle!=='completed';
+    if(applySchedule && payload.promo_code_mode==='unique' && payload.publication_channels.some(channel=>channel!=='storefront')){
+      showToast('Индивидуальные промокоды доступны только для сайта.');
+      return;
+    }
     const schedules = applySchedule ? collectImportantScheduleForm() : [];
+    if(applySchedule && schedules.some(row=>(row.start_mode==='scheduled' && !row.start_local) || (row.end_mode==='scheduled' && !row.end_local))){
+      showToast('Укажите дату и время для выбранного расписания.');
+      return;
+    }
     if (payload.link_url && !/^https:\/\//i.test(payload.link_url.trim())) {
       alert('Ссылка должна начинаться с https://');
       return;
@@ -8260,7 +8278,8 @@
       alert('Заполните заголовок и текст Promo рассылки');
       return;
     }
-    payload.is_published = id > 0 && isImportantMessagePublished(existingDraft);
+    if(id>0)delete payload.is_published;
+    else payload.is_published=false;
     promoSaving=true;
     const panel=elImportantMessagesRightWrap.closest('.client-info-panel');
     const overlay=ensureBonusConfigSavingOverlay(panel);overlay.classList.add('banner-tab-saving-overlay');overlay.classList.remove('hidden');elImportantMessagesRightWrap.inert=true;
@@ -8372,72 +8391,76 @@
       alert('Индивидуальные промокоды пока нельзя безопасно отправлять в мессенджеры. Кампания не запущена.');
       return;
     }
-    let audience;
-    try {
-      audience = (await apiJson(`/api/admin/important-messages/audience-count?message_id=${numericId}`))?.data || {};
-    } catch (error) {
-      alert('Не удалось проверить аудиторию. Кампания не запущена.');
-      return;
-    }
-    const unavailableChannel = channels.filter((channel) => channel !== 'storefront').find((channel) => {
-      const data = channel === 'telegram' ? audience.telegram : audience.max;
-      return data?.connected !== true;
-    });
-    if (unavailableChannel) {
-      alert(`${unavailableChannel === 'telegram' ? 'Telegram' : 'MAX'}-бот не подключён. Канал недоступен для отправки.`);
-      return;
-    }
-    const details = channels.map((channel) => {
-      if (channel === 'storefront') return 'Сайт — опубликовать';
-      const data = channel === 'telegram' ? audience.telegram : audience.max;
-      return `${channel === 'telegram' ? 'Telegram' : 'MAX'} — ${Number(data?.recipients || 0)} получателей`;
-    }).concat(`Web push — ${channels.includes('storefront') && message.web_push_enabled ? 'включён' : 'выключен'}`).join('\n');
-    const restarting = message.lifecycle_status === 'completed';
     const schedules = Array.isArray(scheduleOverride) && scheduleOverride.length
       ? scheduleOverride
       : channels.map((channel) => {
         const existing = (Array.isArray(message.channel_schedules) ? message.channel_schedules : []).find((item) => item.channel === channel);
-        return existing && !restarting ? {
+        return existing ? {
           channel,
           start_mode: existing.start_mode,
-          start_local: formatImportantScheduleLocal(existing.start_at),
+          start_local: existing.start_local || formatImportantScheduleLocal(existing.start_at),
           end_mode: existing.end_mode,
-          end_local: formatImportantScheduleLocal(existing.end_at),
+          end_local: existing.end_local || formatImportantScheduleLocal(existing.end_at),
           end_action: existing.end_action,
         } : { channel, start_mode: 'immediate', start_local: '', end_mode: 'none', end_local: '', end_action: 'keep' };
       });
-    const repeated = Boolean(message.lifecycle_status !== 'draft' || Number(message.launch_count || 0) > 0);
-    let launching = false;
-    const execute = async () => {
-      if (launching) return false;
-      launching = true;
-      try {
-        const result = await apiJson(`/api/admin/important-messages/${numericId}/schedule`, {
-          method: 'POST',
-          body: { channels: schedules },
-        });
-        alert(result?.data?.lifecycle_status === 'scheduled' ? 'Кампания запланирована.' : 'Кампания утверждена к запуску.');
-        await loadImportantMessages({ silent: true });
-        return true;
-      } catch (error) {
-        if (error.message === 'CAMPAIGNS_DISABLED') warnImportantCampaignsDisabled();
-        else alert('Не удалось запустить кампанию. Проверьте право массовой отправки и состояние аудитории.');
-        return false;
-      } finally {
-        launching = false;
-      }
-    };
-    if (window.AppModal?.confirm) {
-      const accepted = await window.AppModal.confirm({
-        title: restarting ? 'Запустить кампанию снова?' : repeated ? 'Изменить расписание кампании?' : 'Утвердить запуск кампании?',
-        message: `${message.title || 'Без названия'}\n\n${details}${restarting ? '\n\nСообщения в Telegram и MAX будут отправлены заново. На сайте останется одна запись кампании; при включённом Web Push уведомление придёт повторно.' : repeated ? '\n\nУже запущенные каналы повторно отправлены не будут.' : ''}\n\nВремя рассчитывается в часовом поясе магазина: ${state.importantMessagesTimezone}.`,
-        cancelText: 'Отмена',
-        saveText: restarting ? 'Старт' : repeated ? 'Сохранить расписание' : 'Утвердить',
+    return runPromoTransition(numericId,'launch',schedules);
+  }
+
+  const promoTransitions=new Map();
+  function syncPromoTransition(id){
+    const row=elImportantMessagesList?.querySelector(`tr[data-important-id="${id}"]`);
+    const button=row?.querySelector('[data-important-action="pause"],[data-important-action="resume"],[data-important-action="launch"]');
+    const item=state.importantMessages.find(entry=>Number(entry.id)===id);
+    if(!button || !item)return;
+    const pending=promoTransitions.get(id);
+    const active=pending ? pending!=='pause' : ['scheduled','active'].includes(item.lifecycle_status);
+    const action=active?'pause':item.lifecycle_status==='paused'?'resume':'launch';
+    const title=active?'Приостановить':action==='resume'?'Возобновить':'Запустить';
+    button.disabled=!!pending;
+    button.dataset.importantAction=action;
+    button.setAttribute('aria-busy',String(!!pending));
+    button.title=title;
+    button.setAttribute('aria-label',title);
+    button.querySelector('i').className=active?'fas fa-pause':'fas fa-play';
+    const status=getImportantMessageStatus(item);
+    const badge=row.querySelector('[data-promo-status]');
+    badge.className=status.className;
+    badge.textContent=pending ? (pending==='pause'?'Приостанавливаем…':'Запускаем…') : status.text;
+  }
+
+  async function runPromoTransition(id,action,channels){
+    if(promoTransitions.has(id))return;
+    const scope=promoScope().namespace;
+    let saved=false;
+    promoTransitions.set(id,action);
+    syncPromoTransition(id);
+    try{
+      const route=action==='launch'?'schedule':action;
+      const result=await apiJson(`/api/admin/important-messages/${id}/${route}`,{
+        method:'POST',body:channels?{channels}:{},
       });
-      if (accepted) await execute();
-      return;
+      if(scope!==promoScope().namespace)return;
+      const status=result.data.lifecycle_status;
+      saved=true;
+      const item=state.importantMessages.find(entry=>Number(entry.id)===id);
+      if(item)item.lifecycle_status=status;
+      if(Number(state.importantMessageDraft?.id)===id)state.importantMessageDraft.lifecycle_status=status;
+    }catch(error){
+      if(scope!==promoScope().namespace)return;
+      console.error('PROMO_TRANSITION_FAILED',error);
+      if(error.message==='CAMPAIGNS_DISABLED')warnImportantCampaignsDisabled();
+      else showToast('Не удалось изменить состояние рассылки: '+error.message);
+    }finally{
+      promoTransitions.delete(id);
+      if(scope===promoScope().namespace){
+        syncPromoTransition(id);
+        if(state.importantMessagesTab==='active'){
+          if(saved)void refreshImportantMessagesProgress();
+          else void loadImportantMessages({silent:true});
+        }
+      }
     }
-    alert('Компонент подтверждения недоступен. Кампания не запущена.');
   }
 
   async function changeImportantCampaignLifecycle(id, action) {
@@ -8448,17 +8471,12 @@
     const numericId = Number(id || 0);
     const message = state.importantMessages.find((item) => Number(item?.id || 0) === numericId);
     if (!message) return;
-    const labels = { pause: 'Приостановить кампанию?', resume: 'Возобновить кампанию?', complete: 'Завершить кампанию?' };
-    const accepted = window.AppModal?.confirm ? await window.AppModal.confirm({
-      title: labels[action],
-      message: action === 'complete'
-        ? 'Будущие запуски и неотправленные задания будут отменены. Отправленные сообщения в Telegram и MAX будут поставлены на удаление. Кампания останется в истории.'
-        : action === 'pause'
-          ? 'Будущие запуски и неотправленные задания будут временно остановлены.'
-          : 'Уже доставленные сообщения повторно отправлены не будут.',
-      cancelText: 'Отмена',
-      saveText: action === 'pause' ? 'Приостановить' : action === 'resume' ? 'Возобновить' : 'Завершить',
-    }) : false;
+    if(action==='pause' || action==='resume')return runPromoTransition(numericId,action);
+    const accepted=await window.AppModal?.confirm({
+      title:'Завершить кампанию?',
+      message:'Будущие запуски и неотправленные задания будут отменены. Отправленные сообщения в Telegram и MAX будут поставлены на удаление. Кампания останется в истории.',
+      cancelText:'Отмена',saveText:'Завершить',
+    });
     if (!accepted) return;
     try {
       await apiJson(`/api/admin/important-messages/${numericId}/${action}`, { method: 'POST', body: { confirmed: true } });
@@ -8495,7 +8513,9 @@
     try {
       await apiJson(`/api/admin/important-messages/${numericId}?confirmed=1`, { method: 'DELETE' });
       for(const tab of [...tabsState.tabs].filter(tab=>tab.type==='campaign-source' && Number(tab.id)===numericId)){tab.sourceDraft=null;state.importantMessagesEditingId=null;await closeTab(tab.key);}
-      await promoScope().remove('draft:'+numericId);
+      const cache=promoScope();
+      await Promise.all([cache.remove('draft:'+numericId),cache.remove('archive'),cache.remove('active')]);
+      if(state.importantMessagesTab==='deleted'){await loadImportantMessages({silent:true});return;}
       state.importantMessages = state.importantMessages.filter((item) => Number(item?.id || 0) !== numericId);
       if (Number(state.importantMessagesSelectedId || 0) === numericId) state.importantMessagesSelectedId = null;
       if (Number(state.importantMessagesEditingId || 0) === numericId) state.importantMessagesEditingId = null;
@@ -8960,21 +8980,6 @@
     return null;
   }
 
-  function getImportantPromoSummaryText(draft) {
-    const mode = normalizeImportantPromoMode(draft?.promo_code_mode || (draft?.promo_code ? 'shared' : 'none'));
-    if (mode === 'none') return 'Промокод не прикреплен';
-    const source = getImportantPromoDraftSource(draft);
-    if (mode === 'shared') {
-      const code = String(source?.source_code || draft?.promo_code || '').trim();
-      const title = String(source?.source_discount_title || '').trim();
-      return code ? `${code}${title ? ` • ${title}` : ''}` : 'Выберите общий промокод';
-    }
-    const title = String(source?.source_discount_title || '').trim();
-    const available = Number(source?.available_codes_count || 0);
-    const total = Number(source?.total_codes_count || 0);
-    return title ? `${title} • доступно ${available}/${total}` : 'Выберите пул уникальных кодов';
-  }
-
   function buildImportantPromoPickerHtml(draft,modeOverride=null) {
     const mode = normalizeImportantPromoMode(modeOverride || draft?.promo_code_mode || (draft?.promo_code ? 'shared' : 'none'));
     if ((!modeOverride && !state.importantPromoSourcePickerOpen) || mode === 'none') return '';
@@ -9195,7 +9200,10 @@
     finally{importantMessagePhotoUploadingIds.delete(id);if(tabsState.activeKey===key)syncPromoPhotoPreview();}
   }
 
+  let detachEditorScratch;
   function renderImportantMessageEditor() {
+    detachEditorScratch?.();
+    detachEditorScratch=null;
     elImportantMessagesEditor?.querySelector('.promo-button-settings')?.__marketingButtonEditor?.destroy();
     const promoTab=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey);
     if(promoTab?.type?.startsWith('promo-')){renderPromoAux(promoTab);return;}
@@ -9355,7 +9363,7 @@
               <button type="button" class="shop-chip-btn important-promo-mode-btn${draftPromoMode==='none'?' is-active':''}" data-important-action="promo-clear">Без промокода</button>
               <button type="button" class="shop-chip-btn important-promo-mode-btn${draftPromoMode!=='none'?' is-active':''}" data-important-action="promo-picker">${draftPromoMode!=='none'?'Изменить промокод':'Выбрать промокод'}</button>
             </div>
-            ${draftPromoMode!=='none'?`<div class="important-promo-source-summary"><span>${escapeHtml(getImportantPromoSummaryText(draft))}</span></div>`:''}
+            ${draftPromoMode!=='none' ? window.SharedMarketingBanner.promoScratchHtml(draftPromoMode==='unique'?'*****':draft.promo_code) : ''}
             ${draftPromoMode === 'unique' ? `
               <div class="important-promo-generate-row">
                 <span>Клиентов: ${uniqueAudienceCount || '...'} · доступно кодов: ${uniqueAvailableCount}</span>
@@ -9387,6 +9395,7 @@
     const bodyField=elImportantMessagesEditor.querySelector('[data-important-field="body"]').closest('.settings-site-field');
     bodyField.after(buttonHost);
     mountMarketingButtonEditor(buttonHost,()=>state.importantMessageDraft,'promo_button',true);
+    if(draftPromoMode!=='none')detachEditorScratch=window.SharedMarketingBanner.ScratchPromoCode(elImportantMessagesEditor);
     const form=buttonHost.parentElement,titleField=form.querySelector('[data-important-field="title"]').closest('.settings-site-field');
     form.querySelector('.important-editor-types').before(titleField,bodyField,buttonHost);
     form.querySelector('.important-editor-counts').before(form.querySelector('.important-editor-channels'),form.querySelector('.important-editor-schedule'));
@@ -9480,12 +9489,13 @@
       return `<tr class="promo-list-row${isPinned?' is-pinned':''}" data-important-id="${itemId}"${itemId>0 && !isPinned && !isDeleted?' draggable="true"':''}>
         <td><button class="important-message-preview-media promo-table-thumb" type="button" title="Предпросмотр" aria-label="Предпросмотр">${imageUrl?`<img src="${escapeHtml(imageUrl)}" alt="">`:'<i class="fas fa-image"></i>'}${isPinned?'<span class="promo-thumb-pin" title="Закреплено"><i class="fas fa-thumbtack" aria-hidden="true"></i></span>':''}</button></td>
         <td class="promo-table-title" title="${escapeHtml(item.title || 'Новое промо')}"><strong>${escapeHtml(item.title || 'Новое промо')}</strong></td>
-        <td>${escapeHtml(publicationTypeLabel)}</td><td><span class="${status.className}">${status.text}</span></td>
+        <td>${escapeHtml(publicationTypeLabel)}</td><td><span data-promo-status class="${status.className}">${status.text}</span></td>
         <td><div class="promo-table-channels">${channels}</div></td>
         ${['views','likes','dislikes'].map(key=>`<td><button class="promo-stat-value" type="button" data-important-action="stats" data-promo-stat="${key}" title="Статистика">${Number(stats[key] || 0)}</button></td>`).join('')}
         <td><div class="promo-table-actions">${isDeleted?actionButton('restore','undo','Восстановить')+actionButton('permanent','trash','Удалить окончательно'):actionButton('pin','thumbtack',isPinned?'Открепить':'Закрепить',isPinned)+actionButton(pauseAction,lifecycle==='active'||lifecycle==='scheduled'?'pause':'play',lifecycle==='paused'?'Возобновить':lifecycle==='active'||lifecycle==='scheduled'?'Приостановить':'Запустить')+actionButton('delete','trash','В архив')}</div></td>
       </tr>`;
     }).join('')+'</tbody></table>';
+    for(const id of promoTransitions.keys())syncPromoTransition(id);
   }
 
   function normalizeImportantMessagesEnabled(value) {
@@ -31111,10 +31121,10 @@
         return;
       }
       if (action === 'publish') {
-        saveImportantMessage({ publish: true }).catch(console.error);
+        saveImportantMessage({ applySchedule: true }).catch(console.error);
         return;
       }
-      if (action === 'save') saveImportantMessage({ publish: false, applySchedule: true }).catch(console.error);
+      if (action === 'save') saveImportantMessage({ applySchedule: true }).catch(console.error);
     });
     elImportantMessagesRightWrap.addEventListener('change', (event) => {
       const scheduleRow = event.target.closest?.('[data-important-schedule-channel]');

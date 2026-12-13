@@ -155,6 +155,7 @@ function normalizeRow(row) {
     product_photo: String(parseJsonArray(row.product_photos_json)[0] || ''),
     product_is_active: row.product_is_active == null ? null : Number(row.product_is_active || 0) === 1,
     promo_code: String(row.promo_code || ''),
+    scratch_enabled: Number(row.scratch_enabled) === 1,
     promo_code_mode: promoCodeMode,
     promo_discount_id: normalizePositiveInt(row.promo_discount_id),
     promo_code_id: normalizePositiveInt(row.promo_code_id),
@@ -188,6 +189,7 @@ module.exports = function makeAdminImportantMessagesRouter({
   db,
   helpers,
   ordersEvents,
+  wakeCampaignSchedules,
   ensurePushSubscriptionsTable,
   sendPushToSubscriptions,
 }) {
@@ -863,7 +865,7 @@ module.exports = function makeAdminImportantMessagesRouter({
       if (!ids.length) return res.json({ ok: true, data: [] });
       const [[audience]] = await db.query('SELECT COUNT(*) count FROM cust_customers WHERE tenant_id=? AND store_id=? AND COALESCE(is_active,1)=1', [tenantId, storeId]);
       const [messages] = await db.query(
-        `SELECT m.id,m.is_published,m.is_hidden,m.archived_at,t.is_active,t.important_messages_enabled,
+        `SELECT m.id,m.lifecycle_status,m.is_published,m.is_hidden,m.archived_at,t.is_active,t.important_messages_enabled,
                 IF(m.recipient_mode='all',?,(SELECT COUNT(*) FROM mkt_important_message_recipients r
                   JOIN cust_customers c ON c.tenant_id=r.tenant_id AND c.id=r.customer_id
                   WHERE r.tenant_id=m.tenant_id AND r.store_id=m.store_id AND r.message_id=m.id
@@ -883,6 +885,7 @@ module.exports = function makeAdminImportantMessagesRouter({
       );
       return res.json({ ok: true, data: messages.map((message) => ({
         id: Number(message.id),
+        lifecycle_status: message.lifecycle_status,
         site_audience_count: Number(message.site_audience_count),
         site_available_count: Number(message.is_active) === 1 && Number(message.important_messages_enabled) !== 0
           && Number(message.is_published) === 1 && Number(message.is_hidden) === 0 && !message.archived_at
@@ -1064,9 +1067,9 @@ module.exports = function makeAdminImportantMessagesRouter({
 
       const [result] = await db.query(
         `INSERT INTO mkt_important_messages
-          (tenant_id, store_id, type, title, body, image_url, link_url, action_type, product_id, promo_code, promo_code_mode, promo_discount_id, promo_code_id, publication_channels, recipient_mode, recipient_channels_json, web_push_enabled, is_published, is_hidden, is_pinned, published_at, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${publishedAtSql}, ?)`,
-        [tenantId, storeId, type, title, body, imageUrl, linkUrl, actionFields.actionType, actionFields.productId, actionFields.promoCode, actionFields.promoCodeMode, actionFields.promoDiscountId, actionFields.promoCodeId, publicationChannels.join(','), recipientMode, JSON.stringify(recipientChannels), webPushEnabled ? 1 : 0, isPublished ? 1 : 0, isHidden ? 1 : 0, isPinned ? 1 : 0, Number(req.user?.userId || 0) || null]
+          (tenant_id, store_id, type, title, body, image_url, link_url, action_type, product_id, promo_code, promo_code_mode, promo_discount_id, promo_code_id, scratch_enabled, publication_channels, recipient_mode, recipient_channels_json, web_push_enabled, is_published, is_hidden, is_pinned, published_at, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${publishedAtSql}, ?)`,
+        [tenantId, storeId, type, title, body, imageUrl, linkUrl, actionFields.actionType, actionFields.productId, actionFields.promoCode, actionFields.promoCodeMode, actionFields.promoDiscountId, actionFields.promoCodeId, actionFields.actionType === "promo_code" ? 1 : 0, publicationChannels.join(','), recipientMode, JSON.stringify(recipientChannels), webPushEnabled ? 1 : 0, isPublished ? 1 : 0, isHidden ? 1 : 0, isPinned ? 1 : 0, Number(req.user?.userId || 0) || null]
       );
       const id = Number(result?.insertId || 0);
       if(isPinned)await appendPinnedOrder(tenantId,storeId,id);
@@ -1344,6 +1347,7 @@ module.exports = function makeAdminImportantMessagesRouter({
       const timezone = await getStoreTimezone(tenantId, storeId);
       const requested = Array.isArray(req.body?.channels) ? req.body.channels : [];
       const selectedChannels = normalizePublicationChannels(message.publication_channels, []);
+      const keepPaused=message.lifecycle_status==='paused';
       const schedules = [];
       for (const input of requested) {
         const channel = String(input?.channel || '').trim().toLowerCase();
@@ -1357,6 +1361,9 @@ module.exports = function makeAdminImportantMessagesRouter({
         schedules.push({ channel, startMode, startAt, endMode, endAt, endAction: channel === 'storefront' ? 'keep' : input.end_action === 'delete' ? 'delete' : 'keep' });
       }
       if (!schedules.length) return res.status(400).json({ ok: false, error: 'CHANNEL_REQUIRED' });
+      if(message.promo_code_mode==='unique' && schedules.some(item=>item.channel!=='storefront')){
+        return res.status(400).json({ok:false,error:'UNIQUE_PROMO_STOREFRONT_ONLY'});
+      }
       await assertPublicationChannelsConnected(db, tenantId, schedules.map((item) => item.channel));
       const conn = await db.getConnection();
       try {
@@ -1394,7 +1401,7 @@ module.exports = function makeAdminImportantMessagesRouter({
             await conn.query(
               `UPDATE mkt_campaign_channel_schedules
                   SET start_mode=?,start_at=?,end_mode=?,end_at=?,end_action=?,updated_by=?,
-                      state=IF(actual_started_at IS NULL,'pending',state),last_error_code=NULL
+                      state=IF(actual_started_at IS NULL,'pending',state),lease_token=NULL,lease_until=NULL,last_error_code=NULL
                 WHERE id=?`,
               [schedule.startMode, schedule.startAt, schedule.endMode, schedule.endAt, schedule.endAction, userId, existing.id]
             );
@@ -1426,11 +1433,16 @@ module.exports = function makeAdminImportantMessagesRouter({
             WHERE s.tenant_id=? AND s.store_id=? AND s.message_id=? AND s.channel NOT IN (?) AND d.state IN ('pending','retry','paused')`,
           [tenantId, storeId, messageId, retained]
         );
-        const nextStatus = schedules.some((item) => item.startAt.getTime() <= Date.now()) ? 'active' : 'scheduled';
+        if(keepPaused){
+          await conn.query(`UPDATE mkt_campaign_channel_schedules SET paused_from_state=state,state='paused'
+            WHERE tenant_id=? AND store_id=? AND message_id=? AND state IN ('pending','active')`,[tenantId,storeId,messageId]);
+        }
+        const alreadyRunning=!restarting && existingRows.some(row=>row.state==='active' && retained.includes(row.channel));
+        const nextStatus=keepPaused?'paused':alreadyRunning?'active':'scheduled';
         if (restarting) {
           await conn.query('UPDATE mkt_important_messages SET manual_hidden=0,is_hidden=0,is_published=0 WHERE tenant_id=? AND store_id=? AND id=?', [tenantId, storeId, messageId]);
         }
-        await conn.query('UPDATE mkt_important_messages SET lifecycle_status=?,paused_at=NULL,completed_at=NULL WHERE tenant_id=? AND store_id=? AND id=?', [nextStatus, tenantId, storeId, messageId]);
+        if(!keepPaused)await conn.query('UPDATE mkt_important_messages SET lifecycle_status=?,paused_at=NULL,completed_at=NULL WHERE tenant_id=? AND store_id=? AND id=?', [nextStatus, tenantId, storeId, messageId]);
         await conn.query(
           `INSERT INTO mkt_campaign_lifecycle_audit
             (tenant_id,store_id,message_id,action,from_status,to_status,details_json,actor_user_id)
@@ -1438,6 +1450,7 @@ module.exports = function makeAdminImportantMessagesRouter({
           [tenantId, storeId, messageId, 'schedule_approved', message.lifecycle_status, nextStatus, JSON.stringify({ timezone, channels: schedules.map((item) => item.channel) }), userId]
         );
         await conn.commit();
+        if(!keepPaused)wakeCampaignSchedules?.();
         return res.json({ ok: true, data: { lifecycle_status: nextStatus, timezone } });
       } catch (error) {
         await conn.rollback();
@@ -1511,13 +1524,15 @@ module.exports = function makeAdminImportantMessagesRouter({
       const message = messageId ? await getMessageById(tenantId, storeId, messageId) : null;
       if (!message) return res.status(404).json({ ok: false, error: 'NOT_FOUND' });
       if (message.lifecycle_status !== 'paused') return res.status(409).json({ ok: false, error: 'CAMPAIGN_NOT_PAUSED' });
-      await db.query("UPDATE mkt_campaign_channel_schedules SET state=IF(actual_started_at IS NULL,'pending','active'),paused_from_state=NULL WHERE tenant_id=? AND store_id=? AND message_id=? AND state='paused' AND (end_at IS NULL OR end_at>NOW(3))", [tenantId, storeId, messageId]);
-      await db.query("UPDATE mkt_campaign_channel_schedules SET state='completed',actual_ended_at=COALESCE(actual_ended_at,NOW(3)),paused_from_state=NULL WHERE tenant_id=? AND store_id=? AND message_id=? AND state='paused' AND end_at<=NOW(3)", [tenantId, storeId, messageId]);
+      const resumedAt = new Date();
+      await db.query("UPDATE mkt_campaign_channel_schedules SET state=IF(actual_started_at IS NULL,'pending','active'),paused_from_state=NULL WHERE tenant_id=? AND store_id=? AND message_id=? AND state='paused' AND (end_at IS NULL OR end_at>?)", [tenantId, storeId, messageId, resumedAt]);
+      await db.query("UPDATE mkt_campaign_channel_schedules SET state='completed',actual_ended_at=COALESCE(actual_ended_at,NOW(3)),paused_from_state=NULL WHERE tenant_id=? AND store_id=? AND message_id=? AND state='paused' AND end_at<=?", [tenantId, storeId, messageId, resumedAt]);
       await db.query("UPDATE mkt_campaign_deliveries d JOIN mkt_campaign_channel_schedules s ON s.run_id=d.run_id SET d.state='pending',d.available_at=NOW(6) WHERE s.tenant_id=? AND s.store_id=? AND s.message_id=? AND s.state='active' AND d.state='paused'", [tenantId, storeId, messageId]);
       await db.query("UPDATE mkt_important_messages m SET m.lifecycle_status='active',m.paused_at=NULL,m.is_published=IF(m.manual_hidden=0 AND EXISTS(SELECT 1 FROM mkt_campaign_channel_schedules s WHERE s.tenant_id=m.tenant_id AND s.store_id=m.store_id AND s.message_id=m.id AND s.channel='storefront' AND s.state='active'),1,m.is_published),m.is_hidden=IF(m.manual_hidden=0,0,1) WHERE m.tenant_id=? AND m.store_id=? AND m.id=?", [tenantId, storeId, messageId]);
       await refreshCampaignLifecycle(db, tenantId, storeId, messageId);
       const refreshed = await getMessageById(tenantId, storeId, messageId);
       await writeLifecycleAudit({ tenantId, storeId, messageId, action: 'resumed', fromStatus: 'paused', toStatus: refreshed.lifecycle_status, userId });
+      wakeCampaignSchedules?.();
       return res.json({ ok: true, data: { lifecycle_status: refreshed.lifecycle_status } });
     } catch (error) {
       console.error('POST campaign resume error:', error);
@@ -1653,7 +1668,7 @@ module.exports = function makeAdminImportantMessagesRouter({
       if (actionError) return res.status(400).json({ ok: false, error: actionError });
       await db.query(
         `UPDATE mkt_important_messages
-            SET type = ?, title = ?, body = ?, image_url = ?, link_url = ?, action_type = ?, product_id = ?, promo_code = ?, promo_code_mode = ?, promo_discount_id = ?, promo_code_id = ?, publication_channels = ?, recipient_mode = ?, recipient_channels_json = ?, web_push_enabled = ?, is_published = ?, is_hidden = ?, is_pinned = ?,
+            SET type = ?, title = ?, body = ?, image_url = ?, link_url = ?, action_type = ?, product_id = ?, promo_code = ?, promo_code_mode = ?, promo_discount_id = ?, promo_code_id = ?, scratch_enabled = ?, publication_channels = ?, recipient_mode = ?, recipient_channels_json = ?, web_push_enabled = ?, is_published = ?, is_hidden = ?, is_pinned = ?,
                 published_at = CASE
                   WHEN ? = 1 AND (? = 1 OR is_published = 0) THEN CURRENT_TIMESTAMP(3)
                   WHEN ? = 0 AND ? = 1 THEN NULL
@@ -1672,6 +1687,7 @@ module.exports = function makeAdminImportantMessagesRouter({
           actionFields.promoCodeMode,
           actionFields.promoDiscountId,
           actionFields.promoCodeId,
+          actionFields.actionType === "promo_code" ? 1 : 0,
           publicationChannels.join(','),
           recipientMode,
           JSON.stringify(recipientChannels),

@@ -400,12 +400,13 @@
 
   let overlayGeneration = 0;
   let closeSelectionOverlay = null;
-  function bindCollectionNavigation({collection,container,shell,title,isCurrent,onStepBack,readOnly=false,nested=false,loadCombo,renderCombo,storefrontPreview=null}) {
+  function bindCollectionNavigation({collection,container,shell,title,isCurrent,onStepBack,enterStep,readOnly=false,nested=false,loadCombo,renderCombo,storefrontPreview=null}) {
     let generation=0, productHost=null, disposed=false, scrollTop=0, nestedBack=null;
     const promoPresentation=shell.classList.contains('marketing-promo-presentation') || collection.classList.contains('marketing-banner-photo');
     const titleNode=shell.querySelector('.app-modal-title,.shop-details-page-header-title');
     const backButton=shell.querySelector('#appModalCloseBtn,#shopDetailsPageBackBtn');
-    const originalBack=nested?'<i class="fas fa-arrow-left" aria-hidden="true"></i>':'<i class="fas fa-xmark" aria-hidden="true"></i>';
+    let requestBack;
+    const originalBack=nested || enterStep?'<i class="fas fa-arrow-left" aria-hidden="true"></i>':'<i class="fas fa-xmark" aria-hidden="true"></i>';
     const cleanupProduct=()=>{
       productHost?.__shopProductPresentationCleanup?.();
       const runtime=nativeRuntime();
@@ -417,6 +418,7 @@
       cleanupProduct();
       container.replaceChildren(collection);
       collection.scrollTop=scrollTop;
+      if(enterStep)collection.resumeStory?.();
       nativeRuntime()?.syncAllProductCardsFromCart?.(null,collection);
       shell.classList.toggle('marketing-banner-presentation',shell.id==='appModal');
       shell.classList.toggle('marketing-promo-presentation',promoPresentation);
@@ -426,13 +428,17 @@
       onStepBack?.(null);
       if(backButton)backButton.innerHTML=originalBack;
     };
+    const enter=()=>{
+      if(enterStep)collection.pauseStory?.();
+      requestBack=enterStep?enterStep(restore):restore;
+    };
     const onClick=event=>{
       if(!productHost || !event.target.closest('#appModalCloseBtn,#shopDetailsPageBackBtn'))return;
-      event.preventDefault();event.stopImmediatePropagation();(nestedBack || restore)();
+      event.preventDefault();event.stopImmediatePropagation();(nestedBack || requestBack)();
     };
     const onKey=event=>{
       if(!productHost || event.key!=='Escape')return;
-      event.preventDefault();event.stopImmediatePropagation();(nestedBack || restore)();
+      event.preventDefault();event.stopImmediatePropagation();(nestedBack || requestBack)();
     };
     shell.addEventListener('click',onClick,true);
     document.addEventListener('keydown',onKey,true);
@@ -441,13 +447,14 @@
       scrollTop=collection.scrollTop;
       productHost=document.createElement('div');
       productHost.className='shop-product-immersive-content';
+      enter();
       productHost.append(next);
       container.replaceChildren(productHost);
       shell.classList.remove('marketing-promo-presentation');
       if(backButton)backButton.innerHTML='<i class="fas fa-arrow-left" aria-hidden="true"></i>';
-      const detach=bindCollectionNavigation({collection:next,container:productHost,shell,title:next.querySelector('h1')?.textContent || title,isCurrent,onStepBack:callback=>{nestedBack=callback;},readOnly,nested:true,loadCombo,renderCombo,storefrontPreview});
+      const detach=bindCollectionNavigation({collection:next,container:productHost,shell,enterStep,title:next.querySelector('h1')?.textContent || title,isCurrent,onStepBack:callback=>{nestedBack=callback;},readOnly,nested:true,loadCombo,renderCombo,storefrontPreview});
       productHost.__shopProductPresentationCleanup=()=>{detach();next.dispose?.();};
-      onStepBack?.(()=>{(nestedBack || restore)();});
+      onStepBack?.(()=>{(nestedBack || requestBack)();});
     };
     collection.openProduct=async (productId,configuration=null)=>{
       const request=++generation;
@@ -460,13 +467,14 @@
       container.replaceChildren(productHost);
       shell.classList.remove('marketing-banner-presentation','marketing-promo-presentation');
       if(backButton)backButton.innerHTML='<i class="fas fa-arrow-left" aria-hidden="true"></i>';
-      onStepBack?.(restore);
+      enter();
+      onStepBack?.(requestBack);
       try {
         await mount({productId,container:productHost,presentation:true,inlineActions:true,mode:readOnly && !storefrontPreview?'readonly':'cart',readOnly:readOnly && !storefrontPreview,storefrontPreview,
           prefillItem:configuration,
-          showIngredientControls:!!storefrontPreview,cartFlightSource:collection.querySelector(`.sp-card[data-product-id="${Number(productId)}"] .sp-media`),onBack:restore,isCurrent:()=>!disposed && request===generation && isCurrent()});
+          showIngredientControls:!!storefrontPreview,cartFlightSource:collection.querySelector(`.sp-card[data-product-id="${Number(productId)}"] .sp-media`),onBack:requestBack,isCurrent:()=>!disposed && request===generation && isCurrent()});
       } catch(error){
-        if(!disposed && request===generation && isCurrent())restore();
+        if(!disposed && request===generation && isCurrent())requestBack();
         throw error;
       }
     };
@@ -484,14 +492,15 @@
       productHost=document.createElement('div');productHost.className='shop-product-immersive-content shop-combo-presentation-content';
       container.replaceChildren(productHost);
       shell.classList.remove('marketing-banner-presentation','marketing-promo-presentation');
-      const setBack=callback=>{nestedBack=callback || null;onStepBack?.(()=>{(nestedBack || restore)();});if(backButton)backButton.innerHTML='<i class="fas fa-arrow-left" aria-hidden="true"></i>';};
+      const setBack=callback=>{nestedBack=callback || null;onStepBack?.(()=>{(nestedBack || requestBack)();});if(backButton)backButton.innerHTML='<i class="fas fa-arrow-left" aria-hidden="true"></i>';};
+      enter();
       setBack(null);
-      const options={presentation:true,inlineActions:true,readOnly,mode:readOnly?'readonly':'cart',prefillItem:configuration,onBack:restore,onStepBack:setBack,
+      const options={presentation:true,inlineActions:true,readOnly,mode:readOnly?'readonly':'cart',prefillItem:configuration,onBack:requestBack,onStepBack:setBack,
         ...(readOnly?{onSave:async()=>restore()}:{}),isCurrent:()=>!disposed && request===generation && isCurrent()};
       try{
         if(renderCombo)await renderCombo(productHost,combo,options);
         else await mountCombo({...options,combo,container:productHost,cartContext:{getItems:()=>[],getRemaining:id=>getStockEntry(id)?.qty ?? Infinity}});
-      }catch(error){if(!disposed && request===generation && isCurrent())restore();throw error;}
+      }catch(error){if(!disposed && request===generation && isCurrent())requestBack();throw error;}
     };
     return ()=>{
       disposed=true;generation++;

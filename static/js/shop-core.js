@@ -3905,7 +3905,7 @@
     const nearest=()=>cards().reduce((best,card,index)=>Math.abs(position(card)-host.scrollLeft)<best.distance?{index,distance:Math.abs(position(card)-host.scrollLeft)}:best,{index:0,distance:Infinity}).index;
     const stopAuto=()=>{clearTimeout(autoTimer);autoTimer=null;};
     const autoBlocked=()=>document.hidden || !inView || !host.isConnected || openingBanner || heldPointers.size || touchHeld || gesture || touchGesture || wheelActive || settleFrame!==null
-      || window.AppModal?.isOpen?.() || !!document.querySelector('#shopDetailsPage:not(.hidden),#shopSplash:not(.is-done)');
+      || window.AppModal?.isOpen?.() || !!document.querySelector('#shopCompanyChatOverlay.is-open,#shopDetailsPage:not(.hidden),#shopSplash:not(.is-done)');
     const resetAuto=()=>{
       stopAuto();
       const items=cards();
@@ -3919,6 +3919,31 @@
         go(next && position(visible[next])<=host.scrollLeft+.5?0:next);
       },seconds*1000);
     };
+    let edgeReturn=null;
+    function releaseEdge(){
+      const from=host.style.translate;
+      if(!from)return;
+      host.style.translate='';
+      if(!window.matchMedia('(prefers-reduced-motion:reduce)').matches)
+        edgeReturn=host.animate([{translate:from},{translate:'0px'}],{duration:280,easing:'cubic-bezier(.2,1.35,.35,1)'});
+    }
+    function dragBanner(current,dx){
+      const left=current.start-dx;
+      const limit=current.limit;
+      const excess=left-Math.max(0,Math.min(limit,left));
+      host.scrollLeft=left-excess;
+      if(!excess){releaseEdge();return;}
+      edgeReturn?.cancel();
+      edgeReturn=null;
+      host.style.translate=(-Math.sign(excess)*36*(1-Math.exp(-Math.abs(excess)/100)))+'px';
+    }
+    function finishSwipe(current,cancelled){
+      releaseEdge();
+      const dx=current.x-current.lastX;
+      const index=nearest();
+      const advance=!cancelled && index===current.index && Math.abs(dx)>=32;
+      go(advance?index+Math.sign(dx):index);
+    }
     host.__resetBannerAuto=resetAuto;
     host.__setBannerOpening=value=>{openingBanner=value;resetAuto();};
     const go=index=>{
@@ -3953,7 +3978,7 @@
       cancelAnimationFrame(settleFrame);settleFrame=null;
       host.classList.add('is-dragging');host.classList.remove('is-settling');
       host.scrollTo({left:host.scrollLeft,behavior:'instant'});
-      gesture={id:event.pointerId,x:event.clientX,y:event.clientY,start:host.scrollLeft,index:nearest(),horizontal:false};
+      gesture={id:event.pointerId,x:event.clientX,y:event.clientY,start:host.scrollLeft,limit:host.scrollWidth-host.clientWidth,index:nearest(),horizontal:false};
     });
     host.addEventListener('pointermove',event=>{
       if(!gesture || gesture.id!==event.pointerId)return;
@@ -3963,14 +3988,14 @@
         if(Math.abs(dx)<6)return;
         gesture.horizontal=true;host.classList.add('is-dragging');host.setPointerCapture(event.pointerId);
       }
-      event.preventDefault();host.scrollLeft=gesture.start-dx;
+      event.preventDefault();gesture.lastX=event.clientX;dragBanner(gesture,dx);
     },{passive:false});
     const finish=(event,cancelled=false)=>{
       if(!gesture || gesture.id!==event.pointerId)return;
       const current=gesture;gesture=null;
       if(!current.horizontal){go(nearest());host.classList.remove('is-dragging');return;}
-      suppressClickUntil=performance.now()+500;
-      go(nearest());
+      suppressClickUntil=performance.now()+300;
+      finishSwipe(current,cancelled);
       host.classList.remove('is-dragging');
     };
     host.addEventListener('pointerup',event=>finish(event));
@@ -3978,31 +4003,31 @@
     host.addEventListener('lostpointercapture',event=>{if(event.target===host)finish(event,true);});
     let touchGesture=null;
     host.addEventListener('touchstart',event=>{
-      if(event.touches.length!==1 || host.scrollWidth<=host.clientWidth){touchGesture=null;return;}
+      if(event.touches.length!==1 || host.scrollWidth<=host.clientWidth){touchGesture=null;releaseEdge();host.classList.remove('is-dragging');return;}
       cancelAnimationFrame(settleFrame);settleFrame=null;
       host.classList.add('is-dragging');host.classList.remove('is-settling');
       const touch=event.touches[0];
-      touchGesture={id:touch.identifier,x:touch.clientX,y:touch.clientY,lastX:touch.clientX,start:host.scrollLeft,index:nearest(),axis:null};
+      touchGesture={id:touch.identifier,x:touch.clientX,y:touch.clientY,lastX:touch.clientX,start:host.scrollLeft,limit:host.scrollWidth-host.clientWidth,index:nearest(),axis:null};
     },{passive:true});
     host.addEventListener('touchmove',event=>{
       if(!touchGesture)return;
       const touch=[...event.touches].find(item=>item.identifier===touchGesture.id);
-      if(!touch || event.touches.length!==1){touchGesture=null;go(nearest());host.classList.remove('is-dragging');return;}
+      if(!touch || event.touches.length!==1){touchGesture=null;releaseEdge();go(nearest());host.classList.remove('is-dragging');return;}
       const dx=touch.clientX-touchGesture.x,dy=touch.clientY-touchGesture.y;
       if(!touchGesture.axis){
         if(Math.max(Math.abs(dx),Math.abs(dy))<6)return;
         touchGesture.axis=Math.abs(dx)>Math.abs(dy)?'horizontal':'vertical';
       }
-      if(touchGesture.axis==='vertical'){touchGesture=null;go(nearest());host.classList.remove('is-dragging');return;}
+      if(touchGesture.axis==='vertical'){touchGesture=null;releaseEdge();go(nearest());host.classList.remove('is-dragging');return;}
       if(event.cancelable)event.preventDefault();
-      touchGesture.lastX=touch.clientX;host.scrollLeft=touchGesture.start-dx;
+      touchGesture.lastX=touch.clientX;dragBanner(touchGesture,dx);
     },{passive:false});
     const finishTouch=(event,cancelled=false)=>{
       if(!touchGesture)return;
       const current=touchGesture;touchGesture=null;
       if(current.axis==='horizontal'){
-        suppressClickUntil=performance.now()+500;
-        go(nearest());
+        suppressClickUntil=performance.now()+300;
+        finishSwipe(current,cancelled);
       }else go(nearest());
       host.classList.remove('is-dragging');
     };
@@ -4028,7 +4053,7 @@
       event.preventDefault();go(nearest()+(event.key==='ArrowRight'?1:-1));
     });
     document.addEventListener('visibilitychange',()=>{
-      heldPointers.clear();touchHeld=false;gesture=null;touchGesture=null;
+      releaseEdge();heldPointers.clear();touchHeld=false;gesture=null;touchGesture=null;
       clearTimeout(wheelTimer);wheelActive=false;cancelAnimationFrame(settleFrame);settleFrame=null;
       host.classList.remove('is-dragging','is-settling');
       if(document.hidden)stopAuto();else go(nearest());
@@ -4039,7 +4064,7 @@
 
     });
     const observeOverlays=()=>{
-      for(const id of ['appModal','shopDetailsPage','shopSplash']){
+      for(const id of ['appModal','shopDetailsPage','shopSplash','shopCompanyChatOverlay']){
         const node=document.getElementById(id);
         if(node && !observed.has(node)){observed.add(node);overlayObserver.observe(node,{attributes:true,attributeFilter:['class','aria-hidden']});}
       }
@@ -4179,13 +4204,16 @@
 
   async function executeMarketingBannerAction(action,{navigate,banner,content:currentContent,onBack}={}) {
     if(!action || action.type==='none')return;
+    if(action.type==='category' && window.matchMedia('(max-width:768px)').matches && !document.body.classList.contains('page-kso')){
+      action={...action,type:'categories',ids:[Number(action.id)]};
+    }
     if(action.type==='link'){const url=new URL(action.url);if(!['http:','https:'].includes(url.protocol))throw new Error('INVALID_BANNER_LINK');window.open(url.href,'_blank','noopener');return;}
     if(action.type==='notification'){
       if(!['subscription','subscription_stories'].includes(banner?.source?.type))throw new Error('NOTIFICATION_SOURCE_REQUIRED');
       return openSubscriptionInterestPrompt(action.slide,(slide,eventType)=>apiJson('/api/public/bonus/subscription-info-events',{method:'POST',body:{slide_id:slide.id,event_type:eventType}}));
     }
     const open=async()=>{
-      if(action.type==='subscription')return openSubscriptionPage({fromBanner:true,onBack});
+      if(action.type==='subscription')return openSubscriptionPage({fromBanner:true,onBack,parentContent:currentContent});
       if(action.type==='product'){
         if(action.entityType==='combo')return currentContent?currentContent.openCombo(action.id,action.configuration || null):window.openComboDetails(action.id,{prefillItem:action.configuration || null,onBack});
         return currentContent?currentContent.openProduct(action.id,action.configuration || null):window.openProductDetails(action.id,{prefillItem:action.configuration || null,onBack});
@@ -4236,7 +4264,8 @@
       }
       throw new Error('BANNER_ACTION_UNAVAILABLE');
     };
-    if(currentContent && ['product','categories','collection'].includes(action.type))await open();
+    if(currentContent && (['product','categories','collection'].includes(action.type)
+      || (action.type==='subscription' && currentContent.closest('#shopDetailsPage.is-banner-page'))))await open();
     else if(navigate)navigate(open);else await open();
   }
   window.executeMarketingBannerAction=executeMarketingBannerAction;
@@ -20645,7 +20674,7 @@ function updateCartBadge() {
     else{subscriptionStoryCloseFromHistory=cleanup;window.history.pushState({...window.history.state,shopBonusProgramPage:true,shopBonusProgramScreen:'subscription',shopSubscriptionStory:true},'',window.location.href);}
   }
 
-  function openSubscriptionPage({ fromBanner = false, onBack } = {}) {
+  function openSubscriptionPage({ fromBanner = false, onBack, parentContent } = {}) {
     const storefront = state.homeBonusConfig?.subscription_storefront || {};
     const buildFaqContent = () => {
       const { content, notificationSlide } = window.SharedMarketingBanner.createSubscriptionContent(storefront, {
@@ -20723,6 +20752,7 @@ function updateCartBadge() {
       return ensureShopLateLoaded().then(() => {
         const content = buildFaqContent();
         content.classList.add('shop-banner-details', 'shop-banner-details--subscription');
+        if(parentContent?.closest('#shopDetailsPage.is-banner-page'))return parentContent.openContent(content);
         return window.openProductDetails(null, { presentationContent: content, presentationTitle: 'Подписка',onBack });
       });
     }
@@ -22526,6 +22556,7 @@ function bindIosBackSwipeGuard() {
   let startY = 0;
   let tracking = false;
   let homeBackGesture = false;
+  let promoBackState = null;
   let forwardGesture = false;
   let backDistance = 0;
   const EDGE_PX = 24;
@@ -22535,12 +22566,23 @@ function bindIosBackSwipeGuard() {
   document.addEventListener("touchstart", (event) => {
     tracking = false;
     homeBackGesture = false;
+    promoBackState = null;
     forwardGesture = false;
     backDistance = 0;
     if (!window.matchMedia("(max-width: 768px)").matches || event.touches.length !== 1) return;
     const touch = event.touches[0];
     startX = touch.clientX;
     startY = touch.clientY;
+    const state=window.history.state;
+    if(startX<=EDGE_PX && !window.AppModal?.isOpen?.() && !event.target.closest('.scratch-foil,input,textarea,select')
+      && ((state?.shopDetailsPage && event.target.closest(state.shopImportantMessageId?'#shopDetailsPage':'#shopDetailsPage.is-banner-page'))
+        || (state?.shopCompanyChatPage && ['important-list','important-details'].includes(state.shopCompanyMessagesScreen)
+          && event.target.closest('#shopCompanyChatOverlay')))){
+      promoBackState=state;
+      tracking=true;
+      if(event.cancelable)event.preventDefault();
+      return;
+    }
     forwardGesture = startX >= window.innerWidth - EDGE_PX;
     homeBackGesture = startX <= EDGE_PX && window.requestShopHomeBack?.({ checkOnly: true }) === true;
     if (forwardGesture || homeBackGesture) {
@@ -22565,6 +22607,12 @@ function bindIosBackSwipeGuard() {
     if (!touch) return;
     const dx = touch.clientX - startX;
     const dy = Math.abs(touch.clientY - startY);
+    if (promoBackState) {
+      if(dy>Math.max(24,Math.abs(dx)*.6)){tracking=false;return;}
+      backDistance=dx;
+      if(dx>SWIPE_TRIGGER_PX && event.cancelable)event.preventDefault();
+      return;
+    }
     if (homeBackGesture || forwardGesture) {
       backDistance = dy < VERTICAL_TOLERANCE_PX ? dx : 0;
       if (event.cancelable) event.preventDefault();
@@ -22576,6 +22624,7 @@ function bindIosBackSwipeGuard() {
   }, { passive: false });
 
   document.addEventListener("touchend", () => {
+    if (tracking && promoBackState && window.history.state===promoBackState && backDistance>=64)window.history.back();
     if (tracking && homeBackGesture && backDistance >= 64) window.requestShopHomeBack?.();
     tracking = false;
   }, { passive: true });

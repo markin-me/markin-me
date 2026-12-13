@@ -912,7 +912,10 @@ async function sendPushToSubscriptions(subscriptions, payload, {strictErrors=fal
       if (id > 0) invalidIds.push(id);
       continue;
     }
-    if (!webPushEnabled) continue;
+    if (!webPushEnabled) {
+      if(strictErrors && payload?.type==='important_message')deliveryUncertain=true;
+      continue;
+    }
     try {
       // eslint-disable-next-line no-await-in-loop
       await webPush.sendNotification(
@@ -997,7 +1000,9 @@ async function sendPushToSubscriptions(subscriptions, payload, {strictErrors=fal
   if (idsToDelete.length) {
     await deletePushSubscriptionsByIds(idsToDelete).catch(() => {});
   }
-  if(strictErrors && deliveryUncertain)throw Object.assign(new Error(),{code:'ORDER_PAYMENT_PUSH_UNCERTAIN'});
+  if(strictErrors && deliveryUncertain)throw Object.assign(new Error(),{
+    code:payload?.type==='important_message'?'PROMO_PUSH_UNCERTAIN':'ORDER_PAYMENT_PUSH_UNCERTAIN',
+  });
 }
 
 function normalizePushPreferences(raw, statuses) {

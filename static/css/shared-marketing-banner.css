@@ -94,6 +94,21 @@
 .marketing-promo-view .important-message-modal-title{margin:0;color:#1f2937;font-size:25px;font-weight:900;line-height:1.2;overflow-wrap:anywhere}
 .marketing-promo-view .important-message-modal-body{margin:22px 0 0;color:#1f2937;font-size:16px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
 .marketing-promo-view .important-message-modal-promo{display:flex;align-items:center;gap:10px;width:100%;margin-top:20px}
+.scratch-promo{width:100%;min-width:0;margin-top:10px}
+.important-message-modal-promo.scratch-promo .important-message-modal-promo-pill{display:flex;box-sizing:border-box;width:100%;min-height:58px;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:5px 12px;border:1.5px dashed #e5e7eb;border-radius:24px;background:#fff}
+.important-message-modal-promo.scratch-promo .important-message-modal-promo-pill>strong{flex:none;max-width:100%;font-size:21px;font-weight:900;color:#1f2937;white-space:normal;overflow-wrap:anywhere}
+.important-message-modal-promo.scratch-promo .important-message-modal-promo-pill>span{color:#6b7280;font-size:14px;font-weight:400;line-height:1.3}
+.scratch-promo .scratch-coin svg{display:block}
+.scratch-promo .important-message-modal-promo-pill.scratch-host{position:relative;overflow:visible}
+.scratch-promo .scratch-active>strong,.scratch-promo .scratch-active>span{user-select:none}
+.scratch-promo .scratch-foil{position:absolute;inset:-2px;width:calc(100% + 4px);height:calc(100% + 4px);border-radius:inherit;background:#bbc2cb;cursor:none;touch-action:none;transition:opacity .42s}
+.scratch-promo .scratch-foil[width]{background:transparent}
+.scratch-promo .scratch-finished{opacity:0;pointer-events:none}
+.scratch-promo .scratch-dust,.scratch-promo .scratch-coin{position:absolute;pointer-events:none;z-index:3}
+.scratch-promo .scratch-dust{inset:-86px;width:calc(100% + 172px);height:calc(100% + 172px);max-width:none}
+.scratch-promo .scratch-coin{top:-2px;left:-2px;width:84px;height:84px;--contact-x:9%;--contact-y:69%;transform-origin:var(--contact-x) var(--contact-y);filter:drop-shadow(1px 4px 3px #39220060);opacity:0;transition:opacity .14s}
+
+@media(prefers-reduced-motion:reduce){.scratch-promo .scratch-coin,.scratch-promo .scratch-foil{transition:none}}
 .marketing-promo-view .important-message-modal-promo-pill{display:flex;flex:1 1 auto;flex-direction:row;align-items:center;min-width:0;min-height:58px;gap:10px;padding:12px 22px;border:1.5px dashed #e5e7eb;border-radius:24px;background:#fff}
 .marketing-promo-view .important-message-modal-promo-pill>span{color:#6b7280;font-size:14px;font-weight:400;line-height:1.3}
 .marketing-promo-view .important-message-modal-promo-pill>strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:#1f2937;font-size:16px;font-weight:900;letter-spacing:.3px;white-space:nowrap}
@@ -114,7 +129,14 @@
 #appModal.marketing-promo-presentation .important-message-app-modal-body::-webkit-scrollbar,
 #shopCompanyChatOverlay .marketing-promo-presentation .shop-important-message-details-view::-webkit-scrollbar{display:none;width:0;height:0}
 @media(max-width:768px){
-  #shopCompanyChatOverlay.is-important-message-details{inset:0;padding:0}
+  #shopCompanyChatOverlay.is-important-message-details{inset:0;padding:0;background:var(--color-surface,#fff)}
+  #shopCompanyChatOverlay.is-important-message-details #shopCompanyChatCloseBtn.hidden{display:none}
+  @media(prefers-reduced-motion:no-preference){
+    #shopDetailsPage.is-banner-page,
+    #shopCompanyChatOverlay.is-important-message-details .shop-company-chat-modal,
+    #shopCompanyChatOverlay #shopImportantMessagesView:not(.hidden):not(.is-restored){animation:shopPromoPageIn .24s cubic-bezier(.2,.9,.25,1)}
+  }
+  @keyframes shopPromoPageIn{from{translate:100% 0}to{translate:0 0}}
   #shopCompanyChatOverlay .shop-company-chat-modal.marketing-promo-presentation{inset:0;width:100%;height:100%;min-height:0;max-height:none;border-radius:0}
   #appModal.marketing-banner-presentation.marketing-promo-presentation>.app-modal-header,#shopCompanyChatOverlay .shop-company-chat-modal.marketing-promo-presentation>.shop-company-chat-modal__header{height:calc(74px + env(safe-area-inset-top,0px));min-height:calc(74px + env(safe-area-inset-top,0px));padding-top:calc(16px + env(safe-area-inset-top,0px))}
 }
