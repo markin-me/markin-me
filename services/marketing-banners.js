@@ -156,7 +156,7 @@ async function readBanners(db, tenantId, storeId, { publicRead = false, customer
   finally { if (managed) conn.release(); }
 }
 
-async function syncSourceBanner(conn, tenantId, storeId, sourceType, sourceId, enabled, title) {
+async function syncSourceBanner(conn, tenantId, storeId, sourceType, sourceId, enabled, title, sourceChanged = true) {
   await conn.query(`INSERT IGNORE INTO mkt_banner_settings (tenant_id,store_id,placements_json) VALUES (?,?,'[]')`, [tenantId,storeId]);
   const [[settings]] = await conn.query('SELECT placements_json FROM mkt_banner_settings WHERE tenant_id=? AND store_id=? FOR UPDATE',[tenantId,storeId]);
   const [[existing]] = await conn.query('SELECT banner_id,archived_at FROM mkt_banners WHERE tenant_id=? AND store_id=? AND source_type=? AND source_id=?', [tenantId,storeId,sourceType,sourceId]);
@@ -168,6 +168,8 @@ async function syncSourceBanner(conn, tenantId, storeId, sourceType, sourceId, e
     await conn.query('INSERT INTO mkt_banners (tenant_id,store_id,banner_id,source_type,source_id,content_json) VALUES (?,?,?,?,?,?)', [tenantId,storeId,bannerId,sourceType,sourceId,JSON.stringify(content)]);
   }
   const placements = decode(settings.placements_json) || [];
+  if (enabled && existing && !sourceChanged) return;
+  if (!enabled && (!existing || !sourceChanged) && !placements.includes(bannerId)) return;
   await conn.query('UPDATE mkt_banner_settings SET revision=revision+1,placements_json=? WHERE tenant_id=? AND store_id=?', [JSON.stringify(enabled ? placements : placements.filter(id => id !== bannerId)),tenantId,storeId]);
   await publishPreparedBanners(conn,tenantId,storeId);
 }

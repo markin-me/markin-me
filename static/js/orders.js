@@ -384,7 +384,7 @@
     if (orderDetailsRevalidation.has(runtimeKey)) return orderDetailsRevalidation.get(runtimeKey);
     const startGeneration = orderDetailsMutationGeneration.get(runtimeKey) || 0;
     let superseded = false;
-    const loader = () => apiJson(`/api/admin/orders/${id}`);
+    const loader = () => apiJson(`/api/admin/orders/${id}`, { signal: AbortSignal.timeout(20000) });
     const passport = window.AdminPersistentCache?.orderPassport;
     const request = passport?.load
       ? passport.load(id, () => loader().then(json => json.data), { cache: context.cache, force: true }).then(data => ({ data }))
@@ -422,6 +422,11 @@
         });
       })
       .catch((err) => {
+        if (err?.message === "ORDER_SNAPSHOT_INVALIDATED") {
+          superseded = true;
+          if (courierPassportCacheStates.get(runtimeKey) === "saving") setCourierPassportCacheState(id, "stale", context);
+          return null;
+        }
         console.warn(`Order detail background revalidation failed for ${id}:`, err);
         setCourierPassportCacheState(
           id,
@@ -785,7 +790,7 @@
     apply:(order,localOnly)=>handleOrderEvent(order,{localOnly}),
     onState:setOrderStatusSyncState,
     save:async(id,statusId,mutationId)=>(await apiJson(`/api/admin/orders/${id}/status`,{method:'PUT',headers:{'Idempotency-Key':mutationId},body:{status_id:statusId}})).data,
-    recover:async id=>(await apiJson(`/api/admin/orders/${id}`)).data,
+    recover:async id=>(await apiJson(`/api/admin/orders/${id}`,{signal:AbortSignal.timeout(20000)})).data,
   });
 
   const ORDERS_CACHE_VERSION = 4;
@@ -2504,19 +2509,34 @@
     ));
   }
 
-  async function inspectOrdersSharedPassportCache(orders = getOrdersForActiveStage()) {
+  const pendingPassportChecks = new Map();
+  let activePassportChecks = 0;
+  function inspectOrdersSharedPassportCache(orders = getOrdersForActiveStage()) {
     if (isCourierWorkspace) return;
-    await Promise.all((Array.isArray(orders) ? orders : []).slice(0, 200).map(async (order) => {
+    for (const order of (Array.isArray(orders) ? orders : []).slice(0, 200)) {
       const context = orderDetailsContext(order?.id);
       if (!(Number(order?.id) > 0) || !context.cache?.complete
-        || courierPassportCacheStates.has(context.runtimeKey)) return;
+        || courierPassportCacheStates.has(context.runtimeKey)) continue;
+      pendingPassportChecks.set(context.runtimeKey, { order, context });
+    }
+    while (pendingPassportChecks.size && activePassportChecks < COURIER_DETAIL_PREWARM_CONCURRENCY) {
+      activePassportChecks++;
+      void runPassportChecks().finally(() => { activePassportChecks--; });
+    }
+  }
+
+  async function runPassportChecks() {
+    while (pendingPassportChecks.size) {
+      const { order, context } = pendingPassportChecks.values().next().value;
+      pendingPassportChecks.delete(context.runtimeKey);
+      if (!isCurrentOrderDetailsContext(context) || courierPassportCacheStates.has(context.runtimeKey)) continue;
       try {
         await prewarmCourierOrderDetail(order);
       } catch (error) {
         if (isCurrentOrderDetailsContext(context)) setCourierPassportCacheState(order.id, "error", context);
         console.error("Order offline preparation failed:", error);
       }
-    }));
+    }
   }
 
   const orderDetailsOpener = sharedOrderPanel && typeof sharedOrderPanel.createDetailsOpener === "function"

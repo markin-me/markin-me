@@ -58,9 +58,19 @@
         throw new Error(`INVALID_ADMIN_REFERENCE:${name}`);
       }
       const currentScope = getScope(name);
+      const writeGeneration = generations.get(key) || 0;
+      const storedRevision = name === "order-timing-config" ? memory.get(key)?.data?.settingsRevision : null;
+      const hasTimingRevision = /^\d+$/.test(String(storedRevision));
+      if (hasTimingRevision && BigInt(data.settingsRevision) < BigInt(storedRevision)) return memory.get(key).data;
+      const newerTiming = hasTimingRevision && BigInt(data.settingsRevision) > BigInt(storedRevision);
       if (scope && currentScope && currentScope.namespace === scope.namespace
-        && generation === (generations.get(key) || 0) && startedRuntimeGeneration === runtimeGeneration) {
-        await scope.set("value", data, { ttlMs: definitions[name].ttlMs }).catch(() => false);
+        && (generation === writeGeneration || newerTiming) && startedRuntimeGeneration === runtimeGeneration) {
+        const saved = await scope.set("value", data, { ttlMs: definitions[name].ttlMs }).catch(error => {
+          console.error("Reference persistence failed:", name, error);
+          return false;
+        });
+        if (!saved && name === "order-timing-config") console.warn("Order timing config was not persisted");
+        if (writeGeneration !== (generations.get(key) || 0) || startedRuntimeGeneration !== runtimeGeneration) return data;
         networkVerified.add(name);
         memory.set(key, { data, stale: false, expiresAt: Date.now() + (definitions[name].refreshAfterMs || definitions[name].ttlMs) });
         if (cachedData !== null && !sameValue(cachedData, data) && typeof options.onUpdate === "function") {
@@ -97,6 +107,7 @@
       }
       if (entry) memory.set(key, entry);
     }
+    if (entry && name === "order-timing-config" && !options.validate(entry.data)) entry = null;
     if (entry) {
       if (entry.stale && options.missingOnly !== true && window.navigator.onLine !== false) {
         loadNetwork(name, options, scope, entry.data).catch(error => console.error('Reference refresh failed:', name, error));
@@ -168,7 +179,7 @@
         for (const name of names) {
           if (!definitions[name]) continue;
           const previous = memory.get(runtimeKey(name, getScope(name)))?.data || null;
-          await invalidateReference(name);
+          if (name !== "order-timing-config") await invalidateReference(name);
           const options = consumers.get(name);
           if (options && typeof options.onUpdate === 'function' && options.isActive?.() !== false) {
             void loadNetwork(name, options, getScope(name), previous).catch(error => console.error('Reference event refresh failed:', name, error));

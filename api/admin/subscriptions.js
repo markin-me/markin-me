@@ -293,8 +293,8 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
       await conn.beginTransaction();
       await conn.query(`INSERT IGNORE INTO mkt_banner_settings (tenant_id,store_id,placements_json) VALUES (?,?,'[]')`, [tenantId, storeId]);
       await conn.query('SELECT revision FROM mkt_banner_settings WHERE tenant_id=? AND store_id=? FOR UPDATE', [tenantId, storeId]);
+      const [[previous]] = await conn.query('SELECT * FROM mkt_subscription_storefront_settings WHERE tenant_id=? AND store_id=?', [tenantId, storeId]);
       if (!Object.prototype.hasOwnProperty.call(req.body || {}, 'use_as_banner')) {
-        const [[previous]] = await conn.query('SELECT use_as_banner FROM mkt_subscription_storefront_settings WHERE tenant_id=? AND store_id=?', [tenantId, storeId]);
         payload.use_as_banner = Number(previous?.use_as_banner) === 1 ? 1 : 0;
       }
       await conn.query(
@@ -323,10 +323,15 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
       );
       if (Object.prototype.hasOwnProperty.call(req.body || {},'stories_use_as_banner')) await conn.query(
         'UPDATE mkt_subscription_storefront_settings SET stories_use_as_banner=? WHERE tenant_id=? AND store_id=?', [payload.stories_use_as_banner,tenantId,storeId]);
-      const [[source]] = await conn.query('SELECT id,title,use_as_banner,stories_use_as_banner FROM mkt_subscription_storefront_settings WHERE tenant_id=? AND store_id=?',[tenantId,storeId]);
+      const [[source]] = await conn.query('SELECT * FROM mkt_subscription_storefront_settings WHERE tenant_id=? AND store_id=?',[tenantId,storeId]);
       const { syncSourceBanner } = require('../../services/marketing-banners');
-      await syncSourceBanner(conn,tenantId,storeId,'subscription',Number(source.id),Number(source.use_as_banner) === 1,source.title);
-      await syncSourceBanner(conn,tenantId,storeId,'subscription_stories',Number(source.id),Number(source.stories_use_as_banner) === 1,'Истории подписки');
+      const contentChanged = Object.keys(payload).some(key => key !== 'use_as_banner' && key !== 'stories_use_as_banner'
+        && JSON.stringify(previous?.[key]) !== JSON.stringify(source[key]));
+      for (const [type, flag, title] of [['subscription','use_as_banner',source.title], ['subscription_stories','stories_use_as_banner','Истории подписки']]) {
+        const enabled = Number(source[flag]) === 1;
+        const changed = enabled !== (Number(previous?.[flag]) === 1) || (enabled && contentChanged);
+        await syncSourceBanner(conn,tenantId,storeId,type,Number(source.id),enabled,title,changed);
+      }
       await conn.commit();
       await require('../../services/marketing-banners').notifyBannersChanged({ db, tenantId, storeId, ordersEvents });
       res.json({ ok: true, data: await fetchStorefrontSettings(tenantId, storeId) });

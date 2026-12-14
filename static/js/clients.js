@@ -627,14 +627,14 @@
   }
   const bannerScope = () => window.AdminPersistentCache.scope({ domain: 'marketing:banners', version: 1 });
 
-  function applyBannerSnapshot(data) {
+  function applyBannerSnapshot(data, local = data) {
     const namespace=bannerScope().namespace;
     if(BigInt(data.revision)>BigInt(bannerCacheRevisions.get(namespace) || '0'))bannerCacheRevisions.set(namespace,String(data.revision));
     const accessChanged=bannerServerSnapshot?.access_key && data.access_key && bannerServerSnapshot.access_key!==data.access_key;
     const archive=sanitizeBannerDrafts(data.archive || []);
     const archiveChanged=JSON.stringify(bannerArchive)!==JSON.stringify(archive);bannerArchive=archive;
     let removedDraft=false;
-    for(const item of bannerArchive)if(bannerEditorDrafts.delete(item.id))removedDraft=true;
+    for(const item of bannerArchive)if(!bannerPublishingIds.has(item.id) && bannerEditorDrafts.delete(item.id))removedDraft=true;
     if(removedDraft)void persistBannerEditorDrafts().catch(console.error);
     const statsChanged=data.stats && JSON.stringify([...bannerStats.values()])!==JSON.stringify(data.stats);
     if(data.stats)bannerStats=new Map(data.stats.map(item=>[item.banner_id,item]));
@@ -646,18 +646,18 @@
     }
     bannerEngagement = {...bannerEngagement,...data.engagement};
     bannerPublishedDrafts = new Map((data.drafts || []).map(item => [item.id,JSON.parse(JSON.stringify(item))]));
-    const merged = (data.drafts || []).map(item => {
+    const merged = (local.drafts || []).map(item => {
       const draft=bannerEditorDrafts.get(item.id)?.value;
       return draft?{...draft,sourceData:item.sourceData,resolvedSlides:item.resolvedSlides,available:item.available,sourceReadable:item.sourceReadable,sourceEditable:item.sourceEditable}:item;
     });
-    for(const [id,draft] of bannerEditorDrafts) if(!bannerPublishedDrafts.has(id) && !draft.base) merged.push(draft.value);
+    for(const [id,draft] of bannerEditorDrafts) if(!draft.base && !merged.some(item=>item.id===id)) merged.push(draft.value);
     const drafts = sanitizeBannerDrafts(merged);
-    const placements = sanitizeBannerPlacements(data.placements, drafts);
-    const changed = archiveChanged || state.bannersEnabled !== (data.enabled === true)
+    const placements = sanitizeBannerPlacements(local.placements, drafts);
+    const changed = archiveChanged || state.bannersEnabled !== (local.enabled === true)
       || JSON.stringify(state.bannersDrafts) !== JSON.stringify(drafts)
       || JSON.stringify(state.bannerPlacements) !== JSON.stringify(placements);
     bannerRevision = String(data.revision);
-    state.bannersEnabled = data.enabled === true;
+    state.bannersEnabled = local.enabled === true;
     state.bannersDrafts = drafts;
     state.bannerPlacements = placements;
     if (elBannersEnabledSwitch) elBannersEnabledSwitch.checked = state.bannersEnabled;
@@ -703,6 +703,28 @@
   }
 
   let bannerSavePromise = null;
+  function mergeBannerSave(base, local, latest) {
+    if (!base || String(base.revision) !== local.revision || base.access_key !== latest.access_key) return null;
+    const original = new Map(base.drafts.map(item => [item.id, item]));
+    const drafts = new Map(latest.drafts.map(item => [item.id, item]));
+    for (const item of local.drafts) {
+      const before = original.get(item.id);
+      original.delete(item.id);
+      if (!bannerPublishingIds.has(item.id) && bannerComparable(before) === bannerComparable(item)) continue;
+      if (bannerComparable(before) !== bannerComparable(drafts.get(item.id))
+        || latest.archive?.some(row => row.id === item.id)) return null;
+      drafts.set(item.id, item);
+    }
+    // Archiving uses a separate endpoint. Never infer deletion from an incomplete local list.
+    if (original.size) return null;
+    const placementsChanged = JSON.stringify(base.placements.hero) !== JSON.stringify(local.placements.hero);
+    if (placementsChanged && JSON.stringify(base.placements.hero) !== JSON.stringify(latest.placements.hero)
+      && JSON.stringify(local.placements.hero) !== JSON.stringify(latest.placements.hero)) return null;
+    const placements = placementsChanged ? local.placements : latest.placements;
+    if (placements.hero.some(id => !drafts.has(id))) return null;
+    return { revision: String(latest.revision), drafts: [...drafts.values()], placements,
+      enabled: base.enabled === local.enabled ? latest.enabled : local.enabled };
+  }
   function saveBannerStorage() {
     if (bannerSavePromise) return bannerSavePromise.then(saved => saved && bannerDirty ? saveBannerStorage() : saved);
     bannerSavePromise = performBannerSave().finally(() => { bannerSavePromise = null; });
@@ -712,6 +734,7 @@
     if (bannerSaving || !bannerDirty || !bannersLoaded) return;
     const cache = bannerScope();
     const version = bannerDirty;
+    const base = bannerServerSnapshot;
     const payload = { revision: bannerRevision, enabled: state.bannersEnabled,
       drafts: state.bannersDrafts.filter(item => item.type === 'hero').map(item =>
         bannerEditorDrafts.has(item.id) && !bannerPublishingIds.has(item.id) ? bannerPublishedDrafts.get(item.id) : item).filter(Boolean),
@@ -719,7 +742,34 @@
     bannerSaving = true;
     let saved = false;
     try {
-      const { data } = await apiJson('/api/admin/banners', { method: 'PUT', body: payload });
+      const put = body => apiJson('/api/admin/banners', { method: 'PUT', body });
+      let response, request = payload;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          response = await put(request);
+          break;
+        } catch (error) {
+          if (error.status !== 409 || error.message !== 'BANNERS_CHANGED_RELOAD_REQUIRED') throw error;
+          if (cache.namespace !== bannerScope().namespace) return false;
+          const { data: latest } = await apiJson('/api/admin/banners');
+          if (cache.namespace !== bannerScope().namespace) return false;
+          if (version !== bannerDirty || base?.tenant_id !== latest.tenant_id || base?.store_id !== latest.store_id
+            || BigInt(latest.revision) < BigInt(bannerRevision)) throw error;
+          const merged = attempt === 0 && mergeBannerSave(base, payload, latest);
+          if (!merged) {
+            bannerDirty = 0;
+            applyBannerSnapshot(latest);
+            await writeBannerCache(cache,'snapshot',bannerServerSnapshot);
+            if (cache.namespace === bannerScope().namespace) {
+              alert('Баннеры изменились на сервере. Загружена актуальная версия. Проверьте черновик и размещение перед сохранением.');
+            }
+            return false;
+          }
+          applyBannerSnapshot(latest, merged);
+          request = merged;
+        }
+      }
+      const { data } = response;
       if (cache.namespace !== bannerScope().namespace) return;
       bannerRevision = String(data.revision);
       bannerPublishedDrafts=new Map(data.drafts.map(item=>[item.id,item]));

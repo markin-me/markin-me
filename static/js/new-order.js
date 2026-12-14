@@ -768,34 +768,46 @@
     return entry;
   }
 
+  let rightTimingRetry = null;
+  function timingConfigIssue(data) {
+    if (!Array.isArray(data?.checkoutStores)) return "checkoutStores";
+    if (!/^\d+$/.test(String(data.settingsRevision ?? ""))) return "settingsRevision";
+    if (Number(data.settingsTenantId) !== getTenantIdFromStorage()) return "settingsTenantId";
+    if (Number(data.settingsStoreId) !== getStoreIdFromStorage()) return "settingsStoreId";
+    return "";
+  }
+
   function ensureRightTimingConfig() {
     const scope = newOrderCacheScopeKey();
-    if (rightTimingScope === scope && (rightTimingConfig || rightTimingError)) return Promise.resolve(rightTimingConfig);
+    if (rightTimingScope === scope && (rightTimingConfig || rightTimingRetry)) return Promise.resolve(rightTimingConfig);
     if (rightTimingRequest?.scope === scope) return rightTimingRequest.promise;
     rightTimingScope = scope;
     rightTimingConfig = null;
     rightTimingError = "";
     const load = async () => {
-      const json = await apiJson("/api/public/order-config", { headers: {
+      const json = await apiJson("/api/public/order-config", { cache: "no-store", timeoutMs: 20000, headers: {
         "x-tenant-id": String(getTenantIdFromStorage()), "x-store-id": String(getStoreIdFromStorage()),
       } });
-      if (!Array.isArray(json?.data?.checkoutStores)
-          || !/^\d+$/.test(String(json?.data?.settingsRevision || ""))
-          || Number(json.data.settingsTenantId) !== getTenantIdFromStorage()
-          || Number(json.data.settingsStoreId) !== getStoreIdFromStorage()) throw new Error("Не удалось получить расписание точек");
+      const issue = timingConfigIssue(json.data);
+      if (issue) throw new Error("Не удалось получить расписание точек (" + issue + ")");
+      if (scope !== newOrderCacheScopeKey()) throw new Error("ORDER_SCOPE_CHANGED");
+      if (rightTimingScope === scope && rightTimingConfig
+        && BigInt(json.data.settingsRevision) < BigInt(rightTimingConfig.settingsRevision)) return rightTimingConfig;
+      if (/^\d*$/.test(checkoutSettingsWantedRevision)
+        && BigInt(json.data.settingsRevision) > BigInt(checkoutSettingsWantedRevision || 0)) {
+        checkoutSettingsWantedRevision = String(json.data.settingsRevision);
+      }
       return json.data;
     };
     const promise = (window.AdminReferenceCache
       ? window.AdminReferenceCache.getOrLoadReference("order-timing-config", { load,
-          missingOnly: true, validate: data => Array.isArray(data?.checkoutStores)
-            && /^\d+$/.test(String(data.settingsRevision || ""))
-            && Number(data.settingsTenantId) === getTenantIdFromStorage()
-            && Number(data.settingsStoreId) === getStoreIdFromStorage(), isActive: canRunNewOrderBackgroundWork,
+          validate: data => !timingConfigIssue(data), isActive: canRunNewOrderBackgroundWork,
           onUpdate: data => {
             if (scope !== newOrderCacheScopeKey()) return;
             if (BigInt(data.settingsRevision) < BigInt(rightTimingConfig?.settingsRevision || 0)) return;
             rightTimingConfig = data;
             rightTimingError = "";
+            schedulePersistBootstrapSnapshot();
             queueRenderRightOrderTabs();
           },
         }) : load()).then(data => {
@@ -805,12 +817,17 @@
       queueRenderRightOrderTabs();
       return rightTimingConfig;
     }).catch(error => {
-      if (scope === newOrderCacheScopeKey()) {
+      if (scope === newOrderCacheScopeKey() && !rightTimingConfig) {
         rightTimingError = error.message;
+        clearTimeout(rightTimingRetry);
+        rightTimingRetry = setTimeout(() => {
+          rightTimingRetry = null;
+          if (scope === newOrderCacheScopeKey() && canRunNewOrderBackgroundWork() && navigator.onLine !== false) void ensureRightTimingConfig();
+        }, 15000);
         queueRenderRightOrderTabs();
       }
       console.error("Order timing configuration failed", error);
-      return null;
+      return scope === newOrderCacheScopeKey() ? rightTimingConfig : null;
     }).finally(() => { if (rightTimingRequest?.promise === promise) rightTimingRequest = null; });
     rightTimingRequest = { scope, promise };
     return promise;
@@ -1739,7 +1756,7 @@
 
   async function loadRightOrderReference(name, url, field, onUpdate) {
     const load = async () => {
-      const json = await apiJson(url);
+      const json = await apiJson(url, { timeoutMs: 20000 });
       if (!Array.isArray(json?.[field])) throw new Error(`INVALID_ORDER_REFERENCE:${name}`);
       return json[field];
     };
@@ -8817,7 +8834,11 @@
       : null;
     state.rightDeliverySettingsReady = Object.prototype.hasOwnProperty.call(snapshot, "rightDeliverySettings");
     state.rightDeliverySettingsLoading = false;
-    rightTimingConfig = snapshot.rightTimingConfig || null;
+    const restoredTiming = timingConfigIssue(snapshot.rightTimingConfig) ? null : snapshot.rightTimingConfig;
+    if (rightTimingScope !== newOrderCacheScopeKey() || !rightTimingConfig
+      || (restoredTiming && BigInt(restoredTiming.settingsRevision) > BigInt(rightTimingConfig.settingsRevision))) {
+      rightTimingConfig = restoredTiming;
+    }
     rightTimingScope = rightTimingConfig ? newOrderCacheScopeKey() : "";
     state.rightPickupStores = Array.isArray(snapshot.rightPickupStores) ? snapshot.rightPickupStores : [];
     const autoAddSnapshot = snapshot.autoAdd && typeof snapshot.autoAdd === "object" ? snapshot.autoAdd : null;
@@ -18979,6 +19000,8 @@
     }
     const commandFallback = orderCommand && opts.checkout;
     const res = await fetch(commandFallback ? "/api/admin/orders/checkout" : url, {
+      cache: opts.cache,
+      signal: opts.timeoutMs ? AbortSignal.timeout(opts.timeoutMs) : undefined,
       method: commandFallback ? "POST" : (opts.method || "GET"), headers,
       body: commandFallback ? JSON.stringify({ type: opts.method === "POST" ? "order.create" : "order.update",
         order_id: opts.method === "PUT" ? Number(url.split('/').pop()) : null,
@@ -26067,6 +26090,9 @@
     newOrderStockReconnectTimer = null;
     const socket = newOrderStockSocket;
     newOrderStockSocket = null;
+    clearTimeout(checkoutSettingsTimer);
+    checkoutSettingsRequestPending = false;
+    checkoutSettingsWantedRevision = "";
     deferredCheckoutSettings = null;
     if (socket) {
       try { socket.close(); } catch {}
@@ -26096,22 +26122,48 @@
     }, 40);
   }
 
+  let checkoutSettingsTimer = null;
+  function retryCheckoutSettings(socket) {
+    if (socket !== newOrderStockSocket) return;
+    checkoutSettingsRequestPending = false;
+    clearTimeout(checkoutSettingsTimer);
+    checkoutSettingsTimer = setTimeout(requestNewOrderCheckoutSettings, 15000);
+  }
   function requestNewOrderCheckoutSettings() {
     const socket = newOrderStockSocket;
     if (typeof WebSocket !== 'function' || !canRunNewOrderBackgroundWork() || socket?.readyState !== WebSocket.OPEN
-      || checkoutSettingsRequestPending || checkoutSettingsWantedRevision === checkoutSettingsRevision) return;
+      || checkoutSettingsRequestPending || deferredCheckoutSettings
+      || (checkoutSettingsWantedRevision === checkoutSettingsRevision && rightTimingConfig
+        && rightTimingScope === newOrderCacheScopeKey()
+        && String(rightTimingConfig.settingsRevision) === checkoutSettingsRevision)) return;
     checkoutSettingsRequestPending = true;
     socket.send(JSON.stringify({ type: "checkout.settings.get" }));
+    clearTimeout(checkoutSettingsTimer);
+    checkoutSettingsTimer = setTimeout(() => {
+      if (newOrderStockSocket !== socket || !checkoutSettingsRequestPending) return;
+      checkoutSettingsRequestPending = false;
+      console.warn("Checkout settings timeout");
+      requestNewOrderCheckoutSettings();
+    }, 20000);
   }
 
-  function resumeNewOrderBackgroundWork() {
+  function resumeNewOrderBackgroundWork(event) {
     if (!canRunNewOrderBackgroundWork()) return;
+    if (rightTimingError && !rightTimingConfig) {
+      clearTimeout(rightTimingRetry);
+      rightTimingRetry = null;
+      void ensureRightTimingConfig();
+    }
+    if (event?.type === "online") {
+      requestNewOrderCheckoutSettings();
+      return;
+    }
     flushNewOrderStockRefresh();
     if (deferredCheckoutSettings) {
       const deferred = deferredCheckoutSettings;
       deferredCheckoutSettings = null;
       void applyNewOrderCheckoutSettings(deferred.data, deferred.socket, deferred.scope).catch(error => {
-        checkoutSettingsRequestPending = false;
+        retryCheckoutSettings(deferred.socket);
         console.error('Deferred checkout settings failed:', error);
       });
     } else requestNewOrderCheckoutSettings();
@@ -26125,21 +26177,28 @@
     }
   }
   document.addEventListener('visibilitychange', resumeNewOrderBackgroundWork);
+  window.addEventListener("online", resumeNewOrderBackgroundWork);
   document.addEventListener('neworder:editor-layout', event => { if (event.detail?.active) resumeNewOrderBackgroundWork(); });
   document.addEventListener('admin:payment-visibility', event => { if (!event.detail?.active) resumeNewOrderBackgroundWork(); });
 
   async function applyNewOrderCheckoutSettings(data, socket, scope) {
     await bootstrapDataReadyPromise;
     if (newOrderStockSocket !== socket || scope !== newOrderCacheScopeKey()) return;
-    if (Number(data?.settingsTenantId) !== getTenantIdFromStorage()
-      || Number(data?.settingsStoreId) !== getStoreIdFromStorage()) throw new Error("CHECKOUT_SETTINGS_SCOPE_MISMATCH");
-    const revision = String(data?.settingsRevision || "");
-    if (!/^\d+$/.test(revision)) throw new Error("INVALID_CHECKOUT_SETTINGS_REVISION");
-    if (/^\d+$/.test(checkoutSettingsWantedRevision) && BigInt(revision) < BigInt(checkoutSettingsWantedRevision)) {
-      socket.send(JSON.stringify({ type: "checkout.settings.get" }));
-      return;
-    }
-    if (revision !== checkoutSettingsRevision || checkoutSettingsWantedRevision === "resync") {
+    const issue = timingConfigIssue(data);
+    if (issue) throw new Error("INVALID_CHECKOUT_SETTINGS:" + issue);
+    const revision = String(data.settingsRevision);
+    const isSuperseded = () => {
+      if (newOrderStockSocket !== socket || scope !== newOrderCacheScopeKey()) return true;
+      if ([checkoutSettingsWantedRevision, checkoutSettingsRevision, rightTimingScope === scope && rightTimingConfig?.settingsRevision]
+        .some(value => /^\d+$/.test(String(value)) && BigInt(revision) < BigInt(value))) {
+        retryCheckoutSettings(socket);
+        return true;
+      }
+      return false;
+    };
+    if (isSuperseded()) return;
+    if (revision !== checkoutSettingsRevision || checkoutSettingsWantedRevision === "resync"
+      || !rightTimingConfig || rightTimingScope !== scope || String(rightTimingConfig.settingsRevision) !== revision) {
       // Public delivery methods are site-filtered; keep the full admin list.
       const [deliveryTypes, timeOptions, statuses, stores] = await Promise.all([
         loadRightOrderReference("order-delivery-types", "/api/admin/tenant/order-delivery-types", "items").then(items => ({ items })),
@@ -26147,27 +26206,24 @@
         loadRightOrderReference("order-statuses", "/api/admin/orders/statuses", "data").then(data => ({ data })),
         loadRightOrderReference("stores", `/api/public/tenant/stores?tenant_id=${getTenantIdFromStorage()}`, "stores").then(stores => ({ stores })),
       ]);
-      if (newOrderStockSocket !== socket || scope !== newOrderCacheScopeKey()) return;
-      if (/^\d+$/.test(checkoutSettingsWantedRevision) && BigInt(revision) < BigInt(checkoutSettingsWantedRevision)) {
-        socket.send(JSON.stringify({ type: "checkout.settings.get" }));
-        return;
-      }
+      if (isSuperseded()) return;
       if (!Array.isArray(data.payments) || !Array.isArray(deliveryTypes.items)
         || !Array.isArray(timeOptions.items) || !Array.isArray(statuses.data)
         || !data.deliverySettings || !Array.isArray(data.deliverySettings.zones)) throw new Error("INVALID_CHECKOUT_SETTINGS_SNAPSHOT");
       const storeRows = stores.stores;
       if (!Array.isArray(storeRows)) throw new Error("INVALID_CHECKOUT_STORES_SNAPSHOT");
-      state.rightPaymentTypes = data.payments.map(normalizeRightPaymentTypeRef);
+      const paymentTypes = data.payments.map(normalizeRightPaymentTypeRef);
+      await Promise.all([
+        window.AdminReferenceCache?.setReference("payment-methods", paymentTypes),
+        window.AdminReferenceCache?.setReference("delivery-settings", data.deliverySettings),
+        window.AdminReferenceCache?.setReference("order-timing-config", data),
+      ]);
+      if (isSuperseded()) return;
+      state.rightPaymentTypes = paymentTypes;
       state.rightDeliveryTypes = deliveryTypes.items.map(normalizeRightDeliveryTypeRef);
       state.rightTimeOptions = timeOptions.items.map(normalizeRightTimeOptionRef);
       state.rightOrderStatuses = statuses.data;
       state.rightPickupStores = storeRows.filter(row => Number(row.is_active) === 1);
-      await Promise.all([
-        window.AdminReferenceCache?.setReference("payment-methods", state.rightPaymentTypes),
-        window.AdminReferenceCache?.setReference("delivery-settings", data.deliverySettings),
-        window.AdminReferenceCache?.setReference("order-timing-config", data),
-      ]);
-      if (newOrderStockSocket !== socket || scope !== newOrderCacheScopeKey()) return;
       sharedOrderPayment?.clearCache?.();
       rightBenefitsPreviewUpdatedAt.clear();
       rightTimingConfig = data;
@@ -26195,7 +26251,9 @@
       try {
         const payload = JSON.parse(String(event.data || ""));
         if (payload?.type === "checkout.settings.version" || payload?.type === "checkout.settings.changed") {
-          checkoutSettingsWantedRevision = String(payload.revision || "resync");
+          const incoming = String(payload.revision ?? "resync");
+          if (!/^\d+$/.test(incoming) || !/^\d+$/.test(checkoutSettingsWantedRevision)
+            || BigInt(incoming) >= BigInt(checkoutSettingsWantedRevision)) checkoutSettingsWantedRevision = incoming;
           void bootstrapDataReadyPromise.then(() => {
             if (newOrderStockSocket !== socket) return;
             requestNewOrderCheckoutSettings();
@@ -26203,12 +26261,13 @@
           return;
         }
         if (payload?.type === "checkout.settings.snapshot") {
+          clearTimeout(checkoutSettingsTimer);
           if (!canRunNewOrderBackgroundWork()) {
             deferredCheckoutSettings = { data: payload.data, socket, scope: newOrderCacheScopeKey() };
             return;
           }
           void applyNewOrderCheckoutSettings(payload.data, socket, newOrderCacheScopeKey()).catch(error => {
-            checkoutSettingsRequestPending = false;
+            retryCheckoutSettings(socket);
             console.error("Checkout settings sync:", error);
           });
           return;
@@ -26234,6 +26293,7 @@
     });
     socket.addEventListener("close", () => {
       if (newOrderStockSocket !== socket) return;
+      clearTimeout(checkoutSettingsTimer);
       checkoutSettingsRequestPending = false;
       deferredCheckoutSettings = null;
       rightBenefitsPreviewUpdatedAt.clear();
@@ -26385,6 +26445,12 @@
     }
   }, true);
   document.addEventListener("tenantStoreChanged", () => {
+    clearTimeout(rightTimingRetry);
+    rightTimingRetry = null;
+    rightTimingError = "";
+    rightTimingConfig = null;
+    rightTimingScope = "";
+    checkoutSettingsRevision = "";
     editorWorkspaceReady = false;
     editorWorkspaceIdentity = null;
     state.rightOrders = [];

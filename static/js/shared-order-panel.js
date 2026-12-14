@@ -1553,7 +1553,28 @@
               if(next){next.expected=Number(result.data.status_id);if(Number(next.latest.status_id)===next.expected){entries.delete(entry.id);options.apply(result.data,false);options.onState(entry.id,'saved','Сохранено',1200);}else applyPending(next);}
               else{options.apply(result.data,false);options.onState(entry.id,'saved','Сохранено',1200);}
             }else{
-              try{var confirmed=await options.recover(entry.id);if(options.scope()===scope){var newer=entries.get(entry.id);if(newer){newer.expected=Number(confirmed.status_id);applyPending(newer);}else options.apply(confirmed,false);}}catch(error){console.error('Status recovery:',error);}
+              try{
+                var confirmed=await options.recover(entry.id);
+                if(options.scope()!==scope)return;
+                var newer=entries.get(entry.id);
+                if(result?.error==='ORDER_STATUS_CONFLICT'){
+                  confirmedGuards.delete(entry.id);
+                  if(newer && Number(confirmed.status_id)!==Number(newer.latest.status_id)){
+                    newer.expected=Number(confirmed.status_id);
+                    applyPending(newer);
+                    continue;
+                  }
+                  entries.delete(entry.id);
+                  options.apply(confirmed,false);
+                  if(Number(confirmed.status_id)===Number((newer || entry).latest.status_id)){
+                    options.onState(entry.id,'saved','Статус уже установлен',1200);
+                  }else{
+                    options.onState(entry.id,'error','Статус изменился. Показан актуальный статус, проверьте заказ.',0);
+                  }
+                  continue;
+                }
+                if(newer){newer.expected=Number(confirmed.status_id);applyPending(newer);}else options.apply(confirmed,false);
+              }catch(error){console.error('Status recovery:',error);}
               if(options.scope()===scope)options.onState(entry.id,'error','Не сохранено: '+(result?.error || 'STATUS_FAILED'),0);
             }
           }
