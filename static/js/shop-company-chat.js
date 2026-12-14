@@ -7711,8 +7711,7 @@
       showImportantMessageDetails(request.messageId,{preserveHistory:true,forceRefresh:true,origin:'banner'});
       return true;
     }
-    openMessagesHome();
-    showImportantMessagesList();
+    showImportantMessagesList({ fromSiteMenu: true });
     if(request.button && request.messageId>0){
       const scope=getImportantMessagesCacheKey();
       void loadImportantMessages({force:true}).then(async()=>{
@@ -7729,10 +7728,20 @@
     return true;
   }
 
-  let siteMenuImportantList = null;
+  let messageCenterOnClose = null;
+  window.openShopSupportChat = ({ onClose = null } = {}) => {
+    messageCenterOnClose = onClose;
+    openCompanyChat();
+  };
+
+  function finishMessageCenterNavigation() {
+    const onClose = messageCenterOnClose;
+    messageCenterOnClose = null;
+    onClose?.();
+  }
   window.openShopImportantMessage = request => {
     if (request?.list === true) {
-      siteMenuImportantList = request;
+      messageCenterOnClose = request.onClose;
       showImportantMessagesList({ fromSiteMenu: true });
       return true;
     }
@@ -8556,16 +8565,7 @@
       shopImportantMessageId: nextItemId || undefined,
       shopImportantMessageOrigin:nextScreen==='important-details'?importantMessageOrigin:undefined,
     };
-    if (
-      !siteMenuImportantList && importantMessageOrigin!=='banner'
-      && currentState.shopRootPage === true
-      && String(currentState.shopRootScreen || "home") !== "home"
-      && currentState.shopCompanyChatPage !== true
-    ) {
-      window.history.replaceState(nextState, "", window.location.href);
-    } else {
-      window.history.pushState(nextState, "", window.location.href);
-    }
+    window.history.pushState(nextState, "", window.location.href);
   }
 
   function replaceMessageCenterHistoryState(screen, itemId) {
@@ -8606,16 +8606,11 @@
     syncOpenButtonActiveState();
   }
 
-  function openMessagesHome() {
+  function openMessageCenterEntry() {
     if (isAdminClientChatMode) {
       openCompanyChat();
       return;
     }
-    if (isCompanyChatPageMode() && document.body.classList.contains("shop-cart-page-active")) {
-      document.getElementById("shopCartPage")?.classList.add("hidden");
-      document.body.classList.remove("shop-cart-page-active");
-    }
-    if (isSupportChatOpen()) leaveSupportChatForMessages();
     if (suspendedMessageCenterScreen) {
       const targetScreen = suspendedMessageCenterScreen;
       const targetMessageId = suspendedImportantMessageId;
@@ -8627,10 +8622,7 @@
       }
       return;
     }
-    showMessageCenterOverlay("home");
-    loadImportantMessages().then(function () {
-      return preloadImportantMessageCollectionProducts();
-    }).catch(function () {});
+    openCompanyChat();
   }
 
   function showImportantMessagesList(options) {
@@ -8779,15 +8771,7 @@
       showImportantMessagesList({ preserveHistory: true });
       return;
     }
-    if (messageCenterScreen === "important-list" && siteMenuImportantList) {
-      closeCompanyChat();
-      return;
-    }
-    if (messageCenterScreen === "important-list" || messageCenterScreen === "support-unavailable" || messageCenterScreen === "support") {
-      if (messageCenterScreen === "support") leaveSupportChatForMessages();
-      replaceMessageCenterHistoryState("home", 0);
-      setMessageCenterView("home");
-    }
+    closeCompanyChat();
   }
 
   function suspendMessageCenterForExternalView() {
@@ -8832,23 +8816,6 @@
       window.ShopPresence.setMode("chat");
     }
     const openGeneration = ++supportChatOpenGeneration;
-    closeOpenAppModalBeforeChat();
-    syncCompanyChatPageHeader();
-    if (isCompanyChatPageMode()) {
-      ensureCompanyChatHistoryBinding();
-      if (!companyChatHistoryRestoring && window.history.state?.shopCompanyChatPage !== true) {
-        const rootState = typeof window.buildShopRootHistoryState === "function"
-          ? window.buildShopRootHistoryState("chat")
-          : { ...(window.history.state || {}) };
-        window.history.pushState({
-          ...rootState,
-          shopRootPage: true,
-          shopRootScreen: "chat",
-          shopRootGuard: false,
-          shopCompanyChatPage: true,
-        }, "", window.location.href);
-      }
-    }
     suppressIncomingAlertsFor(1800);
     cancelDeferredClosedFeedPersist();
     preloadEmojiAtlas();
@@ -9036,9 +9003,7 @@
       syncOpenButtonActiveState();
       renderUnreadBadge(liveEntries);
       startUnreadPolling();
-      const menuOrigin = siteMenuImportantList;
-      siteMenuImportantList = null;
-      menuOrigin?.onClose?.();
+      finishMessageCenterNavigation();
       return;
     }
     supportChatOpenGeneration += 1;
@@ -9088,6 +9053,7 @@
     startUnreadPolling();
     pauseNotificationChatWait();
     scheduleNotificationPermissionPrompt("chat-close");
+    finishMessageCenterNavigation();
   }
 
   function resetConversation() {
@@ -12604,7 +12570,7 @@
     markSharedThreadMutated();
     setPendingReactionOverride(messageId, getEntryActorReaction(entry, CHAT_REACTION_ACTOR));
     markPendingReactionPop(messageId);
-    triggerReactionFeedback();
+    window.triggerShopLightFeedback();
 
     const prevTop = feed.scrollTop;
     renderThread();
@@ -12775,19 +12741,6 @@
     const hasCoarsePointer = typeof window.matchMedia === "function"
       && window.matchMedia("(pointer: coarse)").matches;
     return hasTouchPoints || hasCoarsePointer;
-  }
-
-  function triggerReactionFeedback() {
-    try {
-      const tgHaptics = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback;
-      if (tgHaptics && typeof tgHaptics.impactOccurred === "function") {
-        tgHaptics.impactOccurred("light");
-        return;
-      }
-    } catch (_) {}
-    if (navigator.vibrate && typeof navigator.vibrate === "function") {
-      navigator.vibrate(12);
-    }
   }
 
   function parseCssLengthPx(value) {
@@ -14968,7 +14921,8 @@
       event.preventDefault();
       event.stopPropagation();
       initChatRuntimeSettings({ fetchRemote: true, force: true, refreshUi: true }).catch(function () {});
-      openMessagesHome();
+      if (button === headerOpenBtn && !isAdminClientChatMode) showImportantMessagesList({ fromSiteMenu: true });
+      else openMessageCenterEntry();
     });
   });
 

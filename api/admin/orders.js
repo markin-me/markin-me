@@ -532,9 +532,9 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         WHERE o.tenant_id = ?
           AND o.customer_id = ?
           AND o.is_active = 1
-          AND o.created_at >= ?
+          AND o.bonus_completed_at >= ?
           AND LOWER(COALESCE(os.code, '')) NOT IN ('canceled', 'cancelled')
-          AND (o.is_paid = 1 OR COALESCE(os.is_final, 0) = 1)`,
+          AND os.is_final=1`,
       [tenantId, customerId, sinceAt]
     );
     const [[referralStats]] = await queryable.query(
@@ -546,7 +546,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
           AND registered_at >= ?`,
       [tenantId, customerId, sinceAt]
     );
-    const useCumulativeBonusAccrued = bonusAccruedTarget > 0 && !(periodDays > 0);
+    const useCumulativeBonusAccrued = bonusAccruedTarget > 0 && !account.last_downgrade_at && !(periodDays > 0);
     const bonusAccruedSinceAt = useCumulativeBonusAccrued ? toMysqlDateTime(account?.joined_at) : sinceAt;
     const bonusStatsSinceAt = bonusAccruedSinceAt && bonusAccruedSinceAt < sinceAt ? bonusAccruedSinceAt : sinceAt;
     const bonusAccruedConsumed = useCumulativeBonusAccrued
@@ -595,7 +595,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
 
   async function promoteOrderBonusAccountIfEligible(queryable, tenantId, customerId) {
     const [accountRows] = await queryable.query(
-      `SELECT id, customer_id, level_id, balance, joined_at, level_assigned_at
+      `SELECT id, customer_id, level_id, balance, joined_at, level_assigned_at,last_downgrade_at
          FROM mkt_customer_bonus_accounts
         WHERE tenant_id = ? AND customer_id = ?
         LIMIT 1
@@ -609,7 +609,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       `SELECT id, sort_order, access_type, reward_bonus_amount,
               requirement_amount, requirement_orders, requirement_referrals,
               requirement_bonus_accrued, requirement_bonus_redeemed,
-              requirement_match_count, requirement_period_days
+              requirement_match_count, requirement_period_days, retention_period_days
          FROM mkt_bonus_levels
         WHERE tenant_id = ? AND is_active = 1
         ORDER BY sort_order ASC, id ASC`,
@@ -640,13 +640,13 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
             SET level_id = ?,
                 balance = COALESCE(balance, 0) + ?,
                 total_accrued = COALESCE(total_accrued, 0) + ?,
-                level_assigned_at = NOW()
+                level_assigned_at = NOW(),retention_started_at=NOW(),retention_until=DATE_ADD(NOW(),INTERVAL NULLIF(?,0) DAY)
           WHERE tenant_id = ? AND id = ? AND customer_id = ? AND level_id = ?`,
-        [Number(nextLevel.id), rewardAmount, rewardAmount, tenantId, Number(account.id), customerId, currentLevelId]
+        [Number(nextLevel.id), rewardAmount, rewardAmount, Number(nextLevel.retention_period_days)||0, tenantId, Number(account.id), customerId, currentLevelId]
       );
       if (!(Number(updateResult?.affectedRows || 0) > 0)) break;
 
-      await queryable.query(
+      await customerBonus.record(queryable,
         `INSERT INTO mkt_customer_bonus_transactions
            (tenant_id, account_id, customer_id, level_id, type, amount, balance_after, reason, created_at)
          VALUES (?, ?, ?, ?, 'level_up', ?, ?, ?, NOW())`,
@@ -703,6 +703,8 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
     discountsJson = null,
     benefitsMetaRaw = null,
   } = {}) {
+    if(typeof queryable.getConnection==='function')return customerBonus.transaction(queryable,conn=>reserveOrderBonusRedeem(conn,{tenantId,orderId,customerId,discountsJson,benefitsMetaRaw}));
+    await queryable.query('SELECT id FROM order_orders WHERE tenant_id=? AND id=? FOR UPDATE',[tenantId,orderId]);
     const normalizedTenantId = Number(tenantId || 0);
     const normalizedOrderId = Number(orderId || 0);
     const normalizedCustomerId = Number(customerId || 0);
@@ -749,7 +751,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
           WHERE tenant_id=? AND id=?`,
         [nextBalance, normalizedTenantId, Number(account.id)]
       );
-      await queryable.query(
+      await customerBonus.record(queryable,
         `INSERT INTO mkt_customer_bonus_transactions
            (tenant_id, account_id, customer_id, level_id, order_id, type, amount, balance_after, reason, created_at)
          VALUES (?, ?, ?, ?, ?, 'refund', ?, ?, ?, NOW())`,
@@ -773,7 +775,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         WHERE tenant_id=? AND id=?`,
       [nextBalance, normalizedTenantId, Number(account.id)]
     );
-      await queryable.query(
+      await customerBonus.record(queryable,
         `INSERT INTO mkt_customer_bonus_transactions
            (tenant_id, account_id, customer_id, level_id, order_id, type, amount, balance_after, reason, created_at)
          VALUES (?, ?, ?, ?, ?, 'adjustment', ?, ?, ?, NOW())`,
@@ -787,6 +789,8 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
     orderId,
     customerId,
   } = {}) {
+    if(typeof queryable.getConnection==='function')return customerBonus.transaction(queryable,conn=>releaseOrderBonusReserve(conn,{tenantId,orderId,customerId}));
+    await queryable.query('SELECT id FROM order_orders WHERE tenant_id=? AND id=? FOR UPDATE',[tenantId,orderId]);
     const normalizedTenantId = Number(tenantId || 0);
     const normalizedOrderId = Number(orderId || 0);
     const normalizedCustomerId = Number(customerId || 0);
@@ -817,7 +821,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         WHERE tenant_id=? AND id=?`,
       [nextBalance, normalizedTenantId, Number(account.id)]
     );
-    await queryable.query(
+    await customerBonus.record(queryable,
       `INSERT INTO mkt_customer_bonus_transactions
          (tenant_id, account_id, customer_id, level_id, order_id, type, amount, balance_after, reason, created_at)
        VALUES (?, ?, ?, ?, ?, 'refund', ?, ?, ?, NOW())`,
@@ -845,6 +849,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
     const normalizedOrderId = Number(orderId || 0);
     const [[bonusOrder]]=await queryable.query(`SELECT guest_session_hash,bonus_customer_id,benefits_meta_json
       FROM order_orders WHERE tenant_id=? AND id=? FOR UPDATE`,[normalizedTenantId,normalizedOrderId]);
+    if(bonusOrder)await queryable.query('UPDATE order_orders SET bonus_completed_at=COALESCE(bonus_completed_at,NOW()) WHERE tenant_id=? AND id=?',[normalizedTenantId,normalizedOrderId]);
     const guestOrigin=Boolean(bonusOrder?.guest_session_hash);
     const normalizedCustomerId = Number(guestOrigin?bonusOrder.bonus_customer_id:customerId)||0;
     if (!(normalizedTenantId > 0) || !(normalizedOrderId > 0) || !(normalizedCustomerId > 0)) return { redeemed: 0, accrued: 0 };
@@ -894,7 +899,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
           WHERE tenant_id=? AND id=?`,
         [redeemAmount, normalizedTenantId, Number(account.id)]
       );
-      await queryable.query(
+      await customerBonus.record(queryable,
         `INSERT INTO mkt_customer_bonus_transactions
            (tenant_id, account_id, customer_id, level_id, order_id, type, amount, balance_after, reason, created_at)
          VALUES (?, ?, ?, ?, ?, 'redeem', ?, ?, ?, NOW())`,
@@ -906,8 +911,8 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
     const settings = await loadBonusProgramSettings(queryable, normalizedTenantId);
     const blockedByRedeem = Boolean(benefitsMeta?.bonus_accrual_blocked_by_redeem)
       || (redeemAmount > 0 && !settings.allowRedeemAndAccrue);
-    const guestAccrual = guestOrigin ? parseOrderJsonObject(bonusOrder.benefits_meta_json).bonus_accrual_amount : null;
-    const storedAccrualAmount = guestAccrual === 0 ? 0
+    const savedAccrual = parseOrderJsonObject(bonusOrder.benefits_meta_json)?.bonus_accrual_amount;
+    const storedAccrualAmount = savedAccrual === 0 ? 0
       : benefitsMeta?.bonus_accrual_amount != null && Number.isFinite(Number(benefitsMeta.bonus_accrual_amount))
       ? Number(benefitsMeta.bonus_accrual_amount)
       : null;
@@ -941,7 +946,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
           WHERE tenant_id=? AND id=?`,
         [nextBalance, accrualAmount, normalizedTenantId, Number(account.id)]
       );
-      await queryable.query(
+      await customerBonus.record(queryable,
         `INSERT INTO mkt_customer_bonus_transactions
            (tenant_id, account_id, customer_id, level_id, order_id, type, amount, balance_after, reason, created_at)
          VALUES (?, ?, ?, ?, ?, 'accrual', ?, ?, ?, NOW())`,

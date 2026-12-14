@@ -104,7 +104,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
   });
   router.use('/auth/messenger-browser',(req,res,next)=>{res.set('Cache-Control','no-store');next();});
   router.use('/orders',(req,res,next)=>{res.set('Cache-Control','no-store');next();});
-  const browserCustomerTenant=req=>Number(req._resolvedTenant?.id || (['localhost','127.0.0.1','::1'].includes(req.hostname)&&process.env.DB_NAME==='a1186497_test'?1:0));
+  const browserCustomerTenant=req=>Number(req._resolvedTenant?.id || req._localStorefrontTenantId || 0);
   // Shared Mini App entry URLs also send the storefront's tenant candidate.
   // The Mini App router verifies initData with that tenant's bot before using it.
   router.use('/auth/mini-app', require('./miniAppAuth')({db,helpers,
@@ -742,12 +742,9 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
   function mapPublicBonusLevelRow(row, children = {}) {
     const levelId = Number(row.id || 0);
     const favoriteGroup = children.activeFavoriteGroup || null;
+    const favoriteRate = Math.max(0, Number(row.favorite_categories_bonus_percent || 0));
     const favoriteCategoryLimit = Math.max(0, Math.floor(Number(row.favorite_categories_limit || 0)));
-    const favoriteCategoriesEnabled = Boolean(
-      favoriteGroup
-      && favoriteGroup.categoryIds.length
-      && favoriteCategoryLimit > 0
-    );
+    const favoriteCategoriesEnabled = favoriteCategoryLimit > 0 && favoriteRate > 0;
     return {
       id: levelId,
       code: row.code || '',
@@ -757,14 +754,17 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       reward_bonus_amount: Number(row.reward_bonus_amount || 0),
       cashback_percent: Number(row.cashback_percent || 0),
       redeem_percent: Number(row.redeem_percent || 0),
+      image_url: row.image_url || null,
       referral_bonus_percent: Number(row.referral_bonus_percent || 0),
-      favorite_category_group_id: favoriteCategoriesEnabled ? favoriteGroup.id : null,
+      favorite_category_group_id: favoriteGroup?.id || null,
       favorite_categories_enabled: favoriteCategoriesEnabled,
-      favorite_categories_bonus_percent: favoriteCategoriesEnabled ? favoriteGroup.maxBonusPercent : 0,
-      favorite_categories_min_bonus_percent: favoriteCategoriesEnabled ? favoriteGroup.minBonusPercent : 0,
-      favorite_categories_max_bonus_percent: favoriteCategoriesEnabled ? favoriteGroup.maxBonusPercent : 0,
+      favorite_categories_bonus_percent: favoriteCategoriesEnabled ? favoriteRate : 0,
+      favorite_categories_min_bonus_percent: favoriteCategoriesEnabled ? favoriteRate : 0,
+      favorite_categories_max_bonus_percent: favoriteCategoriesEnabled ? favoriteRate : 0,
       favorite_categories_limit: favoriteCategoriesEnabled ? favoriteCategoryLimit : 0,
-      favorite_categories_count: favoriteCategoriesEnabled ? favoriteGroup.categoryIds.length : 0,
+      favorite_categories_count: favoriteGroup?.categoryIds.length || 0,
+      favorite_categories_key: favoriteCategoriesEnabled && favoriteGroup
+        ? [favoriteGroup.period, favoriteGroup.id, favoriteCategoryLimit, favoriteRate, ...favoriteGroup.categoryIds].join(':') : '',
       requirement_amount: row.requirement_amount == null ? null : Number(row.requirement_amount),
       requirement_mode: row.requirement_mode || 'and',
       requirement_orders: row.requirement_orders == null ? null : Number(row.requirement_orders),
@@ -848,6 +848,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     const maxBonusPercent = percents.length ? Math.max(...percents) : 0;
     return {
       id: Number(row.id || 0),
+      period: row.period_key,
       monthNumber: Math.max(0, Math.floor(Number(row.month_number || 0))),
       bonusPercent: maxBonusPercent,
       minBonusPercent,
@@ -860,7 +861,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
 
   async function loadActiveBonusCategoryGroup(tenantId) {
     const [[groupRow]] = await db.query(
-      `SELECT id, month_number, bonus_percent, categories_limit, category_ids
+      `SELECT id, month_number, DATE_FORMAT(CURDATE(),'%Y-%m') AS period_key, bonus_percent, categories_limit, category_ids
        FROM mkt_bonus_category_groups
        WHERE tenant_id=? AND month_number=MONTH(CURDATE())
        LIMIT 1`,
@@ -876,12 +877,12 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
        ORDER BY pc.sort_order ASC, pc.id ASC`,
       [tenantId, Number(groupRow.id || 0)]
     );
-    return mapBonusCategoryGroupRow(groupRow, itemRows);
+    return mapBonusCategoryGroupRow({...groupRow,category_ids:null}, itemRows);
   }
 
   async function loadBonusFavoriteCategoryGroupForLevel(tenantId, levelId) {
     const [[levelRow]] = await db.query(
-      `SELECT id, favorite_categories_limit
+      `SELECT id, favorite_categories_limit, favorite_categories_bonus_percent
        FROM mkt_bonus_levels
        WHERE tenant_id=? AND id=? AND is_active=1
        LIMIT 1`,
@@ -890,13 +891,9 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     if (!levelRow) return { levelRow: null, group: null, enabled: false };
     const limit = Math.max(0, Math.floor(Number(levelRow.favorite_categories_limit || 0)));
     const activeGroup = await loadActiveBonusCategoryGroup(tenantId);
-    const group = activeGroup ? { ...activeGroup, categoriesLimit: limit } : null;
-    const enabled = Boolean(
-      group
-      && group.categoryIds.length
-      && group.categoriesLimit > 0
-    );
-    return { levelRow, group: enabled ? group : null, enabled };
+    const group = activeGroup ? { ...activeGroup, categoriesLimit: limit,
+      bonusPercent: Math.max(0, Number(levelRow.favorite_categories_bonus_percent || 0)) } : null;
+    return { levelRow, group, enabled: Boolean(group?.categoryIds.length && limit && group.bonusPercent) };
   }
 
   function mapPublicBonusAccountRow(row) {
@@ -916,7 +913,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     const customerId = Number(customer?.id || 0);
     if (!(tenantId > 0) || !(customerId > 0)) return null;
     const [[row]] = await db.query(
-      `SELECT id, customer_id, level_id, balance, status, joined_at, level_assigned_at
+      `SELECT id, customer_id, level_id, balance, status, joined_at, level_assigned_at,retention_started_at,retention_until,last_downgrade_at
        FROM mkt_customer_bonus_accounts
        WHERE tenant_id=? AND customer_id=?
        LIMIT 1`,
@@ -1197,6 +1194,9 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     levelDepth = null,
     rewardKey,
   } = {}) {
+    if(typeof queryable.getConnection==='function')return customerBonus.transaction(queryable,conn=>accrueReferralReward(conn,{
+      tenantId,storeId,referralId,recipientCustomerId,sourceCustomerId,orderId,rewardType,amount,percent,levelDepth,rewardKey
+    }));
     const normalizedTenantId = Number(tenantId || 0);
     const normalizedReferralId = Number(referralId || 0);
     const normalizedRecipientId = Number(recipientCustomerId || 0);
@@ -1237,7 +1237,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
        WHERE tenant_id=? AND id=?`,
       [nextBalance, normalizedAmount, normalizedTenantId, Number(account.id)]
     );
-    const [insertTxResult] = await queryable.query(
+    const [insertTxResult] = await customerBonus.record(queryable,
       `INSERT INTO mkt_customer_bonus_transactions
          (tenant_id, store_id, account_id, customer_id, level_id, order_id, referral_id, reward_id,
           type, amount, balance_after, reason, created_at)
@@ -1343,6 +1343,9 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         rewardKey: `registration:${referralId}:${normalizedCustomerId}`,
       });
     }
+    if (referralId > 0) ordersEvents?.publish(normalizedTenantId, 0, 'reference.changed', {
+      names: ['client-benefits'], customer_id: normalizedCustomerId,
+    });
     return referralId > 0 ? { id: referralId } : null;
   }
 
@@ -1559,7 +1562,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     let accountRow = accountOverride;
     if (!accountRow) {
       const [[loadedAccountRow]] = await queryable.query(
-        `SELECT id, customer_id, level_id, joined_at, level_assigned_at
+        `SELECT id, customer_id, level_id, joined_at, level_assigned_at,retention_started_at,retention_until,last_downgrade_at
          FROM mkt_customer_bonus_accounts
          WHERE tenant_id=? AND customer_id=?
          LIMIT 1`,
@@ -1572,6 +1575,11 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
 
     for (const levelRow of rows) {
       if (!allowedLevelIds.has(Number(levelRow.id || 0))) continue;
+      if(Number(levelRow.id)===Number(accountRow.level_id)){
+        const retention=await customerBonus.retentionProgress(queryable,tenantId,accountRow,levelRow);
+        if(retention)progressByLevel.set(Number(levelRow.id),retention);
+        continue;
+      }
       const targets = getPublicBonusRequirementTargets(levelRow, accountRow);
       if (!targets) continue;
       const amountTarget = Math.max(0, Number(targets.amount || 0));
@@ -1589,7 +1597,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       if (!sinceAt) continue;
       const useCumulativeBonusAccrued = bonusAccruedTarget > 0
         && targets.scope !== 'retention'
-        && !(periodDays > 0);
+        && !accountRow.last_downgrade_at && !(periodDays > 0);
       const bonusAccruedSinceAt = useCumulativeBonusAccrued
         ? toMysqlDateTime(maxDateOrNull(accountRow.joined_at))
         : sinceAt;
@@ -1609,9 +1617,9 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
          WHERE o.tenant_id=?
            AND o.customer_id=?
            AND o.is_active=1
-           AND o.created_at >= ?
+           AND o.bonus_completed_at >= ?
            AND LOWER(COALESCE(os.code, '')) NOT IN ('canceled', 'cancelled')
-           AND (o.is_paid=1 OR COALESCE(os.is_final, 0)=1)`,
+           AND os.is_final=1`,
         [tenantId, customerId, sinceAt]
       );
       const [[referralStats]] = await queryable.query(
@@ -1732,6 +1740,10 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     if (!(tenantId > 0) || !(customerId > 0) || !(accountId > 0) || !accountRow?.joined_at || !rows.length) {
       return accountRow || null;
     }
+    if(typeof queryable.getConnection==='function')return customerBonus.transaction(queryable,async conn=>{
+      const [[locked]]=await conn.query('SELECT * FROM mkt_customer_bonus_accounts WHERE tenant_id=? AND id=? FOR UPDATE',[tenantId,accountId]);
+      return promotePublicBonusAccountIfEligible(conn,tenantId,customer,locked,rows);
+    });
     let currentAccount = { ...accountRow };
     for (let guard = 0; guard < rows.length; guard += 1) {
       const currentLevelId = Number(currentAccount.level_id || 0);
@@ -1752,13 +1764,13 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
          SET level_id=?,
              balance=COALESCE(balance, 0) + ?,
              total_accrued=COALESCE(total_accrued, 0) + ?,
-             level_assigned_at=NOW()
+             level_assigned_at=NOW(),retention_started_at=NOW(),retention_until=DATE_ADD(NOW(),INTERVAL NULLIF(?,0) DAY)
          WHERE tenant_id=? AND id=? AND customer_id=? AND level_id=?`,
-        [Number(nextLevel.id), rewardAmount, rewardAmount, tenantId, accountId, customerId, currentLevelId]
+        [Number(nextLevel.id), rewardAmount, rewardAmount, Number(nextLevel.retention_period_days)||0, tenantId, accountId, customerId, currentLevelId]
       );
       if (!(Number(updateResult?.affectedRows || 0) > 0)) break;
 
-      await queryable.query(
+      await customerBonus.record(queryable,
         `INSERT INTO mkt_customer_bonus_transactions
            (tenant_id, account_id, customer_id, level_id, type, amount, balance_after, reason, created_at)
          VALUES (?, ?, ?, ?, 'level_up', ?, ?, ?, NOW())`,
@@ -1779,7 +1791,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     }
 
     const [[updatedAccountRow]] = await queryable.query(
-      `SELECT id, customer_id, level_id, balance, status, joined_at, level_assigned_at
+      `SELECT id, customer_id, level_id, balance, status, joined_at, level_assigned_at,retention_started_at,retention_until,last_downgrade_at
        FROM mkt_customer_bonus_accounts
        WHERE tenant_id=? AND customer_id=?
        LIMIT 1`,
@@ -3828,7 +3840,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
                 allow_redeem_and_accrue,
                 bonus_program_name_base, bonus_program_logo_base,
                 bonus_program_name_paid, bonus_program_logo_paid,
-                bonus_coin_name, bonus_coin_logo,
+                bonus_coin_name, bonus_coin_logo, storefront_design_json,
                 referral_registration_reward, referral_first_purchase_reward,
                 referral_card_main_color, referral_card_base_color,
                 referral_card_content_color, referral_card_button_color,
@@ -3851,12 +3863,12 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       );
       const [levelRows] = await db.query(
         `SELECT id, code, sort_order, title, access_type, reward_bonus_amount,
-                cashback_percent, redeem_percent, referral_bonus_percent,
+                cashback_percent, redeem_percent, image_url, referral_bonus_percent,
                 favorite_categories_bonus_percent, favorite_categories_limit,
                 requirement_amount, requirement_mode, requirement_orders,
                 requirement_referral_mode, requirement_referrals,
                 requirement_bonus_accrued, requirement_bonus_redeemed,
-                requirement_match_count, requirement_period_days,
+                requirement_match_count, requirement_period_days, retention_period_days,
                 retention_strategy, retention_amount, retention_mode, retention_orders,
                 retention_referral_mode, retention_referrals,
                 retention_bonus_accrued, retention_bonus_redeemed,
@@ -3895,17 +3907,24 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         const level=levelRows.find(row=>Number(row.id)===Number(account?.level_id));
         const favoritePercents=[];
         if(level&&customer){
-          const {group,enabled}=await loadBonusFavoriteCategoryGroupForLevel(tenantId,level.id);
-          if(enabled){
-            const [selected]=await db.query("SELECT category_id FROM mkt_customer_bonus_favorite_categories WHERE tenant_id=? AND customer_id=? AND period_key=DATE_FORMAT(CURDATE(), '%Y-%m') ORDER BY id ASC",[tenantId,customer.id]);
-            const selectedIds=new Set(selected.map(row=>Number(row.category_id)).slice(0,group.categoriesLimit));
-            for(const category of group.categoryItems||[]){const id=Number(category.id||category.categoryId);if(selectedIds.has(id))favoritePercents.push([id,Number(category.bonus_percent||category.bonusPercent||0)]);}
-          }
+          const selected=await customerBonus.favoriteSlots(db,tenantId,customer.id,level.favorite_categories_limit);
+          for(const row of selected)favoritePercents.push([Number(row.category_id),Number(level.favorite_categories_bonus_percent)]);
         }
         return res.json({ok:true,data:{enabled:Number(settingsRow?.bonus_program_enabled||0)===1,level:level?mapPublicBonusLevelRow(level,{rangesByLevel,activeFavoriteGroup}):null,favorite_percents:favoritePercents}});
       }
       const promotedAccount = await promotePublicBonusAccountIfEligible(db, tenantId, customer, loadedAccount, levelRows);
       let account = mapPublicBonusAccountRow(promotedAccount);
+      if(account?.joined_at && !guest){
+        const [upcoming]=await db.query(`SELECT activated, UNIX_TIMESTAMP(IF(activated=1,expires_at,available_at))*1000 AS due_at,
+          SUM(remaining) AS amount FROM mkt_customer_bonus_lots WHERE tenant_id=? AND account_id=? AND remaining>0
+          AND (expires_at IS NULL OR expires_at>NOW()) AND (activated=0 OR expires_at IS NOT NULL)
+          GROUP BY activated,due_at ORDER BY due_at`,[tenantId,account.id]);
+        for(const row of upcoming){
+          const key=Number(row.activated)?'next_expiry':'next_activation';
+          if(!account[key])account[key]={at:Number(row.due_at),amount:Number(row.amount)};
+          if(account.next_expiry && account.next_activation)break;
+        }
+      }
       if(guest){
         const [[linked]]=await db.query(`SELECT a.level_id FROM cust_customers c
           JOIN mkt_customer_bonus_accounts a ON a.tenant_id=c.tenant_id AND a.customer_id=c.id
@@ -3983,6 +4002,8 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
             bonus_program_logo_paid: settingsRow?.bonus_program_logo_paid || null,
             bonus_coin_name: settingsRow?.bonus_coin_name || 'Бонусы',
             bonus_coin_logo: settingsRow?.bonus_coin_logo || null,
+            storefront_design: typeof settingsRow?.storefront_design_json === 'string'
+              ? JSON.parse(settingsRow.storefront_design_json) : settingsRow?.storefront_design_json || null,
             referral_registration_reward: Number(settingsRow?.referral_registration_reward || 0),
             referral_first_purchase_reward: Number(settingsRow?.referral_first_purchase_reward || 0),
             referral_card_main_color: settingsRow?.referral_card_main_color || '#f3f4f6',
@@ -4494,7 +4515,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       }
 
       if (!alreadyJoined) {
-        await conn.query(
+        await customerBonus.record(conn,
           `INSERT INTO mkt_customer_bonus_transactions
              (tenant_id, account_id, customer_id, level_id, type, amount, balance_after, reason, created_at)
            VALUES (?, ?, ?, ?, 'join', ?, ?, ?, NOW())`,
@@ -4570,7 +4591,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         `SELECT t.id, t.level_id, t.order_id, t.referral_id, t.reward_id,
                 CASE WHEN EXISTS(SELECT 1 FROM order_orders o WHERE o.tenant_id=t.tenant_id AND o.id=t.order_id
                   AND o.customer_id=? AND o.store_id=? AND o.is_active=1) THEN t.order_id ELSE NULL END visible_order_id,
-                t.type, t.amount, t.balance_after, t.reason, t.created_at,
+                t.type, t.amount, t.balance_after, t.reason, t.created_at, t.available_at, t.expires_at,
                 bl.title AS level_title
          FROM mkt_customer_bonus_transactions t
          LEFT JOIN mkt_bonus_levels bl
@@ -4580,17 +4601,19 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
            AND COALESCE(t.reason, '') <> 'bonus_reserve'
            AND COALESCE(t.reason, '') NOT REGEXP '^order:[0-9]+:bonus_reserve$'
            ${whereCursor}
-         ORDER BY ${hasCursor ? 't.id DESC' : 't.created_at DESC, t.id DESC'}
+         ORDER BY ${hasCursor || req.query.by_id === '1' ? 't.id DESC' : 't.created_at DESC, t.id DESC'}
          LIMIT ?${hasCursor ? '' : ' OFFSET ?'}`,
         [customerId,helpers.getStoreId(req),...params]
       );
       return res.json({
+        customer_id: customerId,
         ok: true,
         data: (Array.isArray(rows) ? rows : []).map((row) => ({
           id: Number(row.id || 0),
           level_id: row.level_id == null ? null : Number(row.level_id),
           level_title: row.level_title || '',
           order_id: row.visible_order_id == null ? null : Number(row.visible_order_id),
+          available_at:row.available_at,expires_at:row.expires_at,
           order_accrual:row.type==='accrual'&&(row.order_id!=null||/^order:[0-9]+:bonus_accrual$/.test(row.reason||'')),
           referral_id: row.visible_order_id == null || row.referral_id == null ? null : Number(row.referral_id),
           reward_id: row.visible_order_id == null || row.reward_id == null ? null : Number(row.reward_id),
@@ -4621,37 +4644,24 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       if (!levelRow) return res.status(404).json({ ok: false, error: 'LEVEL_NOT_FOUND' });
 
       const categoryRows = enabled ? group.categoryItems : [];
-      let selectedRows = [];
-      if (customerId > 0) {
-        const [rows] = await db.query(
-          `SELECT category_id
-           FROM mkt_customer_bonus_favorite_categories
-           WHERE tenant_id=? AND customer_id=? AND period_key=DATE_FORMAT(CURDATE(), '%Y-%m')
-           ORDER BY id ASC`,
-          [tenantId, customerId]
-        );
-        selectedRows = Array.isArray(rows) ? rows : [];
-      }
-      const allowedIds = new Set((Array.isArray(categoryRows) ? categoryRows : []).map((row) => Number(row.id || row.categoryId || 0)));
-      const selectedIds = selectedRows
-        .map((row) => Number(row.category_id || 0))
-        .filter((id, index, list) => id > 0 && allowedIds.has(id) && list.indexOf(id) === index)
-        .slice(0, enabled ? group.categoriesLimit : 0);
+      const limit = Number(levelRow.favorite_categories_limit);
+      const policy = await customerBonus.favoritePolicy(db,tenantId);
+      const slots = await customerBonus.favoriteSlots(db,tenantId,customerId,limit);
+      const allowed = new Set(categoryRows.map(row=>Number(row.categoryId)));
+      for(const row of slots)row.in_month=allowed.has(Number(row.category_id));
+      const selectedIds = slots.map(row=>Number(row.category_id));
       return res.json({
         ok: true,
         data: {
-          level_id: levelId,
-          enabled,
-          limit: enabled ? group.categoriesLimit : 0,
-          bonus_percent: enabled ? group.bonusPercent : 0,
-          selected_ids: selectedIds,
-          locked: enabled ? selectedIds.length >= group.categoriesLimit : false,
+          level_id: levelId, policy, slots, limit, enabled: enabled || slots.length>0,
+          bonus_percent:Number(levelRow.favorite_categories_bonus_percent),
+          selected_ids:selectedIds,locked:selectedIds.length>=limit && slots.every(row=>!Number(row.can_change)),
           categories: (Array.isArray(categoryRows) ? categoryRows : []).map((row) => ({
             id: Number(row.id || row.categoryId || 0),
             title: row.title || '',
             icon: row.icon || '',
             sort_order: Number(row.sort_order || row.sortOrder || 0),
-            bonus_percent: Math.max(0, Number(row.bonus_percent || row.bonusPercent || 0)),
+            bonus_percent: enabled ? group.bonusPercent : 0,
           })),
         },
       });
@@ -4672,76 +4682,19 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       if (!(customerId > 0)) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED' });
       const levelId = Number(req.body?.level_id || req.body?.levelId || 0);
       if (!(levelId > 0)) return res.status(400).json({ ok: false, error: 'INVALID_LEVEL' });
-      const requestedIds = Array.isArray(req.body?.category_ids || req.body?.categoryIds)
-        ? [...new Set((req.body.category_ids || req.body.categoryIds).map((id) => Number(id || 0)).filter((id) => id > 0))]
-        : [];
-
-      const { levelRow, group, enabled } = await loadBonusFavoriteCategoryGroupForLevel(tenantId, levelId);
-      if (!levelRow) return res.status(404).json({ ok: false, error: 'LEVEL_NOT_FOUND' });
-      const limit = enabled ? group.categoriesLimit : 0;
-      if (!(limit > 0) || !requestedIds.length || requestedIds.length > limit) {
-        return res.status(400).json({ ok: false, error: 'INVALID_CATEGORIES' });
-      }
-
-      const groupAllowedIds = new Set(group.categoryIds);
-      const [allowedRows] = await db.query(
-        `SELECT id
-         FROM prod_categories
-         WHERE tenant_id=? AND id IN (${requestedIds.map(() => '?').join(',')}) AND is_active=1`,
-        [tenantId, ...requestedIds]
-      );
-      const activeIds = new Set((Array.isArray(allowedRows) ? allowedRows : []).map((row) => Number(row.id || 0)));
-      const allowedIds = new Set(requestedIds.filter((id) => groupAllowedIds.has(id) && activeIds.has(id)));
-      const categoryIds = requestedIds.filter((id) => allowedIds.has(id));
-      if (categoryIds.length !== requestedIds.length) {
-        return res.status(400).json({ ok: false, error: 'INVALID_CATEGORIES' });
-      }
-
-      conn = await db.getConnection();
+      const categoryId=Number(req.body?.category_id);
+      const slot=Number(req.body?.slot);
+      const previousId=Number(req.body?.previous_id || 0);
+      if(!Number.isSafeInteger(categoryId) || categoryId<1)return res.status(400).json({ok:false,error:'INVALID_CATEGORIES'});
+      conn=await db.getConnection();
       await conn.beginTransaction();
-      const [existingRows] = await conn.query(
-        `SELECT category_id
-         FROM mkt_customer_bonus_favorite_categories
-         WHERE tenant_id=? AND customer_id=? AND period_key=DATE_FORMAT(CURDATE(), '%Y-%m')
-         ORDER BY id ASC
-         FOR UPDATE`,
-        [tenantId, customerId]
-      );
-      const existingValidIds = (Array.isArray(existingRows) ? existingRows : [])
-        .map((row) => Number(row.category_id || 0))
-        .filter((id, index, list) => id > 0 && groupAllowedIds.has(id) && list.indexOf(id) === index)
-        .slice(0, limit);
-      const existingSet = new Set(existingValidIds);
-      const nextCategoryIds = Array.from(new Set([...existingValidIds, ...categoryIds])).slice(0, limit);
-      const idsToInsert = nextCategoryIds.filter((id) => !existingSet.has(id));
-      if (!idsToInsert.length) {
-        await conn.commit();
-        return res.json({
-          ok: true,
-          data: {
-            level_id: levelId,
-            selected_ids: nextCategoryIds,
-            locked: nextCategoryIds.length >= limit,
-          },
-        });
-      }
-      for (const categoryId of idsToInsert) {
-        await conn.query(
-          `INSERT INTO mkt_customer_bonus_favorite_categories
-             (tenant_id, customer_id, level_id, period_key, category_id)
-           VALUES (?, ?, ?, DATE_FORMAT(CURDATE(), '%Y-%m'), ?)`,
-          [tenantId, customerId, levelId, categoryId]
-        );
+      const error=await customerBonus.chooseFavorite(conn,tenantId,customerId,levelId,slot,categoryId,previousId);
+      if(error){
+        await conn.rollback();
+        return res.status(409).json({ok:false,error});
       }
       await conn.commit();
-      return res.json({
-        ok: true,
-        data: {
-          level_id: levelId,
-          selected_ids: nextCategoryIds,
-          locked: nextCategoryIds.length >= limit,
-        },
-      });
+      return res.json({ok:true,data:{level_id:levelId,slot,category_id:categoryId}});
     } catch (e) {
       if (conn) {
         try { await conn.rollback(); } catch {}
@@ -6063,7 +6016,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
            WHERE br.tenant_id=s.tenant_id AND br.result_session_id=s.id AND br.mini_app_context IS NOT NULL LIMIT 1) AS mini_app_context,
          s.is_active AS session_active,
          c.id AS customer_id,
-         c.name,
+         c.name,c.username,
          c.phone,
          c.phone_verified_at,
          c.total_orders,
@@ -6117,7 +6070,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     const data = {
       id: Number(r.customer_id),
       name: r.name,
-      phone: r.phone,
+      phone: r.phone, username:r.username, phone_verified:Boolean(r.phone_verified_at),
       total_orders: Number(r.total_orders || 0) || 0,
       birthday: r.birthday || null,
       photo: r.photo || null,
@@ -7573,8 +7526,8 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const customer = await getCustomerByToken(tenantId, sessionToken);
       if (!customer) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED' });
 
-      const code = String(req.body?.code || '').replace(/\D/g, '').slice(0, 6);
-      if (code.length !== 6) return res.status(400).json({ ok: false, error: 'CODE_INVALID' });
+      const code=String(req.body?.code || '');
+      if(!/^\d{4}$/.test(code))return res.status(400).json({ok:false,error:'CODE_INVALID'});
       await verifyCodeChallenge(db, {
         ...customerScope(tenantId, customer.id),
         purpose: 'phone_verify',
@@ -7590,7 +7543,8 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           );
         },
       });
-
+      ordersEvents?.publish(tenantId,0,'customer.messengers.changed',{customer_id:Number(customer.id)});
+      ordersEvents?.publish(tenantId,0,'customer.profile.changed',{customer_id:Number(customer.id)});
       return res.json({ ok: true, data: { verified: true } });
     } catch (e) {
       console.error('PHONE_VERIFY_CHECK_ERROR:', e.code || e.name);
@@ -8806,21 +8760,65 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     }
   });
 
-  // PUT /api/public/me  body: { name?, birthday? }
-  router.put('/me', async (req, res) => {
-    if(Object.prototype.hasOwnProperty.call(req.body||{},'phone')||Object.prototype.hasOwnProperty.call(req.body||{},'birthday')){
-      const proof=await getCustomerByToken(helpers.getTenantId(req),str(req.headers['x-customer-token']),{refreshSession:false});
-      if(!proof||proof.auth_strength!=='strong')return res.status(403).json({ok:false,error:'STRONG_AUTH_REQUIRED'});
-    }
+  const validUsername = value => /^[a-zA-Z0-9._-]{3,32}$/.test(value);
+  router.get('/me/username',async(req,res,next)=>{
+    try{
+      const tenantId=helpers.getTenantId(req);
+      const customer=await getCustomerByToken(tenantId,str(req.headers['x-customer-token']),{refreshSession:false});
+      if(!customer)return res.status(401).json({ok:false,error:'UNAUTHORIZED'});
+      const username=str(req.query.username).trim();
+      if(!validUsername(username))return res.status(400).json({ok:false,error:'BAD_USERNAME'});
+      const [rows]=await db.query('SELECT id FROM cust_customers WHERE tenant_id=? AND username=? AND id<>? LIMIT 1',[tenantId,username,customer.id]);
+      res.json({ok:true,available:!rows.length});
+    }catch(error){next(error);}
+  });
+
+  router.post('/me/phone-change',async(req,res)=>{
+    try{
+      const tenantId=browserCustomerTenant(req), token=str(req.headers['x-customer-token']);
+      const customer=await getCustomerByToken(tenantId,token,{refreshSession:false});
+      if(customer?.auth_strength!=='strong')throw new MessengerAuthError('STRONG_AUTH_REQUIRED',403);
+      const phone=customerAuth.phone(req.body.phone);
+      const provider=await enabledMessengerProvider(tenantId,req.body.provider);
+      const channels=await getAccountChannels(db,customerScope(tenantId,customer.id));
+      if(!channels.some(c=>c.provider===provider&&c.verifiedAt))throw new MessengerAuthError('MESSENGER_NOT_LINKED',403);
+      const binding=browserBinding(req,res,'customer');
+      const conn=await db.getConnection();
+      let request;
+      try{
+        await conn.beginTransaction();
+        await conn.query('SELECT id FROM ten_tenants WHERE id=? FOR UPDATE',[tenantId]);
+        request=await createBrowserRequest(conn,{tenantId,accountType:'customer',provider,binding,ipAddress:req.ip,requestedPhone:phone});
+        const [result]=await conn.query(`UPDATE auth_browser_requests r JOIN cust_customer_sessions s
+          ON s.tenant_id=r.tenant_id AND s.customer_id=? AND s.token=? AND s.is_active=1 AND s.revoked_at IS NULL
+          SET r.profile_session_id=s.id,r.account_id=s.customer_id WHERE r.tenant_id=? AND r.public_id=?`,
+          [customer.id,token,tenantId,request.requestId]);
+        if(!result.affectedRows)throw new MessengerAuthError('UNAUTHORIZED',401);
+        await conn.commit();
+      }catch(error){await conn.rollback();throw error;}finally{conn.release();}
+      res.json({ok:true,request_id:request.requestId,bot_link:await buildProviderLink(db,tenantId,provider,request.token,{customer:true})});
+    }catch(error){sendCustomerMessengerError(res,error);}
+  });
+
+  async function saveProfileFields(req,res,photoUrl) {
     try {
       const tenantId = helpers.getTenantId(req);
       const token = str(req.headers['x-customer-token']);
       const customer = await getCustomerByToken(tenantId, token);
       if (!customer) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED' });
-
+      if((Object.hasOwn(req.body,'phone') || Object.hasOwn(req.body,'birthday')) && customer.auth_strength!=='strong'){
+        return res.status(403).json({ok:false,error:'STRONG_AUTH_REQUIRED'});
+      }
       const updates = [];
       const params = [];
-
+      if(Object.hasOwn(req.body,'username')){
+        const username=str(req.body.username||'').trim();
+        if(username&&!validUsername(username))return res.status(400).json({ok:false,error:'BAD_USERNAME'});
+        updates.push('username=?');params.push(username||null);
+      }
+      if(photoUrl || req.body.remove_photo===true){
+        updates.push('photo=?');params.push(photoUrl||null);
+      }
       if (Object.prototype.hasOwnProperty.call(req.body || {}, 'name')) {
         const name = normalizeRequiredCustomerName(req.body.name);
         if (!name) return res.status(400).json({ ok: false, error: 'NAME_REQUIRED' });
@@ -8829,33 +8827,50 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       }
 
       if (Object.prototype.hasOwnProperty.call(req.body || {}, 'birthday')) {
-        const clearBirthday = req.body.birthday === null;
+        const clearBirthday = req.body.birthday === null || (photoUrl && req.body.birthday==='');
         const birthday = clearBirthday ? null : parseBirthdayInput(req.body.birthday);
         if (!clearBirthday && !birthday) return res.status(400).json({ ok: false, error: 'BAD_BIRTHDAY' });
         updates.push('birthday=?');
         params.push(birthday);
       }
 
-      if (!updates.length) return res.status(400).json({ ok: false, error: 'NO_CHANGES' });
+      if (!updates.length && !Object.hasOwn(req.body,'phone')) return res.status(400).json({ok:false,error:'NO_CHANGES'});
 
-      await db.query(
-        `UPDATE cust_customers
-         SET ${updates.join(', ')}
-         WHERE tenant_id=? AND id=?`,
-        [...params, tenantId, customer.id]
-      );
+      const conn=await db.getConnection();
+      try{
+        await conn.beginTransaction();
+        if(Object.hasOwn(req.body,'phone')){
+          const phone=customerAuth.phone(req.body.phone);
+          await conn.query('SELECT id FROM ten_tenants WHERE id=? FOR UPDATE',[tenantId]);
+          const [proof]=await conn.query(`UPDATE auth_browser_requests r JOIN cust_customer_sessions s ON s.id=r.profile_session_id
+            AND s.tenant_id=r.tenant_id AND s.customer_id=r.account_id
+            SET r.profile_session_id=NULL WHERE r.tenant_id=? AND r.account_id=? AND r.public_id=? AND r.account_type='customer'
+            AND r.state='consumed' AND r.expires_at>NOW() AND r.contact_verified_at IS NOT NULL AND r.contact_phone=? AND r.requested_phone=?
+            AND s.token=? AND s.is_active=1 AND s.revoked_at IS NULL AND s.auth_strength='strong'`,
+            [tenantId,customer.id,req.body.phone_request_id||'',phone,phone,token]);
+          if(!proof.affectedRows)throw new MessengerAuthError('PHONE_PROOF_REQUIRED',409);
+          if(await customerAuth.byPhone(conn,tenantId,phone))throw new MessengerAuthError('CUSTOMER_PHONE_CONFLICT',409);
+          updates.push('phone=?','phone_verified_at=NOW()');params.push(phone);
+          await conn.query("UPDATE cust_customer_sessions SET is_active=0,revoked_at=NOW() WHERE tenant_id=? AND customer_id=? AND auth_strength='weak'",[tenantId,customer.id]);
+        }
+        await conn.query(`UPDATE cust_customers SET ${updates.join(', ')} WHERE tenant_id=? AND id=?`,[...params,tenantId,customer.id]);
+        await conn.commit();
+      }catch(error){await conn.rollback();throw error;}finally{conn.release();}
 
       if (Object.prototype.hasOwnProperty.call(req.body || {}, 'name')) {
         await require('../helpers/orderCustomerDisplay').publishCustomerNameChanged({db,ordersEvents,tenantId,customerId:customer.id});
       }
 
       ordersEvents?.publish(tenantId, 0, 'customer.profile.changed', { customer_id: Number(customer.id) });
-      res.json({ ok: true });
+      res.json({ok:true,photoUrl,customer:await getCustomerByToken(tenantId,token,{refreshSession:false})});
     } catch (e) {
+      if(e.code==='ER_DUP_ENTRY')return res.status(409).json({ok:false,error:e.message.includes('uq_customer_username')?'USERNAME_TAKEN':'CUSTOMER_PHONE_CONFLICT'});
+      if(e instanceof MessengerAuthError)return sendCustomerMessengerError(res,e);
       console.error(e);
       res.status(500).json({ ok: false, error: 'DB_ERROR' });
     }
-  });
+  }
+  router.put('/me',(req,res)=>saveProfileFields(req,res));
 
   // POST /api/public/me/photo (multipart/form-data, field: photo|avatar)
   router.post(
@@ -8908,15 +8923,11 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         const rel = path.relative(staticRoot, convertedPath).replace(/\\/g, '/');
         const photoUrl = `/static/${rel}`;
 
-        await db.query(
-          `UPDATE cust_customers
-           SET photo=?
-           WHERE tenant_id=? AND id=?`,
-          [photoUrl, tenantId, customer.id]
-        );
-
-        ordersEvents?.publish(tenantId, 0, 'customer.profile.changed', { customer_id: Number(customer.id) });
-        res.json({ ok: true, photoUrl });
+        await saveProfileFields(req,res,photoUrl);
+        if(res.statusCode>=400 && res.statusCode<500){
+          fs.unlink(convertedPath,error=>{if(error)console.error('PROFILE_IMAGE_CLEANUP_FAILED',error);});
+        }
+        return;
       } catch (e) {
         console.error(e);
         res.status(500).json({ ok: false, error: 'DB_ERROR' });
@@ -20366,7 +20377,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
 
   async function loadCheckoutStores(tenantId) {
     const [[stores],[hours],[delivery]] = await Promise.all([
-      db.query('SELECT id,name,address,city,timezone,is_active,use_delivery_hours FROM ten_stores WHERE tenant_id=? AND is_active=1 ORDER BY id',[tenantId]),
+      db.query('SELECT id,name,address,city,phone,timezone,is_active,use_delivery_hours FROM ten_stores WHERE tenant_id=? AND is_active=1 ORDER BY id',[tenantId]),
       db.query('SELECT store_id,day_of_week,opens_at,closes_at,is_closed FROM ten_store_hours WHERE tenant_id=?',[tenantId]),
       db.query('SELECT store_id,day_of_week,opens_at,closes_at,is_closed FROM ten_store_delivery_hours WHERE tenant_id=?',[tenantId]),
     ]);
@@ -21211,6 +21222,8 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     discountsJson = null,
     benefitsMetaRaw = null,
   } = {}) {
+    if(typeof queryable.getConnection==='function')return customerBonus.transaction(queryable,conn=>reserveOrderBonusRedeem(conn,{tenantId,orderId,customerId,discountsJson,benefitsMetaRaw}));
+    await queryable.query('SELECT id FROM order_orders WHERE tenant_id=? AND id=? FOR UPDATE',[tenantId,orderId]);
     const normalizedTenantId = Number(tenantId || 0);
     const normalizedOrderId = Number(orderId || 0);
     const normalizedCustomerId = Number(customerId || 0);
@@ -21259,7 +21272,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         WHERE tenant_id=? AND id=?`,
       [nextBalance, normalizedTenantId, Number(account.id)]
     );
-    await queryable.query(
+    await customerBonus.record(queryable,
       `INSERT INTO mkt_customer_bonus_transactions
          (tenant_id, account_id, customer_id, level_id, order_id, type, amount, balance_after, reason, created_at)
        VALUES (?, ?, ?, ?, ?, 'adjustment', ?, ?, ?, NOW())`,
@@ -27178,6 +27191,16 @@ window.location.replace(${JSON.stringify(redirectUrl)});
             bonus_redeem_amount:0,bonus_accrual_blocked_by_redeem:false});
           orderInsertColumns.push('bonus_customer_id');
           orderInsertParams.push(recipient?.customerId||null);
+        }else if(customerId && hasBenefitsMetaColumn){
+          const [[member]]=await conn.query(`SELECT a.id,a.level_id,a.status,s.bonus_program_enabled
+            FROM mkt_customer_bonus_accounts a JOIN mkt_bonus_program_settings s ON s.tenant_id=a.tenant_id
+            WHERE a.tenant_id=? AND a.customer_id=? AND a.joined_at IS NOT NULL FOR UPDATE`,[tenantId,customerId]);
+          if(member){
+            const amount=member.status==='active'&&Number(member.bonus_program_enabled)
+              ?await customerBonus.calculateAccrual(conn,{tenantId,customerId,levelId:member.level_id,items:normItems}):0;
+            benefitsMetaJson=JSON.stringify({...JSON.parse(benefitsMetaJson||'{}'),bonus_account_id:member.id,
+              bonus_level_id:member.level_id,bonus_accrual_amount:amount});
+          }
         }
         orderInsertColumns.push('auth_status_at_creation');
         orderInsertParams.push(authCustomer?.auth_strength==='strong'?'verified':'unverified');

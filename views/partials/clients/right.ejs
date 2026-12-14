@@ -41,19 +41,20 @@
     <div id="bonusLevelEmpty" class="empty-state hidden">
       <div class="empty-icon"><i class="fas fa-gift"></i></div>
       <div class="empty-title">Выберите уровень</div>
-      <div class="empty-text">Нажмите на карточку уровня слева</div>
+      <div class="empty-text">Нажмите на строку уровня слева</div>
     </div>
 
     <div id="bonusReferralsEmpty" class="empty-state hidden bonus-referrals-right-placeholder">
       <div class="empty-icon"><i class="fas fa-user-friends"></i></div>
-      <div class="empty-title">Выберите карточку рефералов</div>
-      <div class="empty-text">Нажмите на первую карточку слева, чтобы настроить стиль и приглашения</div>
+      <div class="empty-title">Выберите карточку или уровень</div>
+      <div class="empty-text">Нажмите на строку слева</div>
     </div>
 
+    <div id="bonusEventDetails" class="banner-settings-panel hidden"></div>
     <div id="bonusSettingsEmpty" class="empty-state hidden">
       <div class="empty-icon"><i class="fas fa-cog"></i></div>
-      <div class="empty-title">Выберите настройки</div>
-      <div class="empty-text">Нажмите на карточку настроек слева</div>
+      <div class="empty-title">Выберите событие</div>
+      <div class="empty-text">Нажмите на строку журнала слева</div>
     </div>
 
     <div id="subscriptionHistoryEmpty" class="empty-state hidden">
@@ -574,6 +575,30 @@
     </div>
 
     <div id="bonusSettingsBrandWrap" class="banner-settings-panel hidden">
+      <section id="bonusDesignEditor" class="bonus-tariff-settings-card">
+        <h3>Оформление бонусной программы</h3>
+        <div data-bonus-photo></div>
+        <div class="bonus-design-preview">
+          <strong data-bonus-preview-title></strong>
+          <div class="bonus-design-metrics">
+            <div class="bonus-design-balance">2 026 <i class="fas fa-coins"></i><small>Ваши бонусы</small></div>
+            <div class="bonus-design-balance"><span class="bonus-cover-rates">
+              <span>Кэшбек</span><strong>2%</strong>
+              <span>Списание</span><strong>30%</strong>
+            </span></div>
+          </div>
+        </div>
+        <label class="switch"><input class="switch-input" type="checkbox" data-design="show_title"><span class="switch-ui"></span>Показывать заголовок</label>
+        <label class="switch"><input class="switch-input" type="checkbox" data-design="show_background"><span class="switch-ui"></span>Показывать фон</label>
+        <label>Цвет фона<input type="color" data-design="background_color"></label>
+        <label>Цвет заголовка<input type="color" data-design="title_color"></label>
+        <label>Цвет блока баланса<input type="color" data-design="balance_color"></label>
+        <label>Текст и иконки баланса<input type="color" data-design="balance_text_color"></label>
+        <label>Непрозрачность блока<input type="range" min="0" max="100" data-design="balance_opacity"><output></output></label>
+        <label>Цвет блока кэшбэка<input type="color" data-design="cashback_color"></label>
+        <label>Текст и иконка кэшбэка<input type="color" data-design="cashback_text_color"></label>
+        <label>Непрозрачность кэшбэка<input type="range" min="0" max="100" data-design="cashback_opacity"><output></output></label>
+      </section>
       <div class="bonus-tariff-settings-grid">
         <!-- Base Tariff Section -->
         <section class="bonus-tariff-section bonus-tariff-base">
@@ -1769,115 +1794,13 @@
         <div class="banner-title-input-wrap">
           <input id="bonusLevelTitleInput" class="banner-title-input" type="text" placeholder="Название"
             autocomplete="off" />
-          <button type="button" class="banner-title-more-btn" id="bonusLevelTitleSettingsBtn"
-            aria-label="Настройки названия" title="Настройки названия">
-            <i class="fas fa-ellipsis-h"></i>
-          </button>
-          <div class="banner-title-popover hidden" id="bonusLevelTitlePopover">
-            <label class="switch banner-title-popover-switch" id="bonusLevelTitleOnCardSwitchWrap"
-              title="Показывать название на карточке">
-              <input class="switch-input" type="checkbox" id="bonusLevelTitleOnCardSwitch" />
-              <span class="switch-ui" aria-hidden="true"></span>
-              <span class="banner-title-switch-label">на карточке</span>
-            </label>
-            <div class="banner-title-color-row">
-              <span class="banner-title-color-label">Цвет шрифта</span>
-              <input type="color" id="bonusLevelTitleColorInput" class="banner-title-color-input" value="#1f2937" />
-            </div>
-            <label class="switch banner-title-popover-switch" id="bonusLevelTitleBackgroundSwitchWrap"
-              title="Фон у текста">
-              <input class="switch-input" type="checkbox" id="bonusLevelTitleBackgroundSwitch" />
-              <span class="switch-ui" aria-hidden="true"></span>
-              <span class="banner-title-switch-label">фон текста</span>
-            </label>
-            <div class="banner-title-color-row">
-              <span class="banner-title-color-label">Цвет фона</span>
-              <input type="color" id="bonusLevelTitleBackgroundColorInput" class="banner-title-color-input"
-                value="#ffffff" />
-            </div>
-            <div class="banner-title-opacity-row">
-              <span class="banner-title-color-label">Прозрачность фона</span>
-              <div class="banner-title-opacity-control">
-                <input type="range" id="bonusLevelTitleBackgroundOpacityInput" min="0" max="100" step="1" value="90" />
-                <span id="bonusLevelTitleBackgroundOpacityValue">90%</span>
-              </div>
-            </div>
-          </div>
         </div>
       </div>
       <div class="banner-description-row" id="bonusLevelDescriptionRow">
         <textarea id="bonusLevelDescriptionInput" class="banner-description-input" rows="1" placeholder="Описание"
           autocomplete="off"></textarea>
       </div>
-      <div class="bonus-level-preview-wrap" id="bonusLevelPreviewWrap">
-        <div class="bonus-level-preview-row">
-          <div class="bonus-level-preview-swatches bonus-level-preview-swatches--left">
-            <div class="bonus-level-swatch-wrap">
-              <button type="button" class="bonus-level-swatch-btn bonus-level-swatch-btn--icon" id="bonusLevelQrBtn"
-                aria-label="Настройки QR" title="Настройки QR">
-                <i class="fas fa-qrcode" aria-hidden="true"></i>
-              </button>
-              <div class="bonus-level-swatch-popover hidden" id="bonusLevelQrPopover">
-                <div class="bonus-level-swatch-popover-title">QR-код</div>
-                <label class="switch bonus-level-qr-switch" title="Показывать QR-код на карточке">
-                  <input class="switch-input" type="checkbox" id="bonusLevelQrEnabledSwitch" />
-                  <span class="switch-ui" aria-hidden="true"></span>
-                  <span class="switch-text">Показывать</span>
-                </label>
-              </div>
-            </div>
-          </div>
-          <div class="bonus-level-preview-card" id="bonusLevelPreviewCard">
-            <div class="bonus-level-preview-main" id="bonusLevelPreviewMain">
-              <div class="bonus-level-preview-title" id="bonusLevelPreviewTitle">Название уровня</div>
-              <div class="bonus-level-preview-bonus-label">Бонусы</div>
-              <div class="bonus-level-preview-bonus-value" id="bonusLevelPreviewBonusValue">0 ₽</div>
-              <div class="bonus-level-preview-qr" id="bonusLevelPreviewQr" aria-label="Место для QR">
-                <span>QR</span>
-              </div>
-            </div>
-            <div class="bonus-level-preview-sub">
-              <div class="bonus-level-preview-cashback-side">
-                <div class="bonus-level-preview-cashback-icon"><i class="fas fa-undo-alt"></i></div>
-                <div class="bonus-level-preview-cashback-value" id="bonusLevelPreviewCashbackValue">1%</div>
-              </div>
-              <div class="bonus-level-preview-category-side">
-                <div class="bonus-level-preview-category-icon" aria-hidden="true">
-                  <span></span><span></span><span></span><span></span>
-                  <div class="bonus-level-preview-category-count" id="bonusLevelPreviewCategoryCount">0</div>
-                </div>
-                <div class="bonus-level-preview-category-value" id="bonusLevelPreviewCategoryValue">0%</div>
-              </div>
-            </div>
-          </div>
-          <div class="bonus-level-preview-swatches bonus-level-preview-swatches--right">
-            <div class="bonus-level-swatch-wrap">
-              <button type="button" class="bonus-level-swatch-btn" id="bonusLevelMainColorBtn"
-                aria-label="Цвет верхнего фона" title="Цвет верхнего фона"></button>
-              <div class="bonus-level-swatch-popover hidden" id="bonusLevelMainColorPopover">
-                <div class="bonus-level-swatch-popover-title">Верхний фон</div>
-                <input type="color" id="bonusLevelMainColorInput" class="bonus-level-swatch-color" value="#46b13b" />
-              </div>
-            </div>
-            <div class="bonus-level-swatch-wrap">
-              <button type="button" class="bonus-level-swatch-btn" id="bonusLevelBaseColorBtn"
-                aria-label="Цвет нижнего фона" title="Цвет нижнего фона"></button>
-              <div class="bonus-level-swatch-popover hidden" id="bonusLevelBaseColorPopover">
-                <div class="bonus-level-swatch-popover-title">Нижний фон</div>
-                <input type="color" id="bonusLevelBaseColorInput" class="bonus-level-swatch-color" value="#1f8d2e" />
-              </div>
-            </div>
-            <div class="bonus-level-swatch-wrap">
-              <button type="button" class="bonus-level-swatch-btn" id="bonusLevelContentColorBtn"
-                aria-label="Цвет элементов" title="Цвет элементов"></button>
-              <div class="bonus-level-swatch-popover hidden" id="bonusLevelContentColorPopover">
-                <div class="bonus-level-swatch-popover-title">Цвет элементов</div>
-                <input type="color" id="bonusLevelContentColorInput" class="bonus-level-swatch-color" value="#ffffff" />
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
+      <div id="bonusLevelPhotoEditor"></div>
 
       <div class="bonus-level-rules-wrap" id="bonusLevelRulesWrap">
         <div class="bonus-level-access-wrap">
@@ -1913,17 +1836,19 @@
               class="control bonus-level-rule-input bonus-level-percent-spinner-input" type="number" min="0" max="100"
               step="0.1" placeholder="0" autocomplete="off" />
           </label>
-          <label class="field-wrap" id="bonusLevelReferralBonusField">
-            <span class="field-label" for="bonusLevelReferralBonusPercentInput">Доп % за рефералов</span>
-            <input id="bonusLevelReferralBonusPercentInput"
-              class="control bonus-level-rule-input bonus-level-percent-spinner-input" type="number" min="0" max="100"
-              step="0.1" placeholder="0" autocomplete="off" />
-          </label>
+        </div>
+        <div class="bonus-level-rules-title">Любимые категории</div>
+        <div class="form-row-2 bonus-level-rules-grid">
           <label class="field-wrap" id="bonusLevelFavoriteCategoriesLimitField">
             <span class="field-label" for="bonusLevelFavoriteCategoriesLimitInput">Лимит категорий</span>
             <input id="bonusLevelFavoriteCategoriesLimitInput"
               class="control bonus-level-rule-input" type="number" min="0"
               step="1" placeholder="0" autocomplete="off" />
+          </label>
+          <label class="field-wrap">
+            <span class="field-label">Доп. кэшбек, %</span>
+            <input id="bonusLevelFavoritePercentInput" class="control bonus-level-rule-input bonus-level-percent-spinner-input"
+              type="number" min="0" max="100" step="0.1" placeholder="0" autocomplete="off" />
           </label>
         </div>
 
@@ -2035,23 +1960,6 @@
           <div class="bonus-level-inline-hint hidden" id="bonusLevelLifetimeHint"></div>
         </div>
 
-        <div class="field-wrap bonus-level-range-field bonus-level-range-pill--right">
-          <div class="bonus-level-rules-title">Дополнительные бонусы за сумму заказа</div>
-          <div class="bonus-level-range-pill" id="bonusLevelRangePill">
-            <div class="bonus-level-range-pill-text" id="bonusLevelRangeSummary">—</div>
-            <div class="bonus-level-range-pill-actions">
-              <button class="bonus-level-range-action-btn" type="button" id="bonusLevelRangeInfoBtn"
-                aria-label="Показать расшифровку по текущему уровню" title="Подробно" aria-expanded="false">
-                <i class="fas fa-info"></i>
-              </button>
-              <button class="bonus-level-range-action-btn" type="button" id="bonusLevelRangeEditBtn"
-                aria-label="Открыть модалку редактирования порогов" title="Редактировать">
-                <i class="fas fa-ellipsis-h"></i>
-              </button>
-            </div>
-          </div>
-        </div>
-
         <div class="field-wrap bonus-level-range-field bonus-level-requirements-field" id="bonusLevelRequirementsField">
           <div class="bonus-level-rules-title bonus-level-rules-title-row">
             <span id="bonusLevelRequirementsTitle">Условия перехода на уровень</span>
@@ -2160,6 +2068,9 @@
     </div>
   </div>
 
+  <div class="panel-footer hidden" id="bonusDraftFooter">
+    <button type="button" class="product-footer-btn product-footer-edit" id="bonusDraftSave">Сохранить</button>
+  </div>
   <div class="panel-footer hidden" id="bonusLevelInfoFooter">
     <div class="product-footer-actions">
       <div class="product-footer-view">
@@ -2168,7 +2079,7 @@
           <i class="fas fa-trash"></i>
         </button>
         <button class="product-footer-btn product-footer-edit" type="button"
-          id="bonusLevelInfoEditBtn">Редактировать</button>
+          id="bonusLevelInfoEditBtn">Сохранить</button>
       </div>
     </div>
   </div>

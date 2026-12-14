@@ -74,7 +74,22 @@
 .promo-list-row.is-pinned{background:var(--color-success-bg,#dcfce7)}
 .promo-table-actions .icon-btn.is-active{background:#dcfce7;color:#15803d}
 .promo-thumb-pin{position:absolute;bottom:3px;left:3px;display:flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;background:#16a34a;color:#fff;font-size:10px}
-#importantMessagesRightWrap .promo-inline-photo{display:flex;align-items:flex-start;gap:10px;min-width:0}
+:is(#importantMessagesRightWrap,#bonusDesignEditor,#bonusLevelPhotoEditor) .promo-inline-photo{display:flex;align-items:flex-start;gap:10px;min-width:0}
+#bonusDesignEditor{display:grid;gap:12px;padding:16px;margin-bottom:16px}
+#bonusDesignEditor h3{margin:0;font-size:16px}
+:is(#bonusDesignEditor,#bonusLevelPhotoEditor) :is(.promo-editor-photo,.promo-photo-empty){aspect-ratio:1;min-height:0}
+#bonusDesignEditor label{display:flex;align-items:center;gap:8px}
+#bonusDesignEditor input{margin-left:auto;max-width:36%}
+#bonusDesignEditor input[type=color]{width:42px;height:32px;border:0;padding:0;background:none;cursor:pointer}
+.bonus-design-preview{background-image:var(--bonus-cover);background-color:var(--bonus-bg);color:var(--bonus-heading);padding:24px 16px;border-radius:24px;background-size:100% auto;background-position:center top;background-repeat:no-repeat;display:grid;gap:28px}
+.bonus-design-preview strong{font-size:26px;line-height:1.1;max-width:70%;overflow-wrap:anywhere}
+.bonus-hide-title :is([data-bonus-preview-title],.bonus-cover-heading){visibility:hidden}
+.bonus-design-metrics,.bonus-cover-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.bonus-design-balance{background:var(--bonus-balance);color:var(--bonus-ink);border-radius:20px;padding:14px;font-size:24px;font-weight:800}
+.bonus-design-balance:last-child{background:var(--bonus-cashback);color:var(--bonus-cashback-ink)}
+.bonus-design-balance small{display:block;font-size:13px}
+.bonus-cover-rates{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px;font-size:13px;font-weight:650;text-align:left}
+.bonus-cover-rates strong{max-width:none;font-size:18px;font-weight:850;line-height:1.15;text-align:right}
 #importantMessagesRightWrap .important-editor-types{display:none}
 .promo-editor-photo,.promo-photo-empty{display:block;width:min(180px,75%);height:auto;aspect-ratio:3/4;object-fit:cover;border-radius:30px;flex:0 1 180px}
 .promo-photo-empty{display:flex;align-items:center;justify-content:center;min-height:160px;background:var(--color-surface-2);font-size:28px;color:var(--color-text-muted)}

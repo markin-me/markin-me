@@ -1370,6 +1370,21 @@ async function browserBotAction(db, { tenantId, provider, token, providerUserId,
       if(r.account_type==='employee'&&r.requested_phone&&r.requested_phone!==phone)throw new MessengerAuthError('CONTACT_PHONE_MISMATCH',409);
       r.contact_phone=phone;r.contact_name=String(contact.name || '').replace(/[\p{C}]/gu,'').trim().slice(0,100);r.contact_verified_at=true;confirm=true;
     }
+    if (customerAction && r.profile_session_id) {
+      // Only a fresh native contact from the already linked channel can authorize a phone change.
+      const linked=await getAccountChannels(conn,{tenantId,accountType:'customer',accountId:r.account_id},{includePrivate:true});
+      if(!linked.some(c=>c.provider===provider && c.verifiedAt && String(c.providerUserId)===uid))
+        throw new MessengerAuthError('MESSENGER_NOT_LINKED',403);
+      if(contact){
+        if(r.state!=='started'||phoneChoice||r.requested_phone!==r.contact_phone)
+          throw new MessengerAuthError('CONTACT_PHONE_MISMATCH',409);
+        await conn.query("UPDATE auth_browser_requests SET state='consumed' WHERE public_id=?",[r.public_id]);
+        await conn.commit();
+        publishCustomerMessengerChanged(tenantId,r.account_id);
+        return {ok:true,silent:true,accountType:'customer'};
+      }
+      if(confirm||phoneChoice){await conn.rollback();return {ok:true,silent:true,accountType:'customer'};}
+    }
     const customerLogin = customerAction && r.purpose === 'login';
     if(r.account_type==='employee' && !confirm && !contact && r.state==='pending'){
       await conn.query('SELECT id FROM ten_tenants WHERE id=? FOR UPDATE',[tenantId]);

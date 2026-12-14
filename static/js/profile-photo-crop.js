@@ -1,6 +1,5 @@
 (function () {
-  window.cropProfilePhoto = async function (file, { container, saveButton, signal, aspectRatio = 1, cornerRadius = 30, outputWidth = 1600 }) {
-    const rectangular = aspectRatio !== 1;
+  window.cropProfilePhoto = async function (file, { container, saveButton, signal, aspectRatio = 1, cornerRadius = 30, outputWidth = 1600, rectangular = aspectRatio !== 1 }) {
     if (signal.aborted) return null;
     const sourceUrl = URL.createObjectURL(file);
     const bitmap = new Image();
@@ -173,7 +172,7 @@
         settled = true;
         signal.removeEventListener('abort', cancel);
         saveButton.removeEventListener('click', save);
-        if(rectangular)saveButton.innerHTML=previousHtml;
+        if(rectangular || saveButton.classList.contains("shop-profile-settings-edit"))saveButton.innerHTML=previousHtml;
         else saveButton.textContent = previousText;
         saveButton.classList.toggle('hidden', previousHidden);
         saveButton.disabled = previousDisabled;
@@ -205,7 +204,7 @@
       };
       try {
         container.prepend(canvas);
-        if(!rectangular)saveButton.textContent = 'Сохранить';
+        if(!rectangular && !saveButton.classList.contains('shop-profile-settings-edit'))saveButton.textContent = 'Сохранить';
         saveButton.classList.remove('hidden');
         saveButton.disabled = false;
         saveButton.addEventListener('click', save);

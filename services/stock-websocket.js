@@ -55,6 +55,17 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
         room.sockets.forEach(client=>send(client,{type:'marketing.banners.stats.changed',store_id,banner_id,
           stats:customer_id>0 && Number(client.customerId)===Number(customer_id)?{...stats,reaction}:stats}));return;
       }
+      if (event?.event === 'reference.changed' && event.data?.names?.includes('client-benefits') && event.data.customer_id) {
+        room.sockets.forEach(client => {
+          if (client.customerId && Number(client.customerId) === Number(event.data.customer_id)) {
+            send(client, { type: 'bonus.transactions.changed' });
+          }
+        });
+      }
+      if (event?.event === 'reference.changed' && event.data?.names?.includes('bonus-config') && !event.data.customer_id) {
+        broadcast(room, { type: 'marketing.bonus.changed' });
+        return;
+      }
       if (event?.event === 'reference.changed' && event.data?.names?.includes('marketing-banners')
           && Number(event.data.store_id) === Number(storeId)) {
         broadcast(room, { type: 'marketing.banners.changed' });

@@ -332,11 +332,11 @@
         ${actionHtml}<div class="important-message-modal-body">${escape(item.body)}</div>${productsHtml}${linkHtml}
       </section></article>`;
   }
-  function syncPromoHeader(header,sheet) {
+  function syncPromoHeader(header,sheet,marker=null) {
     if(!header)return;
     const bounds=header.getBoundingClientRect();
     const heading=sheet?.querySelector('.important-message-modal-title');
-    const target=heading || sheet;
+    const target=marker || heading || sheet;
     const progress=target?Math.max(0,Math.min(1,(bounds.bottom-target.getBoundingClientRect().top)/Math.max(1,target.getBoundingClientRect().height))):0;
     const title=header.querySelector('.marketing-promo-header-title');
     if(title && heading && title.textContent!==heading.textContent)title.textContent=heading.textContent;
@@ -655,5 +655,20 @@
     root.ready=show(activeGroup,(activeGroup.children || []).find(child=>Number(child.id)===Number(initialChildId)) || null).then(()=>{if(!disposed)root.scrollTop=initialScrollTop;});
     return root;
   }
-  window.SharedMarketingBanner=Object.freeze({promoScratchHtml,ScratchPromoCode,createActionButton,createSubscriptionContent,createContent,actionFor,buildPromoContent,syncPromoHeader,bindPromoScroll,openStoryReply,createCollectionContent,resolveCategoryGroups,formatCount,syncEngagement,createEngagement});
+  function applyBonusDesign(root, design = {}) {
+    const d = design || {};
+    const opacity = Math.round((d.balance_opacity ?? 100)*2.55).toString(16).padStart(2,'0');
+    root.classList.toggle('bonus-hide-title',d.show_title === false);
+    const background = d.show_background !== false;
+    root.classList.toggle('bonus-has-cover-photo', background && !!d.image_url);
+    root.style.setProperty('--bonus-cover',background && d.image_url ? 'url('+JSON.stringify(d.image_url)+')' : 'none');
+    root.style.setProperty('--bonus-bg',background ? d.background_color || '#ffe7d2' : 'var(--color-surface,#fff)');
+    root.style.setProperty('--bonus-cashback',(d.cashback_color || '#ffffff')+Math.round((d.cashback_opacity ?? 90)*255/100).toString(16).padStart(2,'0'));
+    root.style.setProperty('--bonus-cashback-ink',d.cashback_text_color || '#171b28');
+    root.style.setProperty('--bonus-heading',d.title_color || '#171b28');
+    root.style.setProperty('--bonus-balance',(d.balance_color || '#ed6500')+opacity);
+    root.style.setProperty('--bonus-ink',d.balance_text_color || '#ffffff');
+  }
+
+  window.SharedMarketingBanner=Object.freeze({applyBonusDesign,promoScratchHtml,ScratchPromoCode,createActionButton,createSubscriptionContent,createContent,actionFor,buildPromoContent,syncPromoHeader,bindPromoScroll,openStoryReply,createCollectionContent,resolveCategoryGroups,formatCount,syncEngagement,createEngagement});
 })(window);

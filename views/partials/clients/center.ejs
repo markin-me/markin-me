@@ -9,6 +9,14 @@
         <div class="toolbar-title" id="clientsToolbarTitle">
           <i class="fas fa-users"></i>
           <span id="clientsToolbarText">Клиенты</span>
+          <label class="switch important-messages-title-switch hidden" id="clientsBonusProgramSwitchWrap">
+            <input class="switch-input" type="checkbox" id="clientsBonusProgramSwitch" aria-label="Бонусная программа" />
+            <span class="switch-ui" aria-hidden="true"></span>
+          </label>
+          <label class="switch important-messages-title-switch hidden" id="clientsReferralProgramSwitchWrap">
+            <input class="switch-input" type="checkbox" id="clientsReferralProgramSwitch" aria-label="Реферальная система" />
+            <span class="switch-ui" aria-hidden="true"></span>
+          </label>
         <label class="switch important-messages-title-switch hidden" id="clientsBannersSwitchWrap" title="Показывать блоки на сайте">
           <input class="switch-input" type="checkbox" id="clientsBannersEnabledSwitch" aria-label="Показывать блоки на сайте" />
           <span class="switch-ui" aria-hidden="true"></span>
@@ -151,37 +159,8 @@
         <!-- Add button (context-dependent) -->
 
 
-        <label class="bonus-point-rate-control hidden" id="clientsBonusPointRateWrap" title="Курс бонусов">
-          <input class="bonus-point-rate-input" type="text" inputmode="decimal" id="clientsBonusPointAmountInput" value="1" />
-          <span>&#1041; =</span>
-          <input class="bonus-point-rate-input" type="text" inputmode="decimal" id="clientsBonusRubleAmountInput" value="1" />
-          <span>&#8381;</span>
-        </label>
-
-        <label class="switch settings-chat-subheader-switch hidden" id="clientsBonusProgramSwitchWrap" title="Включить бонусную программу">
-          <input class="switch-input" type="checkbox" id="clientsBonusProgramSwitch" />
-          <span class="switch-ui" aria-hidden="true"></span>
-          <span class="switch-text">Бонусная программа</span>
-        </label>
-
-        <label class="switch settings-chat-subheader-switch hidden" id="clientsReferralProgramSwitchWrap" title="Включить реферальную систему">
-          <input class="switch-input" type="checkbox" id="clientsReferralProgramSwitch" />
-          <span class="switch-ui" aria-hidden="true"></span>
-          <span class="switch-text">Реферальная система</span>
-        </label>
-        <button id="clientsBonusEditCancelBtn" class="icon-btn hidden" type="button" aria-label="Отменить изменения" title="Отменить изменения">
-          <i class="fas fa-times"></i>
-        </button>
-        <button id="clientsBonusEditSaveBtn" class="icon-btn hidden" type="button" aria-label="Сохранить изменения" title="Сохранить изменения">
-          <i class="fas fa-check"></i>
-        </button>
-        <button id="clientsBonusEditBtn" class="icon-btn hidden" type="button" aria-label="Режим редактирования" title="Режим редактирования">
-          <i class="fas fa-cog"></i>
-        </button>
-        <button id="bonusSettingsEditBtn" class="icon-btn hidden" type="button" aria-label="Редактировать настройки" title="Редактировать настройки">
-          <i class="fas fa-pencil-alt"></i>
-        </button>
-
+        <button class="icon-btn hidden" id="bonusTableAdd" type="button" title="Добавить уровень" aria-label="Добавить уровень"><i class="fas fa-plus"></i></button>
+        <button class="icon-btn hidden" id="bonusTableSettings" data-rbac-node="marketing.bonus_settings" type="button" title="Настройки бонусов" aria-label="Настройки бонусов"><i class="fas fa-gear"></i></button>
         <button class="icon-btn hidden" id="clientsBannerSettingsBtn" type="button" data-rbac-node="marketing.banners" data-rbac-action="update" title="Настройки баннеров" aria-label="Настройки баннеров"><i class="fas fa-gear" aria-hidden="true"></i></button>
         <button id="clientsAddBtn" class="icon-btn" type="button" aria-label="Добавить" title="Добавить">
           <i class="fas fa-plus"></i>
@@ -249,58 +228,11 @@
         <div class="empty-hint hidden" id="importantMessagesEmptyHint">Пока нет Promo рассылок. Нажмите «+», чтобы создать новую рассылку.</div>
       </div>
 
-      <div class="content-view hidden banners-content-view" data-view-content="bonus-cards">
-        <div class="banners-layout">
-          <div class="banners-placement-zone" id="bonusLevelsZone">
-            <div class="banners-placement-head">
-              <div class="banners-placement-copy">
-                <div class="banners-placement-title">Уровни</div>
-              </div>
-            </div>
-            <div class="banners-placement-body">
-              <div class="bonus-levels-scroll no-scrollbar" id="bonusLevelsScroll">
-                <div class="bonus-levels-canvas" id="bonusLevelsCanvas">
-                  <div class="banners-placement-track" id="bonusLevelsTrack"></div>
-                  <div class="bonus-levels-scale" id="bonusLevelsScale">
-                    <div class="bonus-levels-scale-line" aria-hidden="true"></div>
-                    <div class="bonus-levels-scale-points" id="bonusLevelsScalePoints"></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="banners-list-scroll" id="bonusClientsListScroll">
-            <div class="orders-list" id="bonusClientsList"></div>
-            <div class="empty-hint hidden" id="bonusClientsEmptyHint">Пока нет истории бонусной программы.</div>
-            <div class="bonus-history-pagination hidden" id="bonusHistoryPagination"></div>
-          </div>
-        </div>
-      </div>
-
-      <div class="content-view hidden banners-content-view" data-view-content="bonus-referrals">
-        <div class="banners-layout">
-          <div class="banners-placement-zone" id="bonusReferralLevelsZone">
-            <div class="banners-placement-head">
-              <div class="banners-placement-copy">
-                <div class="banners-placement-title">Уровни рефералов</div>
-              </div>
-            </div>
-            <div class="banners-placement-body">
-              <div class="bonus-referral-levels-scroll no-scrollbar" id="bonusReferralLevelsScroll">
-                <div class="banners-placement-track" id="bonusReferralLevelsTrack"></div>
-              </div>
-            </div>
-          </div>
-
-          <div class="banners-list-scroll" id="bonusReferralsListScroll">
-            <div class="orders-list" id="bonusReferralsList"></div>
-            <div class="empty-hint hidden" id="bonusReferralsEmptyHint">Пока нет реферальных событий.</div>
-          </div>
-        </div>
-      </div>
-
+      <div class="content-view hidden" data-view-content="bonus-cards"><div id="bonusLevelTable" class="settings-print-api-table-wrap"></div></div>
+      <div class="content-view hidden" data-view-content="bonus-referrals"><div id="bonusReferralTable" class="settings-print-api-table-wrap"></div></div>
+      <div class="content-view hidden" data-view-content="bonus-rewards"></div>
       <div class="content-view hidden" data-view-content="bonus-settings">
+        <div id="bonusEventTable" class="settings-print-api-table-wrap"></div>
       </div>
 
       <div class="content-view hidden" data-view-content="subscription-history">

@@ -1205,6 +1205,16 @@ async function findTenantByHost(hostname) {
   }
 }
 
+function isDirectTestStorefrontLan(req) {
+  if (process.env.DB_NAME !== 'a1186497_test') return false;
+  const host = getRequestRoutingHost(req);
+  if (process.env.NODE_ENV === 'production' || req.headers['x-forwarded-host'] || req.headers['x-forwarded-for']) return false;
+  const privateIp = /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/;
+  const local = String(req.socket.localAddress || '').replace(/^::ffff:/, '');
+  const remote = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+  return host === local && privateIp.test(local) && privateIp.test(remote);
+}
+
 async function isTenantHost(req) {
   const host = getRequestRoutingHost(req);
   if (!host) return false;
@@ -1227,6 +1237,7 @@ app.use(async (req, res, next) => {
     try {
       const localTest=process.env.DB_NAME==='a1186497_test'&&['localhost','127.0.0.1','::1'].includes(getRequestRoutingHost(req));
       if(!localTest)await isTenantHost(req);
+      if(!req._resolvedTenant && (localTest || isDirectTestStorefrontLan(req)))req._localStorefrontTenantId=1;
       if(req._resolvedTenant){
         const tenantId=Number(req._resolvedTenant.id),requested=req.headers['x-tenant-id'];
         if(requested!=null&&Number(requested)!==tenantId)return res.status(403).json({ok:false,error:'TENANT_SCOPE_MISMATCH'});
@@ -3159,6 +3170,7 @@ server.on('listening', () => {
   } else {
     console.log('Campaign delivery worker disabled for this process.');
   }
+  require('./api/helpers/customerBonus').startMaintenance(db,ordersEvents);
   maxWebhookWorker.start();
   telegramPolling.start().catch(error => console.error('TELEGRAM_POLLING_START_FAILED', { reason: telegramErrorReason(error) }));
 

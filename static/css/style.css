@@ -21372,6 +21372,11 @@ body.page-clients.admin-mobile-pages .center-stack > .clients-panel > .panel-bod
   -ms-overflow-style:none;
 }
 
+.client-info-panel #clientInfoBody:has(> :is(#bonusSettingsBrandWrap, #bonusReferralCardInfoWrap, #bonusEventDetails):not(.hidden)){
+  overflow-y:auto;
+  overscroll-behavior-y:contain;
+}
+
 .client-info-panel #clientInfoBody::-webkit-scrollbar{
   display:none;
   width:0;
@@ -23556,6 +23561,11 @@ body.page-clients.admin-mobile-pages .center-stack > .clients-panel > .panel-bod
   align-items:flex-end;
 }
 
+.page-clients [data-view-content^="bonus-"] tbody tr:is(:hover,:focus-visible){
+  background:var(--color-background);
+}
+.page-clients #bonusDraftSave{width:100%}
+
 .bonus-referrals-right-placeholder{
   align-items:center;
   justify-content:center;
@@ -24804,7 +24814,7 @@ body.page-clients.admin-mobile-pages .center-stack > .clients-panel > .panel-bod
 
 .form-row-2.bonus-level-rules-grid{
   grid-column:1 / -1;
-  grid-template-columns:repeat(3, minmax(0, 1fr));
+  grid-template-columns:repeat(2, minmax(0, 1fr));
   gap:8px;
   margin-top:0;
 }
@@ -34524,16 +34534,16 @@ body.page-products #productInfoPanel > .product-tab-saving-overlay{
 .bonus-settings-field { padding: 8px 0; }
 
 #bonusSettingsFavoriteCategoriesWrap.banner-settings-panel:not(.hidden){
-  flex:1 1 auto;
-  min-height:0;
-  overflow-y:auto;
-  overflow-x:hidden;
+  flex:0 0 auto;
+  height:auto;
+  max-height:none;
+  overflow:visible;
 }
 
 #bonusSettingsFavoriteCategoriesWrap .bonus-settings-favorite-categories-list{
   display:flex;
   flex-direction:column;
-  gap:0;
+  gap:12px;
   min-height:0;
 }
 

@@ -993,9 +993,10 @@
   }
 
   function applyBaseBonusLevelAccessRules(levels) {
+    let baseIndex = 0;
     return (Array.isArray(levels) ? levels : []).map((level, index) => ({
       ...level,
-      accessType: getBaseBonusLevelAccessType(index),
+      accessType: level.accessType === 'paid' ? 'paid' : getBaseBonusLevelAccessType(baseIndex++),
     }));
   }
 
@@ -1052,6 +1053,7 @@
         if (!title) return null;
         return {
           id: String(item?.id || `level_${idx + 1}`),
+          isActive: item?.isActive !== false,
           title,
           subtitle: String(item?.subtitle || '').trim() || `Уровень ${idx + 1}`,
           description: String(item?.description || '').trim(),
@@ -1079,6 +1081,7 @@
           titleBackgroundOpacity: normalizeBannerOpacity(item?.titleBackgroundOpacity, 90),
           cashbackPercent: normalizeBonusPercentInputValue(item?.cashbackPercent, 1),
           redeemPercent: normalizeBonusPercentInputValue(item?.redeemPercent, 0),
+          image_url: item?.image_url || null,
           referralBonusPercent: normalizeBonusPercentInputValue(item?.referralBonusPercent, 0),
           qrEnabled: item?.qrEnabled !== false,
           mainColor: normalizeHexColor(item?.mainColor ?? item?.designColor, '#46b13b'),
@@ -1102,6 +1105,7 @@
           requirementBonusRedeemed: normalizeBonusLevelRequirementValue(item?.requirementBonusRedeemed),
           requirementMatchCount: Math.max(1, normalizeNumberInputValue(item?.requirementMatchCount, 1)),
           requirementPeriodDays: normalizeBonusLevelRequirementValue(item?.requirementPeriodDays),
+          retentionPeriodDays:Math.max(0,Math.floor(Number(item?.retentionPeriodDays)||0)),
           retentionStrategy: normalizeBonusLevelRetentionStrategy(item?.retentionStrategy || (
             normalizeBonusLevelRequirementValue(item?.retentionAmount) != null ||
             normalizeBonusLevelRequirementValue(item?.retentionOrders) != null ||
@@ -1122,9 +1126,9 @@
         };
       })
       .filter(Boolean);
-    if (next.length) return applyBaseBonusLevelAccessRules(next);
+    if (next.length || !withDefaults) return applyBaseBonusLevelAccessRules(next);
     const defaultLevels = createDefaultBonusLevels();
-    return applyBaseBonusLevelAccessRules(withDefaults ? defaultLevels : defaultLevels.slice(0, 1));
+    return applyBaseBonusLevelAccessRules(defaultLevels);
   }
 
   function sanitizeBonusClientEvents(items, options = {}) {
@@ -1257,6 +1261,7 @@
     const code = String(item?.code || item?.id || `level_${idx + 1}`).trim();
     return {
       id: code,
+      isActive: item?.is_active !== false,
       title: String(item?.title || '').trim(),
       subtitle: String(item?.subtitle || '').trim(),
       description: String(item?.description || '').trim(),
@@ -1284,6 +1289,7 @@
       titleBackgroundOpacity: item?.title_background_opacity ?? item?.titleBackgroundOpacity,
       cashbackPercent: item?.cashback_percent ?? item?.cashbackPercent,
       redeemPercent: item?.redeem_percent ?? item?.redeemPercent,
+      image_url: item?.image_url || null,
       referralBonusPercent: item?.referral_bonus_percent ?? item?.referralBonusPercent,
       qrEnabled: item?.qr_enabled ?? item?.qrEnabled,
       mainColor: item?.main_color || item?.mainColor || item?.design_color || item?.designColor,
@@ -1310,6 +1316,7 @@
       requirementBonusRedeemed: item?.requirement_bonus_redeemed ?? item?.requirementBonusRedeemed,
       requirementMatchCount: item?.requirement_match_count ?? item?.requirementMatchCount,
       requirementPeriodDays: item?.requirement_period_days ?? item?.requirementPeriodDays,
+      retentionPeriodDays: item?.retention_period_days ?? item?.retentionPeriodDays,
       retentionStrategy: item?.retention_strategy || item?.retentionStrategy,
       retentionAmount: item?.retention_amount ?? item?.retentionAmount,
       retentionMode: item?.retention_mode || item?.retentionMode,
@@ -1386,9 +1393,10 @@
         bonusCoinName: overrides.bonusProgramCoinName ?? state.bonusProgramCoinName,
         bonusCoinLogo: overrides.bonusProgramCoinLogo ?? state.bonusProgramCoinLogo,
       },
-      category_groups: ensureBonusMonthlyCategoryGroups(overrides.bonusCategoryGroups || (state.bonusSettingsEditing ? state.bonusCategoryGroupsDraft : state.bonusCategoryGroups)),
+      category_groups: ensureBonusMonthlyCategoryGroups(overrides.bonusCategoryGroups || state.bonusCategoryGroups),
       levels: sanitizeBonusLevels(levelsSource, { withDefaults: false }).map((level, idx) => ({
         code: String(level.id || `level_${idx + 1}`),
+        is_active: level.isActive !== false,
         sort_order: idx,
         title: level.title,
         subtitle: level.subtitle,
@@ -1412,6 +1420,7 @@
         titleBackgroundOpacity: level.titleBackgroundOpacity,
         cashbackPercent: level.cashbackPercent,
         redeemPercent: level.redeemPercent,
+        image_url: level.image_url || null,
         referralBonusPercent: level.referralBonusPercent,
         qrEnabled: level.qrEnabled,
         mainColor: level.mainColor,
@@ -1423,7 +1432,7 @@
         lifetimeUnit: level.lifetimeUnit,
         favoriteCategoryGroupId: level.favoriteCategoryGroupId,
         orderBonusRanges: level.orderBonusRanges,
-        favoriteCategoriesBonusPercent: 0,
+        favoriteCategoriesBonusPercent: level.favoriteCategoriesBonusPercent,
         favoriteCategoriesLimit: level.favoriteCategoriesLimit,
         favoriteCategoryIds: [],
         requirementAmount: level.requirementAmount,
@@ -1435,6 +1444,7 @@
         requirementBonusRedeemed: level.requirementBonusRedeemed,
         requirementMatchCount: level.requirementMatchCount,
         requirementPeriodDays: level.requirementPeriodDays,
+        retentionPeriodDays:level.retentionPeriodDays,
         retentionStrategy: level.retentionStrategy,
         retentionAmount: level.retentionAmount,
         retentionMode: level.retentionMode,
@@ -1482,7 +1492,8 @@
     form.append('field', field);
     const res = await fetch('/api/admin/tenant/upload', {
       method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: { ...(token ? {Authorization:`Bearer ${token}`} : {}),
+        ...(field === 'bonus_modal_image' ? {'x-rbac-node':'marketing.bonus_settings'} : {}) },
       body: form,
     });
     const data = await res.json().catch(() => null);
@@ -1541,8 +1552,8 @@
     }
   }
 
-  function buildBonusModalSettingsPayload() {
-    const source = state.bonusSettingsEditing ? state.bonusModalSettingsDraft : state.bonusModalSettings;
+  function buildBonusModalSettingsPayload(editing) {
+    const source = editing ? state.bonusModalSettingsDraft : state.bonusModalSettings;
     return getBonusModalSettingsSource(source).map((item, idx) => ({
       key: item.key,
       title: item.title,
@@ -1556,8 +1567,46 @@
   async function persistBonusCardsStorage(overrides = {}) {
     await ensureBonusConfigLoaded();
     const payload = buildBonusConfigPayload(overrides);
-    payload.modal_settings = overrides.modalSettings || buildBonusModalSettingsPayload();
-    await apiJson('/api/admin/bonus/config', { method: 'PUT', body: payload });
+    const original = state.bonusConfigSource;
+    if (overrides.bonusProgramEnabled != null || overrides.referralProgramEnabled != null) {
+      payload.settings = {...original.settings,
+        bonus_program_enabled:overrides.bonusProgramEnabled ?? original.settings.bonus_program_enabled,
+        referral_program_enabled:overrides.referralProgramEnabled ?? original.settings.referral_program_enabled};
+    }
+    if (!overrides.levels) payload.levels = original.levels;
+    else {
+      const byCode = new Map(original.levels.map(item => [item.code,item]));
+      payload.levels = payload.levels.map(level => {
+        const old = byCode.get(level.code);
+        if (!old || level.code === state.activeBonusLevelId) return level;
+        return {...old,sort_order:level.sort_order,access_type:level.accessType};
+      });
+    }
+    if (!overrides.referralLevels) payload.referral_levels = original.referral_levels;
+    else {
+      const index = Number(activeBonusTab().id);
+      const changed = payload.referral_levels.find(item => item.invited_count === index);
+      payload.referral_levels = original.referral_levels.map(item => {
+        if (item.code === changed.code) return {...item,percent:changed.percent,is_active:changed.is_active};
+        return !changed.is_active && item.invited_count > index ? {...item,is_active:false} : item;
+      });
+      if (!payload.referral_levels.some(item => item.code === changed.code)) payload.referral_levels.push(changed);
+    }
+    if (!overrides.bonusCategoryGroups) {
+      payload.category_groups = original.category_groups;
+      payload.modal_settings = original.modal_settings;
+    }
+    else payload.modal_settings = buildBonusModalSettingsPayload(true);
+    payload.settings.favorite_change_unit=overrides.bonusCategoryGroups ? state.bonusChangeUnitDraft : original.settings.favorite_change_unit;
+    payload.settings.favorite_change_value=overrides.bonusCategoryGroups ? state.bonusChangeValueDraft : original.settings.favorite_change_value;
+    payload.settings.storefront_design = overrides.bonusCategoryGroups ? state.bonusDesignDraft : original.settings.storefront_design;
+    payload.revision = state.bonusRevision;
+    const node = overrides.bonusCategoryGroups ? 'marketing.bonus_settings' :
+      overrides.referralLevels || overrides.referralProgramEnabled != null || overrides.referralCardMainColor ? 'marketing.referrals' :
+      overrides.levels && (state.bonusLevelEditorDraft?.accessType === 'paid') ? 'marketing.bonus_paid' : 'marketing.bonus_base';
+    const saved = await apiJson('/api/admin/bonus/config?history=0', { method:'PUT',body:payload,headers:{'x-rbac-node':node} });
+    ++bonusGeneration;
+    applyBonusConfig(saved);
   }
 
   const savingOverlaysByHost = new WeakMap();
@@ -1588,20 +1637,189 @@
     alert('\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0441\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0431\u043e\u043d\u0443\u0441\u043d\u0443\u044e \u043f\u0440\u043e\u0433\u0440\u0430\u043c\u043c\u0443');
   }
 
-  function persistBonusCardsStorageSoon(overrides = {}) {
-    void persistBonusCardsStorage(overrides).catch(reportBonusConfigSaveError);
+  const bonusScope = () => window.AdminPersistentCache.scope({ domain:'marketing:bonus',version:1 });
+  const activeBonusTab = () => tabsState.tabs.find(tab => tab.key === tabsState.activeKey && tab.type.startsWith('bonus-'));
+  let bonusSaving = false, bonusWrite = Promise.resolve(), bonusRestored = false;
+  const brandFields = ['bonusProgramNameBase','bonusProgramNamePaid','bonusProgramLogoBase','bonusProgramLogoPaid',
+    'bonusProgramCoinName','bonusProgramCoinLogo','bonusPointAmount','bonusRubleAmount','bonusCategoryGroups','bonusModalSettings','bonusDesign','bonusChangeUnit','bonusChangeValue'];
+  const referralFields = ['referralFirstPurchaseReward','referralRegistrationReward','referralCardMainColor',
+    'referralCardBaseColor','referralCardContentColor','referralCardButtonColor','referralCardQrEnabled',
+    'referralCardTitleBackgroundEnabled','referralCardTitleBackgroundColor','referralCardTitleBackgroundOpacity'];
+
+  function bonusTabData(tab, draft) {
+    if (tab.type === 'bonus-level') {
+      if (draft) return state.bonusLevelEditorDraft;
+      const level = getBonusLevelById(tab.id, state.bonusLevels) || tab.newLevel;
+      return level ? {...level,allowRedeemAndAccrue:state.bonusAllowRedeemAndAccrue} : null;
+    }
+    if (tab.type === 'bonus-referral-card' && tab.id !== 'referral-card') {
+      return (draft ? state.bonusReferralLevelsDraft : state.bonusReferralLevels)[Number(tab.id)];
+    }
+    const brand = tab.type === 'bonus-settings-brand';
+    const data = Object.fromEntries((brand ? brandFields : referralFields).map(field => [field+'Draft',state[field+(draft?'Draft':'')]]));
+    if (brand && draft) {
+      for (const field of ['bonusProgramLogoBaseFile','bonusProgramLogoPaidFile','bonusProgramCoinLogoFile']) data[field] = state[field];
+    }
+    return data;
   }
 
-  async function loadBonusCardsStorage() {
-    const loader = () => apiJson('/api/admin/bonus/config');
-    const json = window.AdminPersistentCache?.clientData
-      ? await window.AdminPersistentCache.clientData.load("bonus-config", 1, loader)
-      : await loader();
+  function persistBonusTabs() {
+    const cache = bonusScope();
+    const saved = tabsState.tabs.filter(tab => tab.draft && !tab.discarded && tab.base !== undefined)
+      .map(({type,id,title,retainedView,base,draft,newLevel}) => ({type,id,title,retainedView,base,draft,newLevel}));
+    bonusWrite = bonusWrite.then(() => cache.set('drafts',saved)).catch(error => {
+      console.error('Ошибка сохранения черновиков бонусов',error);
+      alert('Не удалось записать черновики бонусов в IndexedDB');
+    });
+    return bonusWrite;
+  }
+
+  function captureBonusDraft(tab) {
+    if (!tab || tab.discarded || tab.base === undefined || tab.key !== tabsState.activeKey) return;
+    clearTimeout(tab.draftTimer);
+    tab.draft = structuredClone(bonusTabData(tab,true));
+    void persistBonusTabs();
+  }
+
+  function scheduleBonusDraft() {
+    const tab = activeBonusTab();
+    if (tab?.base === undefined || bonusSaving) return;
+    clearTimeout(tab.draftTimer);
+    tab.draftTimer = setTimeout(() => captureBonusDraft(tab),120);
+  }
+
+  function activateBonusDraft() {
+    const tab = activeBonusTab();
+    if (!tab || !state.bonusConfigLoaded) return;
+    const source = bonusTabData(tab,false);
+    closeBonusModalPhotoPopover();
+    closeBonusLevelInlinePopovers();
+    closeBonusReferralCardInlinePopovers();
+    if (tab.base === undefined) tab.base = JSON.stringify(source);
+    const draft = structuredClone(tab.draft || source);
+    state.bonusSettingsEditing = false;
+    state.referralEditing = false;
+    if (tab.type === 'bonus-level') {
+      state.activeBonusLevelId = state.editingBonusLevelId = tab.id;
+      state.bonusLevelEditorDraft = draft;
+      renderBonusLevelInfo();
+    } else if (tab.type === 'bonus-referral-card') {
+      enterReferralEditMode();
+      if (tab.id === 'referral-card') Object.assign(state,draft);
+      else state.bonusReferralLevelsDraft[Number(tab.id)] = draft;
+      renderBonusReferralCardInfo();
+    } else {
+      if (bonusSettingsBrandWrap?.nextElementSibling !== bonusSettingsCoinWrap) bonusSettingsCoinWrap?.before(bonusSettingsBrandWrap);
+      enterBonusSettingsEditMode();
+      state.bonusProgramLogoBaseFile = state.bonusProgramLogoPaidFile = state.bonusProgramCoinLogoFile = null;
+      state.bonusDesignDraft=structuredClone(state.bonusDesign);
+      Object.assign(state,draft);
+      renderBonusDesign(true);
+      renderBonusSettingsBrandTabContent();
+      renderBonusSettingsCoinTabContent();
+      renderBonusSettingsModalsTabContent();
+      renderBonusSettingsFavoriteCategoriesTabContent();
+    }
+    if (tab.newLevel) captureBonusDraft(tab);
+  }
+
+  async function commitBonusTab(remove = false) {
+    const tab = activeBonusTab();
+    if (bonusSaving || tab?.base === undefined) return;
+    if ((tab.type==='bonus-settings-brand' && importantMessagePhotoUploadingIds.has('bonus-cover')) ||
+        (tab.type==='bonus-level' && importantMessagePhotoUploadingIds.has(tab.key))) {
+      alert('Дождитесь загрузки фотографии');
+      return;
+    }
+    captureBonusDraft(tab);
+    if (tab.base !== JSON.stringify(bonusTabData(tab,false))) {
+      alert('Эта запись изменилась. Черновик сохранён. Закройте таб и откройте актуальную запись для повторного редактирования.');
+      return;
+    }
+    bonusSaving = true;
+    syncBonusToolbarState();
+    setBonusConfigSaving(true,'Сохраняем изменения…');
+    try {
+      if (tab.type === 'bonus-level') {
+        if (remove) {
+          if (state.bonusLevels.length <= 1) throw new Error('Нужен минимум один уровень');
+          await persistBonusCardsStorage({levels:state.bonusLevels.filter(level => level.id !== tab.id)});
+        } else await saveBonusLevelInfoChanges();
+      } else if (tab.type === 'bonus-settings-brand') await saveBonusSettings();
+      else if (tab.id === 'referral-card') await saveReferralEditMode();
+      else {
+        const index = Number(tab.id), level = tab.draft;
+        if (level.enabled && index > 1 && !state.bonusReferralLevels[index-1].enabled) throw new Error('Сначала включите предыдущий уровень');
+        const referralLevels = state.bonusReferralLevels.map((item,i) => i === index ? level :
+          i > index && !level.enabled ? {...item,enabled:false} : item);
+        await persistBonusCardsStorage({referralLevels});
+      }
+      bonusSaving = false;
+      await closeTab(tab.key);
+    } catch (error) {
+      console.error(error);
+      alert(error.status === 409 ? 'Настройки изменились на сервере. Черновик сохранён.' : 'Не удалось сохранить изменения. '+error.message);
+      if (error.status === 409) void loadBonusCardsStorage(true).catch(console.error);
+    } finally {
+      bonusSaving = false;
+      syncBonusToolbarState();
+      setBonusConfigSaving(false);
+    }
+  }
+
+  window.addEventListener('pagehide', () => captureBonusDraft(activeBonusTab()));
+
+  let bonusGeneration = 0, bonusRefreshTimer, journalRefreshTimer;
+  async function loadBonusCardsStorage(force = false) {
+    const generation = ++bonusGeneration;
+    const cache = bonusScope();
+    const loader = () => apiJson('/api/admin/bonus/config?history=0');
+    const json = await window.AdminPersistentCache.clientData.load('bonus-config',1,loader,{allowStale:!force,force});
+    if (generation !== bonusGeneration || cache.namespace !== bonusScope().namespace) return;
+    if (json.revision && json.settings?.storefront_design) applyBonusConfig(json);
+    else if (!force) return loadBonusCardsStorage(true);
+    else throw new Error('BONUS_CONFIG_REVISION_MISSING');
+    if (!bonusRestored) {
+      const drafts = await cache.get('drafts');
+      if (cache.namespace !== bonusScope().namespace || bonusRestored) return;
+      bonusRestored = true;
+      for (const saved of drafts || []) {
+        if (!tabsState.tabs.some(tab => tab.key === buildTabKey(saved.type,saved.id))) {
+          Object.assign(ensureTab({...saved,activate:false,onActivate:activateBonusDraft}),saved);
+        }
+      }
+    }
+  }
+
+  document.addEventListener('dashboard:client-resource-updated', event => {
+    if (event.detail?.kind === 'bonus-config' && !bonusSaving && event.detail.data?.revision) applyBonusConfig(event.detail.data);
+  });
+  document.addEventListener('admin:reference-changed', event => {
+    const {names,resync} = event.detail || {};
+    if (state.bonusConfigLoaded && (names?.includes('bonus-config') || resync)) {
+      clearTimeout(bonusRefreshTimer);
+      bonusRefreshTimer = setTimeout(() => loadBonusCardsStorage(true).catch(console.error),250);
+    }
+    if (names?.includes('client-benefits') || resync) {
+      clearTimeout(journalRefreshTimer);
+      journalRefreshTimer = setTimeout(() => renderBonusSettings(null,true),300);
+    }
+  });
+
+  function applyBonusConfig(json) {
+    if (state.bonusRevision === json.revision && state.bonusConfigLoaded) return;
+    const tab = activeBonusTab();
+    const preserve = tab?.base !== undefined && tab.type !== 'bonus-level' ? bonusTabData(tab,true) : null;
+    state.bonusRevision = json.revision;
+    state.bonusConfigSource = json;
     const levels = Array.isArray(json?.levels) ? json.levels.map(mapBonusApiLevelToState) : [];
     const referralLevels = Array.isArray(json?.referral_levels)
       ? json.referral_levels.map(mapBonusApiReferralLevelToState)
       : [];
     const settings = json?.settings && typeof json.settings === 'object' ? json.settings : {};
+    state.bonusChangeUnit=settings.favorite_change_unit || 'days';
+    state.bonusChangeValue=Number(settings.favorite_change_value || 30);
+    state.bonusDesign = {cashback_color:'#ffffff',cashback_text_color:'#171b28',cashback_opacity:90,...settings.storefront_design};
     state.bonusProgramEnabled = settings.bonus_program_enabled === true;
     state.bonusProgramEnabledDraft = state.bonusProgramEnabled;
     state.bonusPointAmount = normalizeBonusPointRateValue(settings.bonus_point_amount, 1);
@@ -1664,6 +1882,13 @@
     state.bonusReferralLevelsDraft = (Array.isArray(state.bonusReferralLevels) ? state.bonusReferralLevels : []).map((level) => ({ ...level }));
     state.bonusReferralEvents = sanitizeBonusReferralEvents(json?.referral_events);
     state.bonusConfigLoaded = true;
+    if (preserve) {
+      if (tab.type === 'bonus-settings-brand' || tab.id === 'referral-card') Object.assign(state,preserve);
+      else state.bonusReferralLevelsDraft[Number(tab.id)] = preserve;
+    }
+    syncBonusToolbarState();
+    renderBonusLevels();
+    renderBonusReferralLevels();
   }
 
   function getBannerDraftsByType(type = state.activeBannerType) {
@@ -2458,16 +2683,10 @@
   const elBannersEnabledSwitch = $("#clientsBannersEnabledSwitch");
   const elImportantMessagesSwitchWrap = $("#clientsImportantMessagesSwitchWrap");
   const elImportantMessagesEnabledSwitch = $("#clientsImportantMessagesEnabledSwitch");
-  const elBonusPointRateWrap = $("#clientsBonusPointRateWrap");
-  const elBonusPointAmountInput = $("#clientsBonusPointAmountInput");
-  const elBonusRubleAmountInput = $("#clientsBonusRubleAmountInput");
   const elBonusProgramSwitchWrap = $("#clientsBonusProgramSwitchWrap");
   const elBonusProgramSwitch = $("#clientsBonusProgramSwitch");
   const elReferralProgramSwitchWrap = $("#clientsReferralProgramSwitchWrap");
   const elReferralProgramSwitch = $("#clientsReferralProgramSwitch");
-  const elBonusEditBtn = $("#clientsBonusEditBtn");
-  const elBonusEditSaveBtn = $("#clientsBonusEditSaveBtn");
-  const elBonusEditCancelBtn = $("#clientsBonusEditCancelBtn");
   const elAddBtn = $("#clientsAddBtn");
   const elOpenFilterCategoriesBtn = $("#openFilterCategoriesBtn");
   const elBonusCardsBtn = $("#bonusCardsBtn");
@@ -2479,7 +2698,6 @@
   const elSubscriptionSettingsBtn = $("#subscriptionSettingsBtn");
   const elSubscriptionInfoBtn = $("#subscriptionInfoBtn");
   const elImportantMessagesBtn = $("#importantMessagesBtn");
-  const elBonusSettingsEditBtn = $("#bonusSettingsEditBtn");
   const elClientsScroll = elList ? elList.closest(".panel-body") : null;
 
   if (elBonusCardsBtn) {
@@ -2529,21 +2747,10 @@
   const elImportantMessagesLaunchCount = $("#importantMessagesLaunchCount");
   const elBannersPlacementZone = $("#bannersPlacementZone");
   const elBannersPlacementTrack = $("#bannersPlacementTrack");
-  const elBonusLevelsZone = $("#bonusLevelsZone");
-  const elBonusLevelsScroll = $("#bonusLevelsScroll");
-  const elBonusLevelsTrack = $("#bonusLevelsTrack");
-  const elBonusLevelsScale = $("#bonusLevelsScale");
-  const elBonusLevelsScalePoints = $("#bonusLevelsScalePoints");
-  const elBonusClientsList = $("#bonusClientsList");
-  const elBonusClientsEmptyHint = $("#bonusClientsEmptyHint");
-  const elBonusHistoryPagination = $("#bonusHistoryPagination");
   const elSubscriptionHistoryList = $("#subscriptionHistoryList");
   const elSubscriptionHistoryEmptyHint = $("#subscriptionHistoryEmptyHint");
   const elSubscriptionPlansList = $("#subscriptionPlansList");
   const elSubscriptionPlansEmptyHint = $("#subscriptionPlansEmptyHint");
-  const elBonusReferralLevelsTrack = $("#bonusReferralLevelsTrack");
-  const elBonusReferralsList = $("#bonusReferralsList");
-  const elBonusReferralsEmptyHint = $("#bonusReferralsEmptyHint");
   const elBannerPickerOverlay = $("#bannerPickerOverlay");
   const elBannerPickerBackdrop = $("#bannerPickerBackdrop");
   const elBannerPickerTitle = $("#bannerPickerTitle");
@@ -2975,8 +3182,7 @@
   const bonusLevelCashbackPercentInput = right$("#bonusLevelCashbackPercentInput");
   const bonusLevelRedeemPercentInput = right$("#bonusLevelRedeemPercentInput");
   const bonusLevelAllowSimultaneousSwitch = right$("#bonusLevelAllowSimultaneousSwitch");
-  const bonusLevelReferralBonusField = right$("#bonusLevelReferralBonusField");
-  const bonusLevelReferralBonusPercentInput = right$("#bonusLevelReferralBonusPercentInput");
+  const bonusLevelFavoritePercentInput = right$("#bonusLevelFavoritePercentInput");
   const bonusLevelFavoriteCategoriesLimitInput = right$("#bonusLevelFavoriteCategoriesLimitInput");
   const bonusLevelActivationFieldWrap = right$("#bonusLevelActivationFieldWrap");
   const bonusLevelActivationDelayValueWrap = right$("#bonusLevelActivationDelayValueWrap");
@@ -3091,9 +3297,6 @@
   }
   if (bannerInfoEditBtn) {
     bannerInfoEditBtn.title = 'Сохранить';
-  }
-  if (bonusLevelInfoEditBtn) {
-    bonusLevelInfoEditBtn.textContent = 'Редактировать';
   }
 
   // profile header
@@ -4506,25 +4709,17 @@
   function renderTabs() {
     if (!clientTabsHeader || !clientTabs) return;
     const hasTabs = tabsState.tabs.length > 0;
-    const isBonusReferralsView = state.currentView === 'bonus-referrals';
-    const isBonusSettingsView = state.currentView === 'bonus-settings';
     const isSubscriptionHistoryView = state.currentView === 'subscription-history';
     const isSubscriptionSettingsView = state.currentView === 'subscription-settings';
     const isSubscriptionInfoView = state.currentView === 'subscription-info';
-    const isHomeBtnView = isBonusReferralsView || isBonusSettingsView;
-    const visibleTabs = isBonusReferralsView
-      ? tabsState.tabs.filter((tab) => tab.type === 'bonus-referral-card')
-      : isBonusSettingsView
-        ? tabsState.tabs.filter((tab) => tab.type === 'bonus-settings-brand' || tab.type === 'bonus-settings-coin' || tab.type === 'bonus-settings-favorite-categories' || tab.type === 'bonus-settings-modals')
+    const visibleTabs = state.currentView?.startsWith('bonus-')
+      ? tabsState.tabs.filter(tab => tab.type.startsWith('bonus-'))
         : isSubscriptionHistoryView || isSubscriptionSettingsView || isSubscriptionInfoView
           ? tabsState.tabs.filter((tab) => ['subscription-history', 'subscription-plan', 'subscription-global-settings', 'subscription-info'].includes(tab.type))
-        : tabsState.tabs;
+        : tabsState.tabs.filter(tab => !tab.type.startsWith('bonus-'));
     const hasVisibleTabs = visibleTabs.length > 0;
     clientTabsHeader.classList.toggle("hidden", !hasVisibleTabs);
-    if (clientTabsHomeBtn) {
-      clientTabsHomeBtn.classList.toggle('hidden', !isHomeBtnView);
-      clientTabsHomeBtn.classList.toggle('is-active', isHomeBtnView && !hasVisibleTabs);
-    }
+    clientTabsHomeBtn?.classList.add('hidden');
     clientTabs.classList.toggle('hidden', !hasVisibleTabs);
     if (!hasVisibleTabs) {
       clientTabs.innerHTML = "";
@@ -4563,6 +4758,7 @@
   }
 
   async function setActiveTabKey(key) {
+    if (bonusSaving && key !== tabsState.activeKey) return;
     if(promoSaving && key!==tabsState.activeKey)return;
     const tab = tabsState.tabs.find((t) => t.key === key);
     if (!tab) return;
@@ -4576,6 +4772,7 @@
       chatRightForceEmpty = false;
     }
     const previousTab = tabsState.tabs.find(item => item.key === tabsState.activeKey);
+    if (previousTab?.base !== undefined) captureBonusDraft(previousTab);
     if(previousTab?.key!==key){
       if(previousTab?.type==='banner' && ['banner_action','story_action'].includes(state.discountPickerTarget))closeDiscountPicker();
       if(previousTab?.type==='banner-event')document.getElementById('bannerEngagementSettings')?.__shopProductPresentationCleanup?.();
@@ -4613,7 +4810,7 @@
           : 'clients');
     const promoPanelTab=tab.type==='campaign-source' || tab.type.startsWith('promo-');
     if (!promoPanelTab && state.currentView !== targetView) {
-      switchView(targetView);
+      switchView(targetView, true);
     }
 
     renderTabs();
@@ -4675,6 +4872,18 @@
     let idx = tabsState.tabs.findIndex((t) => t.key === key);
     if (idx === -1) return;
     const closedTab = tabsState.tabs[idx];
+    if (closedTab.base !== undefined) {
+      if (bonusSaving) return;
+      clearTimeout(closedTab.draftTimer);
+      closedTab.discarded = true;
+      if (closedTab.key === tabsState.activeKey) {
+        state.bonusSettingsEditing = false;
+        state.referralEditing = false;
+        closeBonusModalPhotoPopover();
+        closeBonusLevelInlinePopovers();
+      }
+      void persistBonusTabs();
+    }
     if(promoSaving && (closedTab.type==='campaign-source' || closedTab.type.startsWith('promo-')))return;
     if(closedTab.type==='campaign-source'){
       if(tabsState.activeKey===key){state.importantMessagesEditingId=null;state.importantMessageDraft=null;}
@@ -4765,9 +4974,10 @@
     }
 
     if (wasActive) {
-      if (tabsState.tabs.length > 0) {
-        const newIdx = Math.min(idx, tabsState.tabs.length - 1);
-        await setActiveTabKey(tabsState.tabs[newIdx].key);
+      const remaining = tabsState.tabs.filter(tab => tab.type.startsWith('bonus-') === closedTab.type.startsWith('bonus-'));
+      if (remaining.length > 0) {
+        const newIdx = Math.min(idx, remaining.length - 1);
+        await setActiveTabKey(remaining[newIdx].key);
       } else {
         tabsState.activationToken += 1;
         tabsState.activeKey = null;
@@ -4830,24 +5040,6 @@
     }, { passive: false });
   }
 
-  if (clientTabsHomeBtn) {
-    clientTabsHomeBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      if (state.currentView === 'bonus-referrals') {
-        tabsState.tabs = tabsState.tabs.filter((tab) => tab.type !== 'bonus-referral-card');
-        tabsState.activeKey = null;
-        renderTabs();
-        updateRightPanel();
-        return;
-      }
-      if (state.currentView === 'bonus-settings') {
-        tabsState.tabs = tabsState.tabs.filter((tab) => tab.type !== 'bonus-settings-brand' && tab.type !== 'bonus-settings-coin' && tab.type !== 'bonus-settings-favorite-categories' && tab.type !== 'bonus-settings-modals');
-        tabsState.activeKey = null;
-        renderTabs();
-        updateRightPanel();
-      }
-    });
-  }
 
   if (elToolbarBackBtn) {
     elToolbarBackBtn.addEventListener('click', () => {
@@ -9211,9 +9403,9 @@
         </div>`;
       }).join('');
   }
-  function buildPromoPhoto(draft){
+  function buildPromoPhoto(draft,alt='Фото промо'){
     return `<div class="promo-inline-photo" data-promo-photo-preview>
-      ${draft.image_url?`<img class="promo-editor-photo" src="${escapeHtml(draft.image_url)}" alt="Фото промо">`:'<div class="promo-photo-empty"><i class="fas fa-image" aria-hidden="true"></i></div>'}
+      ${draft.image_url?`<img class="promo-editor-photo" src="${escapeHtml(draft.image_url)}" alt="${escapeHtml(alt)}">`:'<div class="promo-photo-empty"><i class="fas fa-image" aria-hidden="true"></i></div>'}
       <div class="promo-photo-actions">
         <button class="icon-btn" type="button" data-promo-photo-crop title="Кадрировать" aria-label="Кадрировать"${draft.image_url?'':' disabled'}><i class="fas fa-crop-alt" aria-hidden="true"></i></button>
         <button class="icon-btn" type="button" data-promo-photo-replace title="${draft.image_url?'Заменить':'Загрузить'}" aria-label="${draft.image_url?'Заменить':'Загрузить'}"><i class="fas fa-upload" aria-hidden="true"></i></button>
@@ -9226,28 +9418,50 @@
     const node=elImportantMessagesEditor?.querySelector('[data-promo-photo-preview]');
     if(node && state.importantMessageDraft)node.outerHTML=buildPromoPhoto(state.importantMessageDraft);
   }
-  async function updatePromoPhoto(file){
-    const owner=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey && tab.type==='campaign-source'),cache=promoScope();
-    if(!owner || importantMessagePhotoUploadingIds.has(Number(owner.id)))return;
-    syncImportantMessageDraftFromForm();persistPromoDraft();
-    const id=Number(owner.id),key=owner.key,imageUrl=state.importantMessageDraft?.image_url;
+  async function updatePromoPhoto(file,bonus=false){
+    const level=bonus==='level';
+    const owner=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey && tab.type===(level?'bonus-level':bonus?'bonus-settings-brand':'campaign-source'));
+    const scope=bonus?bonusScope:promoScope,cache=scope();
+    const id=level?owner?.key:bonus?'bonus-cover':Number(owner?.id);
+    if(!owner || importantMessagePhotoUploadingIds.has(id))return;
+    if(!bonus){syncImportantMessageDraftFromForm();persistPromoDraft();}
+    const key=owner.key,imageUrl=level?state.bonusLevelEditorDraft.image_url:bonus?state.bonusDesignDraft.image_url:state.importantMessageDraft?.image_url;
+    const editor=level?$('#bonusLevelPhotoEditor'):bonus?$('#bonusDesignEditor'):elImportantMessagesEditor;
     importantMessagePhotoUploadingIds.add(id);
-    elImportantMessagesEditor.querySelectorAll('.promo-photo-actions button').forEach(button=>button.disabled=true);
+    if(level)delete editor.dataset.photo;
+    editor.querySelectorAll('.promo-photo-actions button').forEach(button=>button.disabled=true);
     try{
       if(!file){
         if(!imageUrl)return;
         const response=await fetch(imageUrl);if(!response.ok)throw new Error('PHOTO_READ_FAILED');
         const blob=await response.blob();file=new File([blob],'promo-photo',{type:blob.type});
       }
-      const cropped=await cropBannerCover(file,{aspectRatio:3/4,outputWidth:1200,title:'Фото промо',cornerRadius:30});
-      if(!cropped || cache.namespace!==promoScope().namespace || !tabsState.tabs.includes(owner))return;
-      const uploaded=await uploadTenantAsset('important_message_image',cropped);
-      if(cache.namespace!==promoScope().namespace || !tabsState.tabs.includes(owner))return;
+      const cropped=await cropBannerCover(file,{aspectRatio:bonus?1:3/4,outputWidth:1200,title:level?'Фото уровня':bonus?'Фон бонусной программы':'Фото промо',cornerRadius:30});
+      if(!cropped || cache.namespace!==scope().namespace || !tabsState.tabs.includes(owner))return;
+      const uploaded=await uploadTenantAsset(bonus?'bonus_modal_image':'important_message_image',cropped);
+      if(cache.namespace!==scope().namespace || !tabsState.tabs.includes(owner))return;
+      if(bonus){
+        if(tabsState.activeKey===key){
+          (level?state.bonusLevelEditorDraft:state.bonusDesignDraft).image_url=uploaded.url;
+          captureBonusDraft(owner);
+        }else if(owner.draft){
+          (level?owner.draft:owner.draft.bonusDesignDraft).image_url=uploaded.url;
+          void persistBonusTabs();
+        }
+        return;
+      }
       owner.sourceDraft={...owner.sourceDraft,image_url:uploaded.url};
       if(tabsState.activeKey===key){state.importantMessageDraft.image_url=uploaded.url;syncPromoPhotoPreview();}
 
     }catch(error){alert('Не удалось подготовить фото: '+error.message);}
-    finally{importantMessagePhotoUploadingIds.delete(id);if(tabsState.activeKey===key)syncPromoPhotoPreview();}
+    finally{
+      importantMessagePhotoUploadingIds.delete(id);
+      if(tabsState.activeKey===key) {
+        if(level)renderBonusLevelPhoto(state.bonusLevelEditorDraft);
+        else if(bonus)renderBonusDesign(true);
+        else syncPromoPhotoPreview();
+      }
+    }
   }
 
   let detachEditorScratch;
@@ -10545,29 +10759,38 @@
     host.querySelector('[data-banner-filter-toggle]').dataset.filterCount=String(['period','content_type','event_type','visitor_type','message_id'].filter(key=>promoEventFilters[key]).length);
     host.querySelector('[data-banner-sort-menu]').innerHTML=[['newest','Сначала новые'],['oldest','Сначала старые']].map(([value,label])=>`<button class="cl-sort-option${promoEventFilters.sort===value?' is-active':''}" type="button" data-banner-table-sort="${value}">${label}</button>`).join('');
   }
+  const bonusEventFilters={q:'',sort:'newest',days:'',kind:''};
+  function activeTableFilters() {
+    if(state.currentView==='bonus-settings')return bonusEventFilters;
+    return isPromoJournalView()?promoEventFilters:state.bannerJournalOpen?bannerEventFilters:bannerListFilters;
+  }
   function syncBannerToolbar(force=false) {
     if(isPromoJournalView()){syncPromoJournalToolbar();return;}
     const host=document.getElementById('bannerToolbarControls');if(!host)return;
-    const visible=state.currentView==='banners';host.classList.toggle('hidden',!visible);
+    const bonus=state.currentView==='bonus-settings';
+    const visible=state.currentView==='banners';host.classList.toggle('hidden',!visible && !bonus);
     elBannersSwitchWrap?.classList.toggle('hidden',!visible || state.bannerJournalOpen===true || state.bannerArchiveOpen===true);
     elBannersPlacementZone?.classList.toggle('hidden',state.bannerArchiveOpen===true);
-    if(!visible)return;
-    const journal=state.bannerJournalOpen===true,filters=journal?bannerEventFilters:bannerListFilters;
-    const filterCount=(journal?['period','content_type','event_type','visitor_type','banner_id']:['content_type','ownership','source']).filter(key=>filters[key]).length;
+    if(!visible && !bonus)return;
+    const journal=bonus || state.bannerJournalOpen===true,filters=activeTableFilters();
+    const filterCount=(bonus?['days','kind']:journal?['period','content_type','event_type','visitor_type','banner_id']:['content_type','ownership','source']).filter(key=>filters[key]).length;
     const filterButton=host.querySelector('[data-banner-filter-toggle]');
     filterButton.dataset.filterCount=String(filterCount);
     filterButton.setAttribute('aria-label',filterCount?`Фильтры: выбрано ${filterCount}`:'Фильтры');
     if(elToolbarText)elToolbarText.textContent=journal?'Журнал событий':state.bannerArchiveOpen?'Архив баннеров':'Баннеры';
     const search=host.querySelector('[data-banner-search]');
     if(document.activeElement!==search)search.value=filters.q;
-    search.placeholder=journal?'Название, имя, телефон, ID':'Поиск по названию';
-    const bannerOptions=[...new Map([...bannerEventOptions,...[...bannerPublishedDrafts.values()].map(item=>({banner_id:item.id,title:item.title}))].map(item=>[item.banner_id,item])).values()];
+    search.placeholder=bonus?'Имя, телефон или заказ':journal?'Название, имя, телефон, ID':'Поиск по названию';
+    const bannerOptions=bonus?[]:[...new Map([...bannerEventOptions,...[...bannerPublishedDrafts.values()].map(item=>({banner_id:item.id,title:item.title}))].map(item=>[item.banner_id,item])).values()];
     const signature=JSON.stringify([journal,filters,bannerOptions]);if(!force && signature===bannerToolbarSignature)return;
     bannerToolbarSignature=signature;
     const types=[['photo','Фото / информация'],['stories','Истории'],['catalog','Товар / подборка'],['subscription','Подписка'],['campaign','Promo']];
     const select=(key,title,options)=>`<label class="field-label">${title}<select class="control" data-banner-table-filter="${key}"><option value="">Все</option>${options.map(([value,label])=>`<option value="${escapeHtml(value)}"${filters[key]===value?' selected':''}>${escapeHtml(label)}</option>`).join('')}</select></label>`;
     let markup=select('content_type','Тип содержимого',types);
-    if(journal){
+    if(bonus){
+      markup=select('kind','Тип события',[['bonus','Бонусы'],['referral','Рефералы']])
+        +select('days','Период',[['1','За сутки'],['7','За неделю'],['30','За месяц']]);
+    }else if(journal){
       markup=select('period','Период',[['today','Сегодня'],['yesterday','Вчера'],['week','Последние 7 дней'],['month','Последние 30 дней'],['custom','Свой диапазон']])+markup;
       if(filters.period==='custom')markup+=`<label class="field-label">С даты<input class="control" type="date" data-banner-table-filter="from" value="${escapeHtml(filters.from)}"></label><label class="field-label">По дату включительно<input class="control" type="date" data-banner-table-filter="to" value="${escapeHtml(filters.to)}"></label>`;
       markup+=select('event_type','Событие',[['view','Просмотр'],['like','Нравится'],['dislike','Не нравится'],['none','Снятие реакции']]);
@@ -10599,6 +10822,7 @@
   function refreshBannerTable() {
     if(isPromoJournalView()){promoJournalGeneration++;promoJournalKey='';syncPromoJournalToolbar();void renderPromoJournal();return;}
     clearTimeout(bannerSearchTimer);
+    if(state.currentView==='bonus-settings'){syncBannerToolbar();void renderBonusSettings();return;}
     if(state.currentView!=='banners')return;
     syncBannerToolbar();
     if(state.bannerJournalOpen)void openBannerJournal().catch(error=>{console.error(error);showToast('Не удалось загрузить события');});
@@ -10624,16 +10848,16 @@
   bannerTableToolbar?.addEventListener('submit',event=>event.preventDefault());
   bannerTableToolbar?.addEventListener('input',event=>{
     if(!event.target.matches('[data-banner-search]'))return;
-    const filters=isPromoJournalView()?promoEventFilters:state.bannerJournalOpen?bannerEventFilters:bannerListFilters;filters.q=event.target.value.trim();
+    const filters=activeTableFilters();filters.q=event.target.value.trim();
     clearTimeout(bannerSearchTimer);bannerSearchTimer=setTimeout(refreshBannerTable,250);
   });
   bannerTableToolbar?.addEventListener('change',event=>{
     const key=event.target.dataset.bannerTableFilter;if(!key)return;
-    const filters=isPromoJournalView()?promoEventFilters:state.bannerJournalOpen?bannerEventFilters:bannerListFilters;filters[key]=event.target.value;
+    const filters=activeTableFilters();filters[key]=event.target.value;
     refreshBannerTable();
   });
   bannerTableToolbar?.addEventListener('click',event=>{
-    const host=bannerTableToolbar,filters=isPromoJournalView()?promoEventFilters:state.bannerJournalOpen?bannerEventFilters:bannerListFilters;
+    const host=bannerTableToolbar,filters=activeTableFilters();
     const searchToggle=event.target.closest('[data-banner-search-toggle]');
     if(searchToggle){const wrap=host.querySelector('[data-banner-search-wrap]'),open=wrap.classList.toggle('is-open');searchToggle.setAttribute('aria-expanded',String(open));const input=host.querySelector('[data-banner-search]');input.tabIndex=open?0:-1;if(open)input.focus();return;}
     const toggle=event.target.closest('[data-banner-filter-toggle],[data-banner-sort-toggle]');
@@ -10764,16 +10988,16 @@
 
   function syncBonusMenuState() {
     if (elBonusCardsBtn) {
-      elBonusCardsBtn.classList.toggle('is-active', state.currentView === 'bonus-cards');
+      elBonusCardsBtn.classList.toggle('is-active', state.currentView === 'bonus-cards' && (state.bonusListMode || 'base') === 'base');
     }
     if (elBonusPaidTariffBtn) {
-      elBonusPaidTariffBtn.classList.remove('is-active');
+      elBonusPaidTariffBtn.classList.toggle('is-active', state.currentView === 'bonus-cards' && state.bonusListMode === 'paid');
     }
     if (elBonusReferralsBtn) {
       elBonusReferralsBtn.classList.toggle('is-active', state.currentView === 'bonus-referrals');
     }
     if (elBonusProgramsBtn) {
-      elBonusProgramsBtn.classList.remove('is-active');
+      elBonusProgramsBtn.classList.toggle('is-active', state.currentView === 'bonus-rewards');
     }
     if (elBonusSettingsNavBtn) {
       elBonusSettingsNavBtn.classList.toggle('is-active', state.currentView === 'bonus-settings');
@@ -10800,36 +11024,10 @@
     return list.find((item) => String(item?.id || '').trim() === targetId) || null;
   }
 
-  function getBonusLevelIndexById(levelId, levels = getCurrentBonusLevels()) {
-    const targetId = String(levelId || '').trim();
-    if (!targetId) return -1;
-    const list = Array.isArray(levels) ? levels : [];
-    return list.findIndex((item) => String(item?.id || '').trim() === targetId);
-  }
-
   function isBonusLevelEditorActive(levelId = state.activeBonusLevelId) {
     const targetId = String(levelId || '').trim();
     if (!targetId) return false;
     return state.bonusCardsEditing === true || String(state.editingBonusLevelId || '').trim() === targetId;
-  }
-
-  function updateBonusLevelInCollections(levelId, updater) {
-    const targetId = String(levelId || '').trim();
-    if (!targetId || typeof updater !== 'function') return null;
-    let appliedLevel = null;
-    const applyList = (list) => sanitizeBonusLevels(
-      (Array.isArray(list) ? list : []).map((item) => {
-        if (String(item?.id || '').trim() !== targetId) return item;
-        const nextItem = updater({ ...item }) || item;
-        appliedLevel = nextItem;
-        return nextItem;
-      })
-    );
-    state.bonusLevelsDraft = applyList(state.bonusLevelsDraft);
-    if (state.bonusCardsEditing !== true) {
-      state.bonusLevels = applyList(state.bonusLevels);
-    }
-    return appliedLevel;
   }
 
   function getActiveBonusLevelForInfo() {
@@ -10844,133 +11042,32 @@
     return getBonusLevelById(activeId, state.bonusLevels) || getBonusLevelById(activeId, state.bonusLevelsDraft);
   }
 
-  function syncBonusLevelTabTitle(levelId, title) {
-    const tabKey = buildTabKey('bonus-level', levelId);
-    const tab = tabsState.tabs.find((item) => item.key === tabKey);
-    if (!tab) return;
-    tab.title = String(title || '').trim() || 'Уровень';
-    renderTabs();
-  }
-
-  function normalizeBonusFlipState(levels = getCurrentBonusLevels()) {
-    const allowedIds = new Set((Array.isArray(levels) ? levels : []).map((level) => String(level?.id || '').trim()).filter(Boolean));
-    state.bonusFlippedLevelIds = new Set(
-      [...(state.bonusFlippedLevelIds || new Set())].filter((id) => allowedIds.has(String(id || '').trim()))
-    );
-    state.bonusAnimatingLevelIds = new Set(
-      [...(state.bonusAnimatingLevelIds || new Set())].filter((id) => allowedIds.has(String(id || '').trim()))
-    );
-  }
-
-  function isBonusLevelFlipped(levelId) {
-    const targetId = String(levelId || '').trim();
-    if (!targetId) return false;
-    return state.bonusFlippedLevelIds.has(targetId);
-  }
-
-  function areAllBonusLevelsFlipped(levels = getCurrentBonusLevels()) {
-    const list = Array.isArray(levels) ? levels : [];
-    if (!list.length) return false;
-    return list.every((level) => isBonusLevelFlipped(level?.id));
-  }
-
-  function markBonusLevelsFlipping(levelIds) {
-    const ids = (Array.isArray(levelIds) ? levelIds : [])
-      .map((id) => String(id || '').trim())
-      .filter(Boolean);
-    if (!ids.length) return;
-    ids.forEach((id) => state.bonusAnimatingLevelIds.add(id));
-    if (state.bonusFlipAnimationTimer) {
-      clearTimeout(state.bonusFlipAnimationTimer);
-      state.bonusFlipAnimationTimer = null;
-    }
-    state.bonusFlipAnimationTimer = setTimeout(() => {
-      state.bonusAnimatingLevelIds.clear();
-      state.bonusFlipAnimationTimer = null;
-      if (state.currentView === 'bonus-cards') {
-        renderBonusLevels();
-      }
-    }, BONUS_LEVEL_FLIP_ANIMATION_MS);
-  }
-
-  function toggleBonusLevelFlip(levelId) {
-    const targetId = String(levelId || '').trim();
-    if (!targetId) return;
-    markBonusLevelsFlipping([targetId]);
-    if (state.bonusFlippedLevelIds.has(targetId)) {
-      state.bonusFlippedLevelIds.delete(targetId);
-    } else {
-      state.bonusFlippedLevelIds.add(targetId);
-    }
-    syncBonusToolbarState();
-    renderBonusLevels();
-  }
-
-  function toggleAllBonusLevelsFlip() {
-    const levels = getCurrentBonusLevels();
-    normalizeBonusFlipState(levels);
-    const shouldFlipAll = !areAllBonusLevelsFlipped(levels);
-    const next = new Set(state.bonusFlippedLevelIds);
-    const affectedIds = [];
-    (Array.isArray(levels) ? levels : []).forEach((level) => {
-      const levelId = String(level?.id || '').trim();
-      if (!levelId) return;
-      affectedIds.push(levelId);
-      if (shouldFlipAll) next.add(levelId);
-      else next.delete(levelId);
-    });
-    markBonusLevelsFlipping(affectedIds);
-    state.bonusFlippedLevelIds = next;
-    syncBonusToolbarState();
-    renderBonusLevels();
-  }
-
   function syncBonusToolbarState() {
     const isBonusCardsView = state.currentView === 'bonus-cards';
     const isBonusReferralsView = state.currentView === 'bonus-referrals';
-    const isBonusSettingsView = state.currentView === 'bonus-settings';
-    const isSubscriptionHistoryView = state.currentView === 'subscription-history';
-    const isSubscriptionSettingsView = state.currentView === 'subscription-settings';
-    const isEditableBonusView = isBonusCardsView || isBonusReferralsView || isBonusSettingsView;
-    if (elBonusPointRateWrap) elBonusPointRateWrap.classList.add('hidden');
-    if (elBonusProgramSwitchWrap) elBonusProgramSwitchWrap.classList.toggle('hidden', !isBonusCardsView);
-    if (elReferralProgramSwitchWrap) elReferralProgramSwitchWrap.classList.toggle('hidden', !isBonusReferralsView);
-    
-    let isEditingCurrent = false;
-    if (isBonusCardsView) isEditingCurrent = state.bonusCardsEditing === true;
-    else if (isBonusReferralsView) isEditingCurrent = state.referralEditing === true;
-    else if (isBonusSettingsView) isEditingCurrent = state.bonusSettingsEditing === true;
-    if (elBonusEditBtn) {
-      elBonusEditBtn.classList.toggle('hidden', isEditingCurrent || !isEditableBonusView || isBonusSettingsView);
-      elBonusEditBtn.setAttribute('title', isBonusReferralsView ? 'Редактировать рефералы' : 'Режим редактирования');
-      elBonusEditBtn.setAttribute('aria-label', isBonusReferralsView ? 'Редактировать рефералы' : 'Режим редактирования');
-      const editIcon = elBonusEditBtn.querySelector('i');
-      if (editIcon && isBonusCardsView) {
-        editIcon.className = 'fas fa-pencil-alt';
-      }
+    const journal = state.currentView === 'bonus-settings';
+    const ready = state.bonusConfigLoaded && !bonusSaving;
+    const rewards = state.currentView === 'bonus-rewards';
+    const settings = $('#bonusTableSettings'), add = $('#bonusTableAdd');
+    if (settings) {
+      settings.classList.toggle('hidden', !(isBonusCardsView || isBonusReferralsView || journal || rewards));
+      settings.disabled = !ready;
     }
-    if (elBonusSettingsEditBtn) {
-      elBonusSettingsEditBtn.classList.toggle('hidden', isEditingCurrent || !isBonusSettingsView);
+    if (add) {
+      add.classList.toggle('hidden', !isBonusCardsView && !rewards);
+      add.disabled = rewards ? bonusSaving : !ready;
+      add.title = rewards ? 'Добавить награду' : 'Добавить уровень';
+      add.setAttribute('aria-label', add.title);
     }
-    if (elBonusEditSaveBtn) elBonusEditSaveBtn.classList.toggle('hidden', !isEditingCurrent);
-    if (elBonusEditCancelBtn) elBonusEditCancelBtn.classList.toggle('hidden', !isEditingCurrent);
+    elBonusProgramSwitchWrap?.classList.toggle('hidden', !isBonusCardsView);
+    elReferralProgramSwitchWrap?.classList.toggle('hidden', !isBonusReferralsView);
     if (elBonusProgramSwitch) {
-      elBonusProgramSwitch.checked = (state.bonusCardsEditing ? state.bonusProgramEnabledDraft : state.bonusProgramEnabled) === true;
-      elBonusProgramSwitch.disabled = !state.bonusCardsEditing;
-    }
-    if (elBonusPointAmountInput) {
-      elBonusPointAmountInput.value = formatBonusPointRateValue(state.bonusCardsEditing ? state.bonusPointAmountDraft : state.bonusPointAmount);
-      resizeBonusPointRateInput(elBonusPointAmountInput);
-      elBonusPointAmountInput.disabled = !state.bonusCardsEditing;
-    }
-    if (elBonusRubleAmountInput) {
-      elBonusRubleAmountInput.value = formatBonusPointRateValue(state.bonusCardsEditing ? state.bonusRubleAmountDraft : state.bonusRubleAmount);
-      resizeBonusPointRateInput(elBonusRubleAmountInput);
-      elBonusRubleAmountInput.disabled = !state.bonusCardsEditing;
+      elBonusProgramSwitch.checked = state.bonusProgramEnabled === true;
+      elBonusProgramSwitch.disabled = !ready;
     }
     if (elReferralProgramSwitch) {
-      elReferralProgramSwitch.checked = (state.referralEditing ? state.referralProgramEnabledDraft : state.referralProgramEnabled) === true;
-      elReferralProgramSwitch.disabled = !state.referralEditing;
+      elReferralProgramSwitch.checked = state.referralProgramEnabled === true;
+      elReferralProgramSwitch.disabled = !ready;
     }
   }
 
@@ -11145,10 +11242,10 @@
     if (!bonusReferralLevelsSettings) return;
     const sourceLevels = state.referralEditing ? state.bonusReferralLevelsDraft : state.bonusReferralLevels;
     const levels = Array.isArray(sourceLevels) ? sourceLevels : [];
-    const isReferralSystemEnabled = (state.referralEditing ? state.referralProgramEnabledDraft : state.referralProgramEnabled) === true;
+    const isReferralSystemEnabled = state.referralProgramEnabled === true;
     const rows = levels
       .map((level, index) => ({ level, index }))
-      .filter(({ index }) => index > 0);
+      .filter(({ index }) => index > 0 && index === Number(activeBonusTab()?.id));
     if (!rows.length) {
       bonusReferralLevelsSettings.innerHTML = '<div class="bonus-referral-level-settings-empty">Уровни не настроены</div>';
       return;
@@ -11208,77 +11305,7 @@
 
   function renderBonusReferralCardInfo() {
     renderBonusReferralRightHome();
-    renderBonusReferralCardPreview();
     renderBonusReferralLevelsSettings();
-  }
-
-  function activateBonusReferralCardTab() {
-    renderBonusReferralCardInfo();
-    renderBonusReferralLevels();
-  }
-
-  function openBonusReferralCardTab() {
-    if (state.currentView !== 'bonus-referrals') {
-      switchView('bonus-referrals');
-    }
-    ensureTab({
-      type: 'bonus-referral-card',
-      id: 'referral-card',
-      title: 'Дизайн карточки',
-      onActivate: activateBonusReferralCardTab,
-    });
-  }
-
-  function openBonusSettingsBrandTab() {
-    if (state.currentView !== 'bonus-settings') {
-      switchView('bonus-settings');
-    }
-    ensureTab({
-      type: 'bonus-settings-brand',
-      id: 'brand',
-      title: 'Название и логотип',
-      onActivate: activateBonusSettingsBrandTab,
-    });
-  }
-
-  function openBonusSettingsCoinTab() {
-    if (state.currentView !== 'bonus-settings') {
-      switchView('bonus-settings');
-    }
-    ensureTab({
-      type: 'bonus-settings-coin',
-      id: 'coin',
-      title: 'Курс и дизайн монеты',
-      onActivate: activateBonusSettingsCoinTab,
-    });
-  }
-
-  function openBonusSettingsFavoriteCategoriesTab() {
-    if (state.currentView !== 'bonus-settings') {
-      switchView('bonus-settings');
-    }
-    ensureTab({
-      type: 'bonus-settings-favorite-categories',
-      id: 'favorite-categories',
-      title: 'Подборки категорий',
-      onActivate: activateBonusSettingsFavoriteCategoriesTab,
-    });
-  }
-
-  function openBonusSettingsModalsTab() {
-    if (state.currentView !== 'bonus-settings') {
-      switchView('bonus-settings');
-    }
-    ensureTab({
-      type: 'bonus-settings-modals',
-      id: 'modals',
-      title: '\u041c\u043e\u0434\u0430\u043b\u044c\u043d\u044b\u0435 \u043e\u043a\u043d\u0430',
-      onActivate: activateBonusSettingsModalsTab,
-    });
-  }
-
-  function activateBonusSettingsModalsTab() {
-    renderBonusSettingsModalsTabContent();
   }
 
   function createDefaultBonusModalSettings() {
@@ -11356,6 +11383,7 @@
           if (!state.bonusSettingsEditing) return;
           state[target.logo + 'Draft'] = '';
           state[target.logo + 'File'] = null;
+          scheduleBonusDraft();
           target.input.value = '';
           target.button.innerHTML = '<i class="fas fa-image" aria-hidden="true"></i>';
           return;
@@ -11364,6 +11392,7 @@
         const item = state.bonusModalSettingsDraft.find((entry) => entry.key === key);
         if (!item) return;
         item.imageUrl = '';
+        scheduleBonusDraft();
         renderBonusSettingsModalsTabContent();
       }
     });
@@ -11406,6 +11435,7 @@
     const item = state.bonusModalSettingsDraft.find((entry) => entry.key === key);
     if (!item) return;
     Object.assign(item, patch);
+    scheduleBonusDraft();
   }
 
   function bindBonusModalSettingsEvents() {
@@ -11421,6 +11451,7 @@
     bonusSettingsModalsWrap.querySelectorAll('[data-bonus-modal-photo-input]').forEach((input) => {
       input.addEventListener('change', async (event) => {
         if (!state.bonusSettingsEditing) return;
+        const owner = activeBonusTab();
         const row = input.closest('[data-bonus-modal-setting]');
         const key = String(row?.getAttribute('data-bonus-modal-setting') || '');
         const file = event.target.files?.[0];
@@ -11429,6 +11460,7 @@
           const blob = await convertSiteMenuIconFileToWebpBlob(file);
           const webpFile = new File([blob], 'bonus-modal-image.webp', { type: 'image/webp' });
           const uploaded = await uploadTenantAsset('bonus_modal_image', webpFile);
+          if (owner !== activeBonusTab()) return;
           updateBonusModalSetting(key, { imageUrl: uploaded.url || '' });
           renderBonusSettingsModalsTabContent();
         } catch (err) {
@@ -11491,11 +11523,6 @@
     bindBonusModalSettingsEvents();
   }
 
-  async function activateBonusSettingsFavoriteCategoriesTab() {
-    await loadCatalogCategories();
-    renderBonusSettingsFavoriteCategoriesTabContent();
-  }
-
   function renderBonusSettingsFavoriteCategoriesTabContent() {
     if (!bonusSettingsFavoriteCategoriesWrap) return;
     
@@ -11508,24 +11535,27 @@
     }
     const isEditing = state.bonusSettingsEditing;
     
+    const unit=state.bonusChangeUnitDraft || 'days';
     let html = `
+      <div class="bonus-level-rules-title">Любимые категории по месяцам</div>
+      <div class="form-row-2">
+        <select class="control" data-favorite-unit aria-label="Период смены категории">
+          ${[['days','Через дни'],['hours','Через часы'],['month','С нового месяца'],['free','Без ограничений']].map(([key,label])=>`<option value="${key}" ${key===unit?'selected':''}>${label}</option>`).join('')}
+        </select>
+        <input class="control" type="number" min="1" max="3650" data-favorite-duration aria-label="Интервал смены" value="${Number(state.bonusChangeValueDraft)||30}" ${['days','hours'].includes(unit)?'':'disabled'}>
+      </div>
       <div class="bonus-settings-favorite-categories-list">
     `;
 
     groups.forEach((group, index) => {
       const selectedIds = getBonusCategoryGroupCategoryIds(group);
       const iconsHtml = renderBonusFavoriteCategoryIconsHtml(selectedIds) || '<div class="bonus-level-range-pill-text">Категории не выбраны</div>';
-      const percentSummary = getBonusCategoryGroupPercentSummary(group);
       html += `
         <div class="field-wrap bonus-level-range-field bonus-level-range-pill--right">
           <div class="bonus-level-rules-title">${escapeHtml(group.title || getBonusCategoryMonthTitle(group.monthNumber))}</div>
           <div class="bonus-level-range-pill bonus-level-favorite-categories-pill">
             <div class="bonus-level-favorite-categories-icons">${iconsHtml}</div>
-            ${percentSummary ? `<div class="bonus-level-range-pill-text">${escapeHtml(percentSummary)}</div>` : ''}
             <div class="bonus-level-range-pill-actions">
-              <button class="bonus-level-range-action-btn" type="button" data-group-info="${index}" title="Подробно">
-                <i class="fas fa-info"></i>
-              </button>
               <button class="bonus-level-range-action-btn" type="button" data-group-edit="${index}" ${isEditing ? '' : 'disabled'} title="Редактировать">
                 <i class="fas fa-ellipsis-h"></i>
               </button>
@@ -11540,19 +11570,22 @@
     `;
     
     bonusSettingsFavoriteCategoriesWrap.innerHTML = html;
+    const duration=bonusSettingsFavoriteCategoriesWrap.querySelector('[data-favorite-duration]');
+    bonusSettingsFavoriteCategoriesWrap.querySelector('[data-favorite-unit]').onchange=event=>{
+      state.bonusChangeUnitDraft=event.target.value;
+      duration.disabled=!['days','hours'].includes(event.target.value);
+      scheduleBonusDraft();
+    };
+    duration.onchange=()=>{
+      duration.value=state.bonusChangeValueDraft=Math.max(1,Math.min(3650,Math.floor(duration.valueAsNumber||1)));
+      scheduleBonusDraft();
+    };
     
     groups.forEach((group, index) => {
       const editBtn = bonusSettingsFavoriteCategoriesWrap.querySelector(`[data-group-edit="${index}"]`);
       if (editBtn && isEditing) {
         editBtn.addEventListener('click', () => {
           openBonusCategoryGroupEditor(index);
-        });
-      }
-      
-      const infoBtn = bonusSettingsFavoriteCategoriesWrap.querySelector(`[data-group-info="${index}"]`);
-      if (infoBtn) {
-        infoBtn.addEventListener('click', (event) => {
-          openBonusCategoryGroupHelpPopover(infoBtn, index);
         });
       }
     });
@@ -11572,19 +11605,6 @@
       html += `<span class="bonus-level-favorite-categories-more">+${ids.length - limit}</span>`;
     }
     return html;
-  }
-
-  function openBonusCategoryGroupHelpPopover(btn, index) {
-    const groups = state.bonusSettingsEditing ? state.bonusCategoryGroupsDraft : state.bonusCategoryGroups;
-    const group = groups[index];
-    if (!group) return;
-    
-    // Using the same formatting function as in levels
-    const content = formatBonusLevelFavoriteCategoriesHelpText(group);
-    
-    if (typeof openBonusLevelHelpPopover === 'function') {
-      openBonusLevelHelpPopover(btn, content);
-    }
   }
 
   async function openBonusCategoryGroupEditor(index) {
@@ -11625,7 +11645,7 @@
 
     const note = document.createElement('div');
     note.className = 'bonus-range-editor-row';
-    note.textContent = 'Выберите категории месяца и укажите доп. кэшбек для каждой категории.';
+    note.textContent = 'Выберите категории, доступные клиентам в этом месяце.';
     shell.appendChild(note);
 
     const categoriesTitle = document.createElement('div');
@@ -11660,9 +11680,6 @@
       categoriesList.innerHTML = categories.map((category) => {
         const categoryId = Number(category?.id || 0);
         const isChecked = selectedCategoryIds.has(categoryId);
-        const percentValue = itemPercentByCategoryId.has(categoryId)
-          ? itemPercentByCategoryId.get(categoryId)
-          : normalizeNumberInputValue(current.favoriteCategoriesBonusPercent, 0);
         const titleText = String(category?.title || `Категория #${categoryId}`).trim();
         const photo = getDiscountEntityPhoto({ type: 'category', id: categoryId });
         const icon = String(category?.icon || '').trim();
@@ -11674,17 +11691,6 @@
             <input type="checkbox" data-bonus-favorite-category-id="${categoryId}" ${isChecked ? 'checked' : ''} />
             ${media}
             <span class="option-picker-title">${escapeHtml(String(category?.title || `Категория #${categoryId}`).trim())}</span>
-            <input
-              class="control bonus-range-editor-input"
-              type="number"
-              min="0"
-              step="0.1"
-              placeholder="%"
-              data-bonus-favorite-category-percent="${categoryId}"
-              value="${escapeHtml(String(percentValue || ''))}"
-              ${isChecked ? '' : 'disabled'}
-              style="width: 92px; min-width: 92px; height: 40px; border-radius: 20px; margin-left: auto;"
-            />
           </label>
         `;
       }).join('');
@@ -11692,15 +11698,10 @@
         categoriesList.querySelectorAll('input[type="checkbox"][data-bonus-favorite-category-id]').forEach((input) => {
           const row = input.closest('.option-picker-row');
           if (row) row.classList.toggle('is-selected', input.checked);
-          const percentInput = row?.querySelector('[data-bonus-favorite-category-percent]');
-          if (percentInput) percentInput.disabled = !input.checked;
         });
       };
       categoriesList.querySelectorAll('input[type="checkbox"][data-bonus-favorite-category-id]').forEach((input) => {
         input.addEventListener('change', syncCategorySelectionUi);
-      });
-      categoriesList.querySelectorAll('input[data-bonus-favorite-category-percent]').forEach((input) => {
-        input.addEventListener('click', (event) => event.stopPropagation());
       });
       selectAllBtn.addEventListener('click', () => {
         categoriesList.querySelectorAll('input[type="checkbox"][data-bonus-favorite-category-id]').forEach((input) => {
@@ -11748,6 +11749,8 @@
         current.favoriteCategoryIds = [];
         current.categoryItems = [];
         current.favoriteCategoriesBonusPercent = 0;
+        renderBonusSettingsFavoriteCategoriesTabContent();
+        scheduleBonusDraft();
         window.AdminBenefitsModal?.hide();
       }
     });
@@ -11762,18 +11765,15 @@
         Array.from(categoriesList.querySelectorAll('input[type="checkbox"][data-bonus-favorite-category-id]:checked'))
           .map((input) => input.getAttribute('data-bonus-favorite-category-id'))
       );
-      const nextItems = nextCategoryIds.map((categoryId) => {
-        const percentInput = categoriesList.querySelector(`[data-bonus-favorite-category-percent="${categoryId}"]`);
-        return {
-          categoryId,
-          bonusPercent: normalizeNumberInputValue(percentInput?.value, 0),
-        };
-      });
+      const nextItems = nextCategoryIds.map(categoryId => ({
+        categoryId, bonusPercent: itemPercentByCategoryId.get(categoryId) || 0
+      }));
 
       current.title = getBonusCategoryMonthTitle(current.monthNumber);
       current.categoryItems = nextItems;
       current.favoriteCategoriesBonusPercent = nextItems.reduce((max, item) => Math.max(max, Number(item.bonusPercent || 0)), 0);
       current.favoriteCategoryIds = nextCategoryIds;
+      scheduleBonusDraft();
       
       renderBonusSettingsFavoriteCategoriesTabContent();
       window.AdminBenefitsModal?.hide();
@@ -12167,6 +12167,7 @@
       `\u041f\u0435\u0440\u0438\u043e\u0434: ${formatPeriod()}`,
       '',
       '\u0423\u0434\u0435\u0440\u0436\u0430\u043d\u0438\u0435 \u0443\u0440\u043e\u0432\u043d\u044f',
+      Number(current.retentionPeriodDays)>0?'Период поддержания · '+current.retentionPeriodDays+' дн.':'Поддержание отключено',
       `\u0422\u0438\u043f: ${retentionStrategy === 'custom' ? '\u0421\u0432\u043e\u0438' : '\u0421\u043e\u0432\u043f\u0430\u0434\u0430\u044e\u0442'}`,
       `\u0421\u0443\u043c\u043c\u0430 \u0437\u0430\u043a\u0430\u0437\u043e\u0432: ${formatMoneyRequirement(retentionAmount)}`,
       `\u041a\u043e\u043b\u0438\u0447\u0435\u0441\u0442\u0432\u043e \u0437\u0430\u043a\u0430\u0437\u043e\u0432: ${formatCountRequirement(retentionOrders)}`,
@@ -12467,13 +12468,6 @@
         tariffPayWithBonus: header.querySelector('#bonusLevelTariffPayWithBonusInput')?.checked === true,
       };
       applyBonusLevelEditorDraftPatch(nextPatch);
-      updateBonusLevelInCollections(current.id, (level) => ({
-        ...level,
-        ...nextPatch,
-      }));
-      if (state.bonusCardsEditing !== true) persistBonusCardsStorageSoon();
-      renderBonusLevels();
-      renderBonusLevelInfo();
       closeBonusLevelTariffEditor();
     });
     actions.appendChild(saveBtn);
@@ -12766,6 +12760,9 @@
       <div class="bonus-level-modal-section-title">
         <span>\u0423\u0441\u043b\u043e\u0432\u0438\u044f \u0443\u0434\u0435\u0440\u0436\u0430\u043d\u0438\u044f \u0443\u0440\u043e\u0432\u043d\u044f</span>
       </div>
+      <label class="field-wrap"><span class="field-label">Поддержание уровня, дней · 0 — не требуется</span>
+        <input type="number" required min="0" max="3650" step="1" class="control" data-retention-period value="${Number(current.retentionPeriodDays)||0}">
+      </label>
       <div class="bonus-level-requirements-top-grid bonus-level-requirements-top-grid--match">
         <div class="field-wrap bonus-level-retention-strategy-field">
           <span class="field-label" for="bonusLevelRetentionStrategyTrigger">\u0423\u0434\u0435\u0440\u0436\u0430\u043d\u0438\u0435</span>
@@ -13124,7 +13121,7 @@
       const isDays = selectedPeriodUnit === 'days';
       if (periodValueWrap) periodValueWrap.classList.toggle('hidden', !isDays);
       if (periodUnitWrap) periodUnitWrap.classList.toggle('hidden', isDays);
-      retentionSection.classList.toggle('hidden', !isDays);
+      retentionSection.classList.remove('hidden');
       if (periodUnitText) periodUnitText.textContent = getPeriodUnitLabel(selectedPeriodUnit);
       periodControls.querySelectorAll('[data-period-unit]').forEach((button) => {
         const isSelected = String(button.dataset.periodUnit || '') === selectedPeriodUnit;
@@ -13300,11 +13297,14 @@
         showBonusLevelRequirementsValidationMessage('\u0417\u0430\u043f\u043e\u043b\u043d\u0438\u0442\u0435 \u0445\u043e\u0442\u044f \u0431\u044b \u043e\u0434\u043d\u043e \u0443\u0441\u043b\u043e\u0432\u0438\u0435.');
         return;
       }
+      const retentionInput=retentionSection.querySelector('[data-retention-period]');
+      if(!retentionInput.checkValidity() || !retentionInput.value){retentionInput.reportValidity();return;}
+      const retentionDays=retentionInput.valueAsNumber;
       if (selectedPeriodUnit === 'days' && periodDays == null) {
         showBonusLevelRequirementsValidationMessage('\u0423\u043a\u0430\u0436\u0438\u0442\u0435 \u043f\u0435\u0440\u0438\u043e\u0434 \u0432 \u0434\u043d\u044f\u0445 \u0438\u043b\u0438 \u0432\u044b\u0431\u0435\u0440\u0438\u0442\u0435 "\u0411\u0435\u0441\u0441\u0440\u043e\u0447\u043d\u043e".');
         return;
       }
-      if (selectedPeriodUnit === 'days' && selectedRetentionStrategy === 'custom') {
+      if (retentionDays>0 && selectedRetentionStrategy === 'custom') {
         if (
           (retentionAmountRaw !== '' && retentionAmount == null)
           || (retentionOrdersRaw !== '' && retentionOrders == null)
@@ -13330,24 +13330,18 @@
         requirementBonusRedeemed: bonusRedeemedFilled ? bonusRedeemed : null,
         requirementMatchCount,
         requirementPeriodDays: selectedPeriodUnit === 'days' ? periodDays : null,
-        retentionStrategy: selectedPeriodUnit === 'days' ? normalizeBonusLevelRetentionStrategy(selectedRetentionStrategy) : 'match',
-        retentionAmount: selectedPeriodUnit === 'days' && selectedRetentionStrategy === 'custom' && retentionAmountFilled ? retentionAmount : null,
+        retentionPeriodDays:retentionDays,
+        retentionStrategy: normalizeBonusLevelRetentionStrategy(selectedRetentionStrategy),
+        retentionAmount: selectedRetentionStrategy === 'custom' && retentionAmountFilled ? retentionAmount : null,
         retentionMode: normalizeBonusLevelRequirementMode(selectedRetentionMode),
-        retentionOrders: selectedPeriodUnit === 'days' && selectedRetentionStrategy === 'custom' && retentionOrdersFilled ? retentionOrders : null,
+        retentionOrders: selectedRetentionStrategy === 'custom' && retentionOrdersFilled ? retentionOrders : null,
         retentionReferralMode: referralRequirementsEnabled ? normalizeBonusLevelRequirementMode(selectedRetentionReferralMode) : 'and',
-        retentionReferrals: referralRequirementsEnabled && selectedPeriodUnit === 'days' && selectedRetentionStrategy === 'custom' && retentionReferralsFilled ? retentionReferrals : null,
-        retentionBonusAccrued: selectedPeriodUnit === 'days' && selectedRetentionStrategy === 'custom' && retentionBonusAccruedFilled ? retentionBonusAccrued : null,
-        retentionBonusRedeemed: selectedPeriodUnit === 'days' && selectedRetentionStrategy === 'custom' && retentionBonusRedeemedFilled ? retentionBonusRedeemed : null,
-        retentionMatchCount: selectedPeriodUnit === 'days' && selectedRetentionStrategy === 'custom' ? retentionMatchCount : requirementMatchCount,
+        retentionReferrals: referralRequirementsEnabled && selectedRetentionStrategy === 'custom' && retentionReferralsFilled ? retentionReferrals : null,
+        retentionBonusAccrued: selectedRetentionStrategy === 'custom' && retentionBonusAccruedFilled ? retentionBonusAccrued : null,
+        retentionBonusRedeemed: selectedRetentionStrategy === 'custom' && retentionBonusRedeemedFilled ? retentionBonusRedeemed : null,
+        retentionMatchCount: selectedRetentionStrategy === 'custom' ? retentionMatchCount : requirementMatchCount,
       };
       applyBonusLevelEditorDraftPatch(nextPatch);
-      updateBonusLevelInCollections(current.id, (level) => ({
-        ...level,
-        ...nextPatch,
-      }));
-      if (state.bonusCardsEditing !== true) persistBonusCardsStorageSoon();
-      renderBonusLevels();
-      renderBonusLevelInfo();
       closeBonusLevelRequirementsEditor();
     });
     actions.appendChild(saveBtn);
@@ -13489,13 +13483,6 @@
       applyBonusLevelEditorDraftPatch({
         orderBonusRanges: nextRows,
       });
-      updateBonusLevelInCollections(current.id, (level) => ({
-        ...level,
-        orderBonusRanges: nextRows,
-      }));
-      if (state.bonusCardsEditing !== true) persistBonusCardsStorageSoon();
-      renderBonusLevels();
-      renderBonusLevelInfo();
       closeBonusLevelRangeEditor();
     });
     actions.appendChild(saveBtn);
@@ -13521,26 +13508,14 @@
     const selectedGroup = getActiveBonusCategoryGroup();
     return {
       group: selectedGroup,
-      bonusPercent: selectedGroup ? normalizeNumberInputValue(selectedGroup.favoriteCategoriesBonusPercent, 0) : 0,
+      bonusPercent: normalizeNumberInputValue(current?.favoriteCategoriesBonusPercent, 0),
       limit: Math.max(0, Math.floor(Number(current?.favoriteCategoriesLimit || 0))),
       categoryIds: selectedGroup ? getBonusCategoryGroupCategoryIds(selectedGroup) : [],
     };
   }
 
   function formatBonusLevelFavoriteCategoryPercentText(level = null) {
-    const { group: selectedGroup } = getBonusLevelFavoriteCategoryConfig(level);
-    const percents = normalizeBonusCategoryGroupItems(
-      selectedGroup?.categoryItems,
-      selectedGroup?.favoriteCategoryIds,
-      selectedGroup?.favoriteCategoriesBonusPercent
-    )
-      .map((item) => normalizeNumberInputValue(item.bonusPercent, 0))
-      .filter((value) => value > 0);
-    if (!percents.length) return '0%';
-    const min = Math.min(...percents);
-    const max = Math.max(...percents);
-    if (Math.abs(max - min) < 0.0001) return `${formatBonusRangePercentValue(max)}%`;
-    return `${formatBonusRangePercentValue(min)}-${formatBonusRangePercentValue(max)}%`;
+    return formatBonusRangePercentValue(getBonusLevelFavoriteCategoryConfig(level).bonusPercent)+'%';
   }
 
   function formatBonusLevelFavoriteCategoriesHelpText(level = null) {
@@ -13746,13 +13721,6 @@
       };
       
       applyBonusLevelEditorDraftPatch(nextPatch);
-      updateBonusLevelInCollections(current.id, (level) => ({
-        ...level,
-        ...nextPatch,
-      }));
-      if (state.bonusCardsEditing !== true) persistBonusCardsStorageSoon();
-      renderBonusLevels();
-      renderBonusLevelInfo();
       closeBonusLevelFavoriteCategoriesEditor();
     });
     actions.appendChild(saveBtn);
@@ -13885,11 +13853,7 @@
       bonusLevelContentColorInput.value = normalizeHexColor(current.contentColor, '#ffffff');
       bonusLevelContentColorInput.disabled = !isEditing;
     }
-    const levelIndex = getBonusLevelIndexById(current.id, state.bonusCardsEditing ? state.bonusLevelsDraft : state.bonusLevels);
-    const accessType = getBaseBonusLevelAccessType(levelIndex >= 0 ? levelIndex : 0);
-    if (current.accessType !== accessType) {
-      current.accessType = accessType;
-    }
+    const accessType = current.accessType;
     if (bonusLevelAccessChips) {
       bonusLevelAccessChips.querySelectorAll('[data-bonus-access-type]').forEach((chip) => {
         const chipAccessType = String(chip.getAttribute('data-bonus-access-type') || '');
@@ -13930,12 +13894,9 @@
       );
       bonusLevelAllowSimultaneousSwitch.disabled = !isEditing;
     }
-    if (bonusLevelReferralBonusField) {
-      bonusLevelReferralBonusField.classList.toggle('hidden', !isReferralSystemEnabled());
-    }
-    if (bonusLevelReferralBonusPercentInput) {
-      bonusLevelReferralBonusPercentInput.value = String(normalizeBonusPercentInputValue(current.referralBonusPercent, 0) || 0);
-      bonusLevelReferralBonusPercentInput.disabled = !isEditing || !isReferralSystemEnabled();
+    if (bonusLevelFavoritePercentInput) {
+      bonusLevelFavoritePercentInput.value = String(current.favoriteCategoriesBonusPercent || 0);
+      bonusLevelFavoritePercentInput.disabled = !isEditing;
     }
     if (bonusLevelFavoriteCategoriesLimitInput) {
       bonusLevelFavoriteCategoriesLimitInput.value = String(Math.max(0, Math.floor(Number(current.favoriteCategoriesLimit || 0))) || 0);
@@ -13969,146 +13930,43 @@
     syncBonusLevelSwatchButtons(current);
     if (bonusLevelInfoEditBtn) {
       bonusLevelInfoEditBtn.classList.toggle('hidden', state.bonusCardsEditing === true);
-      bonusLevelInfoEditBtn.textContent = isEditing ? '\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c' : '\u0420\u0435\u0434\u0430\u043a\u0442\u0438\u0440\u043e\u0432\u0430\u0442\u044c';
     }
     if (!isEditing && bonusLevelTitlePopover) {
       bonusLevelTitlePopover.classList.add('hidden');
     }
-    renderBonusLevelPreview(current);
+    renderBonusLevelPhoto(current);
   }
 
-  function getBonusLevelProgramMeta(level = {}) {
-    const isPaid = level.accessType === 'paid' || level.access_type === 'paid';
-    return {
-      programName: isPaid
-        ? (state.bonusProgramNamePaid || state.bonusProgramNameBase || '')
-        : (state.bonusProgramNameBase || state.bonusProgramNamePaid || ''),
-      programLogo: isPaid ? (state.bonusProgramLogoPaid || '') : (state.bonusProgramLogoBase || ''),
-      levelTitle: String(level.title || '').trim() || 'Уровень',
-    };
-  }
-
-  function buildBonusLevelPreviewTitleHtml(level = {}) {
-    const meta = getBonusLevelProgramMeta(level);
-    const logoHtml = meta.programLogo
-      ? `<img class="bonus-level-preview-title-logo" src="${escapeHtml(meta.programLogo)}" alt="" />`
-      : '';
-    return `${logoHtml}<span class="bonus-level-preview-title-text"><span class="bonus-level-preview-program-name">${escapeHtml(meta.programName)}</span><span class="bonus-level-preview-level-name">${escapeHtml(meta.levelTitle)}</span></span>`;
-  }
-
-  function renderBonusLevelPreview(level = null) {
-    const current = level && typeof level === 'object' ? level : getActiveBonusLevelForInfo();
-    if (!current) return;
-    const previewRoot = bonusLevelInfoWrap instanceof Element ? bonusLevelInfoWrap : clientRightRoot;
-    const previewCard = previewRoot?.querySelector('#bonusLevelPreviewCard') || bonusLevelPreviewCard;
-    const previewMain = previewRoot?.querySelector('#bonusLevelPreviewMain') || bonusLevelPreviewMain;
-    const previewTitle = previewRoot?.querySelector('#bonusLevelPreviewTitle') || bonusLevelPreviewTitle;
-    const previewBonusValue = previewRoot?.querySelector('#bonusLevelPreviewBonusValue') || bonusLevelPreviewBonusValue;
-    const previewCashbackValue = previewRoot?.querySelector('#bonusLevelPreviewCashbackValue') || bonusLevelPreviewCashbackValue;
-    const previewCategorySide = previewRoot?.querySelector('.bonus-level-preview-category-side') || bonusLevelPreviewCategorySide;
-    const previewCategoryCount = previewRoot?.querySelector('#bonusLevelPreviewCategoryCount') || bonusLevelPreviewCategoryCount;
-    const previewCategoryValue = previewRoot?.querySelector('#bonusLevelPreviewCategoryValue') || bonusLevelPreviewCategoryValue;
-    const previewQr = previewRoot?.querySelector('#bonusLevelPreviewQr') || bonusLevelPreviewQr;
-    if (previewTitle) {
-      previewTitle.classList.add('bonus-level-preview-title--stacked');
-      previewTitle.innerHTML = buildBonusLevelPreviewTitleHtml(current);
-      previewTitle.style.color = normalizeHexColor(current.titleColor, '#1f2937');
-      if (current.titleBackgroundEnabled === false) {
-        previewTitle.style.background = 'transparent';
-        previewTitle.style.padding = '0';
-        previewTitle.style.borderRadius = '0';
-      } else {
-        previewTitle.style.background = buildBannerTitleBackgroundColor(
-          current.titleBackgroundColor || '#ffffff',
-          current.titleBackgroundOpacity
-        );
-        previewTitle.style.padding = '2px 10px';
-        previewTitle.style.borderRadius = '999px';
-      }
-      previewTitle.style.display = current.showTitleOnCard === false ? 'none' : 'inline-flex';
-    }
-    if (previewMain) {
-      const labelNode = previewMain.querySelector('.bonus-level-preview-bonus-label');
-      if (labelNode) {
-        labelNode.textContent = state.bonusProgramCoinName || 'Бонусы';
-      }
-    }
-    if (previewBonusValue) {
-      previewBonusValue.innerHTML = `0 ${getBonusCoinIconHtml('1em', '2px')}`;
-    }
-    if (previewCashbackValue) {
-      const cashback = normalizeBonusPercentInputValue(current.cashbackPercent, 1);
-      previewCashbackValue.textContent = `${cashback}%`;
-    }
-    const favoriteCategoryConfig = getBonusLevelFavoriteCategoryConfig(current);
-    const previewCategoryLimit = favoriteCategoryConfig.limit;
-      
-    if (previewCategorySide) {
-      previewCategorySide.classList.toggle('hidden', previewCategoryLimit <= 0);
-    }
-    if (previewCategoryCount) {
-      previewCategoryCount.textContent = String(previewCategoryLimit);
-    }
-    if (previewCategoryValue) {
-      previewCategoryValue.textContent = formatBonusLevelFavoriteCategoryPercentText(current);
-    }
-    if (previewQr) {
-      previewQr.style.display = current.qrEnabled === false ? 'none' : 'flex';
-      previewQr.style.color = '#111827';
-      previewQr.style.background = 'rgba(255,255,255,.94)';
-    }
-    const mainColor = normalizeHexColor(current.mainColor, '#46b13b');
-    const baseColor = normalizeHexColor(current.baseColor, '#1f8d2e');
-    const contentColor = normalizeHexColor(current.contentColor, '#ffffff');
-    if (previewCard) {
-      previewCard.style.background = baseColor;
-    }
-    if (previewMain) {
-      previewMain.style.background = mainColor;
-      previewMain.style.color = contentColor;
-      previewMain.querySelectorAll('.bonus-level-preview-bonus-label, .bonus-level-preview-bonus-value').forEach((node) => {
-        node.style.color = contentColor;
-      });
-      const previewSub = previewCard?.querySelector('.bonus-level-preview-sub');
-      if (previewSub) {
-        previewSub.style.background = 'transparent';
-        previewSub.querySelectorAll('.bonus-level-preview-cashback-icon, .bonus-level-preview-cashback-value, .bonus-level-preview-category-icon, .bonus-level-preview-category-count, .bonus-level-preview-category-value').forEach((node) => {
-          node.style.color = contentColor;
-        });
-      }
-    }
+  function renderBonusLevelPhoto(current) {
+    const host=$('#bonusLevelPhotoEditor');
+    if(!host || !current)return;
+    const busy=importantMessagePhotoUploadingIds.has(tabsState.activeKey);
+    const key=JSON.stringify([current.id,current.image_url,busy]);
+    if(host.dataset.photo===key)return;
+    host.dataset.photo=key;
+    host.innerHTML=buildPromoPhoto(current,'Фото уровня');
+    if(busy)host.querySelectorAll('button').forEach(button=>button.disabled=true);
   }
 
   function applyBonusLevelEditorDraftPatch(patch = {}) {
     const activeId = String(state.activeBonusLevelId || '').trim();
     if (!activeId) return;
-    if (state.bonusCardsEditing === true) {
-      updateBonusLevelInCollections(activeId, (level) => ({
-        ...level,
-        ...patch,
-      }));
-      renderBonusLevelInfo();
-      renderBonusLevels();
-      return;
-    }
     if (String(state.editingBonusLevelId || '').trim() !== activeId) return;
     if (!state.bonusLevelEditorDraft || String(state.bonusLevelEditorDraft.id || '').trim() !== activeId) return;
     state.bonusLevelEditorDraft = {
       ...state.bonusLevelEditorDraft,
       ...patch,
     };
+    scheduleBonusDraft();
     renderBonusLevelInfo();
   }
 
   function saveBonusLevelInfoChanges() {
-    const activeId = String(state.activeBonusLevelId || '').trim();
-    if (!activeId) return;
-    if (String(state.editingBonusLevelId || '').trim() !== activeId) return;
-    const draft = state.bonusLevelEditorDraft && String(state.bonusLevelEditorDraft.id || '').trim() === activeId
-      ? state.bonusLevelEditorDraft
-      : null;
-    if (!draft) return;
-    const levelIndex = getBonusLevelIndexById(activeId, state.bonusLevelsDraft);
+    const activeId = state.activeBonusLevelId;
+    const draft = state.bonusLevelEditorDraft;
+    if (!activeId || draft?.id !== activeId || state.editingBonusLevelId !== activeId) {
+      throw new Error('Не удалось определить редактируемый уровень');
+    }
     const nextLevel = {
       ...draft,
       title: String(draft.title || '').trim() || 'Уровень',
@@ -14119,7 +13977,7 @@
       showTitleOnCard: draft.showTitleOnCard !== false,
       titleBackgroundEnabled: draft.titleBackgroundEnabled !== false,
       qrEnabled: draft.qrEnabled !== false,
-      accessType: getBaseBonusLevelAccessType(levelIndex >= 0 ? levelIndex : 0),
+      accessType: draft.accessType,
       rewardBonusAmount: normalizeNumberInputValue(draft.rewardBonusAmount, 0),
       tariffPrice: normalizeNumberInputValue(draft.tariffPrice, 0),
       tariffDiscountPercent: normalizeBonusPercentInputValue(draft.tariffDiscountPercent, 0),
@@ -14144,7 +14002,7 @@
       lifetimeValue: normalizeBonusLevelTimingValue(draft.lifetimeValue, 0),
       lifetimeUnit: normalizeBonusLevelLifetimeUnit(draft.lifetimeUnit),
       orderBonusRanges: sanitizeBonusRangeRows(draft.orderBonusRanges),
-      favoriteCategoriesBonusPercent: 0,
+      favoriteCategoriesBonusPercent: normalizeBonusPercentInputValue(draft.favoriteCategoriesBonusPercent, 0),
       favoriteCategoriesLimit: normalizeNumberInputValue(draft.favoriteCategoriesLimit, 0),
       favoriteCategoryIds: [],
       favoriteCategoryGroupId: null,
@@ -14163,62 +14021,19 @@
       retentionReferrals: normalizeBonusLevelRequirementValue(draft.retentionReferrals),
       retentionMatchCount: Math.max(1, normalizeNumberInputValue(draft.retentionMatchCount, 1)),
     };
-    updateBonusLevelInCollections(activeId, () => nextLevel);
-    state.bonusAllowRedeemAndAccrue = nextLevel.allowRedeemAndAccrue === true;
-    state.editingBonusLevelId = null;
-    state.bonusLevelEditorDraft = null;
-    syncBonusLevelTabTitle(activeId, nextLevel.title);
-    persistBonusCardsStorageSoon({ allowRedeemAndAccrue: state.bonusAllowRedeemAndAccrue });
-    renderBonusLevels();
-    renderBonusLevelInfo();
+    const levels = state.bonusLevels.slice();
+    const index = levels.findIndex(item => item.id === activeId);
+    if (index === -1) levels.push(nextLevel);
+    else levels[index] = nextLevel;
+    return persistBonusCardsStorage({ levels, allowRedeemAndAccrue: nextLevel.allowRedeemAndAccrue === true });
   }
 
-  function openBonusLevelTab(levelId) {
-    const level = getBonusLevelById(levelId);
+  function openBonusLevelTab(levelId, newLevel = null) {
+    const level = newLevel || getBonusLevelById(levelId);
     if (!level) return;
-    ensureTab({
-      type: 'bonus-level',
-      id: level.id,
-      title: level.title,
-      onActivate: () => activateBonusLevelTab(level.id),
-    });
-  }
-
-  function activateBonusLevelTab(levelId) {
-    const level = getBonusLevelById(levelId);
-    if (!level) return;
-    state.activeBonusLevelId = level.id;
-    if (String(state.editingBonusLevelId || '') !== String(level.id)) {
-      state.editingBonusLevelId = null;
-      state.bonusLevelEditorDraft = null;
-    }
-    renderBonusLevelInfo(level);
-    renderBonusLevels();
-    updateRightPanel();
-  }
-
-  async function deleteActiveBonusLevel() {
-    const activeId = String(state.activeBonusLevelId || '').trim();
-    if (!activeId) return;
-    if (!Array.isArray(state.bonusLevels) || state.bonusLevels.length <= 1) {
-      alert('Нужен минимум один уровень');
-      return;
-    }
-    state.bonusLevelsDraft = sanitizeBonusLevels(
-      state.bonusLevelsDraft.filter((item) => String(item?.id || '').trim() !== activeId)
-    );
-    if (state.bonusCardsEditing !== true) {
-      state.bonusLevels = sanitizeBonusLevels(
-        state.bonusLevels.filter((item) => String(item?.id || '').trim() !== activeId)
-      );
-    }
-    state.bonusFlippedLevelIds.delete(activeId);
-    state.bonusAnimatingLevelIds.delete(activeId);
-    state.editingBonusLevelId = null;
-    state.bonusLevelEditorDraft = null;
-    if (state.bonusCardsEditing !== true) persistBonusCardsStorageSoon();
-    renderBonusLevels();
-    await closeTab(buildTabKey('bonus-level', activeId));
+    const tab = ensureTab({ type:'bonus-level',id:level.id,title:level.title,activate:false,onActivate:activateBonusDraft });
+    if (newLevel) tab.newLevel = newLevel;
+    ensureTab(tab);
   }
 
   function getBonusLevelTitleInputWidth(title) {
@@ -14260,6 +14075,9 @@
     const level = {
       ...fallbackLevel,
       ...clonedSource,
+      image_url: null,
+      referralBonusPercent: 0,
+      orderBonusRanges: [],
       id: `level_${Date.now()}_${nextIndex}`,
       title: `${nextIndex}-й ур.`,
     };
@@ -14268,250 +14086,54 @@
     return sanitizeBonusLevels([level], { withDefaults: false })[0] || level;
   }
 
+  function bonusTable(host, columns, rows, append = false) {
+    if (!host) return;
+    if (!host.querySelector('table')) {
+      host.innerHTML = '<table class="settings-print-api-table"><thead><tr>' +
+        columns.map(label => '<th>'+label+'</th>').join('') + '</tr></thead><tbody></tbody></table>';
+    }
+    const body = host.querySelector('tbody');
+    const old = new Map([...body.rows].map(row => [row.dataset.key,row]));
+    let position = 0;
+    for (const item of rows) {
+      const key = String(item.key);
+      const row = old.get(key) || document.createElement('tr');
+      old.delete(key);
+      row.dataset.key = key;
+      row.style.cursor = 'pointer';
+      row.tabIndex = 0;
+      row.onclick = item.open;
+      row.onkeydown = e => { if (e.key === 'Enter') item.open(); };
+      const html = item.cells.map(value => '<td>'+escapeHtml(String(value ?? '—'))+'</td>').join('');
+      if (row._html !== html) { row.innerHTML = html; row._html = html; }
+      if (append) { if (!row.parentNode) body.append(row); }
+      else if (body.rows[position++] !== row) body.insertBefore(row, body.rows[position-1] || null);
+    }
+    if (!append) old.forEach(row => row.remove());
+    host.querySelector('.empty-hint')?.remove();
+    if (!body.rows.length) host.insertAdjacentHTML('beforeend','<div class="empty-hint">Нет записей</div>');
+  }
+
   function renderBonusLevels() {
-    if (!elBonusLevelsTrack) return;
-    elBonusLevelsTrack.innerHTML = '';
-
-    const levels = state.bonusCardsEditing ? state.bonusLevelsDraft : state.bonusLevels;
-    normalizeBonusFlipState(levels);
-    levels.forEach((level, index) => {
-      const levelId = String(level?.id || '').trim() || `level_${index + 1}`;
-      const isFlipped = isBonusLevelFlipped(levelId);
-      const isFlipping = state.bonusAnimatingLevelIds.has(levelId);
-      const isActive = String(state.activeBonusLevelId || '') === levelId;
-      const isEditing = state.bonusCardsEditing === true;
-      const mainColor = normalizeHexColor(level.mainColor ?? level.designColor, '#46b13b');
-      const baseColor = normalizeHexColor(level.baseColor, '#1f8d2e');
-      const contentColor = normalizeHexColor(level.contentColor, '#ffffff');
-      const cashbackValue = normalizeBonusPercentInputValue(level.cashbackPercent, 1);
-      const favoriteCategoryConfig = getBonusLevelFavoriteCategoryConfig(level);
-      const favoriteCategoryBonus = formatBonusLevelFavoriteCategoryPercentText(level);
-      const favoriteCategoryLimit = favoriteCategoryConfig.limit;
-      const card = document.createElement('div');
-      card.className = `banner-placement-card bonus-level-card${isActive ? ' is-active' : ''}${isFlipped ? ' is-flipped' : ''}${isFlipping ? ' is-flipping' : ''}`;
-      card.dataset.bonusLevelId = levelId;
-      card.innerHTML = `
-        <div class="bonus-level-flip-scene">
-          <div class="bonus-level-flip-inner">
-            <div class="bonus-level-face bonus-level-face--front">
-              <div class="bonus-level-preview-card" style="background:${escapeHtml(baseColor)};">
-                <div class="bonus-level-preview-main" style="background:${escapeHtml(mainColor)};color:${escapeHtml(contentColor)};">
-                  ${
-                    isEditing
-                      ? `<input class="control bonus-level-field bonus-level-title-input" type="text" data-bonus-level-index="${index}" data-bonus-level-field="title" value="${escapeHtml(level.title)}" style="width:${escapeHtml(getBonusLevelTitleInputWidth(level.title))};" />`
-                      : `<div class="bonus-level-preview-title bonus-level-preview-title--stacked">${buildBonusLevelPreviewTitleHtml(level)}</div>`
-                  }
-                  <div class="bonus-level-preview-bonus-label">${escapeHtml(state.bonusProgramCoinName || 'Бонусы')}</div>
-                  <div class="bonus-level-preview-bonus-value">0 ${getBonusCoinIconHtml('1em', '2px')}</div>
-                  <div class="bonus-level-preview-qr"><span>QR</span></div>
-                </div>
-                <div class="bonus-level-preview-sub" style="color:${escapeHtml(contentColor)};">
-                  <div class="bonus-level-preview-cashback-side">
-                    <div class="bonus-level-preview-cashback-icon" style="color:${escapeHtml(contentColor)};"><i class="fas fa-undo-alt"></i></div>
-                    <div class="bonus-level-preview-cashback-value" style="color:${escapeHtml(contentColor)};">${escapeHtml(`${cashbackValue}%`)}</div>
-                  </div>
-                  <div class="bonus-level-preview-category-side${favoriteCategoryLimit > 0 ? '' : ' hidden'}">
-                    <div class="bonus-level-preview-category-icon" style="color:${escapeHtml(contentColor)};" aria-hidden="true">
-                      <span></span><span></span><span></span><span></span>
-                      <div class="bonus-level-preview-category-count" style="color:${escapeHtml(contentColor)};">${escapeHtml(String(favoriteCategoryLimit))}</div>
-                    </div>
-                    <div class="bonus-level-preview-category-value" style="color:${escapeHtml(contentColor)};">${escapeHtml(favoriteCategoryBonus)}</div>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="bonus-level-face bonus-level-face--back">
-              <div class="bonus-level-back-head">Условия</div>
-              <div class="bonus-level-back-grid">
-                <label class="bonus-level-back-field">
-                  <span>Мин. сумма, ₽</span>
-                  <input class="control bonus-level-field" type="number" min="0" step="1" data-bonus-level-index="${index}" data-bonus-level-field="minSpent" value="${escapeHtml(String(level.minSpent || 0))}" ${isEditing ? '' : 'disabled'} />
-                </label>
-                <label class="bonus-level-back-field">
-                  <span>Мин. заказов</span>
-                  <input class="control bonus-level-field" type="number" min="0" step="1" data-bonus-level-index="${index}" data-bonus-level-field="minOrders" value="${escapeHtml(String(level.minOrders || 0))}" ${isEditing ? '' : 'disabled'} />
-                </label>
-              </div>
-            </div>
-          </div>
-        </div>
-      `;
-      const titleNode = card.querySelector('.bonus-level-face--front .bonus-level-preview-title');
-      if (titleNode) {
-        titleNode.style.color = String(level.titleColor || '#1f2937');
-        if (level.titleBackgroundEnabled !== false) {
-          titleNode.style.background = buildBannerTitleBackgroundColor(level.titleBackgroundColor || '#ffffff', level.titleBackgroundOpacity);
-          titleNode.style.padding = '2px 10px';
-          titleNode.style.borderRadius = '999px';
-        } else {
-          titleNode.style.background = 'transparent';
-          titleNode.style.padding = '0';
-          titleNode.style.borderRadius = '0';
-        }
-        if (level.showTitleOnCard === false) {
-          titleNode.style.display = 'none';
-        } else {
-          titleNode.style.display = '';
-        }
-      }
-      card.addEventListener('click', (event) => {
-        if (event.target.closest('.bonus-level-field')) return;
-        openBonusLevelTab(levelId);
-      });
-      card.addEventListener('keydown', (event) => {
-        if (event.key !== 'Enter' && event.key !== ' ') return;
-        if (event.target.closest('.bonus-level-field')) return;
-        event.preventDefault();
-        openBonusLevelTab(levelId);
-      });
-      card.setAttribute('role', 'button');
-      card.setAttribute('tabindex', '0');
-      elBonusLevelsTrack.appendChild(card);
-    });
-
-    const shouldShowAddCard = state.bonusCardsEditing || levels.length === 0;
-    if (shouldShowAddCard) {
-      const addCard = document.createElement('button');
-      addCard.type = 'button';
-      addCard.className = 'banner-placement-card bonus-level-add-card';
-      addCard.setAttribute('aria-label', 'Добавить уровень');
-      addCard.title = 'Добавить уровень';
-      addCard.innerHTML = `
-        <div class="bonus-level-preview-card bonus-level-add-preview-card">
-          <div class="bonus-level-preview-main">
-            <div class="bonus-level-preview-title">\u041d\u043e\u0432\u044b\u0439 \u0443\u0440\u043e\u0432\u0435\u043d\u044c</div>
-          </div>
-          <div class="bonus-level-preview-sub">
-            <div class="bonus-level-add-action">
-              <span class="bonus-level-add-action-icon"><i class="fas fa-plus" aria-hidden="true"></i></span>
-              <span>\u0414\u043e\u0431\u0430\u0432\u0438\u0442\u044c</span>
-            </div>
-          </div>
-        </div>
-      `;
-      addCard.addEventListener('click', () => {
-        if (!state.bonusCardsEditing) {
-          enterBonusCardsEditMode();
-        }
-        const draftLevels = Array.isArray(state.bonusLevelsDraft) ? state.bonusLevelsDraft : [];
-        const nextLevel = buildNewBonusLevelDraft(draftLevels);
-        const next = [...draftLevels, nextLevel];
-        state.bonusLevelsDraft = sanitizeBonusLevels(next);
-        renderBonusLevels();
-      });
-      elBonusLevelsTrack.appendChild(addCard);
-    }
-
-    requestAnimationFrame(() => {
-      renderBonusLevelsScale(levels.length);
-    });
+    if (state.currentView !== 'bonus-cards' || !state.bonusConfigLoaded) return;
+    const mode = state.bonusListMode || 'base';
+    const levels = state.bonusLevels.filter(level => (level.accessType === 'paid') === (mode === 'paid'));
+    bonusTable($('#bonusLevelTable'), ['Уровень','Условия','Кешбэк','Списание','Категории','Статус'], levels.map(level => ({
+      key:level.id, open:() => openBonusLevelTab(level.id),
+      cells:[level.title,level.accessType === 'paid' ? formatBonusLevelTariffSummary(level) :
+        level.accessType === 'join' ? 'Вступление' : formatBonusLevelRequirementsSummary(level),
+        level.cashbackPercent+'%',level.redeemPercent+'%',level.favoriteCategoriesBonusPercent+'%',level.isActive?'Включён':'Выключен']
+    })));
   }
 
-  function renderBonusLevelsScale(levelCount = 0) {
-    if (!elBonusLevelsScale || !elBonusLevelsScalePoints) return;
-    const safeCount = Math.max(0, Number(levelCount) || 0);
-    elBonusLevelsScalePoints.innerHTML = '';
-    elBonusLevelsScale.classList.toggle('is-editing', state.bonusCardsEditing === true);
-    const cards = Array.from(elBonusLevelsTrack.querySelectorAll('.banner-placement-card'));
-    const scaleRect = elBonusLevelsScale.getBoundingClientRect();
-    const hasLayout = cards.length > 0 && scaleRect.width > 0;
-    const cardRects = hasLayout ? cards.map((card) => card.getBoundingClientRect()) : [];
-    const fallbackStart = 20;
-    const fallbackEnd = Math.max(fallbackStart, scaleRect.width - 20);
-    const start = cardRects.length ? cardRects[0].left - scaleRect.left : fallbackStart;
-    const end = cardRects.length ? cardRects[cardRects.length - 1].right - scaleRect.left : fallbackEnd;
-    elBonusLevelsScale.style.setProperty('--bonus-scale-start', `${Math.max(0, start)}px`);
-    elBonusLevelsScale.style.setProperty('--bonus-scale-end', `${Math.max(0, end)}px`);
-
-    const baseLevelsCount = Math.max(0, safeCount);
-    cardRects.forEach((rect, idx) => {
-      const pointX = rect.left - scaleRect.left;
-      const point = document.createElement('span');
-      const isAddPoint = state.bonusCardsEditing && idx >= baseLevelsCount;
-      point.className = `bonus-levels-scale-point${isAddPoint ? ' is-add' : ''}`;
-      point.title = isAddPoint ? 'Добавить уровень' : `Уровень ${idx + 1}`;
-      point.style.left = `${pointX}px`;
-      if (isAddPoint) point.innerHTML = '<i class="fas fa-plus"></i>';
-      elBonusLevelsScalePoints.appendChild(point);
-    });
-  }
-
-  function renderBonusClientsList() {
-    if (!elBonusClientsList) return;
-    elBonusClientsList.innerHTML = '';
-    const events = Array.isArray(state.bonusClientEvents) ? state.bonusClientEvents : [];
-    if (!events.length) {
-      if (elBonusClientsEmptyHint) elBonusClientsEmptyHint.classList.remove('hidden');
-      if (elBonusHistoryPagination) {
-        elBonusHistoryPagination.classList.add('hidden');
-        elBonusHistoryPagination.innerHTML = '';
-      }
-      return;
-    }
-    if (elBonusClientsEmptyHint) elBonusClientsEmptyHint.classList.add('hidden');
-
-    const totalPages = Math.max(1, Math.ceil(events.length / BONUS_HISTORY_PAGE_SIZE));
-    state.bonusHistoryPage = Math.min(Math.max(1, Number(state.bonusHistoryPage || 1)), totalPages);
-    const pageStart = (state.bonusHistoryPage - 1) * BONUS_HISTORY_PAGE_SIZE;
-    const pageEvents = events.slice(pageStart, pageStart + BONUS_HISTORY_PAGE_SIZE);
-    const eventIconMap = {
-      join: 'fa-user-check',
-      level_up: 'fa-arrow-up',
-      level_down: 'fa-arrow-down',
-      accrual: 'fa-plus',
-      redeem: 'fa-minus',
-      expire: 'fa-hourglass-end',
-      adjustment: 'fa-pen',
-    };
-
-    pageEvents.forEach((eventItem) => {
-      const type = String(eventItem.type || 'status').trim();
-      const typeClass = type.replace(/[^a-z0-9_-]/gi, '');
-      const icon = eventIconMap[type] || 'fa-history';
-      const amount = Number(eventItem.amount);
-      const amountText = Number.isFinite(amount) && amount !== 0
-        ? `${amount > 0 ? '+' : ''}${amount.toLocaleString('ru-RU')} бонусов`
-        : '';
-      const balance = Number(eventItem.balance);
-      const balanceText = Number.isFinite(balance)
-        ? `Баланс: ${balance.toLocaleString('ru-RU')}`
-        : '';
-      const metaParts = [eventItem.phone, amountText, balanceText].filter((part) => String(part || '').trim());
-      const row = document.createElement('div');
-      row.className = `order-row bonus-history-row bonus-history-row--${typeClass || 'status'}`;
-      row.innerHTML = `
-        <div class="order-icon"><i class="fas ${escapeHtml(icon)}"></i></div>
-        <div class="order-mid">
-          <strong class="customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(eventItem.clientPhoto)}${escapeHtml(eventItem.clientName)}</strong>
-          <div class="muted">${escapeHtml(eventItem.action)} • ${escapeHtml(eventItem.status)}</div>
-          <div class="muted">${escapeHtml(metaParts.join(' • '))}</div>
-        </div>
-        <div class="order-actions">
-          <div class="pill" style="padding:6px 10px;font-size:12px;height:32px;display:flex;align-items:center;">${escapeHtml(eventItem.at)}</div>
-        </div>
-      `;
-      elBonusClientsList.appendChild(row);
-    });
-
-    if (!elBonusHistoryPagination) return;
-    if (totalPages <= 1) {
-      elBonusHistoryPagination.classList.add('hidden');
-      elBonusHistoryPagination.innerHTML = '';
-      return;
-    }
-    elBonusHistoryPagination.classList.remove('hidden');
-    elBonusHistoryPagination.innerHTML = `
-      <button type="button" class="bonus-history-page-btn" data-bonus-history-page="${state.bonusHistoryPage - 1}" ${state.bonusHistoryPage <= 1 ? 'disabled' : ''}>Назад</button>
-      <span class="bonus-history-page-text">${state.bonusHistoryPage} / ${totalPages}</span>
-      <button type="button" class="bonus-history-page-btn" data-bonus-history-page="${state.bonusHistoryPage + 1}" ${state.bonusHistoryPage >= totalPages ? 'disabled' : ''}>Вперёд</button>
-    `;
-    elBonusHistoryPagination.querySelectorAll('[data-bonus-history-page]').forEach((button) => {
-      button.addEventListener('click', () => {
-        const nextPage = Number(button.getAttribute('data-bonus-history-page') || 1);
-        state.bonusHistoryPage = Math.min(Math.max(1, nextPage), totalPages);
-        renderBonusClientsList();
-      });
-    });
+  function renderBonusReferralLevels() {
+    if (state.currentView !== 'bonus-referrals' || !state.bonusConfigLoaded) return;
+    bonusTable($('#bonusReferralTable'), ['Название','Вознаграждение','Статус'], state.bonusReferralLevels.map((level,index) => ({
+      key:index, cells:index ? [level.title,formatBonusReferralPercentValue(level.percent)+'%',level.enabled?'Включён':'Выключен'] :
+        ['Карточка рефералов','Оформление и приглашение',state.referralProgramEnabled?'Включена':'Выключена'],
+      open:() => ensureTab({ type:'bonus-referral-card',id:index ? String(index) : 'referral-card',
+        title:index ? level.title : 'Карточка рефералов',onActivate:activateBonusDraft })
+    })));
   }
 
   function normalizeBonusReferralRewardValue(value, fallback = 0) {
@@ -14595,270 +14217,119 @@
     renderBonusReferralCardPreview();
   }
 
-  function renderBonusSettings() {
-    const elContainer = $('[data-view-content="bonus-settings"]');
-    if (!elContainer) return;
-    
-    elContainer.innerHTML = `
-      <div class="bonus-settings-content">
-        <div class="orders-list settings-cards">
-          <button class="settings-home-card settings-card" id="bonusSettingsBrandCard" type="button">
-            <div class="product-avatar"><i class="fas fa-id-card"></i></div>
-            <div class="order-col">
-              <div class="product-title">Название и логотип</div>
-              <div class="muted">Настройка отображения в приложении</div>
-            </div>
-            <div class="order-col"></div>
-          </button>
-          <button class="settings-home-card settings-card" id="bonusSettingsCoinCard" type="button">
-            <div class="product-avatar"><i class="fas fa-coins"></i></div>
-            <div class="order-col">
-              <div class="product-title">Курс бонусов и дизайн монеты</div>
-              <div class="muted">Настройка курса и иконки бонусов</div>
-            </div>
-            <div class="order-col"></div>
-          </button>
-          <button class="settings-home-card settings-card" id="bonusSettingsFavoriteCategoriesCard" type="button">
-            <div class="product-avatar"><i class="fas fa-layer-group"></i></div>
-            <div class="order-col">
-              <div class="product-title">Подборки категорий</div>
-              <div class="muted">Месячные подборки категорий для бонусов</div>
-            </div>
-            <div class="order-col"></div>
-          </button>
-          <button class="settings-home-card settings-card" id="bonusSettingsModalsCard" type="button">
-            <div class="product-avatar"><i class="fas fa-window-restore"></i></div>
-            <div class="order-col">
-              <div class="product-title">${'\u041c\u043e\u0434\u0430\u043b\u044c\u043d\u044b\u0435 \u043e\u043a\u043d\u0430'}</div>
-              <div class="muted">${'\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u043c\u043e\u0434\u0430\u043b\u043e\u043a \u0431\u043e\u043d\u0443\u0441\u043d\u043e\u0439 \u043f\u0440\u043e\u0433\u0440\u0430\u043c\u043c\u044b'}</div>
-            </div>
-            <div class="order-col"></div>
-          </button>
-        </div>
-      </div>
-    `;
-
-    const brandCard = elContainer.querySelector('#bonusSettingsBrandCard');
-    if (brandCard) {
-      brandCard.addEventListener('click', () => {
-        openBonusSettingsBrandTab();
-      });
-    }
-
-    const coinCard = elContainer.querySelector('#bonusSettingsCoinCard');
-    if (coinCard) {
-      coinCard.addEventListener('click', () => {
-        openBonusSettingsCoinTab();
-      });
-    }
-
-    const favoriteCategoriesCard = elContainer.querySelector('#bonusSettingsFavoriteCategoriesCard');
-    if (favoriteCategoriesCard) {
-      favoriteCategoriesCard.addEventListener('click', () => {
-        openBonusSettingsFavoriteCategoriesTab();
-      });
-    }
-
-    const modalsCard = elContainer.querySelector('#bonusSettingsModalsCard');
-    if (modalsCard) {
-      modalsCard.addEventListener('click', () => {
-        openBonusSettingsModalsTab();
-      });
-    }
+  function bonusEventRow(event) {
+    const labels = {level_up:'Повышение уровня',referral_accrual:'Реферальное начисление',registration:'Регистрация по ссылке',first_purchase:'Оплачен первый заказ',level_percent:'Награда за заказ',
+      accrual:'Начисление',accrue:'Начисление',redeem:'Списание',redemption:'Списание',reserve:'Резервирование',
+      release:'Снятие резерва',refund:'Возврат',adjustment:'Корректировка',expire:'Сгорание',reversal:'Отмена'};
+    const reason = String(event.reason || '').split(':').pop().replace(/^bonus_/,'');
+    const title = labels[reason] || labels[event.type] || event.type;
+    const date = new Date(event.created_at).toLocaleString('ru-RU');
+    const amount = event.amount == null ? '—' : Number(event.amount).toLocaleString('ru-RU');
+    const client = [event.customer_name,event.customer_phone].filter(Boolean).join(' ');
+    const inviter = [event.inviter_name,event.inviter_phone].filter(Boolean).join(' ');
+    const fields = [['Дата',date],['Клиент',client],['Пригласил',inviter],['Событие',title],
+      ['Заказ',event.order_id],['Уровень',event.level_title],['Бонусы',amount],['Баланс',event.balance_after],['Причина',event.reason]];
+    return { key:event.event_key,cells:[date,client,title,inviter || '—',amount,event.balance_after],
+      open:() => ensureTab({type:'bonus-event',id:event.event_key,title,retainedView:'bonus-settings',onActivate:() => {
+        $('#bonusEventDetails').innerHTML = fields.filter(([,v]) => v != null && v !== '').map(([label,v]) =>
+          '<p><b>'+label+'</b><br>'+escapeHtml(String(v))+'</p>').join('');
+      }}) };
   }
 
-
-  function renderBonusSettingsRightPanel() {
-    const elTabsContainer = $('#bonusSettingsTabs');
-    const elContentContainer = $('#bonusSettingsTabContent');
-    if (!elTabsContainer || !elContentContainer) return;
-
-    const currentTab = state.bonusSettingsTab || 'general';
-    
-    // Обновляем активную вкладку
-    elTabsContainer.querySelectorAll('.bonus-settings-tab').forEach(btn => {
-      btn.classList.toggle('is-active', btn.dataset.tab === currentTab);
-    });
-
-    // Отрисовываем контент вкладки
-    if (currentTab === 'general') {
-      elContentContainer.innerHTML = `
-        <div class="bonus-settings-group">
-          <div class="bonus-settings-group-title">Общие параметры</div>
-          <div class="bonus-settings-field">
-            <label class="switch">
-              <input class="switch-input" type="checkbox" ${state.bonusProgramEnabled ? 'checked' : ''} disabled>
-              <span class="switch-ui"></span>
-              <span class="switch-text">Бонусная программа активна</span>
-            </label>
-          </div>
-        </div>
-      `;
-    } else {
-      elContentContainer.innerHTML = `
-        <div class="empty-state">
-          <div class="empty-icon"><i class="fas fa-tools"></i></div>
-          <div class="empty-title">Раздел в разработке</div>
-          <div class="empty-text">Настройки для "${currentTab}" появятся здесь позже.</div>
-        </div>
-      `;
-    }
-  }
-
-  function renderBonusReferralLevels() {
-    if (!elBonusReferralLevelsTrack) return;
-    elBonusReferralLevelsTrack.innerHTML = '';
-    const sourceLevels = state.referralEditing ? state.bonusReferralLevelsDraft : state.bonusReferralLevels;
-    const levels = Array.isArray(sourceLevels) ? sourceLevels : [];
-    const isReferralSystemEnabled = (state.referralEditing ? state.referralProgramEnabledDraft : state.referralProgramEnabled) === true;
-    levels.forEach((level, index) => {
-      const card = document.createElement('div');
-      if (index === 0) {
-        const tabKey = buildTabKey('bonus-referral-card', 'referral-card');
-        card.className = `banner-placement-card bonus-referral-level-card bonus-referral-program-card${isReferralSystemEnabled ? '' : ' is-disabled'}${tabsState.activeKey === tabKey ? ' is-active' : ''}`;
-        card.dataset.referralLevelIndex = String(index);
-        card.setAttribute('role', 'button');
-        card.setAttribute('tabindex', '0');
-        card.innerHTML = renderBonusReferralCardFaceHtml();
-        elBonusReferralLevelsTrack.appendChild(card);
-        if (index < levels.length - 1) {
-          const arrow = document.createElement('div');
-          arrow.className = 'bonus-referral-level-arrow';
-          arrow.innerHTML = '<i class="fas fa-arrow-right" aria-hidden="true"></i>';
-          elBonusReferralLevelsTrack.appendChild(arrow);
+  let bonusJournalGeneration = 0;
+  async function renderBonusSettings(cursor = null, live = false) {
+    if (state.currentView !== 'bonus-settings') return;
+    const host = $('#bonusEventTable');
+    const {kind,days,q,sort}=bonusEventFilters;
+    const params = new URLSearchParams({kind,days,search:q,sort});
+    const cache = bonusScope(), generation = ++bonusJournalGeneration;
+    const current = () => generation === bonusJournalGeneration && state.currentView === 'bonus-settings' && cache.namespace === bonusScope().namespace;
+    const cacheable = sort === 'newest' && !cursor && !params.get('search') && !params.get('days') && !params.get('kind');
+    if (cursor) { params.set('before',cursor.stamp); params.set('cursor',cursor.event_key); }
+    const draw = data => {
+      const rows = data.events.map(bonusEventRow);
+      if (live && host.querySelector('tbody')?.rows.length > 100) {
+        const body = host.querySelector('tbody');
+        const anchor = body.firstElementChild;
+        bonusTable(host,[],rows,true);
+        if (sort === 'oldest') return;
+        const byKey = new Map([...body.rows].map(row => [row.dataset.key,row]));
+        for (const row of rows) {
+          if (row.key === anchor.dataset.key) break;
+          body.insertBefore(byKey.get(row.key),anchor);
         }
         return;
       }
-      const isLevelEnabled = index === 0 ? true : level.enabled === true;
-      const isEnabled = isReferralSystemEnabled && isLevelEnabled;
-      const percent = normalizeBonusReferralPercentValue(level.percent ?? String(level.reward || '').replace(/[^\d.,]/g, ''), 0);
-      const levelTitle = index > 0 ? `${index}-й уровень` : '';
-      card.className = `banner-placement-card bonus-referral-level-card${isEnabled ? '' : ' is-disabled'}`;
-      card.dataset.referralLevelIndex = String(index);
-      card.innerHTML = `
-        ${index > 0 ? `
-          <div class="bonus-referral-level-head">
-            <span>${escapeHtml(levelTitle)}</span>
-          </div>
-        ` : ''}
-        <div class="bonus-referral-level-main">
-          <div class="bonus-referral-level-icon"><i class="fas fa-user-plus" aria-hidden="true"></i></div>
-        </div>
-        ${index > 0 ? `
-          <div class="bonus-referral-percent-view">
-            <strong>${escapeHtml(formatBonusReferralPercentValue(percent))}</strong>
-            <span>%</span>
-          </div>
-        ` : ''}
-      `;
-      elBonusReferralLevelsTrack.appendChild(card);
-      if (index < levels.length - 1) {
-        const arrow = document.createElement('div');
-        arrow.className = 'bonus-referral-level-arrow';
-        arrow.innerHTML = '<i class="fas fa-arrow-right" aria-hidden="true"></i>';
-        elBonusReferralLevelsTrack.appendChild(arrow);
+      bonusTable(host,['Дата','Клиент','Событие','Пригласил','Бонусы','Баланс'],rows,!!cursor);
+      host.querySelector('button')?.remove();
+      if (data.has_more) {
+        const more = document.createElement('button');
+        more.className = 'btn';
+        more.textContent = 'Показать ещё';
+        more.onclick = () => renderBonusSettings(data.events.at(-1));
+        host.append(more);
+      }
+    };
+    try {
+      if (cacheable && !live) {
+        const saved = await cache.get('journal');
+        if (!current()) return;
+        if (saved) draw(saved);
+      }
+      const data = await apiJson('/api/admin/bonus/events?'+params,{headers:{'x-rbac-node':'marketing.bonus_programs'}});
+      if (!current()) return;
+      host.querySelector('[role=alert]')?.remove();
+      draw(data);
+      if (cacheable) await cache.set('journal',data);
+    } catch (err) {
+      console.error(err);
+      if (current() && !host.querySelector('[role=alert]')) host.insertAdjacentHTML('afterbegin','<p role="alert">Не удалось обновить журнал</p>');
+    }
+  }
+
+  function renderBonusDesign(photo=false) {
+    const editor=$('#bonusDesignEditor'), design=state.bonusDesignDraft;
+    if(!editor || !design)return;
+    if(photo){
+      editor.querySelector('[data-bonus-photo]').innerHTML=buildPromoPhoto(design,'Фон бонусной программы');
+      for(const input of editor.querySelectorAll('[data-design]')){
+        if(input.type==='checkbox')input.checked=design[input.dataset.design]!==false;
+        else input.value=design[input.dataset.design];
+      }
+      if(importantMessagePhotoUploadingIds.has('bonus-cover'))editor.querySelectorAll('.promo-photo-actions button').forEach(btn=>btn.disabled=true);
+    }
+    for(const range of editor.querySelectorAll('input[type=range][data-design]'))range.nextElementSibling.textContent=range.value+'%';
+    editor.querySelector('[data-bonus-preview-title]').textContent=state.bonusProgramNameBaseDraft || 'Бонусная программа';
+    window.SharedMarketingBanner.applyBonusDesign(editor,design);
+  }
+
+  const designEditor=$('#bonusDesignEditor');
+  designEditor?.addEventListener('input',event=>{
+    const key=event.target.dataset.design;
+    if(!key)return;
+    const input=event.target;
+    state.bonusDesignDraft[key]=input.type==='checkbox'?input.checked:input.type==='range'?input.valueAsNumber:input.value;
+    renderBonusDesign();
+  });
+  for(const [editor,kind] of [[designEditor,true],[$('#bonusLevelPhotoEditor'),'level']]){
+    editor?.addEventListener('change',event=>{
+      if(!event.target.matches('[data-promo-photo]'))return;
+      const file=event.target.files?.[0];
+      event.target.value='';
+      if(file)void updatePromoPhoto(file,kind);
+    });
+    editor?.addEventListener('click',event=>{
+      if(event.target.closest('[data-promo-photo-replace]'))editor.querySelector('[data-promo-photo]').click();
+      if(event.target.closest('[data-promo-photo-crop]'))void updatePromoPhoto(null,kind);
+      if(event.target.closest('[data-promo-photo-remove]')){
+        if(kind==='level')applyBonusLevelEditorDraftPatch({image_url:null});
+        else {
+          state.bonusDesignDraft.image_url=null;
+          renderBonusDesign(true);
+        }
+        captureBonusDraft(activeBonusTab());
       }
     });
-  }
-
-  function renderBonusReferralsList() {
-    if (!elBonusReferralsList) return;
-    elBonusReferralsList.innerHTML = '';
-    const events = Array.isArray(state.bonusReferralEvents) ? state.bonusReferralEvents : [];
-    if (!events.length) {
-      if (elBonusReferralsEmptyHint) elBonusReferralsEmptyHint.classList.remove('hidden');
-      return;
-    }
-    if (elBonusReferralsEmptyHint) elBonusReferralsEmptyHint.classList.add('hidden');
-    events.forEach((eventItem) => {
-      const row = document.createElement('div');
-      row.className = 'order-row bonus-referral-row';
-      row.innerHTML = `
-        <div class="order-icon"><i class="fas fa-user-friends"></i></div>
-        <div class="order-mid bonus-referral-row-grid">
-          <div>
-            <strong class="customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(eventItem.inviterPhoto)}${escapeHtml(eventItem.inviterName || 'Без приглашения')}</strong>
-            <div class="muted">${escapeHtml(eventItem.inviterPhone || '—')}</div>
-          </div>
-          <div>
-            <strong class="customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(eventItem.referralPhoto)}${escapeHtml(eventItem.referralName || 'Клиент')}</strong>
-            <div class="muted">${escapeHtml(eventItem.referralPhone || '—')}</div>
-          </div>
-          <div>
-            <strong>${escapeHtml(eventItem.relation || '—')}</strong>
-            <div class="muted">${escapeHtml(eventItem.status || '—')}</div>
-          </div>
-        </div>
-        <div class="order-actions bonus-referral-actions">
-          <div class="pill">${escapeHtml(eventItem.reward || '—')}</div>
-          <div class="muted">${escapeHtml(eventItem.at || '—')}</div>
-        </div>
-      `;
-      elBonusReferralsList.appendChild(row);
-    });
-  }
-
-  function enterBonusCardsEditMode() {
-    state.bonusCardsEditing = true;
-    state.bonusProgramEnabledDraft = state.bonusProgramEnabled === true;
-    state.bonusPointAmountDraft = state.bonusPointAmount;
-    state.bonusRubleAmountDraft = state.bonusRubleAmount;
-    state.bonusPointRateDraft = state.bonusPointRate;
-    state.bonusLevelsDraft = sanitizeBonusLevels(state.bonusLevels, { withDefaults: false });
-    state.editingBonusLevelId = null;
-    state.bonusLevelEditorDraft = null;
-    syncBonusToolbarState();
-    renderBonusLevels();
-    renderBonusLevelInfo();
-  }
-
-  function cancelBonusCardsEditMode() {
-    state.bonusCardsEditing = false;
-    state.bonusProgramEnabledDraft = state.bonusProgramEnabled === true;
-    state.bonusPointAmountDraft = state.bonusPointAmount;
-    state.bonusRubleAmountDraft = state.bonusRubleAmount;
-    state.bonusPointRateDraft = state.bonusPointRate;
-    state.bonusLevelsDraft = sanitizeBonusLevels(state.bonusLevels, { withDefaults: false });
-    state.editingBonusLevelId = null;
-    state.bonusLevelEditorDraft = null;
-    syncBonusToolbarState();
-    renderBonusLevels();
-    renderBonusLevelInfo();
-  }
-
-  async function saveBonusCardsEditMode() {
-    const nextEnabled = state.bonusProgramEnabledDraft === true;
-    const nextBonusPointAmount = normalizeBonusPointRateValue(state.bonusPointAmountDraft, 1);
-    const nextBonusRubleAmount = normalizeBonusPointRateValue(state.bonusRubleAmountDraft, 1);
-    const nextBonusPointRate = normalizeBonusPointRateValue(nextBonusRubleAmount / nextBonusPointAmount, 1);
-    const nextLevels = sanitizeBonusLevels(state.bonusLevelsDraft, { withDefaults: false });
-    setBonusConfigSaving(true, '\u041f\u043e\u0434\u043e\u0436\u0434\u0438\u0442\u0435, \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u0435\u043c \u0431\u043e\u043d\u0443\u0441\u043d\u0443\u044e \u043f\u0440\u043e\u0433\u0440\u0430\u043c\u043c\u0443...');
-    try {
-      await persistBonusCardsStorage({
-        bonusProgramEnabled: nextEnabled,
-        bonusPointAmount: nextBonusPointAmount,
-        bonusRubleAmount: nextBonusRubleAmount,
-        bonusPointRate: nextBonusPointRate,
-        levels: nextLevels,
-      });
-    } catch (err) {
-      setBonusConfigSaving(false);
-      reportBonusConfigSaveError(err);
-      return;
-    }
-    state.bonusProgramEnabled = nextEnabled;
-    state.bonusPointAmount = nextBonusPointAmount;
-    state.bonusRubleAmount = nextBonusRubleAmount;
-    state.bonusPointRate = nextBonusPointRate;
-    state.bonusLevels = nextLevels;
-    state.bonusLevelsDraft = sanitizeBonusLevels(nextLevels, { withDefaults: false });
-    state.bonusCardsEditing = false;
-    state.editingBonusLevelId = null;
-    state.bonusLevelEditorDraft = null;
-    syncBonusToolbarState();
-    renderBonusLevels();
-    renderBonusLevelInfo();
-    setBonusConfigSaving(false);
   }
 
   function enterBonusSettingsEditMode() {
@@ -14873,32 +14344,6 @@
     state.bonusRubleAmountDraft = state.bonusRubleAmount;
     state.bonusCategoryGroupsDraft = ensureBonusMonthlyCategoryGroups(JSON.parse(JSON.stringify(state.bonusCategoryGroups || [])));
     state.bonusModalSettingsDraft = cloneBonusModalSettings(state.bonusModalSettings);
-    syncBonusToolbarState();
-    renderBonusSettings();
-    const activeTab = tabsState.tabs.find(t => t.key === tabsState.activeKey);
-    if (activeTab?.onActivate) activeTab.onActivate();
-  }
-
-  function cancelBonusSettingsEdit() {
-    state.bonusSettingsEditing = false;
-    state.bonusProgramNameBaseDraft = state.bonusProgramNameBase;
-    state.bonusProgramLogoBaseDraft = state.bonusProgramLogoBase;
-    state.bonusProgramNamePaidDraft = state.bonusProgramNamePaid;
-    state.bonusProgramLogoPaidDraft = state.bonusProgramLogoPaid;
-    state.bonusProgramCoinNameDraft = state.bonusProgramCoinName || 'Бонусы';
-    state.bonusProgramCoinLogoDraft = state.bonusProgramCoinLogo;
-    state.bonusPointAmountDraft = state.bonusPointAmount;
-    state.bonusRubleAmountDraft = state.bonusRubleAmount;
-    state.bonusCategoryGroupsDraft = [];
-    state.bonusModalSettingsDraft = [];
-    state.bonusProgramLogoBaseFile = null;
-    state.bonusProgramLogoPaidFile = null;
-    state.bonusProgramCoinLogoFile = null;
-    closeBonusModalPhotoPopover();
-    syncBonusToolbarState();
-    renderBonusSettings();
-    const activeTab = tabsState.tabs.find(t => t.key === tabsState.activeKey);
-    if (activeTab?.onActivate) activeTab.onActivate();
   }
 
   async function saveBonusSettings() {
@@ -14960,51 +14405,10 @@
         bonusPointRate: nextPointRate,
         bonusCategoryGroups: ensureBonusMonthlyCategoryGroups(state.bonusCategoryGroupsDraft),
       });
-
-      state.bonusCategoryGroups = ensureBonusMonthlyCategoryGroups(JSON.parse(JSON.stringify(state.bonusCategoryGroupsDraft || [])));
-      state.bonusCategoryGroupsDraft = [];
-
-      state.bonusProgramNameBase = nextNameBase;
-      state.bonusProgramNameBaseDraft = nextNameBase;
-      state.bonusProgramLogoBase = nextLogoBase;
-      state.bonusProgramLogoBaseDraft = nextLogoBase;
-      state.bonusProgramLogoBaseFile = null;
-
-      state.bonusProgramNamePaid = nextNamePaid;
-      state.bonusProgramNamePaidDraft = nextNamePaid;
-      state.bonusProgramLogoPaid = nextLogoPaid;
-      state.bonusProgramLogoPaidDraft = nextLogoPaid;
-      state.bonusProgramLogoPaidFile = null;
-
-      state.bonusProgramCoinName = nextCoinName;
-      state.bonusProgramCoinNameDraft = nextCoinName;
-      state.bonusProgramCoinLogo = nextCoinLogo;
-      state.bonusProgramCoinLogoDraft = nextCoinLogo;
-      state.bonusProgramCoinLogoFile = null;
-
-      state.bonusPointAmount = nextPointAmount;
-      state.bonusPointAmountDraft = nextPointAmount;
-      state.bonusRubleAmount = nextRubleAmount;
-      state.bonusRubleAmountDraft = nextRubleAmount;
-      state.bonusPointRate = nextPointRate;
-      state.bonusPointRateDraft = nextPointRate;
-      state.bonusModalSettings = cloneBonusModalSettings(state.bonusModalSettingsDraft);
-      state.bonusModalSettingsDraft = [];
-
-      state.bonusSettingsEditing = false;
-      await loadBonusCardsStorage();
-      syncBonusToolbarState();
-      renderBonusSettings();
-    } catch (err) {
-      alert('Ошибка при сохранении: ' + err.message);
     } finally {
       setBonusConfigSaving(false);
     }
-    
-    const activeTab = tabsState.tabs.find(t => t.key === tabsState.activeKey);
-    if (activeTab?.onActivate) activeTab.onActivate();
   }
-
 
   function enterReferralEditMode() {
     state.referralEditing = true;
@@ -15020,35 +14424,9 @@
     state.referralCardTitleBackgroundColorDraft = state.referralCardTitleBackgroundColor;
     state.referralCardTitleBackgroundOpacityDraft = state.referralCardTitleBackgroundOpacity;
     state.bonusReferralLevelsDraft = (Array.isArray(state.bonusReferralLevels) ? state.bonusReferralLevels : []).map((level) => ({ ...level }));
-    syncBonusToolbarState();
-    renderBonusReferralRightHome();
-    renderBonusReferralLevelsSettings();
-    renderBonusReferralLevels();
-  }
-
-  function cancelReferralEditMode() {
-    state.referralEditing = false;
-    state.referralProgramEnabledDraft = state.referralProgramEnabled === true;
-    state.referralFirstPurchaseRewardDraft = state.referralFirstPurchaseReward;
-    state.referralRegistrationRewardDraft = state.referralRegistrationReward;
-    state.referralCardMainColorDraft = state.referralCardMainColor;
-    state.referralCardBaseColorDraft = state.referralCardBaseColor;
-    state.referralCardContentColorDraft = state.referralCardContentColor;
-    state.referralCardButtonColorDraft = state.referralCardButtonColor;
-    state.referralCardQrEnabledDraft = state.referralCardQrEnabled !== false;
-    state.referralCardTitleBackgroundEnabledDraft = state.referralCardTitleBackgroundEnabled !== false;
-    state.referralCardTitleBackgroundColorDraft = state.referralCardTitleBackgroundColor;
-    state.referralCardTitleBackgroundOpacityDraft = state.referralCardTitleBackgroundOpacity;
-    state.bonusReferralLevelsDraft = (Array.isArray(state.bonusReferralLevels) ? state.bonusReferralLevels : []).map((level) => ({ ...level }));
-    syncBonusToolbarState();
-    renderBonusReferralRightHome();
-    renderBonusReferralLevelsSettings();
-    renderBonusReferralLevels();
   }
 
   async function saveReferralEditMode() {
-    const nextEnabled = state.referralProgramEnabledDraft === true;
-    const nextLevels = (Array.isArray(state.bonusReferralLevelsDraft) ? state.bonusReferralLevelsDraft : []).map((level) => ({ ...level }));
     const nextFirstPurchaseReward = normalizeBonusReferralRewardValue(state.referralFirstPurchaseRewardDraft, 0);
     const nextRegistrationReward = normalizeBonusReferralRewardValue(state.referralRegistrationRewardDraft, 0);
     const nextCardMainColor = normalizeHexColor(state.referralCardMainColorDraft, '#f3f4f6');
@@ -15059,10 +14437,7 @@
     const nextCardTitleBackgroundEnabled = state.referralCardTitleBackgroundEnabledDraft !== false;
     const nextCardTitleBackgroundColor = normalizeHexColor(state.referralCardTitleBackgroundColorDraft, '#ffffff');
     const nextCardTitleBackgroundOpacity = normalizeBannerOpacity(state.referralCardTitleBackgroundOpacityDraft, 90);
-    setBonusConfigSaving(true, '\u041f\u043e\u0434\u043e\u0436\u0434\u0438\u0442\u0435, \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u0435\u043c \u0440\u0435\u0444\u0435\u0440\u0430\u043b\u044c\u043d\u0443\u044e \u0441\u0438\u0441\u0442\u0435\u043c\u0443...');
-    try {
-      await persistBonusCardsStorage({
-        referralProgramEnabled: nextEnabled,
+    await persistBonusCardsStorage({
         referralFirstPurchaseReward: nextFirstPurchaseReward,
         referralRegistrationReward: nextRegistrationReward,
         referralCardMainColor: nextCardMainColor,
@@ -15073,31 +14448,7 @@
         referralCardTitleBackgroundEnabled: nextCardTitleBackgroundEnabled,
         referralCardTitleBackgroundColor: nextCardTitleBackgroundColor,
         referralCardTitleBackgroundOpacity: nextCardTitleBackgroundOpacity,
-        referralLevels: nextLevels,
       });
-    } catch (err) {
-      setBonusConfigSaving(false);
-      reportBonusConfigSaveError(err);
-      return;
-    }
-    state.referralProgramEnabled = nextEnabled;
-    state.referralFirstPurchaseReward = nextFirstPurchaseReward;
-    state.referralRegistrationReward = nextRegistrationReward;
-    state.referralCardMainColor = nextCardMainColor;
-    state.referralCardBaseColor = nextCardBaseColor;
-    state.referralCardContentColor = nextCardContentColor;
-    state.referralCardButtonColor = nextCardButtonColor;
-    state.referralCardQrEnabled = nextCardQrEnabled;
-    state.referralCardTitleBackgroundEnabled = nextCardTitleBackgroundEnabled;
-    state.referralCardTitleBackgroundColor = nextCardTitleBackgroundColor;
-    state.referralCardTitleBackgroundOpacity = nextCardTitleBackgroundOpacity;
-    state.bonusReferralLevels = nextLevels;
-    state.referralEditing = false;
-    syncBonusToolbarState();
-    renderBonusReferralRightHome();
-    renderBonusReferralLevelsSettings();
-    renderBonusReferralLevels();
-    setBonusConfigSaving(false);
   }
 
   function getVisibleBannerList() {
@@ -15574,7 +14925,7 @@
       onBack:()=>{controller.abort();confirm.remove();modal?.classList.remove('banner-cover-crop-dialog');},
     });
     try {
-      return await window.cropProfilePhoto(file,{container:content,saveButton:confirm,signal:controller.signal,aspectRatio,outputWidth,cornerRadius:cornerRadius ?? parseFloat(getComputedStyle(content).getPropertyValue('--marketing-banner-radius'))});
+      return await window.cropProfilePhoto(file,{container:content,saveButton:confirm,signal:controller.signal,rectangular:true,aspectRatio,outputWidth,cornerRadius:cornerRadius ?? parseFloat(getComputedStyle(content).getPropertyValue('--marketing-banner-radius'))});
     } finally {
       if(!controller.signal.aborted)await window.AppModal.close('crop');
     }
@@ -27238,9 +26589,21 @@
   }
 
 
-  function switchView(viewName) {
+  function switchView(viewName, fromTab = false) {
+    if (!fromTab && viewName !== state.currentView && (viewName.startsWith('bonus-') || state.currentView?.startsWith('bonus-'))) {
+      if (bonusSaving) return;
+      const previous = tabsState.tabs.find(tab => tab.key === tabsState.activeKey);
+      if (previous?.type.startsWith('bonus-')) {
+        captureBonusDraft(previous);
+        tabsState.activeKey = null;
+      } else if (viewName.startsWith('bonus-') && previous && previous.retainedView !== viewName) {
+        tabsState.activeKey = null;
+      }
+      closeBonusModalPhotoPopover();
+    }
     if(state.currentView!==viewName && state.discountPickerLevel)closeDiscountPicker();
     state.currentView = viewName;
+    if (!fromTab && (viewName.startsWith('bonus-') || tabsState.tabs.some(tab => tab.type.startsWith('bonus-')))) renderTabs();
     syncImportantMessagesProgressStream();
     if (elOnlineCount) elOnlineCount.classList.toggle('hidden', viewName !== 'clients');
 
@@ -27254,9 +26617,10 @@
         'filter-categories': 'Выборки',
         discounts: 'Скидки',
         banners: 'Баннеры',
-        'bonus-cards': state.bonusProgramNameBase || 'Бонусная программа',
+        'bonus-cards': state.bonusListMode === 'paid' ? 'Платный тариф' : 'Базовый тариф',
+        'bonus-rewards': 'Бонусы',
         'bonus-referrals': 'Рефералы',
-        'bonus-settings': 'Настройки',
+        'bonus-settings': 'Журнал событий',
         'subscription-history': 'История подписок',
         'subscription-settings': 'Настройка подписки',
         'subscription-info': 'Информация',
@@ -27296,8 +26660,9 @@
             discounts: 'fas fa-percentage',
             banners: 'fas fa-images',
             'bonus-cards': 'fas fa-gift',
+            'bonus-rewards': 'fas fa-gift',
             'bonus-referrals': 'fas fa-user-friends',
-            'bonus-settings': 'fas fa-cog',
+            'bonus-settings': 'fas fa-list',
             'subscription-history': 'fas fa-calendar-check',
             'subscription-settings': 'fas fa-list-check',
           };
@@ -27332,7 +26697,7 @@
     if (elImportantMessagesEnabledSwitch) elImportantMessagesEnabledSwitch.checked = state.importantMessagesEnabled === true;
     if (elImportantMessagesSearchWrap) elImportantMessagesSearchWrap.classList.toggle('hidden', viewName !== 'important-messages');
     if (elImportantMessagesFilterWrap) elImportantMessagesFilterWrap.classList.toggle('hidden', viewName !== 'important-messages');
-    if (elAddBtn) elAddBtn.classList.toggle('hidden', viewName === 'bonus-cards' || viewName === 'bonus-referrals' || viewName === 'bonus-settings' || viewName === 'subscription-history');
+    if (elAddBtn) elAddBtn.classList.toggle('hidden', viewName === 'bonus-rewards' || viewName === 'bonus-cards' || viewName === 'bonus-referrals' || viewName === 'bonus-settings' || viewName === 'subscription-history');
     if (elImportantMessagesRightWrap) elImportantMessagesRightWrap.classList.toggle('hidden', viewName !== 'important-messages');
 
     syncBonusToolbarState();
@@ -27364,10 +26729,8 @@
       }
     } else if (viewName === 'bonus-cards') {
       renderBonusLevels();
-      renderBonusClientsList();
     } else if (viewName === 'bonus-referrals') {
       renderBonusReferralLevels();
-      renderBonusReferralsList();
     } else if (viewName === 'bonus-settings') {
       renderBonusSettings();
     } else if (viewName === 'subscription-history') {
@@ -27425,23 +26788,17 @@
     const isSubscriptionHistoryView = state.currentView === 'subscription-history';
     const isSubscriptionSettingsView = state.currentView === 'subscription-settings';
     const isSubscriptionInfoView = state.currentView === 'subscription-info' || sourceInfo;
-    const hasBonusReferralCardTab = tabsState.tabs.some((tab) => tab.type === 'bonus-referral-card');
-    const hasBonusSettingsBrandTab = tabsState.tabs.some((tab) => tab.type === 'bonus-settings-brand');
-    const hasBonusSettingsCoinTab = tabsState.tabs.some((tab) => tab.type === 'bonus-settings-coin');
-    const hasBonusSettingsFavoriteCategoriesTab = tabsState.tabs.some((tab) => tab.type === 'bonus-settings-favorite-categories');
-    const hasBonusSettingsModalsTab = tabsState.tabs.some((tab) => tab.type === 'bonus-settings-modals');
-    const isHomeBtnView = isBonusReferralsView || isBonusSettingsView;
-    const hasVisibleHomeBtnTab = isBonusReferralsView ? hasBonusReferralCardTab : isBonusSettingsView ? (hasBonusSettingsBrandTab || hasBonusSettingsCoinTab || hasBonusSettingsFavoriteCategoriesTab || hasBonusSettingsModalsTab) : false;
-    if (clientTabsHeader) {
-      clientTabsHeader.classList.toggle('hidden', (isHomeBtnView ? !hasVisibleHomeBtnTab : tabsState.tabs.length === 0));
+    if (state.currentView?.startsWith('bonus-')) {
+      const hasBonusTabs = tabsState.tabs.some(tab => tab.type.startsWith('bonus-'));
+      clientTabsHeader?.classList.toggle('hidden', !hasBonusTabs);
+      clientTabs?.classList.toggle('hidden', !hasBonusTabs);
     }
-    if (clientTabsHomeBtn) {
-      clientTabsHomeBtn.classList.toggle('hidden', !isHomeBtnView);
-      clientTabsHomeBtn.classList.toggle('is-active', isHomeBtnView && !hasVisibleHomeBtnTab);
+    const settingsOpen = sourceTab?.type === 'bonus-settings-brand' && state.currentView.startsWith('bonus-');
+    for (const wrap of [bonusSettingsBrandWrap,bonusSettingsCoinWrap,bonusSettingsFavoriteCategoriesWrap,bonusSettingsModalsWrap]) {
+      wrap?.classList.toggle('hidden', !settingsOpen);
     }
-    if (clientTabs) {
-      clientTabs.classList.toggle('hidden', isHomeBtnView && !hasVisibleHomeBtnTab);
-    }
+    $('#bonusDraftFooter')?.classList.toggle('hidden', !settingsOpen && !(sourceTab?.type === 'bonus-referral-card' && isBonusReferralsView));
+    $('#bonusEventDetails')?.classList.toggle('hidden', sourceTab?.type !== 'bonus-event' || !isBonusSettingsView);
     const isChatPage = !!document.body?.classList?.contains('page-chat');
     if (isChatPage && chatRightForceEmpty) {
       if (clientEmpty) clientEmpty.classList.toggle('hidden', state.currentView !== 'clients');
@@ -27496,10 +26853,6 @@
     const isBannerTab = activeTab?.type === 'banner';
     const isBonusLevelTab = activeTab?.type === 'bonus-level';
     const isBonusReferralCardTab = activeTab?.type === 'bonus-referral-card';
-    const isBonusSettingsBrandTab = activeTab?.type === 'bonus-settings-brand';
-    const isBonusSettingsCoinTab = activeTab?.type === 'bonus-settings-coin';
-    const isBonusSettingsFavoriteCategoriesTab = activeTab?.type === 'bonus-settings-favorite-categories';
-    const isBonusSettingsModalsTab = activeTab?.type === 'bonus-settings-modals';
     const isSubscriptionHistoryTab = activeTab?.type === 'subscription-history';
     const isSubscriptionPlanTab = activeTab?.type === 'subscription-plan';
     const isSubscriptionGlobalSettingsTab = activeTab?.type === 'subscription-global-settings';
@@ -27518,7 +26871,7 @@
       && hasClientId
       && state.currentView === 'clients';
 
-    if (state.currentView === 'important-messages' || sourceCampaign || isBonusCardsView || isBonusReferralsView || isBonusSettingsView || isSubscriptionHistoryView || isSubscriptionSettingsView || isSubscriptionInfoView) {
+    if (state.currentView === 'important-messages' || sourceCampaign || state.currentView === 'bonus-rewards' || isBonusCardsView || isBonusReferralsView || isBonusSettingsView || isSubscriptionHistoryView || isSubscriptionSettingsView || isSubscriptionInfoView) {
       if (clientEmpty) clientEmpty.classList.add('hidden');
       if (clientInfoWrap) clientInfoWrap.classList.add('hidden');
       if (clientOrderInfoWrap) clientOrderInfoWrap.classList.add('hidden');
@@ -27539,20 +26892,23 @@
       if (bannerInfoWrap) bannerInfoWrap.classList.add('hidden');
       if (bannerInfoFooter) bannerInfoFooter.classList.add('hidden');
       if (bonusLevelEmpty) bonusLevelEmpty.classList.toggle('hidden', !noTabs || state.currentView !== 'bonus-cards');
-      if (bonusReferralsEmpty) bonusReferralsEmpty.classList.toggle('hidden', state.currentView !== 'bonus-referrals' || isBonusReferralCardTab);
+      if (bonusReferralsEmpty) bonusReferralsEmpty.classList.toggle('hidden', !noTabs || !isBonusReferralsView);
       if (bonusSettingsEmpty) {
         bonusSettingsEmpty.classList.toggle('hidden', state.currentView !== 'bonus-settings' || !!activeTab);
       }
       if (subscriptionHistoryEmpty) subscriptionHistoryEmpty.classList.toggle('hidden', state.currentView !== 'subscription-history' || isSubscriptionHistoryTab);
       if (subscriptionPlanEmpty) subscriptionPlanEmpty.classList.toggle('hidden', state.currentView !== 'subscription-settings' || isSubscriptionPlanTab || isSubscriptionGlobalSettingsTab);
-      if (bonusReferralCardInfoWrap) bonusReferralCardInfoWrap.classList.toggle('hidden', !isBonusReferralCardTab || state.currentView !== 'bonus-referrals');
-      if (bonusSettingsBrandWrap) bonusSettingsBrandWrap.classList.toggle('hidden', !isBonusSettingsBrandTab || state.currentView !== 'bonus-settings');
-      if (bonusSettingsCoinWrap) bonusSettingsCoinWrap.classList.toggle('hidden', !isBonusSettingsCoinTab || state.currentView !== 'bonus-settings');
-      if (bonusSettingsFavoriteCategoriesWrap) bonusSettingsFavoriteCategoriesWrap.classList.toggle('hidden', !isBonusSettingsFavoriteCategoriesTab || state.currentView !== 'bonus-settings');
-      if (bonusSettingsModalsWrap) bonusSettingsModalsWrap.classList.toggle('hidden', !isBonusSettingsModalsTab || state.currentView !== 'bonus-settings');
-      if (state.currentView === 'bonus-referrals') renderBonusReferralRightHome();
-      if (bonusLevelInfoWrap) bonusLevelInfoWrap.classList.toggle('hidden', !isBonusLevelTab || state.currentView !== 'bonus-cards');
-      if (bonusLevelInfoFooter) bonusLevelInfoFooter.classList.toggle('hidden', !isBonusLevelTab || state.currentView !== 'bonus-cards');
+      const referralOpen = isBonusReferralCardTab && isBonusReferralsView;
+      bonusReferralCardInfoWrap?.classList.toggle('hidden', !referralOpen);
+      if (referralOpen) {
+        const single = activeTab.id !== 'referral-card';
+        for (const block of bonusReferralCardInfoWrap.children) {
+          block.classList.toggle('hidden', block.contains(bonusReferralLevelsSettings) !== single);
+        }
+      }
+      bonusLevelInfoWrap?.classList.toggle('hidden', !isBonusLevelTab || !isBonusCardsView);
+      bonusLevelInfoFooter?.classList.toggle('hidden', !isBonusLevelTab || !isBonusCardsView);
+      bonusLevelInfoDeleteBtn?.classList.toggle('hidden', !!activeTab?.newLevel);
       const isSubscriptionView = isSubscriptionHistoryView || isSubscriptionSettingsView || isSubscriptionInfoView;
       if (subscriptionHistoryInfoWrap) subscriptionHistoryInfoWrap.classList.toggle('hidden', !isSubscriptionHistoryTab || !isSubscriptionView);
       if (subscriptionHistoryInfoFooter) subscriptionHistoryInfoFooter.classList.toggle('hidden', !isSubscriptionHistoryTab || !isSubscriptionView);
@@ -28155,18 +27511,6 @@
     });
   }
 
-  function initBonusSettingsListeners() {
-    const elContainer = $('#bonusSettingsEmpty');
-    if (!elContainer) return;
-
-    elContainer.addEventListener('click', (e) => {
-      const tabBtn = e.target.closest('.bonus-settings-tab');
-      if (tabBtn) {
-        state.bonusSettingsTab = tabBtn.dataset.tab;
-        renderBonusSettingsRightPanel();
-      }
-    });
-  }
 
   // -----------------------------
   // Render: clients list
@@ -30517,14 +29861,15 @@
 
   if (elBonusCardsBtn) {
     elBonusCardsBtn.addEventListener('click', () => {
+      state.bonusListMode = 'base';
       openMarketingCenter('bonus-cards', 'Базовый тариф');
     });
   }
 
   if (elBonusPaidTariffBtn) {
     elBonusPaidTariffBtn.addEventListener('click', () => {
-      openMarketingCenter('bonus-settings', 'Платный тариф');
-      openBonusSettingsBrandTab();
+      state.bonusListMode = 'paid';
+      openMarketingCenter('bonus-cards', 'Платный тариф');
     });
   }
 
@@ -30542,13 +29887,13 @@
 
   if (elBonusProgramsBtn) {
     elBonusProgramsBtn.addEventListener('click', () => {
-      openMarketingCenter('bonus-cards', 'Бонусы');
+      openMarketingCenter('bonus-rewards', 'Бонусы');
     });
   }
 
   if (elBonusSettingsNavBtn) {
     elBonusSettingsNavBtn.addEventListener('click', () => {
-      openMarketingCenter('bonus-settings', 'Настройки');
+      openMarketingCenter('bonus-settings', 'Журнал событий');
     });
   }
 
@@ -31617,129 +30962,52 @@
     });
   }
 
-  if (elBonusEditBtn) {
-    elBonusEditBtn.addEventListener('click', () => {
-      if (state.currentView === 'bonus-cards') {
-        enterBonusCardsEditMode();
-        return;
-      }
-      if (state.currentView === 'bonus-referrals') {
-        enterReferralEditMode();
-        return;
-      }
-      if (state.currentView === 'bonus-settings') {
-        enterBonusSettingsEditMode();
-      }
+  $('#bonusTableSettings')?.addEventListener('click', () => {
+    ensureTab({ type:'bonus-settings-brand', id:'general', title:'Настройки бонусов',
+      retainedView:state.currentView, onActivate:activateBonusDraft });
+  });
+  $('#bonusTableAdd')?.addEventListener('click', () => {
+    if (state.currentView === 'bonus-rewards') {
+      ensureTab({type:'bonus-reward', id:'new', title:'Новая награда', retainedView:'bonus-rewards'});
+      return;
+    }
+    const paid = state.bonusListMode === 'paid';
+    const level = buildNewBonusLevelDraft(state.bonusLevels.filter(item => (item.accessType === 'paid') === paid));
+    level.accessType = state.bonusListMode === 'paid' ? 'paid' : getBaseBonusLevelAccessType(state.bonusLevels.filter(item => item.accessType !== 'paid').length);
+    openBonusLevelTab(level.id, level);
+  });
+  $('#bonusDraftSave')?.addEventListener('click', () => void commitBonusTab());
+  for (const suffix of ['Base','Paid']) {
+    $('#bonusSettingsProgramNameInput'+suffix)?.addEventListener('input', event => {
+      state['bonusProgramName'+suffix+'Draft'] = event.target.value;
+      if(suffix==='Base')renderBonusDesign();
     });
+  }
+  for (const name of ['input','change','click']) {
+    clientRightRoot?.addEventListener(name, () => scheduleBonusDraft(), true);
   }
 
-  if (elBonusSettingsEditBtn) {
-    elBonusSettingsEditBtn.addEventListener('click', () => {
-      enterBonusSettingsEditMode();
+  for (const [preview,input,field,render] of [
+    [bonusSettingsLogoPreviewBase,bonusSettingsLogoInputBase,'bonusProgramLogoBase',renderBonusSettingsBrandTabContent],
+    [bonusSettingsLogoPreviewPaid,bonusSettingsLogoInputPaid,'bonusProgramLogoPaid',renderBonusSettingsBrandTabContent],
+    [bonusSettingsCoinLogoPreview,bonusSettingsCoinLogoInput,'bonusProgramCoinLogo',renderBonusSettingsCoinTabContent],
+  ]) {
+    preview?.addEventListener('click', () => {
+      if (state.bonusSettingsEditing && input) openBonusModalPhotoPopover(preview,input,null,field);
     });
-  }
-
-  if (elBonusEditCancelBtn) {
-    elBonusEditCancelBtn.addEventListener('click', () => {
-      if (state.currentView === 'bonus-cards') {
-        cancelBonusCardsEditMode();
-        return;
-      }
-      if (state.currentView === 'bonus-referrals') {
-        cancelReferralEditMode();
-        return;
-      }
-      if (state.currentView === 'bonus-settings') {
-        cancelBonusSettingsEdit();
-      }
-    });
-  }
-
-  if (elBonusEditSaveBtn) {
-    elBonusEditSaveBtn.addEventListener('click', () => {
-      if (state.currentView === 'bonus-cards') {
-        void saveBonusCardsEditMode();
-        return;
-      }
-      if (state.currentView === 'bonus-referrals') {
-        void saveReferralEditMode();
-        return;
-      }
-      if (state.currentView === 'bonus-settings') {
-        void saveBonusSettings();
-      }
-    });
-  }
-
-  // Base Tariff Logo
-  if (bonusSettingsLogoPreviewBase) {
-    bonusSettingsLogoPreviewBase.addEventListener('click', () => {
-      if (state.bonusSettingsEditing && bonusSettingsLogoInputBase) {
-        openBonusModalPhotoPopover(bonusSettingsLogoPreviewBase, bonusSettingsLogoInputBase, null, 'bonusProgramLogoBase');
-      }
-    });
-  }
-  if (bonusSettingsLogoInputBase) {
-    bonusSettingsLogoInputBase.addEventListener('change', (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      
+    input?.addEventListener('change', () => {
+      const file = input.files?.[0], owner = activeBonusTab();
+      if (!file || owner?.type !== 'bonus-settings-brand') return;
+      input.value = '';
+      state[field+'File'] = file;
       const reader = new FileReader();
-      reader.onload = (event) => {
-        state.bonusProgramLogoBaseDraft = event.target.result;
-        state.bonusProgramLogoBaseFile = file;
-        renderBonusSettingsBrandTabContent();
+      reader.onload = () => {
+        if (owner !== activeBonusTab() || state[field+'File'] !== file) return;
+        state[field+'Draft'] = reader.result;
+        scheduleBonusDraft();
+        render();
       };
       reader.readAsDataURL(file);
-      e.target.value = '';
-    });
-  }
-
-  // Paid Tariff Logo
-  if (bonusSettingsLogoPreviewPaid) {
-    bonusSettingsLogoPreviewPaid.addEventListener('click', () => {
-      if (state.bonusSettingsEditing && bonusSettingsLogoInputPaid) {
-        openBonusModalPhotoPopover(bonusSettingsLogoPreviewPaid, bonusSettingsLogoInputPaid, null, 'bonusProgramLogoPaid');
-      }
-    });
-  }
-  if (bonusSettingsLogoInputPaid) {
-    bonusSettingsLogoInputPaid.addEventListener('change', (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        state.bonusProgramLogoPaidDraft = event.target.result;
-        state.bonusProgramLogoPaidFile = file;
-        renderBonusSettingsBrandTabContent();
-      };
-      reader.readAsDataURL(file);
-      e.target.value = '';
-    });
-  }
-
-  // Coin Logo
-  if (bonusSettingsCoinLogoPreview) {
-    bonusSettingsCoinLogoPreview.addEventListener('click', () => {
-      if (state.bonusSettingsEditing && bonusSettingsCoinLogoInput) {
-        openBonusModalPhotoPopover(bonusSettingsCoinLogoPreview, bonusSettingsCoinLogoInput, null, 'bonusProgramCoinLogo');
-      }
-    });
-  }
-  if (bonusSettingsCoinLogoInput) {
-    bonusSettingsCoinLogoInput.addEventListener('change', (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        state.bonusProgramCoinLogoDraft = event.target.result;
-        state.bonusProgramCoinLogoFile = file;
-        renderBonusSettingsCoinTabContent();
-      };
-      reader.readAsDataURL(file);
-      e.target.value = '';
     });
   }
 
@@ -31766,53 +31034,21 @@
   }
 
 
-  if (elBonusProgramSwitch) {
-    elBonusProgramSwitch.addEventListener('change', () => {
-      if (!state.bonusCardsEditing) {
-        elBonusProgramSwitch.checked = state.bonusProgramEnabled === true;
-        return;
+  for (const [input, field] of [[elBonusProgramSwitch,'bonusProgramEnabled'], [elReferralProgramSwitch,'referralProgramEnabled']]) {
+    input?.addEventListener('change', async () => {
+      const enabled = input.checked;
+      input.disabled = true;
+      try {
+        await persistBonusCardsStorage({ [field]: enabled });
+        if (state.referralEditing) renderBonusReferralLevelsSettings();
+      } catch (err) {
+        reportBonusConfigSaveError(err);
+      } finally {
+        syncBonusToolbarState();
       }
-      state.bonusProgramEnabledDraft = elBonusProgramSwitch.checked === true;
     });
   }
 
-  if (elBonusPointAmountInput) {
-    elBonusPointAmountInput.addEventListener('input', () => {
-      if (!state.bonusCardsEditing) {
-        elBonusPointAmountInput.value = formatBonusPointRateValue(state.bonusPointAmount);
-        resizeBonusPointRateInput(elBonusPointAmountInput);
-        return;
-      }
-      resizeBonusPointRateInput(elBonusPointAmountInput);
-      state.bonusPointAmountDraft = normalizeBonusPointRateValue(elBonusPointAmountInput.value, state.bonusPointAmountDraft);
-      state.bonusPointRateDraft = normalizeBonusPointRateValue(state.bonusRubleAmountDraft / state.bonusPointAmountDraft, 1);
-    });
-  }
-
-  if (elBonusRubleAmountInput) {
-    elBonusRubleAmountInput.addEventListener('input', () => {
-      if (!state.bonusCardsEditing) {
-        elBonusRubleAmountInput.value = formatBonusPointRateValue(state.bonusRubleAmount);
-        resizeBonusPointRateInput(elBonusRubleAmountInput);
-        return;
-      }
-      resizeBonusPointRateInput(elBonusRubleAmountInput);
-      state.bonusRubleAmountDraft = normalizeBonusPointRateValue(elBonusRubleAmountInput.value, state.bonusRubleAmountDraft);
-      state.bonusPointRateDraft = normalizeBonusPointRateValue(state.bonusRubleAmountDraft / state.bonusPointAmountDraft, 1);
-    });
-  }
-
-  if (elReferralProgramSwitch) {
-    elReferralProgramSwitch.addEventListener('change', () => {
-      if (!state.referralEditing) {
-        elReferralProgramSwitch.checked = state.referralProgramEnabled === true;
-        return;
-      }
-      state.referralProgramEnabledDraft = elReferralProgramSwitch.checked === true;
-      renderBonusReferralLevelsSettings();
-      renderBonusReferralLevels();
-    });
-  }
 
   if (bonusReferralFirstPurchaseRewardInput) {
     bonusReferralFirstPurchaseRewardInput.addEventListener('input', () => {
@@ -31855,7 +31091,6 @@
       next[idx].percent = percent;
       next[idx].reward = percent > 0 ? `+${percent}%` : '—';
       state.bonusReferralLevelsDraft = next;
-      renderBonusReferralLevels();
     });
     bonusReferralLevelsSettings.addEventListener('change', (event) => {
       if (!state.referralEditing) return;
@@ -31880,7 +31115,6 @@
       }
       state.bonusReferralLevelsDraft = next;
       renderBonusReferralLevelsSettings();
-      renderBonusReferralLevels();
     });
     bonusReferralLevelsSettings.addEventListener('click', (event) => {
       if (!state.referralEditing) return;
@@ -31900,7 +31134,6 @@
       next[idx].reward = percent > 0 ? `+${percent}%` : '—';
       state.bonusReferralLevelsDraft = next;
       renderBonusReferralLevelsSettings();
-      renderBonusReferralLevels();
     });
   }
 
@@ -31919,7 +31152,6 @@
       }
       state.referralCardQrEnabledDraft = bonusReferralCardQrEnabledSwitch.checked === true;
       renderBonusReferralCardPreview();
-      renderBonusReferralLevels();
     });
   }
 
@@ -31931,7 +31163,6 @@
       }
       state.referralCardTitleBackgroundEnabledDraft = bonusReferralCardTitleBackgroundSwitch.checked === true;
       renderBonusReferralCardPreview();
-      renderBonusReferralLevels();
     });
   }
 
@@ -31943,7 +31174,6 @@
       }
       state.referralCardTitleBackgroundColorDraft = normalizeHexColor(bonusReferralCardTitleBackgroundColorInput.value, '#ffffff');
       renderBonusReferralCardPreview();
-      renderBonusReferralLevels();
     });
   }
 
@@ -31955,7 +31185,6 @@
       }
       state.referralCardTitleBackgroundOpacityDraft = normalizeBannerOpacity(bonusReferralCardTitleBackgroundOpacityInput.value, 90);
       renderBonusReferralCardPreview();
-      renderBonusReferralLevels();
     });
   }
 
@@ -31973,140 +31202,9 @@
       }
       state[field] = normalizeHexColor(input.value, fallback);
       renderBonusReferralCardPreview();
-      renderBonusReferralLevels();
     });
   });
 
-  if (elBonusLevelsTrack) {
-    elBonusLevelsTrack.addEventListener('input', (event) => {
-      if (!state.bonusCardsEditing) return;
-      const input = event.target.closest('.bonus-level-field');
-      if (!input) return;
-      const idx = Number(input.dataset.bonusLevelIndex);
-      if (!Number.isFinite(idx) || idx < 0) return;
-      const next = [...state.bonusLevelsDraft];
-      if (!next[idx]) return;
-      const field = String(input.dataset.bonusLevelField || '').trim();
-      if (!field) return;
-      const current = { ...next[idx] };
-      if (field === 'title') {
-        input.style.width = getBonusLevelTitleInputWidth(input.value);
-        current.title = String(input.value || '').trim() || current.title;
-      } else if (field === 'designColor') {
-        current.designColor = normalizeHexColor(input.value, current.designColor || '#f8fafc');
-        current.mainColor = current.designColor;
-      } else if (field === 'minSpent') {
-        current.minSpent = normalizeNumberInputValue(input.value, current.minSpent || 0);
-        current.subtitle = `от ${Number(current.minSpent || 0).toLocaleString('ru-RU')} ₽`;
-      } else if (field === 'minOrders') {
-        current.minOrders = normalizeNumberInputValue(input.value, current.minOrders || 0);
-      }
-      next[idx] = {
-        ...current,
-      };
-      state.bonusLevelsDraft = sanitizeBonusLevels(next);
-      if (field === 'title') {
-        syncBonusLevelTabTitle(current.id, current.title);
-        if (String(state.activeBonusLevelId || '') === String(current.id || '').trim()) {
-          renderBonusLevelInfo(current);
-        }
-      }
-      const levelId = String(current.id || '').trim();
-      const card = levelId ? elBonusLevelsTrack.querySelector(`.bonus-level-card[data-bonus-level-id="${levelId}"]`) : null;
-      if (card && field === 'designColor') {
-        const previewMain = card.querySelector('.bonus-level-preview-main');
-        if (previewMain) previewMain.style.background = String(current.mainColor || current.designColor || '#46b13b');
-      }
-      if (card && field === 'minSpent') {
-        const subtitleEl = card.querySelector('.bonus-level-face--front .banner-placement-card-display-title');
-        if (subtitleEl) subtitleEl.textContent = String(current.subtitle || '');
-      }
-    });
-    elBonusLevelsTrack.addEventListener('scroll', () => {
-      if (state.currentView !== 'bonus-cards') return;
-      renderBonusLevelsScale((state.bonusCardsEditing ? state.bonusLevelsDraft : state.bonusLevels).length);
-    }, { passive: true });
-  }
-
-  if (elBonusLevelsScroll) {
-    elBonusLevelsScroll.addEventListener('wheel', (event) => {
-      if (state.currentView !== 'bonus-cards') return;
-      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-      if (elBonusLevelsScroll.scrollWidth <= elBonusLevelsScroll.clientWidth) return;
-      event.preventDefault();
-      elBonusLevelsScroll.scrollLeft += event.deltaY;
-      renderBonusLevelsScale((state.bonusCardsEditing ? state.bonusLevelsDraft : state.bonusLevels).length);
-    }, { passive: false });
-  }
-
-  if (elBonusReferralLevelsTrack) {
-    elBonusReferralLevelsTrack.addEventListener('input', (event) => {
-      if (!state.referralEditing) return;
-      const input = event.target.closest('[data-referral-level-percent]');
-      if (!input) return;
-      const idx = Number(input.getAttribute('data-referral-level-percent'));
-      if (!Number.isFinite(idx) || idx < 0) return;
-      const next = Array.isArray(state.bonusReferralLevelsDraft)
-        ? state.bonusReferralLevelsDraft.map((level) => ({ ...level }))
-        : [];
-      if (!next[idx]) return;
-      const percent = normalizeBonusReferralPercentValue(input.value, 0);
-      next[idx].percent = percent;
-      next[idx].reward = percent > 0 ? `+${percent}%` : '—';
-      state.bonusReferralLevelsDraft = next;
-    });
-    elBonusReferralLevelsTrack.addEventListener('click', (event) => {
-      const programCard = event.target.closest('.bonus-referral-program-card');
-      if (programCard) {
-        event.preventDefault();
-        openBonusReferralCardTab();
-        return;
-      }
-      if (!state.referralEditing) return;
-      const button = event.target.closest('[data-referral-percent-step]');
-      if (!button) return;
-      const idx = Number(button.getAttribute('data-referral-level-index'));
-      const step = Number(button.getAttribute('data-referral-percent-step'));
-      if (!Number.isFinite(idx) || idx < 0 || !Number.isFinite(step)) return;
-      const next = Array.isArray(state.bonusReferralLevelsDraft)
-        ? state.bonusReferralLevelsDraft.map((level) => ({ ...level }))
-        : [];
-      if (!next[idx]) return;
-      const input = elBonusReferralLevelsTrack.querySelector(`[data-referral-level-percent="${idx}"]`);
-      const currentPercent = normalizeBonusReferralPercentValue(input?.value ?? next[idx].percent, 0);
-      const percent = normalizeBonusReferralPercentValue(currentPercent + step, 0);
-      next[idx].percent = percent;
-      next[idx].reward = percent > 0 ? `+${percent}%` : '—';
-      state.bonusReferralLevelsDraft = next;
-      if (input) input.value = formatBonusReferralPercentValue(percent);
-    });
-    elBonusReferralLevelsTrack.addEventListener('change', (event) => {
-      if (!state.referralEditing) return;
-      const input = event.target.closest('[data-referral-level-enabled]');
-      if (!input) return;
-      const idx = Number(input.getAttribute('data-referral-level-enabled'));
-      if (!Number.isFinite(idx) || idx < 0) return;
-      const next = Array.isArray(state.bonusReferralLevelsDraft)
-        ? state.bonusReferralLevelsDraft.map((level) => ({ ...level }))
-        : [];
-      if (!next[idx]) return;
-      next[idx].enabled = input.checked === true;
-      state.bonusReferralLevelsDraft = next;
-      renderBonusReferralLevels();
-    });
-    elBonusReferralLevelsTrack.addEventListener('keydown', (event) => {
-      if (event.key !== 'Enter' && event.key !== ' ') return;
-      const programCard = event.target.closest('.bonus-referral-program-card');
-      if (!programCard) return;
-      event.preventDefault();
-      openBonusReferralCardTab();
-    });
-  }
-
-  window.addEventListener('resize', () => {
-    if (state.currentView !== 'bonus-cards') return;
-    renderBonusLevelsScale((state.bonusCardsEditing ? state.bonusLevelsDraft : state.bonusLevels).length);
-  });
 
   if (elBannerPickerBackdrop) {
     elBannerPickerBackdrop.addEventListener('click', () => {
@@ -32198,28 +31296,11 @@
 
   if (bonusLevelInfoDeleteBtn) {
     attachTwoStepButton(bonusLevelInfoDeleteBtn, () => {
-      void deleteActiveBonusLevel();
+      void commitBonusTab(true);
     }, 'Удалить');
   }
 
-  if (bonusLevelInfoEditBtn) {
-    bonusLevelInfoEditBtn.addEventListener('click', () => {
-      const level = getBonusLevelById(state.activeBonusLevelId, state.bonusLevels);
-      if (!level) return;
-      const isEditing = String(state.editingBonusLevelId || '') === String(level.id || '');
-      if (isEditing) {
-        saveBonusLevelInfoChanges();
-        return;
-      }
-      state.editingBonusLevelId = level.id;
-      state.bonusLevelEditorDraft = {
-        ...level,
-        allowRedeemAndAccrue: state.bonusAllowRedeemAndAccrue === true,
-        accessType: getBaseBonusLevelAccessType(getBonusLevelIndexById(level.id, state.bonusLevels)),
-      };
-      renderBonusLevelInfo();
-    });
-  }
+  bonusLevelInfoEditBtn?.addEventListener('click', () => void commitBonusTab());
 
   if (bonusLevelTitleInput) {
     bonusLevelTitleInput.addEventListener('input', () => {
@@ -32412,13 +31493,11 @@
     });
   }
 
-  if (bonusLevelReferralBonusPercentInput) {
-    bonusLevelReferralBonusPercentInput.addEventListener('input', () => {
-      applyBonusLevelEditorDraftPatch({
-        referralBonusPercent: normalizeBonusPercentInputValue(bonusLevelReferralBonusPercentInput.value, 0),
-      });
+  bonusLevelFavoritePercentInput?.addEventListener('input', () => {
+    applyBonusLevelEditorDraftPatch({
+      favoriteCategoriesBonusPercent: normalizeBonusPercentInputValue(bonusLevelFavoritePercentInput.value, 0),
     });
-  }
+  });
 
   if (bonusLevelFavoriteCategoriesLimitInput) {
     bonusLevelFavoriteCategoriesLimitInput.addEventListener('input', () => {
@@ -33512,9 +32591,6 @@
         openDiscountSlotPicker('progress_reward', slot);
         return;
       }
-      if (state.currentView === 'bonus-settings') {
-        saveBonusSettings();
-      }
     });
   }
 
@@ -34368,7 +33444,6 @@
 
   if (!isClientPassportBridgeMode) {
     initClientsAccordion();
-    initBonusSettingsListeners();
 
     // Инициализируем кастомный select для логики условий
     const logicSelectWrap = $('#fe_logic');
@@ -34398,9 +33473,7 @@
         syncBonusMenuState();
         syncBonusToolbarState();
         renderBonusLevels();
-        renderBonusClientsList();
         renderBonusReferralLevels();
-        renderBonusReferralsList();
       });
     updateDiscountPromoUi();
     updateDiscountRestrictionUi();

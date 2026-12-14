@@ -105,6 +105,31 @@ function opacityPercent(value, fieldName, fallback = 90) {
   return Math.min(100, nonNegativeInt(value, fieldName, fallback));
 }
 
+function normalizeBonusImage(value) {
+  const image = textOrNull(value);
+  if (image && !/^\/static\/uploads\/tenants\/\d+\/[\w.-]+\.(?:webp|png|jpe?g)$/i.test(image)) {
+    throw makeHttpError('INVALID_BONUS_IMAGE');
+  }
+  return image;
+}
+
+function normalizeStorefrontDesign(value) {
+  const design = typeof value === 'string' ? JSON.parse(value) : value;
+  return {
+    image_url: normalizeBonusImage(design?.image_url),
+    background_color: normalizeHexColorOrDefault(design?.background_color, '#ffe7d2'),
+    title_color: normalizeHexColorOrDefault(design?.title_color, '#171b28'),
+    balance_color: normalizeHexColorOrDefault(design?.balance_color, '#ed6500'),
+    balance_text_color: normalizeHexColorOrDefault(design?.balance_text_color, '#ffffff'),
+    balance_opacity: opacityPercent(design?.balance_opacity, 'INVALID_SETTINGS', 100),
+    show_title: boolFlag(design?.show_title, true),
+    show_background: boolFlag(design?.show_background, true),
+    cashback_color: normalizeHexColorOrDefault(design?.cashback_color, '#ffffff'),
+    cashback_text_color: normalizeHexColorOrDefault(design?.cashback_text_color, '#171b28'),
+    cashback_opacity: opacityPercent(design?.cashback_opacity, 'INVALID_SETTINGS', 90),
+  };
+}
+
 function normalizeSettings(payload = {}) {
   const bonusPointAmount = positiveNumber(pick(payload, 'bonus_point_amount', 'bonusPointAmount'), 'INVALID_SETTINGS', 1);
   const bonusRubleAmount = positiveNumber(pick(payload, 'bonus_ruble_amount', 'bonusRubleAmount'), 'INVALID_SETTINGS', 1);
@@ -160,6 +185,9 @@ function normalizeSettings(payload = {}) {
     bonus_program_name_paid: toText(pick(payload, 'bonus_program_name_paid', 'bonusProgramNamePaid')) || 'Привилегии Plus',
     bonus_program_logo_paid: textOrNull(pick(payload, 'bonus_program_logo_paid', 'bonusProgramLogoPaid')),
     bonus_coin_name: toText(pick(payload, 'bonus_coin_name', 'bonusCoinName')) || 'Бонусы',
+    favorite_change_unit:enumValue(payload.favorite_change_unit,new Set(['hours','days','free','month']),'INVALID_SETTINGS','days'),
+    favorite_change_value:Math.min(3650,Math.max(1,nonNegativeInt(payload.favorite_change_value,'INVALID_SETTINGS',30))),
+    storefront_design: normalizeStorefrontDesign(payload.storefront_design),
     bonus_coin_logo: textOrNull(pick(payload, 'bonus_coin_logo', 'bonusCoinLogo')),
   };
 }
@@ -250,6 +278,7 @@ function normalizeBonusLevels(items) {
       requirement_bonus_redeemed: nullableNonNegativeNumber(pick(item, 'requirement_bonus_redeemed', 'requirementBonusRedeemed'), 'INVALID_LEVELS'),
       requirement_match_count: Math.max(1, nonNegativeInt(pick(item, 'requirement_match_count', 'requirementMatchCount'), 'INVALID_LEVELS', 1)),
       requirement_period_days: nullableNonNegativeInt(pick(item, 'requirement_period_days', 'requirementPeriodDays'), 'INVALID_LEVELS'),
+      retention_period_days:nonNegativeInt(item.retentionPeriodDays ?? item.retention_period_days,'INVALID_LEVELS',0),
       retention_strategy: enumValue(pick(item, 'retention_strategy', 'retentionStrategy'), BONUS_LEVEL_RETENTION_STRATEGIES, 'INVALID_LEVELS', 'match'),
       retention_amount: nullableNonNegativeNumber(pick(item, 'retention_amount', 'retentionAmount'), 'INVALID_LEVELS'),
       retention_mode: enumValue(pick(item, 'retention_mode', 'retentionMode'), BONUS_LEVEL_REQUIREMENT_MODES, 'INVALID_LEVELS', 'and'),
@@ -261,8 +290,9 @@ function normalizeBonusLevels(items) {
       retention_match_count: Math.max(1, nonNegativeInt(pick(item, 'retention_match_count', 'retentionMatchCount'), 'INVALID_LEVELS', 1)),
       cashback_percent: nonNegativeNumber(pick(item, 'cashback_percent', 'cashbackPercent'), 'INVALID_LEVELS', 0),
       redeem_percent: nonNegativeNumber(pick(item, 'redeem_percent', 'redeemPercent'), 'INVALID_LEVELS', 0),
+      image_url: normalizeBonusImage(item?.image_url),
       referral_bonus_percent: nonNegativeNumber(pick(item, 'referral_bonus_percent', 'referralBonusPercent'), 'INVALID_LEVELS', 0),
-      favorite_categories_bonus_percent: 0,
+      favorite_categories_bonus_percent: nonNegativeNumber(pick(item, 'favorite_categories_bonus_percent', 'favoriteCategoriesBonusPercent'), 'INVALID_LEVELS', 0),
       favorite_categories_limit: nonNegativeInt(pick(item, 'favorite_categories_limit', 'favoriteCategoriesLimit'), 'INVALID_LEVELS', 0),
       activation_delay_value: nonNegativeInt(pick(item, 'activation_delay_value', 'activationDelayValue'), 'INVALID_LEVELS', 0),
       activation_delay_unit: activationUnit,
@@ -448,6 +478,9 @@ function mapSettingsRow(row) {
     bonus_program_name_paid: row?.bonus_program_name_paid || 'Привилегии Plus',
     bonus_program_logo_paid: row?.bonus_program_logo_paid || null,
     bonus_coin_name: row?.bonus_coin_name || 'Бонусы',
+    favorite_change_unit:row?.favorite_change_unit || 'days',
+    favorite_change_value:Number(row?.favorite_change_value || 30),
+    storefront_design: normalizeStorefrontDesign(row?.storefront_design_json),
     bonus_coin_logo: row?.bonus_coin_logo || null,
   };
 }
@@ -475,6 +508,7 @@ function mapBonusLevelRow(row, children) {
     requirement_bonus_redeemed: row.requirement_bonus_redeemed == null ? null : Number(row.requirement_bonus_redeemed),
     requirement_match_count: Number(row.requirement_match_count || 1),
     requirement_period_days: row.requirement_period_days == null ? null : Number(row.requirement_period_days),
+    retention_period_days:Number(row.retention_period_days || 0),
     retention_strategy: row.retention_strategy,
     retention_amount: row.retention_amount == null ? null : Number(row.retention_amount),
     retention_mode: row.retention_mode,
@@ -486,10 +520,11 @@ function mapBonusLevelRow(row, children) {
     retention_match_count: Number(row.retention_match_count || 1),
     cashback_percent: Number(row.cashback_percent || 0),
     redeem_percent: Number(row.redeem_percent || 0),
+    image_url: row.image_url || null,
     referral_bonus_percent: Number(row.referral_bonus_percent || 0),
-    favorite_categories_bonus_percent: favoriteGroup ? Number(favoriteGroup.bonus_percent || 0) : 0,
-    favorite_categories_min_bonus_percent: favoriteGroup ? Number(favoriteGroup.min_bonus_percent || 0) : 0,
-    favorite_categories_max_bonus_percent: favoriteGroup ? Number(favoriteGroup.max_bonus_percent || 0) : 0,
+    favorite_categories_bonus_percent: Number(row.favorite_categories_bonus_percent || 0),
+    favorite_categories_min_bonus_percent: Number(row.favorite_categories_bonus_percent || 0),
+    favorite_categories_max_bonus_percent: Number(row.favorite_categories_bonus_percent || 0),
     favorite_categories_limit: Number(row.favorite_categories_limit || 0),
     activation_delay_value: Number(row.activation_delay_value || 0),
     activation_delay_unit: row.activation_delay_unit,
@@ -581,7 +616,11 @@ function mapReferralEventRow(row) {
   };
 }
 
-async function loadConfig(db, tenantId) {
+function bonusRevision(config) {
+  return require('node:crypto').createHash('sha256').update(JSON.stringify(normalizedConfigParts(config))).digest('hex');
+}
+
+async function loadConfig(db, tenantId, includeHistory = false) {
   const [[settingsRow]] = await db.query(
     `SELECT bonus_program_enabled, referral_program_enabled,
             bonus_point_amount, bonus_ruble_amount, bonus_point_rate,
@@ -593,7 +632,7 @@ async function loadConfig(db, tenantId) {
             allow_redeem_and_accrue,
             bonus_program_name_base, bonus_program_logo_base,
             bonus_program_name_paid, bonus_program_logo_paid,
-            bonus_coin_name, bonus_coin_logo
+            bonus_coin_name, bonus_coin_logo, favorite_change_unit, favorite_change_value, storefront_design_json
        FROM mkt_bonus_program_settings
       WHERE tenant_id = ?
       LIMIT 1`,
@@ -655,7 +694,7 @@ async function loadConfig(db, tenantId) {
       ORDER BY sort_order ASC, id ASC`,
     [tenantId]
   );
-  const [bonusEventRows] = await db.query(
+  const [bonusEventRows] = !includeHistory ? [[]] : await db.query(
     `SELECT t.id, t.customer_id, t.type, t.amount, t.balance_after, t.reason, t.created_at,
             c.name AS customer_name, c.phone AS customer_phone, c.photo AS customer_photo,
             l.title AS level_title
@@ -667,7 +706,7 @@ async function loadConfig(db, tenantId) {
       LIMIT 50`,
     [tenantId]
   );
-  const [referralEventRows] = await db.query(
+  const [referralEventRows] = !includeHistory ? [[]] : await db.query(
     `SELECT r.id, r.inviter_customer_id, r.referral_customer_id, r.status,
             r.registered_at, r.first_purchase_paid_at, r.created_at,
             inviter.name AS inviter_name, inviter.phone AS inviter_phone, inviter.photo AS inviter_photo,
@@ -835,6 +874,12 @@ async function saveConfig(db, tenantId, payload) {
   try {
     await conn.beginTransaction();
     inTransaction = true;
+    if (payload.revision) {
+      await conn.query('SELECT tenant_id FROM mkt_bonus_program_settings WHERE tenant_id = ? FOR UPDATE', [tenantId]);
+      if (bonusRevision(await loadConfig(conn, tenantId)) !== payload.revision) {
+        throw Object.assign(new Error('BONUS_CONFIG_CHANGED'), { statusCode: 409 });
+      }
+    }
 
     await conn.query(
       `INSERT INTO mkt_bonus_program_settings
@@ -848,8 +893,8 @@ async function saveConfig(db, tenantId, payload) {
          allow_redeem_and_accrue,
          bonus_program_name_base, bonus_program_logo_base,
          bonus_program_name_paid, bonus_program_logo_paid,
-         bonus_coin_name, bonus_coin_logo)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         bonus_coin_name, bonus_coin_logo, favorite_change_unit, favorite_change_value, storefront_design_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
          bonus_program_enabled = VALUES(bonus_program_enabled),
          referral_program_enabled = VALUES(referral_program_enabled),
@@ -872,7 +917,9 @@ async function saveConfig(db, tenantId, payload) {
          bonus_program_name_paid = VALUES(bonus_program_name_paid),
          bonus_program_logo_paid = VALUES(bonus_program_logo_paid),
          bonus_coin_name = VALUES(bonus_coin_name),
-         bonus_coin_logo = VALUES(bonus_coin_logo)`,
+         bonus_coin_logo = VALUES(bonus_coin_logo),
+         favorite_change_unit=VALUES(favorite_change_unit), favorite_change_value=VALUES(favorite_change_value),
+         storefront_design_json = VALUES(storefront_design_json)`,
       [
         tenantId,
         settings.bonus_program_enabled,
@@ -897,6 +944,8 @@ async function saveConfig(db, tenantId, payload) {
         settings.bonus_program_logo_paid,
         settings.bonus_coin_name,
         settings.bonus_coin_logo,
+        settings.favorite_change_unit,settings.favorite_change_value,
+        JSON.stringify(settings.storefront_design),
       ]
     );
 
@@ -967,7 +1016,7 @@ async function saveConfig(db, tenantId, payload) {
     );
 
     const [existingLevelRows] = await conn.query(
-      `SELECT id, code FROM mkt_bonus_levels WHERE tenant_id = ?`,
+      `SELECT id, code, retention_period_days, access_type FROM mkt_bonus_levels WHERE tenant_id = ?`,
       [tenantId]
     );
     const existingLevelIdsByCode = new Map(
@@ -1004,6 +1053,7 @@ async function saveConfig(db, tenantId, payload) {
         level.requirement_bonus_redeemed,
         level.requirement_match_count,
         level.requirement_period_days,
+        level.retention_period_days,
         level.retention_strategy,
         level.retention_amount,
         level.retention_mode,
@@ -1015,6 +1065,7 @@ async function saveConfig(db, tenantId, payload) {
         level.retention_match_count,
         level.cashback_percent,
         level.redeem_percent,
+        level.image_url,
         level.referral_bonus_percent,
         level.favorite_categories_bonus_percent,
         level.favorite_categories_limit,
@@ -1044,10 +1095,10 @@ async function saveConfig(db, tenantId, payload) {
             min_spent = ?, min_orders = ?, requirement_amount = ?, requirement_mode = ?,
             requirement_orders = ?, requirement_referral_mode = ?, requirement_referrals = ?,
             requirement_bonus_accrued = ?, requirement_bonus_redeemed = ?,
-            requirement_match_count = ?, requirement_period_days = ?, retention_strategy = ?, retention_amount = ?,
+            requirement_match_count = ?, requirement_period_days = ?, retention_period_days = ?, retention_strategy = ?, retention_amount = ?,
             retention_mode = ?, retention_orders = ?, retention_referral_mode = ?, retention_referrals = ?,
             retention_bonus_accrued = ?, retention_bonus_redeemed = ?,
-            retention_match_count = ?, cashback_percent = ?, redeem_percent = ?, referral_bonus_percent = ?,
+            retention_match_count = ?, cashback_percent = ?, redeem_percent = ?, image_url = ?, referral_bonus_percent = ?,
             favorite_categories_bonus_percent = ?, favorite_categories_limit = ?,
             activation_delay_value = ?, activation_delay_unit = ?, lifetime_value = ?, lifetime_unit = ?,
             qr_enabled = ?, show_title_on_card = ?, design_color = ?, accent_color = ?, main_color = ?,
@@ -1057,6 +1108,11 @@ async function saveConfig(db, tenantId, payload) {
            WHERE tenant_id = ? AND id = ?`,
           [...levelParams, tenantId, levelId]
         );
+        const old=existingLevelRows.find(row=>Number(row.id)===levelId);
+        if(Number(old.retention_period_days)!==level.retention_period_days || old.access_type!==level.access_type){
+          await conn.query(`UPDATE mkt_customer_bonus_accounts SET retention_started_at=NULL,retention_until=NULL
+            WHERE tenant_id=? AND level_id=?`,[tenantId,levelId]);
+        }
       } else {
         const [result] = await conn.query(
           `INSERT INTO mkt_bonus_levels (
@@ -1064,17 +1120,17 @@ async function saveConfig(db, tenantId, payload) {
             min_spent, min_orders, requirement_amount, requirement_mode,
             requirement_orders, requirement_referral_mode, requirement_referrals,
             requirement_bonus_accrued, requirement_bonus_redeemed,
-            requirement_match_count, requirement_period_days, retention_strategy, retention_amount,
+            requirement_match_count, requirement_period_days, retention_period_days, retention_strategy, retention_amount,
             retention_mode, retention_orders, retention_referral_mode, retention_referrals,
             retention_bonus_accrued, retention_bonus_redeemed,
-            retention_match_count, cashback_percent, redeem_percent, referral_bonus_percent,
+            retention_match_count, cashback_percent, redeem_percent, image_url, referral_bonus_percent,
             favorite_categories_bonus_percent, favorite_categories_limit,
             activation_delay_value, activation_delay_unit, lifetime_value, lifetime_unit,
             qr_enabled, show_title_on_card, design_color, accent_color, main_color,
             base_color, content_color, title_color, title_background_enabled,
             title_background_color, title_background_opacity,
             favorite_category_group_id, is_active
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [tenantId, level.code, ...levelParams]
         );
         levelId = Number(result.insertId || 0);
@@ -1178,6 +1234,8 @@ function normalizedConfigParts(config = {}) {
       allow_redeem_and_accrue: settings.allow_redeem_and_accrue,
       bonus_coin_name: settings.bonus_coin_name,
       bonus_coin_logo: settings.bonus_coin_logo,
+      favorite_change_unit:settings.favorite_change_unit,favorite_change_value:settings.favorite_change_value,
+      storefront_design: settings.storefront_design,
     },
   };
   return {
@@ -1304,6 +1362,11 @@ async function loadBonusProgressByLevel(db, tenantId, customerId, accountRow, le
 
   for (const levelRow of rows) {
     if (!allowedLevelIds.has(Number(levelRow.id || 0))) continue;
+    if(Number(levelRow.id)===Number(accountRow.level_id)){
+      const retention=await customerBonus.retentionProgress(db,tenantId,accountRow,levelRow);
+      if(retention)progressByLevel.set(Number(levelRow.id),retention);
+      continue;
+    }
     const targets = getBonusRequirementTargets(levelRow, accountRow);
     if (!targets) continue;
     const amountTarget = Math.max(0, Number(targets.amount || 0));
@@ -1321,7 +1384,7 @@ async function loadBonusProgressByLevel(db, tenantId, customerId, accountRow, le
     if (!sinceAt) continue;
     const useCumulativeBonusAccrued = bonusAccruedTarget > 0
       && targets.scope !== 'retention'
-      && !(periodDays > 0);
+      && !accountRow.last_downgrade_at && !(periodDays > 0);
     const bonusAccruedSinceAt = useCumulativeBonusAccrued
       ? toMysqlDateTime(maxDateOrNull(accountRow.joined_at))
       : sinceAt;
@@ -1341,9 +1404,9 @@ async function loadBonusProgressByLevel(db, tenantId, customerId, accountRow, le
         WHERE o.tenant_id = ?
           AND o.customer_id = ?
           AND o.is_active = 1
-          AND o.created_at >= ?
+          AND o.bonus_completed_at >= ?
           AND LOWER(COALESCE(os.code, '')) NOT IN ('canceled', 'cancelled')
-          AND (o.is_paid = 1 OR COALESCE(os.is_final, 0) = 1)`,
+          AND os.is_final=1`,
       [tenantId, customerId, sinceAt]
     );
     const [[referralStats]] = await db.query(
@@ -1387,12 +1450,17 @@ async function loadBonusProgressByLevel(db, tenantId, customerId, accountRow, le
   return progressByLevel;
 }
 
+const customerBonus=require('../helpers/customerBonus');
 async function promoteBonusAccountIfEligible(db, tenantId, customerId, accountRow, levels) {
   const accountId = Number(accountRow?.id || 0);
   const rows = Array.isArray(levels) ? levels : [];
   if (!(tenantId > 0) || !(customerId > 0) || !(accountId > 0) || !accountRow?.joined_at || !rows.length) {
     return accountRow || null;
   }
+  if(typeof db.getConnection==='function')return customerBonus.transaction(db,async conn=>{
+      const [[locked]]=await conn.query('SELECT * FROM mkt_customer_bonus_accounts WHERE tenant_id=? AND id=? FOR UPDATE',[tenantId,accountId]);
+      return promoteBonusAccountIfEligible(conn,tenantId,customerId,locked,rows);
+    });
   let currentAccount = { ...accountRow };
   for (let guard = 0; guard < rows.length; guard += 1) {
     const currentLevelId = Number(currentAccount.level_id || 0);
@@ -1413,13 +1481,13 @@ async function promoteBonusAccountIfEligible(db, tenantId, customerId, accountRo
           SET level_id = ?,
               balance = COALESCE(balance, 0) + ?,
               total_accrued = COALESCE(total_accrued, 0) + ?,
-              level_assigned_at = NOW()
+              level_assigned_at = NOW(),retention_started_at=NOW(),retention_until=DATE_ADD(NOW(),INTERVAL NULLIF(?,0) DAY)
         WHERE tenant_id = ? AND id = ? AND customer_id = ? AND level_id = ?`,
-      [Number(nextLevel.id), rewardAmount, rewardAmount, tenantId, accountId, customerId, currentLevelId]
+      [Number(nextLevel.id), rewardAmount, rewardAmount, Number(nextLevel.retention_period_days)||0, tenantId, accountId, customerId, currentLevelId]
     );
     if (!(Number(updateResult?.affectedRows || 0) > 0)) break;
 
-    await db.query(
+    await customerBonus.record(db,
       `INSERT INTO mkt_customer_bonus_transactions
          (tenant_id, account_id, customer_id, level_id, type, amount, balance_after, reason, created_at)
        VALUES (?, ?, ?, ?, 'level_up', ?, ?, ?, NOW())`,
@@ -1441,7 +1509,7 @@ async function promoteBonusAccountIfEligible(db, tenantId, customerId, accountRo
 
   const [[updatedAccountRow]] = await db.query(
     `SELECT id, customer_id, level_id, balance, total_accrued, total_redeemed,
-            total_expired, status, joined_at, level_assigned_at
+            total_expired, status, joined_at, level_assigned_at,retention_started_at,retention_until,last_downgrade_at
        FROM mkt_customer_bonus_accounts
       WHERE tenant_id = ? AND customer_id = ?
       LIMIT 1`,
@@ -1477,7 +1545,7 @@ async function buildCustomerBonusCard({ db, tenantId, customerId }) {
   const config = await loadConfig(db, tenantId);
   const [[accountRow]] = await db.query(
     `SELECT id, customer_id, level_id, balance, total_accrued, total_redeemed,
-            total_expired, status, joined_at, level_assigned_at
+            total_expired, status, joined_at, level_assigned_at,retention_started_at,retention_until,last_downgrade_at
        FROM mkt_customer_bonus_accounts
       WHERE tenant_id = ? AND customer_id = ?
       LIMIT 1`,
@@ -1502,33 +1570,21 @@ async function buildCustomerBonusCard({ db, tenantId, customerId }) {
   let favoriteCategories = [];
   if (levelId > 0) {
     const favoriteLimit = Math.max(0, Math.floor(Number(currentLevel?.favorite_categories_limit || 0)));
-    const [categoryRows] = await db.query(
-      `SELECT pc.id, pc.title, pc.icon, pc.sort_order, i.bonus_percent,
-              CASE WHEN selected.category_id IS NULL THEN 0 ELSE 1 END AS selected,
-              selected.created_at AS selected_at
-         FROM mkt_bonus_category_groups g
-         JOIN mkt_bonus_category_group_items i
-           ON i.tenant_id = g.tenant_id AND i.group_id = g.id
-         JOIN prod_categories pc
-           ON pc.tenant_id = i.tenant_id AND pc.id = i.category_id
-         LEFT JOIN mkt_customer_bonus_favorite_categories selected
-           ON selected.tenant_id = i.tenant_id
-          AND selected.customer_id = ?
-          AND selected.period_key = DATE_FORMAT(CURDATE(), '%Y-%m')
-          AND selected.category_id = i.category_id
-        WHERE g.tenant_id = ? AND g.month_number = MONTH(CURDATE()) AND pc.is_active = 1
-        ORDER BY selected.category_id IS NULL ASC, selected.created_at ASC, pc.sort_order ASC, pc.id ASC`,
-      [customerId, tenantId]
-    );
-    let selectedCount = 0;
-    favoriteCategories = (Array.isArray(categoryRows) ? categoryRows : []).map((row) => {
-      const selected = Number(row.selected || 0) === 1 && favoriteLimit > 0 && selectedCount < favoriteLimit;
-      if (selected) selectedCount += 1;
+    const slots=await customerBonus.favoriteSlots(db,tenantId,customerId,favoriteLimit);
+    const [categoryRows]=await db.query(`SELECT pc.id,pc.title,pc.icon FROM mkt_bonus_category_groups g
+      JOIN mkt_bonus_category_group_items i ON i.tenant_id=g.tenant_id AND i.group_id=g.id
+      JOIN prod_categories pc ON pc.tenant_id=i.tenant_id AND pc.id=i.category_id AND pc.is_active=1
+      WHERE g.tenant_id=? AND g.month_number=MONTH(CURDATE()) ORDER BY pc.sort_order,pc.id`,[tenantId]);
+    const selectedIds=new Set(slots.map(row=>Number(row.category_id)));
+    const categories=new Map(slots.map(row=>[Number(row.category_id),{...row,id:row.category_id}]));
+    for(const row of categoryRows)categories.set(Number(row.id),row);
+    favoriteCategories=[...categories.values()].map(row=>{
+      const selected=selectedIds.has(Number(row.id));
       return {
         id: Number(row.id || 0),
         title: row.title || '',
         icon: row.icon || null,
-        bonus_percent: Math.max(0, Number(row.bonus_percent || 0)),
+        bonus_percent: Math.max(0, Number(currentLevel?.favorite_categories_bonus_percent || 0)),
         selected,
       };
     });
@@ -1670,7 +1726,7 @@ module.exports = function makeAdminBonusRouter({ db, helpers, can, ordersEvents 
       }
 
       if (!alreadyJoined) {
-        await conn.query(
+        await customerBonus.record(conn,
           `INSERT INTO mkt_customer_bonus_transactions
              (tenant_id, account_id, customer_id, level_id, type, amount, balance_after, reason, created_at)
            VALUES (?, ?, ?, ?, 'join', ?, ?, ?, NOW())`,
@@ -1735,11 +1791,69 @@ module.exports = function makeAdminBonusRouter({ db, helpers, can, ordersEvents 
     }
   });
 
+  router.get('/events', async (req, res) => {
+    const tenantId = helpers.getTenantId(req);
+    const { kind, before, cursor } = req.query;
+    const direction = req.query.sort === 'oldest' ? 'ASC' : 'DESC';
+    const comparison = direction === 'ASC' ? '>' : '<';
+    const days = Number(req.query.days);
+    const search = String(req.query.search || '').trim().slice(0, 100);
+    const parts = [], args = [];
+    // Bound each source before merging. Use the SQL timestamp to preserve timezone and precision.
+    function source(key, fields, from, date, id, condition = '') {
+      let where = condition;
+      args.push(tenantId);
+      if (before && cursor) {
+        where += ' AND (' + date + ', CONCAT(?, ' + id + ')) ' + comparison + ' (?, ?)';
+        args.push(key, before, cursor);
+      }
+      if ([1,7,30].includes(days)) {
+        where += ' AND ' + date + ' >= NOW() - INTERVAL ? DAY';
+        args.push(days);
+      }
+      if (search) {
+        where += " AND CONCAT_WS(' ', c.name,c.phone," + (key === 'b' ? 't.order_id' : 'i.name,i.phone,r.first_purchase_order_id') + ") LIKE ?";
+        args.push('%' + search + '%');
+      }
+      parts.push(`(SELECT CONCAT('${key}',${id}) event_key, ${date} created_at,
+        c.name customer_name,c.phone customer_phone,${key==='b'?'NULL':'i.name'} inviter_name,${key==='b'?'NULL':'i.phone'} inviter_phone,${fields}
+        FROM ${from} ${where} ORDER BY created_at ${direction},event_key ${direction} LIMIT 101)`);
+    }
+    if (kind !== 'referral') {
+      source('b', 't.type,t.amount,t.balance_after,t.reason,t.order_id,l.title level_title',
+        `mkt_customer_bonus_transactions t
+          LEFT JOIN cust_customers c ON c.tenant_id=t.tenant_id AND c.id=t.customer_id
+          LEFT JOIN mkt_bonus_levels l ON l.tenant_id=t.tenant_id AND l.id=t.level_id
+          WHERE t.tenant_id=?`, 't.created_at', 't.id');
+    }
+    if (kind !== 'bonus') {
+      for (const [key,type,date] of [['r','registration','r.registered_at'],['p','first_purchase','r.first_purchase_paid_at']]) {
+        args.push(tenantId);
+        source(key, `'${type}' type, w.amount,NULL balance_after,NULL reason,${key==='p'?'r.first_purchase_order_id':'NULL'} order_id,NULL level_title`,
+          `mkt_customer_referrals r
+            LEFT JOIN cust_customers c ON c.tenant_id=r.tenant_id AND c.id=r.referral_customer_id
+            LEFT JOIN cust_customers i ON i.tenant_id=r.tenant_id AND i.id=r.inviter_customer_id
+            LEFT JOIN (SELECT tenant_id,referral_id,SUM(amount) amount FROM mkt_referral_rewards
+              WHERE tenant_id=? AND reward_type='${type}' GROUP BY tenant_id,referral_id) w
+              ON w.tenant_id=r.tenant_id AND w.referral_id=r.id
+            WHERE r.tenant_id=?`, date, 'r.id', ' AND '+date+' IS NOT NULL');
+      }
+    }
+    try {
+      const [rows] = await db.query(`SELECT events.*,CAST(created_at AS CHAR) stamp FROM (${parts.join(' UNION ALL ')}) events
+        ORDER BY created_at ${direction},event_key ${direction} LIMIT 101`, args);
+      res.json({ ok:true, events:rows.slice(0,100), has_more:rows.length>100 });
+    } catch (err) {
+      console.error('GET /api/admin/bonus/events error:', err);
+      res.status(500).json({ ok:false, error:'SERVER_ERROR' });
+    }
+  });
+
   router.get('/config', async (req, res) => {
     try {
       const tenantId = helpers.getTenantId(req);
-      const data = await loadConfig(db, tenantId);
-      return res.json({ ok: true, ...data });
+      const data = await loadConfig(db, tenantId, req.query.history !== '0');
+      return res.json({ ok: true, ...data, revision: bonusRevision(data) });
     } catch (err) {
       console.error('GET /api/admin/bonus/config error:', err);
       return res.status(500).json({ ok: false, error: 'SERVER_ERROR' });
@@ -1750,6 +1864,9 @@ module.exports = function makeAdminBonusRouter({ db, helpers, can, ordersEvents 
     try {
       const tenantId = helpers.getTenantId(req);
       const current = await loadConfig(db, tenantId);
+      if (req.body?.settings && !Object.hasOwn(req.body.settings, 'storefront_design')) {
+        req.body.settings.storefront_design = current.settings.storefront_design;
+      }
       const requiredPermissions = changedBonusConfigPermissions(current, req.body || {});
       for (const permissionKey of requiredPermissions) {
         const grant = await can(req.user, permissionKey);
@@ -1758,11 +1875,11 @@ module.exports = function makeAdminBonusRouter({ db, helpers, can, ordersEvents 
         }
       }
       await saveConfig(db, tenantId, req.body || {});
-      const data = await loadConfig(db, tenantId);
-      return res.json({ ok: true, ...data });
+      const data = await loadConfig(db, tenantId, req.query.history !== '0');
+      return res.json({ ok: true, ...data, revision: bonusRevision(data) });
     } catch (err) {
       const statusCode = err?.statusCode || 500;
-      const errorCode = statusCode === 400 ? err.message : 'SERVER_ERROR';
+      const errorCode = statusCode === 400 || statusCode === 409 ? err.message : 'SERVER_ERROR';
       if (statusCode >= 500) {
         console.error('PUT /api/admin/bonus/config error:', err);
       }

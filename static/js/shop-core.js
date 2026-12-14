@@ -420,7 +420,6 @@
   const elProfileContent = $("#shopProfileContent");
   const elProfilePage = $("#shopProfilePage");
   const elProfilePageContent = $("#shopProfilePageContent");
-  const elProfilePageSettingsBtn = $("#shopProfilePageSettingsBtn");
   const elProfileSettingsPage = $("#shopProfileSettingsPage");
   const elProfileSettingsPageContent = $("#shopProfileSettingsPageContent");
   const elProfileSettingsBackBtn = $("#shopProfileSettingsBackBtn");
@@ -1122,7 +1121,8 @@
     if(previous?.settingsSchema===1 && normalizedConfig?.settingsSchema===1
       && Number(previous.settingsStoreId)===Number(normalizedConfig.settingsStoreId)
       && Number(previous.settingsTenantId)===Number(normalizedConfig.settingsTenantId)
-      && String(previous.settingsRevision)===String(normalizedConfig.settingsRevision))return previous;
+      && String(previous.settingsRevision)===String(normalizedConfig.settingsRevision)
+      && previous.checkoutStores?.every(store=>Object.hasOwn(store,'phone')))return previous;
     if(normalizedConfig?.settingsSchema===1 && previous?.settingsSchema===1
       && Number(previous.settingsStoreId)===Number(normalizedConfig.settingsStoreId)
       && /^\d+$/.test(String(previous.settingsRevision)) && /^\d+$/.test(String(normalizedConfig.settingsRevision))
@@ -1155,6 +1155,7 @@
       merged.isOpen = checkoutScheduleAllows({ hours: store.storeHours }, date, minute);
       return merged;
     });
+    document.querySelectorAll('.profile-support').forEach(group=>group.refreshPhone?.());
     syncImmediateCartHeaderHoursText(window._deliveryMode);
     updateCartModeHeaderUi();
     updateCartHeaderStoreStatus();
@@ -2155,60 +2156,6 @@
       });
   }
 
-  function buildBonusCardsAdvantageRow(label, value, options = {}) {
-    const info = options.info === true;
-    const delta = String(options.delta || "").trim();
-    return `
-      <div class="shop-bonus-cards-advantage-row">
-        <div class="shop-bonus-cards-advantage-label">${escapeHtml(label)}</div>
-        <div class="shop-bonus-cards-advantage-value">
-          <span>${value}</span>
-          ${delta ? `<span class="shop-bonus-cards-advantage-delta">${escapeHtml(delta)}</span>` : ""}
-          ${info ? '<button class="shop-bonus-cards-info-btn" type="button" data-bonus-range-info aria-label="Подробнее">i</button>' : ""}
-        </div>
-      </div>
-    `;
-  }
-
-  function formatShopBonusCompareDelta(value, baseValue, suffix = "%") {
-    const current = Number(value || 0);
-    const base = Number(baseValue || 0);
-    const diff = current - base;
-    if (Math.abs(diff) < 0.0001) return "";
-    const sign = diff > 0 ? "+" : "-";
-    const abs = Math.abs(diff);
-    const formatted = suffix === "%"
-      ? formatShopBonusPercent(abs, 0)
-      : String(Math.round(abs));
-    return `${sign}${formatted}`;
-  }
-
-  function buildBonusCardsAdvantagesHtml(level, settings, baseLevel = null) {
-    const favoriteBonus = Math.max(0, Number(level?.favorite_categories_max_bonus_percent || level?.favorite_categories_bonus_percent || 0));
-    const favoriteLimit = Math.max(0, Math.floor(Number(level?.favorite_categories_limit || 0)));
-    const baseFavoriteBonus = Math.max(0, Number(baseLevel?.favorite_categories_max_bonus_percent || baseLevel?.favorite_categories_bonus_percent || 0));
-    const baseFavoriteLimit = Math.max(0, Math.floor(Number(baseLevel?.favorite_categories_limit || 0)));
-    const favoriteBonusDelta = baseLevel ? formatShopBonusCompareDelta(favoriteBonus, baseFavoriteBonus) : "";
-    const favoriteLimitDelta = baseLevel ? formatShopBonusCompareDelta(favoriteLimit, baseFavoriteLimit, "") : "";
-    const favoriteDelta = [favoriteBonusDelta ? `кэшбек ${favoriteBonusDelta}` : "", favoriteLimitDelta ? `категории ${favoriteLimitDelta}` : ""].filter(Boolean).join(" · ");
-    const favoriteText = favoriteBonus > 0 || favoriteLimit > 0
-      ? `Кэшбек: +${formatShopBonusFavoriteCategoriesRange(level)} / Количество категорий: ${favoriteLimit}`
-      : "Не настроено";
-    return `
-      <div class="shop-bonus-cards-advantages" data-bonus-cards-advantages>
-        ${buildBonusCardsAdvantageRow("Кэшбек, %", formatShopBonusPercent(level?.cashback_percent, 0), { delta: baseLevel ? formatShopBonusCompareDelta(level?.cashback_percent, baseLevel?.cashback_percent) : "" })}
-        ${buildBonusCardsAdvantageRow("Можно списывать, %", formatShopBonusPercent(level?.redeem_percent, 0), { delta: baseLevel ? formatShopBonusCompareDelta(level?.redeem_percent, baseLevel?.redeem_percent) : "" })}
-        ${buildBonusCardsAdvantageRow("Доп % за рефералов", formatShopBonusPercent(level?.referral_bonus_percent, 0), { delta: baseLevel ? formatShopBonusCompareDelta(level?.referral_bonus_percent, baseLevel?.referral_bonus_percent) : "" })}
-        ${buildBonusCardsAdvantageRow("Одновременно списывать и начислять", settings?.allow_redeem_and_accrue ? "Да" : "Нет")}
-        ${buildBonusCardsAdvantageRow("Станут активны", formatShopBonusPeriod(level?.activation_delay_value, level?.activation_delay_unit))}
-        ${buildBonusCardsAdvantageRow("Время жизни бонусов", formatShopBonusPeriod(level?.lifetime_value, level?.lifetime_unit))}
-        ${buildBonusCardsAdvantageRow("Дополнительные бонусы за сумму заказа", getShopBonusRangeSummary(level), { info: getShopBonusRanges(level).length > 0 })}
-        ${buildBonusCardsAdvantageRow("Доп. бонус за покупку любимых категорий", favoriteText, { delta: favoriteDelta })}
-        <div class="shop-bonus-cards-info-popover hidden" data-bonus-range-popover></div>
-      </div>
-    `;
-  }
-
   function buildBonusCardsConditionsHtml(level) {
     return buildBonusCardsConditionsProgressHtml(level);
     if (String(level?.access_type || "").trim() !== "conditions") return "";
@@ -2251,48 +2198,43 @@
     const hasProgress = !!(level?.progress && typeof level.progress === "object");
     const progress = hasProgress ? level.progress : {};
     const rows = [];
-    const amount = Math.max(0, Number(progress.amount_target || level?.requirement_amount || 0));
-    const orders = Math.max(0, Math.floor(Number(progress.orders_target || level?.requirement_orders || 0)));
-    const referrals = Math.max(0, Math.floor(Number(progress.referrals_target || level?.requirement_referrals || 0)));
+    const amount = Math.max(0, Number(progress.amount_target || progress.scope!=='retention' && level?.requirement_amount || 0));
+    const orders = Math.max(0, Math.floor(Number(progress.orders_target || progress.scope!=='retention' && level?.requirement_orders || 0)));
+    const referrals = Math.max(0, Math.floor(Number(progress.referrals_target || progress.scope!=='retention' && level?.requirement_referrals || 0)));
     const amountCurrent = Math.max(0, Number(progress.amount_current || 0));
     const ordersCurrent = Math.max(0, Math.floor(Number(progress.orders_current || 0)));
     const referralsCurrent = Math.max(0, Math.floor(Number(progress.referrals_current || 0)));
-    const bonusAccrued = Math.max(0, Number(progress.bonus_accrued_target || level?.requirement_bonus_accrued || 0));
-    const bonusRedeemed = Math.max(0, Number(progress.bonus_redeemed_target || level?.requirement_bonus_redeemed || 0));
+    const bonusAccrued = Math.max(0, Number(progress.bonus_accrued_target || progress.scope!=='retention' && level?.requirement_bonus_accrued || 0));
+    const bonusRedeemed = Math.max(0, Number(progress.bonus_redeemed_target || progress.scope!=='retention' && level?.requirement_bonus_redeemed || 0));
     const bonusAccruedCurrent = Math.max(0, Number(progress.bonus_accrued_current || 0));
     const bonusRedeemedCurrent = Math.max(0, Number(progress.bonus_redeemed_current || 0));
 
     if (amount > 0) rows.push({
-      icon: "рџ’°",
-      title: "РЎСѓРјРјР° Р·Р°РєР°Р·РѕРІ",
+      kind: 'amount', icon: '💰', title: 'Сумма заказов',
       value: `${money(amountCurrent)} / ${money(amount)}`,
       current: amountCurrent,
       target: amount,
     });
     if (orders > 0) rows.push({
-      icon: "рџ›’",
-      title: "РљРѕР»РёС‡РµСЃС‚РІРѕ Р·Р°РєР°Р·РѕРІ",
+      kind: 'orders', icon: '🛒', title: 'Заказы',
       value: `${ordersCurrent} / ${orders}`,
       current: ordersCurrent,
       target: orders,
     });
     if (referrals > 0) rows.push({
-      icon: "рџ‘Ґ",
-      title: "Р РµС„РµСЂР°Р»С‹",
+      kind: 'referrals', icon: '👥', title: 'Рефералы',
       value: `${referralsCurrent} / ${referrals}`,
       current: referralsCurrent,
       target: referrals,
     });
     if (bonusAccrued > 0) rows.push({
-      icon: "+",
-      title: "РќР°РєРѕРїРёС‚СЊ Р±РѕРЅСѓСЃРѕРІ",
+      kind: 'accrued', icon: '+', title: 'Накопить бонусов',
       value: `${formatShopBonusMoney(bonusAccruedCurrent)} / ${formatShopBonusMoney(bonusAccrued)}`,
       current: bonusAccruedCurrent,
       target: bonusAccrued,
     });
     if (bonusRedeemed > 0) rows.push({
-      icon: "-",
-      title: "РџРѕС‚СЂР°С‚РёС‚СЊ Р±РѕРЅСѓСЃРѕРІ",
+      kind: 'redeemed', icon: '−', title: 'Потратить бонусов',
       value: `${formatShopBonusMoney(bonusRedeemedCurrent)} / ${formatShopBonusMoney(bonusRedeemed)}`,
       current: bonusRedeemedCurrent,
       target: bonusRedeemed,
@@ -2335,13 +2277,13 @@
     `;
   }
 
-  function buildBonusCardsConditionsProgressHtml(level) {
+  function buildBonusCardsConditionsProgressHtml(level, preview = false) {
     if (String(level?.access_type || "").trim() !== "conditions") return "";
     const hasProgress = !!(level?.progress && typeof level.progress === "object");
     const progress = hasProgress ? level.progress : {};
     const accountLevelId = Number(state.homeBonusConfig?.account?.level_id || 0);
     const isRetention = String(progress.scope || "").trim() === "retention";
-    if (accountLevelId > 0) {
+    if (accountLevelId > 0 && !preview) {
       const nextLevel = getHomeBonusNextLevelById(accountLevelId);
       const isNextLevel = nextLevel && Number(nextLevel?.id || 0) === Number(level?.id || 0);
       const isCurrentRetention = isRetention && accountLevelId === Number(level?.id || 0);
@@ -2350,14 +2292,14 @@
     const isCurrentLevel = accountLevelId > 0 && accountLevelId === Number(level?.id || 0);
     if (isCurrentLevel && !hasProgress) return "";
     const rows = [];
-    const amount = Math.max(0, Number(progress.amount_target || level?.requirement_amount || 0));
-    const orders = Math.max(0, Math.floor(Number(progress.orders_target || level?.requirement_orders || 0)));
-    const referrals = Math.max(0, Math.floor(Number(progress.referrals_target || level?.requirement_referrals || 0)));
+    const amount = Math.max(0, Number(progress.amount_target || progress.scope!=='retention' && level?.requirement_amount || 0));
+    const orders = Math.max(0, Math.floor(Number(progress.orders_target || progress.scope!=='retention' && level?.requirement_orders || 0)));
+    const referrals = Math.max(0, Math.floor(Number(progress.referrals_target || progress.scope!=='retention' && level?.requirement_referrals || 0)));
     const amountCurrent = Math.max(0, Number(progress.amount_current || 0));
     const ordersCurrent = Math.max(0, Math.floor(Number(progress.orders_current || 0)));
     const referralsCurrent = Math.max(0, Math.floor(Number(progress.referrals_current || 0)));
-    const bonusAccrued = Math.max(0, Number(progress.bonus_accrued_target || level?.requirement_bonus_accrued || 0));
-    const bonusRedeemed = Math.max(0, Number(progress.bonus_redeemed_target || level?.requirement_bonus_redeemed || 0));
+    const bonusAccrued = Math.max(0, Number(progress.bonus_accrued_target || progress.scope!=='retention' && level?.requirement_bonus_accrued || 0));
+    const bonusRedeemed = Math.max(0, Number(progress.bonus_redeemed_target || progress.scope!=='retention' && level?.requirement_bonus_redeemed || 0));
     const bonusAccruedCurrent = Math.max(0, Number(progress.bonus_accrued_current || 0));
     const bonusRedeemedCurrent = Math.max(0, Number(progress.bonus_redeemed_current || 0));
 
@@ -2401,7 +2343,7 @@
 
     return `
       <div class="shop-bonus-cards-conditions">
-        <div class="shop-bonus-cards-conditions-title">${isRetention ? "Удержание уровня" : "До нового уровня"}</div>
+        <div class="shop-bonus-cards-conditions-title">${isRetention ? "Поддержание уровня до "+new Date(progress.until).toLocaleDateString('ru-RU') : preview ? "Условия перехода · "+escapeHtml(level.title) : "До нового уровня"}</div>
         <div class="shop-bonus-cards-conditions-subtitle">Выполните ${matchCount} из ${rows.length} условий:</div>
         <div class="shop-bonus-cards-conditions-list">
           ${rows.map(buildBonusCardsProgressItemHtml).join("")}
@@ -2410,23 +2352,38 @@
     `;
   }
 
-  function updateBonusCardsSheetAdvantages(wrap, levels, activeIndex) {
-    const host = wrap?.querySelector("[data-bonus-cards-advantages-host]");
+  function updateBonusCardsSheetAdvantages(wrap, levels, activeIndex, data) {
     const conditionsHost = wrap?.querySelector("[data-bonus-cards-conditions-host]");
-    if (!host) return;
+    if (!conditionsHost) return;
     const index = Math.max(0, Math.min(levels.length - 1, Number(activeIndex || 0)));
     const level = levels[index];
-    const baseLevelId = Number(state.homeBonusConfig?.account?.level_id || 0);
+    const baseLevelId = Number(data.account?.level_id || 0);
     const baseLevel = baseLevelId > 0
       ? levels.find((item) => Number(item?.id || 0) === baseLevelId) || null
       : null;
-    if (conditionsHost) {
-      const conditionsHtml = buildBonusCardsConditionsProgressHtml(level);
-      conditionsHost.innerHTML = conditionsHtml;
-      conditionsHost.classList.toggle("hidden", !conditionsHtml);
-    }
-    host.innerHTML = buildBonusCardsAdvantagesHtml(level, state.homeBonusConfig?.settings || {}, baseLevel);
-    if (elMobileBonusCardsActionBtn) {
+    const current = baseLevel && Number(level.id) === baseLevelId && !data.account?.is_guest && !data.account?.privacy_restricted;
+    wrap.dataset.selectedLevel = level.id;
+    const caption = wrap.querySelector('[data-level-title]');
+    caption.textContent = current ? 'Твой '+level.title : level.title;
+    caption.classList.toggle('is-current',!!current);
+    const metrics = [
+      ['bolt',formatShopBonusPercent(level.cashback_percent),'Кэшбек баллами'],
+      ['percent',formatShopBonusPercent(level.redeem_percent),'Списание бонусами'],
+      ['heart',Number(level.favorite_categories_limit || 0),'Любимые категории',Number(level.favorite_categories_bonus_percent || 0)]
+    ];
+    wrap.querySelector('[data-level-metrics]').innerHTML = metrics.map(([icon,value,label,rate]) =>
+      `<div><strong>${escapeHtml(String(value))}<i class="fas fa-${icon}" aria-hidden="true"></i></strong>${label}${rate > 0 ? '<small>+'+formatShopBonusPercent(rate)+'</small>' : ''}</div>`
+    ).join('');
+    const next = current && levels[index+1];
+    const passed = baseLevel && isHomeBonusJoined(data) && index < levels.indexOf(baseLevel) && level.access_type === 'conditions';
+    const target = next || level;
+    const description = String(level.description || '').trim();
+    conditionsHost.innerHTML = (description ? '<p>'+escapeHtml(description)+'</p>' : '') +
+      (passed ? '<b>Уровень пройден</b>' : current && !next ? '<b>Достигнут максимальный уровень</b>' : '') +
+      (current && level.progress?.scope === 'retention' ? buildBonusCardsConditionsProgressHtml(level) : '') +
+      (!passed && (!current || next) ? buildBonusCardsConditionsProgressHtml(target,true) : '');
+    conditionsHost.classList.toggle('hidden',!conditionsHost.innerHTML);
+    if (elMobileBonusCardsActionBtn && data === state.homeBonusConfig) {
       elMobileBonusCardsActionBtn.textContent = getHomeBonusSheetActionText(level);
       elMobileBonusCardsActionBtn.onclick = () => {
         if (String(level?.access_type || "").trim() === "paid") {
@@ -2438,22 +2395,12 @@
         void joinHomeBonusProgram();
       };
     }
-    const infoBtn = host.querySelector("[data-bonus-range-info]");
-    const popover = host.querySelector("[data-bonus-range-popover]");
-    if (!infoBtn || !popover) return;
-    infoBtn.addEventListener("click", (event) => {
-      event.stopPropagation();
-      const rows = getShopBonusRangeDetails(levels[index]);
-      popover.innerHTML = rows.map((row) => `<div>${escapeHtml(row)}</div>`).join("");
-      popover.classList.toggle("hidden");
-    });
   }
 
-  function renderBonusCardsSheetContent(wrap, options = {}) {
+  function renderBonusCardsSheetContent(wrap, options = {}, data = state.homeBonusConfig) {
     if (!wrap) return;
-    const data = state.homeBonusConfig && typeof state.homeBonusConfig === "object" ? state.homeBonusConfig : null;
     const levels = data?.settings?.bonus_program_enabled === true && Array.isArray(data.levels)
-      ? data.levels.filter((level) => level && String(level.title || "").trim())
+      ? getHomeBonusOrderedLevels(data)
       : [];
     if (!levels.length) {
       wrap.innerHTML = "";
@@ -2466,26 +2413,29 @@
 
     wrap.innerHTML = `
       <div class="shop-bonus-cards-carousel">
-        <button class="shop-bonus-cards-carousel__arrow shop-bonus-cards-carousel__arrow--prev" type="button" aria-label="Предыдущая карта">
+        <div class="bonus-level-caption" data-level-title></div>
+        <button class="shop-bonus-cards-carousel__arrow shop-bonus-cards-carousel__arrow--prev" type="button" aria-label="Предыдущий уровень">
           <i class="fas fa-chevron-left" aria-hidden="true"></i>
         </button>
         <div class="shop-bonus-cards-carousel__track" data-bonus-cards-track>
           ${levels.map((level) => `
             <div class="shop-bonus-cards-carousel__slide">
-              ${buildBonusLevelPreviewCardHtml(level)}
+              ${level.image_url ? `<img loading="lazy" src="${escapeHtml(level.image_url)}" alt="${escapeHtml(level.title)}">` : `<strong>${escapeHtml(level.title)}</strong>`}
             </div>
           `).join("")}
         </div>
-        <button class="shop-bonus-cards-carousel__arrow shop-bonus-cards-carousel__arrow--next" type="button" aria-label="Следующая карта">
+        <button class="shop-bonus-cards-carousel__arrow shop-bonus-cards-carousel__arrow--next" type="button" aria-label="Следующий уровень">
           <i class="fas fa-chevron-right" aria-hidden="true"></i>
         </button>
       </div>
-      <div class="shop-bonus-cards-conditions-host" data-bonus-cards-conditions-host></div>
-      <div class="shop-bonus-cards-advantages-host" data-bonus-cards-advantages-host></div>
+      <div class="bonus-level-details">
+        <div class="bonus-level-metrics" data-level-metrics></div>
+        <div class="shop-bonus-cards-conditions-host" data-bonus-cards-conditions-host></div>
+      </div>
     `;
 
     const track = wrap.querySelector("[data-bonus-cards-track]");
-    const initialLevelId = Number(options.initialLevelId || 0);
+    const initialLevelId = Number(wrap.dataset.selectedLevel || options.initialLevelId || data.account?.level_id || 0);
     const initialIndex = initialLevelId > 0
       ? Math.max(0, levels.findIndex((level) => Number(level?.id || 0) === initialLevelId))
       : 0;
@@ -2511,10 +2461,11 @@
       return bestIndex;
     };
     const syncActiveAdvantages = () => {
+      if (!track.isConnected) return;
       const nextIndex = getActiveIndex();
-      if (nextIndex === activeIndex && wrap.querySelector("[data-bonus-cards-advantages]")) return;
+      if (nextIndex === activeIndex) return;
       activeIndex = nextIndex;
-      updateBonusCardsSheetAdvantages(wrap, levels, activeIndex);
+      updateBonusCardsSheetAdvantages(wrap, levels, activeIndex, data);
     };
     const scrollToStep = (direction) => {
       if (!track) return;
@@ -2540,29 +2491,33 @@
       scrollTimer = setTimeout(syncActiveAdvantages, 90);
     }, { passive: true });
     requestAnimationFrame(() => scrollToIndex(activeIndex));
-    updateBonusCardsSheetAdvantages(wrap, levels, activeIndex);
-    bindBonusCardsPreviewActions(wrap, levels, {
-      returnTo: "bonus-cards",
-      bonusCardsReturnTo: options.returnTo,
-      bonusCardsSourceLevel: options.sourceLevel,
-    });
-    levels.filter(isHomeBonusFavoriteCategoriesEnabled).forEach((level) => {
-      void loadHomeBonusFavoriteCategories(level).then(() => {
-        updateBonusLevelPreviewFavoriteCategories(wrap, level);
-        bindBonusCardsPreviewActions(wrap, levels, {
-          returnTo: "bonus-cards",
-          bonusCardsReturnTo: options.returnTo,
-          bonusCardsSourceLevel: options.sourceLevel,
-        });
-      }).catch(() => {});
-    });
+    updateBonusCardsSheetAdvantages(wrap, levels, activeIndex, data);
+    const header = wrap.closest('#appModal,#shopBonusProgramPage')?.querySelector('.app-modal-header,.shop-bonus-program-page-header');
+    if(header){
+      const marker=wrap.querySelector('.bonus-level-metrics');
+      wrap.onscroll=()=>window.SharedMarketingBanner.syncPromoHeader(header,null,marker);
+      wrap.onscroll();
+    }
   }
 
   function openHomeBonusCardsSheet(options = {}) {
     if (!window.AppModal || typeof window.AppModal.open !== "function") return;
     const wrap = document.createElement("div");
-    wrap.className = "shop-cart-sheet shop-bonus-cards-sheet";
-    renderBonusCardsSheetContent(wrap, options);
+    wrap.className = "shop-cart-sheet shop-bonus-cards-sheet shop-bonus-level-list";
+    const renderLevels = () => {
+      if (state.homeBonusConfig && state._homeBonusToken === getCustomerToken()) renderBonusCardsSheetContent(wrap,options);
+      else {
+        const key = bonusLevelsCacheKey();
+        if (key) void checkoutSettingsStorage('readonly',key).then(saved => {
+          if (saved && wrap.isConnected && !state.homeBonusConfig && key === bonusLevelsCacheKey()) {
+            renderBonusCardsSheetContent(wrap,options,saved);
+          }
+        }).catch(error=>console.error('Чтение уровней бонусов',error));
+        void loadHomeBonusConfig().then(data=>{
+          if(data && wrap.isConnected && key === bonusLevelsCacheKey())renderBonusCardsSheetContent(wrap,options,data);
+        });
+      }
+    };
     if (isMobileBonusProgramPageAvailable()) {
       const sourceLevel = options.sourceLevel || bonusProgramPageLevel || getHomeBonusFirstLevel(state.homeBonusConfig);
       showBonusProgramPage({
@@ -2572,7 +2527,7 @@
         screen: "levels",
         level: sourceLevel,
       });
-      void loadHomeBonusConfig().then(() => renderBonusCardsSheetContent(wrap, options));
+      renderLevels();
       return;
     }
     sheetNavigationState.type = "bonus-cards";
@@ -2619,11 +2574,11 @@
       setProfileModalSubpageHeader(() => window.AppModal?.close?.("close"));
     }
     syncMobileUiState("bonus-cards-sheet-open");
-    void loadHomeBonusConfig().then(() => renderBonusCardsSheetContent(wrap, options));
+    renderLevels();
   }
 
-  function getHomeBonusOrderedLevels() {
-    const levels = Array.isArray(state.homeBonusConfig?.levels) ? state.homeBonusConfig.levels : [];
+  function getHomeBonusOrderedLevels(config = state.homeBonusConfig) {
+    const levels = Array.isArray(config?.levels) ? config.levels : [];
     return levels
       .filter((item) => item && String(item.title || "").trim())
       .slice()
@@ -2635,7 +2590,7 @@
     if (!(currentId > 0)) return null;
     const ordered = getHomeBonusOrderedLevels();
     const index = ordered.findIndex((item) => Number(item?.id || 0) === currentId);
-    return index >= 0 ? (ordered[index + 1] || null) : null;
+    return index >= 0 ? (ordered.slice(index+1).find(item=>item.access_type==='conditions') || null) : null;
   }
 
   function getHomeBonusNextLevel(level) {
@@ -2646,26 +2601,61 @@
     return getHomeBonusConditionsProgressRatio(level);
   }
 
-  function buildHomeBonusLevelProgressHtml(level) {
+  const bonusPluralRules = new Intl.PluralRules('ru');
+  function bonusCount(value, one, few, many) {
+    const form = bonusPluralRules.select(value);
+    return formatShopBonusNumber(value)+' '+(form === 'one' ? one : form === 'few' ? few : many);
+  }
+
+  function bonusProgressMessage(level, nextLevel, rows) {
+    if (level?.privacy_restricted || getCustomerCache()?.is_guest) return 'Уровни программы';
+    if (!nextLevel) return isHomeBonusJoined() ? 'Ты достиг максимального уровня' : level.title;
+    const target = 'уровня «'+nextLevel.title+'»';
+    if (!rows.length || nextLevel.access_type !== 'conditions') return 'Условия '+target;
+    const pending = rows.filter(row => row.current < row.target);
+    const needed = getHomeBonusConditionMatchCount(nextLevel,rows) - (rows.length-pending.length);
+    if (needed <= 0) return 'Условия '+target+' выполнены';
+    if (pending.length > 1) return 'Для '+target+' осталось выполнить '+bonusCount(needed,'условие','условия','условий')+' из '+pending.length;
+    const row = pending[0];
+    const left = Math.round((row.target-row.current)*100)/100;
+    const action = {
+      amount: 'Купи ещё на '+money(left),
+      orders: 'Сделай ещё '+bonusCount(left,'заказ','заказа','заказов'),
+      referrals: 'Пригласи ещё '+bonusCount(left,'друга','друзей','друзей'),
+      accrued: 'Накопи ещё '+bonusCount(left,'бонус','бонуса','бонусов'),
+      redeemed: 'Потрать ещё '+bonusCount(left,'бонус','бонуса','бонусов')
+    };
+    return action[row.kind]+' для '+target;
+  }
+
+  function retentionMessage(level){
+    const p=level?.progress;
+    if(p?.scope!=='retention'||!p.until)return '';
+    const date=new Date(p.until).toLocaleString('ru-RU',{day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'});
+    if(p.complete)return 'Условия поддержания уровня выполнены · проверка '+date;
+    const pending=getHomeBonusConditionRows(level).filter(row=>row.current<row.target);
+    if(pending.length===1 && pending[0].kind==='amount')
+      return 'Чтобы сохранить уровень, купи ещё на '+money(pending[0].target-pending[0].current)+' до '+date;
+    return 'Чтобы сохранить уровень до '+date+', выполни условия · '+pending.map(row=>row.title+' '+row.value).join(' · ');
+  }
+
+  function getBonusProgressSummary(level) {
     const nextLevel = getHomeBonusNextLevel(level);
-    const progressLevel = nextLevel || level;
-    const progressRows = getHomeBonusConditionRows(progressLevel);
-    const rawProgressPercent = Math.round(getHomeBonusLevelProgressRatio(progressLevel) * 100);
-    const progressPercent = nextLevel || progressRows.length
-      ? rawProgressPercent
-      : 100;
-    const customer = getCustomerCache() || {};
-    const customerPhoto = String((customer?.is_guest ? customer.restricted_photo : customer?.photo) || "").trim();
-    const customerName = customer?.is_guest ? '••••••' : String(customer?.name || customer?.full_name || customer?.phone || "Профиль").trim() || "Профиль";
+    const progressRows = nextLevel ? getHomeBonusConditionRows(nextLevel) : [];
+    const progressPercent = nextLevel ? Math.round(getHomeBonusLevelProgressRatio(nextLevel)*100) : 100;
+    const message = bonusProgressMessage(level,nextLevel,progressRows);
+    return {message,progressPercent};
+  }
+
+  function buildHomeBonusLevelProgressHtml(level) {
+    const {message,progressPercent} = getBonusProgressSummary(level);
     return `
       <button class="shop-bonus-level-progress-card" type="button" data-open-bonus-cards-current>
-        <div class="shop-bonus-level-progress-avatar" aria-hidden="true">
-          ${customerPhoto ? `<img src="${escapeHtml(customerPhoto)}" alt="" loading="lazy" />` : '<i class="fas fa-user"></i>'}
-        </div>
         <div class="shop-bonus-level-progress-main">
-          <div class="shop-bonus-level-progress-name${customer?.is_guest ? ' shop-private-value' : ''}">${escapeHtml(customerName)} • <span style="font-weight:400;opacity:0.8;">${escapeHtml(customer?.is_guest ? '••••' : level?.title || "Уровень")}</span></div>
-          <div class="shop-bonus-level-progress-track${customer?.is_guest ? ' shop-private-value' : ''}" aria-label="Прогресс до следующего уровня">
-            <div class="shop-bonus-level-progress-fill" style="width:${escapeHtml(String(progressPercent))}%;"></div>
+          <div class="shop-bonus-level-progress-name">${escapeHtml(message)}</div>
+          <small data-bonus-retention>${escapeHtml(retentionMessage(level))}</small>
+          <div class="shop-bonus-level-progress-track" aria-hidden="true">
+            <div class="shop-bonus-level-progress-fill" style="width:${progressPercent}%;"></div>
           </div>
         </div>
       </button>
@@ -2736,7 +2726,7 @@
   function getBonusTransactionTypeMeta(type) {
     const key = String(type || "").trim();
     if (key === "accrual") return { label: "Начисление", sign: "+", tone: "plus" };
-    if (key === "referral_accrual") return { label: "Рефералы", sign: "+", tone: "plus" };
+    if (key === "referral_accrual") return { label: "Рефералы", sign: "+", tone: "referral" };
     if (key === "redeem") return { label: "Списание", sign: "-", tone: "minus" };
     if (key === "expire") return { label: "Сгорание", sign: "-", tone: "minus" };
     if (key === "refund") return { label: "Возврат", sign: "+", tone: "plus" };
@@ -2771,10 +2761,14 @@
     return raw !== "bonus_reserve" && !/^order:\d+:bonus_reserve$/.test(raw);
   }
 
-  function buildBonusTransactionsHtml(items, filter = "all") {
-    const rows = Array.isArray(items) ? items : [];
-    const visibleRows = rows.filter(isVisibleBonusTransaction);
-    const filtered = filter === "all" ? visibleRows : visibleRows.filter((item) => String(item?.type || "") === filter);
+  function buildBonusTransactionsHtml(items, selected) {
+    const filtered = items.filter(item => isVisibleBonusTransaction(item) &&
+      (!selected?.size || selected.has(item.type === 'refund' ? 'accrual' : item.type)));
+    const today = new Date(), yesterday = new Date();
+    yesterday.setDate(today.getDate()-1);
+    const dayFormat = new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'long',year:'numeric'});
+    const timeFormat = new Intl.DateTimeFormat('ru-RU',{hour:'2-digit',minute:'2-digit'});
+    let previousDay;
     if (!filtered.length) {
       return '<div class="shop-bonus-sheet-empty">Движений пока нет</div>';
     }
@@ -2784,17 +2778,26 @@
           const meta = getBonusTransactionTypeMeta(item?.type);
           const amount = Math.abs(Number(item?.amount || 0));
           const reason = getBonusTransactionReasonText(item, meta);
-          const dateText = formatShopBonusDateTime(item?.created_at);
-          const amountText = amount > 0 ? `${meta.sign}${formatShopBonusMoney(amount)}` : `0 ${getShopBonusCoinIconHtml()}`;
+          const date = new Date(item.created_at);
+          const valid = Number.isFinite(date.getTime());
+          const day = valid ? date.toDateString() : '';
+          const label = !valid ? '' : day === today.toDateString() ? 'Сегодня' : day === yesterday.toDateString() ? 'Вчера' : dayFormat.format(date);
+          const heading = selected && day !== previousDay ? '<h3 class="bonus-history-day">'+label+'</h3>' : '';
+          previousDay = day;
+          const dateText = selected && valid ? timeFormat.format(date) : formatShopBonusDateTime(item.created_at);
+          const amountText = (amount ? meta.sign : '')+formatShopBonusNumber(amount)+' '+getShopBonusCoinIconHtml();
           const orderAccrual=item.order_accrual===true;
           const orderId=orderAccrual?Number(item.order_id||0):0;
           const tag=orderId>0?'button':'div';
-          const title=orderAccrual?`+${formatShopBonusNumber(amount)} бонусов за заказ${orderId>0?` №${orderId}`:''}`:meta.label;
+          const title=orderAccrual?`Бонусы за заказ${orderId>0?` №${orderId}`:''}`:meta.label;
           return `
+            ${heading}
             <${tag} class="shop-bonus-accrual-row${orderId>0?' shop-bonus-accrual-order':''}" ${orderId>0?`type="button" data-bonus-order-id="${orderId}"`:''}>
               <div class="shop-bonus-accrual-main">
                 <div class="shop-bonus-accrual-title">${escapeHtml(title)}</div>
-                ${orderAccrual?'':`<div class="shop-bonus-accrual-subtitle">${escapeHtml(reason)}</div>`}
+                ${orderAccrual?'':'<div class="shop-bonus-accrual-subtitle">'+escapeHtml(reason)+'</div>'}
+                ${selected && item.available_at && Date.parse(item.available_at)>Date.now()?'<div class="shop-bonus-accrual-subtitle">Доступны с '+formatShopBonusDateTime(item.available_at)+'</div>':''}
+                ${selected && item.expires_at?'<div class="shop-bonus-accrual-subtitle">Срок действия до '+formatShopBonusDateTime(item.expires_at)+'</div>':''}
               </div>
               <div class="shop-bonus-accrual-side">
                 <div class="shop-bonus-accrual-amount is-${escapeHtml(meta.tone)}">${amountText}</div>
@@ -2849,47 +2852,158 @@
     returnFromBonusNestedSheet(level, options);
   }
 
+  function bindBonusTransactionOrders(host) {
+    host.querySelectorAll('[data-bonus-order-id]').forEach(button => {
+      button.addEventListener('click', async () => {
+        await ensureShopLateLoaded();
+        await window.openShopActiveOrderDetails(Number(button.dataset.bonusOrderId));
+      });
+    });
+  }
+
+  let bonusHistory = null;
+  const bonusHistoryKey = () => marketingBannerCustomerId() ? 'bonus-history:'+marketingBannersScope() : '';
+
+  function showBonusHistory(host, full = false) {
+    const key = bonusHistoryKey();
+    if (!key) {
+      host.textContent = 'Войдите, чтобы увидеть начисления';
+      return;
+    }
+    if (bonusHistory?.key !== key) {
+      const entry = bonusHistory = {key, rows:[], more:false, checked:0};
+      entry.ready = checkoutSettingsStorage('readonly',key).then(saved => {
+        if (saved) {
+          entry.rows = saved.rows;
+          entry.more = saved.more;
+          entry.loaded = true;
+          entry.paint?.();
+        }
+      }).catch(error => console.error('Чтение истории бонусов',error));
+    }
+    const entry = bonusHistory;
+    const selected = new Set();
+    const list = document.createElement('div');
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'bonus-history-more';
+    more.textContent = 'Показать ещё';
+    more.hidden = true;
+    const marker = document.createElement('div');
+    marker.className = 'bonus-history-marker';
+    host.replaceChildren(marker,list,more);
+    const paint = entry.paint = (error, prepend = false) => {
+      if (!host.isConnected || key !== bonusHistoryKey()) return;
+      if (error) { list.textContent = error; return; }
+      const rows = full ? entry.rows : entry.rows.slice(0,3);
+      const anchor = prepend && full && host.scrollTop > 0 ? list.offsetHeight : 0;
+      list.innerHTML = buildBonusTransactionsHtml(rows, full ? selected : null);
+      if (anchor) host.scrollTop += list.offsetHeight-anchor;
+      bindBonusTransactionOrders(list);
+      more.hidden = !full || !entry.more;
+    };
+    if (entry.loaded) paint();
+    else list.textContent = 'Загружаем…';
+    if (full) bindBonusHistoryFilter(host, selected, paint);
+    more.onclick = () => syncBonusHistory(entry,true);
+    void syncBonusHistory(entry);
+  }
+
+  async function syncBonusHistory(entry, older = false, force = false) {
+    await entry.ready;
+    const current = () => entry === bonusHistory && entry.key === bonusHistoryKey();
+    if (!current()) return;
+    if (entry.busy) {
+      if (force) entry.pending = true;
+      if (older) entry.older = true;
+      return;
+    }
+    if (!older && !force && Date.now()-entry.checked < 30000) return;
+    entry.busy = true;
+    try {
+      const after = older ? 0 : entry.rows[0]?.id || 0;
+      let before = older ? entry.rows.at(-1)?.id : 0;
+      const added = new Map();
+      let page;
+      do {
+        const json = await apiJson('/api/public/bonus/transactions?by_id=1&limit=100&after_id='+after+'&before_id='+before);
+        if (!current() || Number(json.customer_id) !== marketingBannerCustomerId()) return;
+        page = json.data;
+        for (const row of page) added.set(row.id,row);
+        before = page.at(-1)?.id;
+      } while (after && page.length === 100);
+      if (!older) entry.checked = Date.now();
+      if (after && !added.size) return;
+      if (!after) entry.more = page.length === 100;
+      entry.rows = older ? entry.rows.concat([...added.values()]) : [...added.values(), ...entry.rows];
+      entry.loaded = true;
+      entry.paint?.(null,!!after);
+      await checkoutSettingsStorage('readwrite',entry.key,{rows:entry.rows,more:entry.more});
+    } catch (error) {
+      console.error('Обновление истории бонусов',error);
+      if (current() && !entry.loaded) entry.paint?.('Не удалось загрузить операции');
+    } finally {
+      entry.busy = false;
+      const pending = entry.pending, olderPending = entry.older;
+      entry.pending = entry.older = false;
+      if (pending) void syncBonusHistory(entry,false,true);
+      if (olderPending && entry.more) void syncBonusHistory(entry,true);
+    }
+  }
+
+  function bindBonusHistoryFilter(host, selected, paint) {
+    const wrap = host.parentElement;
+    const header = wrap.closest('#appModal,#shopBonusProgramPage').querySelector('.app-modal-header,.shop-bonus-program-page-header');
+    const marker = host.querySelector('.bonus-history-marker');
+    const button = wrap.querySelector('.bonus-history-toggle');
+    const menu = wrap.querySelector('.bonus-history-menu');
+    header.querySelector('.bonus-history-toggle')?.remove();
+    header.append(button);
+    button.popoverTargetElement = menu;
+    const choices = [
+      ['all','Все операции','layer-group'],['accrual','Начисления','plus'],
+      ['redeem','Списания','minus'],['referral_accrual','Рефералы','user-friends'],['expire','Сгорания','clock']
+    ];
+    menu.innerHTML = choices.map(([key,label,icon]) =>
+      `<button type="button" data-type="${key}"><i class="fas fa-${icon}"></i>${label}<i class="fas fa-check"></i></button>`
+    ).join('');
+    const update = () => {
+      for (const option of menu.children) {
+        const key = option.dataset.type;
+        option.setAttribute('aria-pressed',key === 'all' ? !selected.size : selected.has(key));
+      }
+      button.querySelector('span').textContent = selected.size || '';
+    };
+    update();
+    menu.onclick = event => {
+      const key = event.target.closest('button')?.dataset.type;
+      if (!key) return;
+      if (key === 'all') selected.clear();
+      else if (!selected.delete(key)) selected.add(key);
+      update();
+      paint();
+      host.scrollTop = 0;
+    };
+    menu.onbeforetoggle = event => {
+      if (event.newState !== 'open') return;
+      const rect = button.getBoundingClientRect();
+      menu.style.right = Math.max(8,innerWidth-rect.right)+'px';
+      menu.style.top = rect.bottom+8+'px';
+    };
+    host.onscroll = () => window.SharedMarketingBanner.syncPromoHeader(header,null,marker);
+    host.onscroll();
+  }
+
   async function openHomeBonusAccrualsSheet(options = {}) {
     if (!window.AppModal || typeof window.AppModal.open !== "function") return;
     const sourceLevel = options && typeof options === "object" ? options.sourceLevel : null;
     const wrap = document.createElement("div");
     wrap.className = "shop-cart-sheet shop-bonus-cards-sheet shop-bonus-accruals-sheet";
-    const filters = [
-      ["all", "Все"],
-      ["accrual", "Начисления"],
-      ["redeem", "Списания"],
-      ["expire", "Сгорания"],
-      ["referral_accrual", "Рефералы"],
-    ];
-    let activeFilter = "all";
-    let transactions = [];
-    const render = (status = "") => {
-      wrap.innerHTML = `
-        <div class="shop-bonus-accruals-filter-bar">
-          <div class="shop-bonus-sheet-chips">
-            ${filters.map(([value, label]) => `
-              <button class="shop-bonus-sheet-chip${value === activeFilter ? " is-active" : ""}" type="button" data-bonus-transaction-filter="${escapeHtml(value)}">${escapeHtml(label)}</button>
-            `).join("")}
-          </div>
-        </div>
-        <div class="shop-bonus-accruals-host no-scrollbar">
-          ${status || buildBonusTransactionsHtml(transactions, activeFilter)}
-        </div>
-      `;
-      wrap.querySelectorAll("[data-bonus-transaction-filter]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          activeFilter = String(btn.dataset.bonusTransactionFilter || "all");
-          render();
-        });
-      });
-      wrap.querySelectorAll('[data-bonus-order-id]').forEach(button=>{
-        button.addEventListener('click',async()=>{
-          await ensureShopLateLoaded();
-          await window.openShopActiveOrderDetails(Number(button.dataset.bonusOrderId));
-        });
-      });
-    };
-    render('<div class="shop-bonus-sheet-empty">Загружаем...</div>');
+    wrap.innerHTML = `
+      <button type="button" aria-label="Фильтр операций" class="bonus-history-toggle"><i class="fas fa-filter"></i><span></span></button>
+      <div class="bonus-history-menu" popover="auto"></div>
+      <div class="shop-bonus-accruals-host no-scrollbar"></div>`;
+    const host = wrap.querySelector('.shop-bonus-accruals-host');
     if (isMobileBonusProgramPageAvailable()) {
       showBonusProgramPage({
         title: "Начисления",
@@ -2898,18 +3012,7 @@
         screen: "accruals",
         level: sourceLevel,
       });
-      if (!getCustomerToken()) {
-        render('<div class="shop-bonus-sheet-empty">Войдите, чтобы увидеть начисления</div>');
-        return;
-      }
-      try {
-        const json = await apiJson("/api/public/bonus/transactions");
-        transactions = Array.isArray(json?.data) ? json.data : [];
-        render();
-      } catch (err) {
-        console.error("load bonus transactions error:", err);
-        render('<div class="shop-bonus-sheet-empty">Не удалось загрузить начисления</div>');
-      }
+      showBonusHistory(host,true);
       return;
     }
     sheetNavigationState.type = "bonus-accruals";
@@ -2949,18 +3052,7 @@
       setProfileModalSubpageHeader(() => window.AppModal?.close?.("close"));
     }
     syncMobileUiState("bonus-accruals-sheet-open");
-    if (!getCustomerToken()) {
-      render('<div class="shop-bonus-sheet-empty">Войдите, чтобы увидеть начисления</div>');
-      return;
-    }
-    try {
-      const json = await apiJson("/api/public/bonus/transactions");
-      transactions = Array.isArray(json?.data) ? json.data : [];
-      render();
-    } catch (err) {
-      console.error("load bonus transactions error:", err);
-      render('<div class="shop-bonus-sheet-empty">Не удалось загрузить начисления</div>');
-    }
+    showBonusHistory(host,true);
   }
 
   function getHomeBonusFavoriteCategoriesCacheKey() {
@@ -2970,12 +3062,9 @@
   function getHomeBonusFavoriteCategoriesCache(levelId) {
     const key = getHomeBonusFavoriteCategoriesCacheKey(levelId);
     const cached = state.homeBonusFavoriteCategoriesByLevel.get(key) || null;
-    if (cached) return cached;
-    const stored = readHomeBonusFavoriteCategoriesStorage(levelId);
-    if (stored) {
-      state.homeBonusFavoriteCategoriesByLevel.set(key, stored);
-      return stored;
-    }
+    if (cached && Number(cached.level_id) === Number(levelId)
+      && cached.storageKey === getHomeBonusFavoriteCategoriesStorageKey(levelId)
+      && cached.categoryKey === state.homeBonusConfig?.levels?.find(item=>Number(item.id)===Number(levelId))?.favorite_categories_key) return cached;
     return null;
   }
 
@@ -2984,31 +3073,15 @@
     if (!token) return "";
     const customer = getCustomerCache();
     const customerId = Number(customer?.id || customer?.customer_id || 0);
-    const identity = customerId > 0 ? `c${customerId}` : `t${String(token).slice(-16)}`;
-    return `shop_home_bonus_favorite_categories_v1:${Number(tenantId) || 0}:${identity}:${Number(levelId) || 0}`;
+    if(!customerId)return "";
+    const identity = 'c'+customerId;
+    return `shop_home_bonus_favorite_categories_v3:${checkoutSettingsScope()}:${identity}:${Number(levelId)||0}`;
   }
 
-  function readHomeBonusFavoriteCategoriesStorage(levelId) {
-    try {
-      const storageKey = getHomeBonusFavoriteCategoriesStorageKey(levelId);
-      if (!storageKey) return null;
-      const raw = localStorage.getItem(storageKey);
-      if (!raw) return null;
-      const data = JSON.parse(raw);
-      if (!data || typeof data !== "object") return null;
-      if (Number(data.level_id || 0) !== Number(levelId || 0)) return null;
-      return data;
-    } catch {
-      return null;
-    }
-  }
-
-  function writeHomeBonusFavoriteCategoriesStorage(levelId, data) {
-    try {
-      const storageKey = getHomeBonusFavoriteCategoriesStorageKey(levelId);
-      if (!storageKey || !data || typeof data !== "object") return;
-      localStorage.setItem(storageKey, JSON.stringify(data));
-    } catch {}
+  function writeHomeBonusFavoriteCategoriesStorage(levelId,data){
+    const key=getHomeBonusFavoriteCategoriesStorageKey(levelId);
+    if(key && data?.storageKey===key)void checkoutSettingsStorage('readwrite',key,data)
+      .catch(error=>console.error('Запись любимых категорий',error));
   }
 
   function getHomeBonusSelectedFavoriteCategories(level) {
@@ -3072,27 +3145,42 @@
     const levelId = Number(level?.id || 0);
     if (!(levelId > 0)) return null;
     const key = getHomeBonusFavoriteCategoriesCacheKey(levelId);
-    const pendingKey = `${key}:${levelId}`;
+    const storageKey = getHomeBonusFavoriteCategoriesStorageKey(levelId);
+    const categoryKey = level.favorite_categories_key;
+    const pendingKey = JSON.stringify([storageKey,levelId,categoryKey]);
     if (!options.force) {
-      const cached = state.homeBonusFavoriteCategoriesByLevel.get(key);
-      if (cached && Number(cached?.level_id || 0) === levelId) return cached;
-      const stored = readHomeBonusFavoriteCategoriesStorage(levelId);
-      if (stored) {
-        state.homeBonusFavoriteCategoriesByLevel.set(key, stored);
-        return stored;
-      }
+      const cached = getHomeBonusFavoriteCategoriesCache(levelId);
+      if (cached && Number(cached.policy?.month_end)>Date.now()+Number(cached.clockOffset||0)) return cached;
       const pending = state._homeBonusFavoriteCategoriesLoading.get(pendingKey);
       if (pending) return pending;
+    }
+    if(storageKey && !getHomeBonusFavoriteCategoriesCache(levelId)){
+      void checkoutSettingsStorage('readonly',storageKey).then(saved=>{
+        if(!saved?.policy || storageKey!==getHomeBonusFavoriteCategoriesStorageKey(levelId)
+          || saved.categoryKey!==categoryKey || getHomeBonusFavoriteCategoriesCache(levelId))return;
+        state.homeBonusFavoriteCategoriesByLevel.set(key,saved);
+        document.querySelectorAll('.shop-bonus-favorite-categories-sheet').forEach(wrap=>wrap.syncChoice?.(level));
+        document.querySelectorAll('.bonus-program-main').forEach(wrap=>{
+          if(Number(wrap.dataset.coverLevel)===levelId)updateHomeBonusFavoriteCategoriesSlot(wrap,level);
+        });
+      }).catch(error=>console.error('Чтение любимых категорий',error));
     }
     const pending = apiJson(`/api/public/bonus/favorite-categories?level_id=${encodeURIComponent(String(levelId))}`)
       .then((json) => {
         const data = json?.data && typeof json.data === "object" ? json.data : null;
+        if (!data || storageKey !== getHomeBonusFavoriteCategoriesStorageKey(levelId)
+          || state._homeBonusFavoriteCategoriesLoading.get(pendingKey) !== pending) return null;
+        if (state.homeBonusConfig?.levels?.find(item=>Number(item.id)===levelId)?.favorite_categories_key !== categoryKey) return null;
+        data.storageKey = storageKey;
+        data.clockOffset=Number(data.policy?.server_now || Date.now())-Date.now();
+        for(const row of data.slots||[])if(!row.in_month)data.categories.push({...row,id:row.category_id});
+        data.categoryKey = categoryKey;
         state.homeBonusFavoriteCategoriesByLevel.set(key, data);
         writeHomeBonusFavoriteCategoriesStorage(levelId, data);
         return data;
       })
       .finally(() => {
-        state._homeBonusFavoriteCategoriesLoading.delete(pendingKey);
+        if (state._homeBonusFavoriteCategoriesLoading.get(pendingKey) === pending) state._homeBonusFavoriteCategoriesLoading.delete(pendingKey);
       });
     state._homeBonusFavoriteCategoriesLoading.set(pendingKey, pending);
     return pending;
@@ -3134,9 +3222,12 @@
     const items = (Array.isArray(config?.site_menu_items) ? config.site_menu_items : [])
       .filter((item) => item && allowedKeys.has(String(item.key || "")) && item.enabled !== false)
       .sort((a, b) => Number(a?.sort_order || 0) - Number(b?.sort_order || 0));
-    if (!items.length) return "";
     return `
       <div class="shop-bonus-site-menu-scroll no-scrollbar" aria-label="\u041f\u0443\u043d\u043a\u0442\u044b \u043c\u0435\u043d\u044e">
+        <button type="button" class="shop-bonus-site-menu-item hidden" data-favorite-menu>
+          <span class="shop-bonus-site-menu-icon"><i class="fas fa-heart"></i><span class="shop-bonus-site-menu-badge hidden" data-favorite-count></span></span>
+          <span class="shop-bonus-site-menu-title">Категории</span>
+        </button>
         ${items.map((item) => {
           const title = String(item?.title || "").trim();
           const benefitsSection = getHomeBonusSiteMenuBenefitsSection(item?.key);
@@ -3341,6 +3432,20 @@
     });
   }
 
+  function syncBonusInvite(wrap,level) {
+    const button=wrap.querySelector('[data-bonus-invite]');
+    const config=state.homeBonusConfig;
+    const design=getHomeReferralCardSettings(config);
+    button.hidden=!design || !isHomeBonusJoined(config);
+    if(button.hidden)return;
+    const reward=Number(config.settings.referral_first_purchase_reward);
+    const percent=Number(design.percent.replace(',','.'));
+    button.querySelector('small').textContent=reward>0
+      ? '+'+formatShopBonusNumber(reward)+' Б за первый оплаченный заказ друга'
+      : percent>0 ? '+'+design.percent+'% бонусами за заказы друга' : 'Поделиться приглашением';
+    button.onclick=()=>openHomeReferralsSheet({sourceLevel:level,returnToProfile:wrap.returnToProfile});
+  }
+
   function openHomeReferralsSheet(options = {}) {
     if (!window.AppModal || typeof window.AppModal.open !== "function") return;
     const returnToProfile = options?.returnToProfile === true;
@@ -3449,8 +3554,9 @@
       showBonusProgramPage({
         title: "Рефералы",
         content: wrap,
-        onBack: closeBonusProgramPageToProfile,
-        screen: "referrals",
+        onBack: options.sourceLevel ? requestBonusProgramHistoryBack : closeBonusProgramPageToProfile,
+        screen: options.sourceLevel ? "bonus-referrals" : "referrals",
+        level: options.sourceLevel,
       });
       return;
     }
@@ -3462,7 +3568,7 @@
       content: wrap,
       showCancel: false,
       showSave: false,
-      onClose: () => {
+      onClose: (event) => {
         setBonusCardsSheetHeader(false);
         if (window.AppModal?.body) {
           window.AppModal.body.classList.remove(
@@ -3475,6 +3581,10 @@
         sheetNavigationState.type = null;
         sheetNavigationState.screen = null;
         sheetNavigationState.data = null;
+        if(options.sourceLevel){
+          maybeReturnFromBonusNestedSheet(event,options.sourceLevel,options);
+          return;
+        }
         if (
           returnToProfile
           && window.matchMedia?.("(max-width: 768px)").matches === true
@@ -3492,7 +3602,8 @@
       );
     }
     setBonusCardsSheetHeader(true);
-    if (returnToProfile) setProfileModalSubpageHeader();
+    if(options.sourceLevel)setProfileModalSubpageHeader(()=>returnFromBonusNestedSheet(options.sourceLevel,options));
+    else if (returnToProfile) setProfileModalSubpageHeader();
     syncMobileUiState("referrals-sheet-open");
   }
 
@@ -3636,9 +3747,55 @@
       });
       return;
     }
-    host.innerHTML = buildHomeMainSiteMenuRowHtml(state.homeBonusConfig, "profile");
+    const items = state.homeBonusConfig.site_menu_items || [];
+    const groups = [["addresses","my-orders","favorites"],["support"]];
+    host.innerHTML = groups.map(keys => {
+      const rows = keys.map(key => items.find(item => item.key === key && item.enabled && item.show_profile))
+        .filter(Boolean).map(item => `
+          <button type="button" class="shop-profile-settings-row shop-profile-settings-nav" data-shop-home-site-menu-key="${escapeHtml(item.key)}">
+            <span class="shop-profile-row-icon" aria-hidden="true">${buildSiteMenuIconHtml(item)}</span>
+            <span>${escapeHtml(item.title)}</span><i class="fas fa-chevron-right" aria-hidden="true"></i>
+          </button>`).join("");
+      return rows ? '<div class="shop-profile-group">'+rows+'</div>' : "";
+    }).join("");
+    const support=host.querySelector('[data-shop-home-site-menu-key="support"]');
+    if(support){
+      const group=support.parentElement;
+      group.classList.add("profile-support");
+      const heading=document.createElement("strong");
+      heading.textContent=support.querySelector("span:nth-child(2)").textContent;
+      group.prepend(heading);
+      const action=(button,label,path)=>{
+        button.className="profile-support-action";
+        button.setAttribute('aria-label',label);
+        button.innerHTML=buildSiteMenuIconHtml({icon_path:path})+'<span>'+escapeHtml(label)+'</span>';
+      };
+      action(support,"Написать","M21 11a9 9 0 0 1-13 8l-5 1 1-5a9 9 0 1 1 17-4M8 11h.01M12 11h.01M16 11h.01");
+      const call=document.createElement("a");
+      action(call,"Позвонить","M6 3H4a2 2 0 0 0-2 2c1 9 8 16 17 17a2 2 0 0 0 2-2v-3l-5-2-2 2a16 16 0 0 1-7-7l2-2-2-5Z");
+      group.refreshPhone=()=>{
+        const store=getCartHeaderStatusStore() || window._pickupStores?.find(item=>Number(item.id)===Number(getActiveStoreId()));
+        const phone=store?.phone;
+        const number=normalizePhoneForTel(phone);
+        if(!number){call.remove();group.classList.remove("show-phone");return;}
+        call.href='tel:'+number;
+        const label=call.querySelector("span");
+        const formatted=formatPickupPhone(phone);
+        label.textContent=group.classList.contains("show-phone")?formatted:"Позвонить";
+        call.onclick=event=>{
+          if(matchMedia("(max-width:768px)").matches||group.classList.contains("show-phone"))return;
+          event.preventDefault();
+          group.classList.add("show-phone");
+          label.textContent=formatted;
+        };
+        if(!call.parentElement)group.append(call);
+      };
+      group.refreshPhone();
+      if(!window._pickupStores?.length || window._pickupStores.some(store=>!Object.hasOwn(store,'phone'))){
+        void ensureShopCheckoutSettings({refresh:true}).then(group.refreshPhone).catch(console.error);
+      }
+    }
     bindHomeMainSiteMenuRow(host, { returnToProfile: true });
-    void updateHomeBonusSiteMenuBadges(host);
   };
 
   function renderCatalogMenu() {
@@ -4604,7 +4761,8 @@
       }
       if (normalizedKey === "support") {
         await ensureShopChatLoaded();
-        document.getElementById("shopSupportChatOpenBtn").click();
+        await window.__shopChatReady;
+        window.openShopSupportChat({ onClose: returnToProfile && !isMobileViewport() ? returnToProfileModalFromSubpage : null });
         return;
       }
       if (normalizedKey === "my-orders" && typeof window.openProfileOrdersSheet === "function") {
@@ -4612,7 +4770,7 @@
           sourceScreen: returnToProfile ? "profile" : "home",
           returnToProfile,
         });
-        restoreHomeNavAfterHomeSiteMenuOpen();
+        if (!returnToProfile) restoreHomeNavAfterHomeSiteMenuOpen();
         return;
       }
       if (normalizedKey === "favorites" && typeof openFavoritesSheet === "function") {
@@ -4622,7 +4780,7 @@
           sourceScreen: returnToProfile ? "profile" : "home-site-menu",
           returnToProfile,
         });
-        restoreHomeNavAfterHomeSiteMenuOpen();
+        if (!returnToProfile) restoreHomeNavAfterHomeSiteMenuOpen();
         return;
       }
       if (normalizedKey === "addresses" && typeof openCartSheet === "function") {
@@ -4634,7 +4792,7 @@
             openCartSheetCtx.showSheetAddressList(returnToProfile ? "profile" : "header");
           }
         }
-        restoreHomeNavAfterHomeSiteMenuOpen();
+        if (!returnToProfile) restoreHomeNavAfterHomeSiteMenuOpen();
         return;
       }
       if ((normalizedKey === "benefits" || getHomeBonusSiteMenuBenefitsSection(normalizedKey)) && typeof window.openShopBenefitsSheet === "function") {
@@ -4644,7 +4802,7 @@
           returnContext: returnToProfile ? { returnToProfile: true } : null,
         });
         if(returnToProfile&&normalizedKey==="tasks")window.AppModal?.setTitle?.("Задания");
-        restoreHomeNavAfterHomeSiteMenuOpen();
+        if (!returnToProfile) restoreHomeNavAfterHomeSiteMenuOpen();
       }
     } catch (err) {
       console.error("open home site menu item error:", err);
@@ -4663,41 +4821,58 @@
   }
 
   function isHomeBonusFavoriteCategoriesEnabled(level) {
-    return level?.favorite_categories_enabled === true
-      && Number(level?.favorite_category_group_id || 0) > 0
-      && Math.max(0, Math.floor(Number(level?.favorite_categories_limit || 0))) > 0
-      && Math.max(0, Number(level?.favorite_categories_bonus_percent || 0)) > 0
-      && Math.max(0, Math.floor(Number(level?.favorite_categories_count || 0))) > 0;
+    return level?.favorite_categories_enabled === true && Number(level.favorite_categories_limit)>0
+      && Number(level.favorite_categories_bonus_percent)>0;
   }
 
-  function buildHomeBonusFavoriteCategoriesSlotHtml(level) {
-    const levelId = Number(level?.id || 0);
-    const cache = getHomeBonusFavoriteCategoriesCache(levelId);
-    const selectedIds = Array.isArray(cache?.selected_ids) ? cache.selected_ids.map((id) => Number(id || 0)) : [];
-    const categories = Array.isArray(cache?.categories) ? cache.categories : [];
-    const selected = selectedIds
-      .map((id) => categories.find((item) => Number(item?.id || 0) === id))
-      .filter(Boolean);
-    if (selected.length) {
-      const visible = selected.slice(0, 3);
-      const hiddenCount = Math.max(0, selected.length - visible.length);
-      return `
-        <button class="shop-bonus-level-category-icons" type="button" data-open-bonus-favorite-categories>
-          ${visible.map(buildBonusCategoryIconHtml).join("")}
-          ${hiddenCount > 0 ? `<span class="shop-bonus-category-more">+${escapeHtml(String(hiddenCount))}</span>` : ""}
-        </button>
-      `;
-    }
-    return '<button class="shop-bonus-level-metric-action" type="button" data-open-bonus-favorite-categories>Выбрать</button>';
+  function favoriteTimer(row,data){
+    const left=Number(row.change_at)-Date.now()-Number(data.clockOffset||0);
+    if(left<=0)return 'Можно изменить';
+    const minutes=Math.ceil(left/60000);
+    return 'Смена через '+(minutes>=1440?Math.floor(minutes/1440)+' дн. ':'')+
+      String(Math.floor(minutes/60)%24).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
   }
 
-  function updateHomeBonusFavoriteCategoriesSlot(wrap, level, options = {}) {
-    const slot = wrap?.querySelector("[data-bonus-favorite-categories-slot]");
-    if (!slot) return;
-    slot.innerHTML = buildHomeBonusFavoriteCategoriesSlotHtml(level);
-    slot.querySelector("[data-open-bonus-favorite-categories]")?.addEventListener("click", () => {
-      void openHomeBonusFavoriteCategoriesSheet(level, options);
-    });
+  function watchFavoriteTimers(host,data,refresh){
+    clearTimeout(host.favoriteTimer);
+    const tick=()=>{
+      if(!host.isConnected || !host.getClientRects().length)return;
+      let delay=Infinity;
+      for(const row of data?.slots || []){
+        const label=host.querySelector('[data-favorite-time="'+Number(row.slot_no)+'"]');
+        if(!label)continue;
+        const left=Number(row.change_at)-Date.now()-Number(data.clockOffset||0);
+        if(left<=0 && !Number(row.can_change)){refresh();return;}
+        label.textContent=favoriteTimer(row,data);
+        if(left>0)delay=Math.min(delay,left%60000+100);
+      }
+      if(Number(data?.policy?.month_end)>0){
+        const left=Number(data.policy.month_end)-Date.now()-Number(data.clockOffset||0);
+        if(left<=0){refresh();return;}
+        delay=Math.min(delay,left+100);
+      }
+      if(Number.isFinite(delay))host.favoriteTimer=setTimeout(tick,Math.min(delay,3600000));
+    };
+    requestAnimationFrame(tick);
+  }
+
+  function favoriteRow(row,data,button=''){
+    return `<div class="bonus-choice-row">${buildBonusCategoryIconHtml(row)}
+      <div><b>${escapeHtml(row.title)}</b>
+        <small data-favorite-time="${Number(row.slot_no)}">${favoriteTimer(row,data)}</small></div>
+      ${button || '<b class="bonus-choice-rate">+'+formatShopBonusPercent(data.bonus_percent)+'</b>'}</div>`;
+  }
+
+  function updateHomeBonusFavoriteCategoriesSlot(wrap,level){
+    const data=getHomeBonusFavoriteCategoriesCache(level.id);
+    const rows=data?.slots||[];
+    const badge=wrap.querySelector('[data-favorite-count]');
+    const left=Math.max(0,Number(level.favorite_categories_limit)-rows.length);
+    if(badge){badge.textContent=left;badge.classList.toggle('hidden',!left);}
+    const host=wrap.querySelector('[data-bonus-favorite-categories-slot]');
+    wrap.querySelector('[data-favorite-row]').classList.toggle('hidden',!rows.length);
+    host.innerHTML=rows.map(row=>favoriteRow(row,data)).join('');
+    watchFavoriteTimers(host,data,()=>wrap.syncFavoriteLevel(level,true));
   }
 
   function bindBonusLevelPreviewCardActions(root, level, options = {}) {
@@ -4780,114 +4955,117 @@
     const renderLoading = () => {
       wrap.innerHTML = '<div class="shop-bonus-sheet-empty">Загружаем...</div>';
     };
-    const render = (data) => {
-      const categories = Array.isArray(data?.categories) ? data.categories : [];
-      const limit = Math.max(0, Math.floor(Number(data?.limit || level?.favorite_categories_limit || 0)));
-      const selectedIds = new Set((Array.isArray(data?.selected_ids) ? data.selected_ids : []).map((id) => Number(id || 0)).filter((id) => id > 0));
-      const locked = data?.locked === true || (limit > 0 && selectedIds.size >= limit);
-      const remaining = Math.max(0, limit - selectedIds.size);
-      wrap.innerHTML = `
-        <div class="shop-bonus-favorite-categories-note">${locked ? "Выбранные категории" : `Можно выбрать: ${escapeHtml(String(remaining || limit))}`}</div>
-        <div class="shop-bonus-favorite-categories-list">
-          ${categories.length ? categories.map((category) => {
-            const categoryId = Number(category?.id || 0);
-            const checked = selectedIds.has(categoryId);
-            const bonusPercent = Math.max(0, Number(category?.bonus_percent || category?.bonusPercent || 0));
-            return `
-              <button class="shop-bonus-favorite-category${checked ? " is-selected" : ""}${checked || locked ? " is-locked" : ""}" type="button" data-bonus-favorite-category-id="${escapeHtml(String(categoryId))}" ${checked || locked ? "disabled" : ""}>
-                ${buildBonusCategoryIconHtml(category)}
-                <span class="shop-bonus-favorite-category-title">${escapeHtml(category?.title || "")}</span>
-                ${bonusPercent > 0 ? `<span class="shop-bonus-favorite-category-percent">+${escapeHtml(formatShopBonusPercent(bonusPercent, 0))}</span>` : ""}
-              </button>
-            `;
-          }).join("") : '<div class="shop-bonus-sheet-empty">Категории не настроены</div>'}
-        </div>
-        ${locked || !categories.length || !(limit > 0) ? "" : `<button class="shop-bonus-favorite-categories-save" type="button" data-save-bonus-favorite-categories>${getCustomerToken() ? "Сохранить" : "Войти и выбрать"}</button>`}
-      `;
-      if (locked || !categories.length || !(limit > 0)) return;
-      const picked = new Set(selectedIds);
-      const syncPicked = () => {
-        wrap.querySelectorAll("[data-bonus-favorite-category-id]").forEach((btn) => {
-          const categoryId = Number(btn.dataset.bonusFavoriteCategoryId || 0);
-          btn.classList.toggle("is-selected", picked.has(categoryId));
+    let data,slot=Number(options.favoriteSlot)||0,busy=false;
+    const back=()=>{
+      if(slot){slot=0;render(data);return;}
+      if(isMobileBonusProgramPageAvailable())returnToBonusProgramMainPage(level);
+      else window.AppModal?.close?.('close');
+    };
+    const reload=async()=>{
+      const next=await loadHomeBonusFavoriteCategories(level,{force:true});
+      if(next && wrap.isConnected)render(next);
+    };
+    wrap.syncChoice=active=>{
+      if(!active||Number(active.id)!==levelId || !isHomeBonusFavoriteCategoriesEnabled(active)){
+        slot=0;
+        if(isMobileBonusProgramPageAvailable())returnToBonusProgramMainPage(active);
+        else window.AppModal?.close?.('close');
+        return;
+      }
+      level=active;
+      const updated=getHomeBonusFavoriteCategoriesCache(levelId);
+      if(updated?.policy && (!busy || slot===0))render(updated);
+    };
+    const render=next=>{
+      if(!next)return;
+      data=next;
+      const title=slot?'Выбрать любимую категорию':'Любимые категории';
+      const header=wrap.closest('#shopBonusProgramPage,#appModal')?.querySelector('[data-bonus-program-page-title],#appModalTitle');
+      if(header)header.textContent=title;
+      const rate='+'+formatShopBonusPercent(data.bonus_percent);
+      const policy=data.policy;
+      const period=policy.unit==='free'?'в любое время':policy.unit==='month'?'с начала следующего месяца':
+        'через '+(policy.unit==='hours'?bonusCount(policy.duration,'час','часа','часов'):bonusCount(policy.duration,'день','дня','дней'));
+      const choices=data.categories.filter(c=>!data.selected_ids.includes(Number(c.id)));
+      if(slot && (!choices.length || slot>data.limit)) {slot=0;render(data);return;}
+      const action=(n,label)=>`<button type="button" class="bonus-choice-action" data-slot="${n}">${label}</button>`;
+      if(slot){
+        wrap.innerHTML='<section class="bonus-choice-panel">'+choices.map(c=>
+          `<div class="bonus-choice-row">${buildBonusCategoryIconHtml(c)}<div><b>${escapeHtml(c.title)}</b><small>${rate} кэшбэка</small></div>
+          <button type="button" class="bonus-choice-action" data-choice="${Number(c.id)}">Выбрать</button></div>`).join('')+'</section>';
+      }else{
+        const cards=Array.from({length:data.limit},(_,i)=>{
+          const row=data.slots.find(s=>Number(s.slot_no)===i+1);
+          const btn=choices.length?action(i+1,row?'Изменить':'Выбрать'):'';
+          return row?favoriteRow(row,data,Number(row.can_change)?btn:''):
+            `<div class="bonus-choice-row"><div>${choices.length?'Доступна категория №'+(i+1):'Нет доступных категорий'}</div>${btn}</div>`;
         });
-        const saveBtn = wrap.querySelector("[data-save-bonus-favorite-categories]")
-          || document.querySelector("#shopBonusProgramPage [data-save-bonus-favorite-categories]");
-        if (saveBtn) saveBtn.disabled = picked.size <= selectedIds.size || picked.size > limit;
-      };
-      wrap.querySelectorAll("[data-bonus-favorite-category-id]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const categoryId = Number(btn.dataset.bonusFavoriteCategoryId || 0);
-          if (!(categoryId > 0)) return;
-          if (selectedIds.has(categoryId)) return;
-          if (picked.has(categoryId)) picked.delete(categoryId);
-          else if (picked.size < limit) picked.add(categoryId);
-          syncPicked();
-        });
-      });
-      wrap.querySelector("[data-save-bonus-favorite-categories]")?.addEventListener("click", async () => {
-        if (!getCustomerToken()) {
-          if (typeof openProfileSheet === "function") {
-            openProfileSheet({
-              onLoginSuccess: () => {
-                void openHomeBonusFavoriteCategoriesSheet(level, options);
-              },
-            });
+        let unlocked=data.limit;
+        const future=[];
+        for(const item of getHomeBonusOrderedLevels().slice(getHomeBonusOrderedLevels().findIndex(l=>Number(l.id)===levelId)+1)){
+          if(Number(item.favorite_categories_limit)<=unlocked)continue;
+          unlocked=Number(item.favorite_categories_limit);
+          future.push(`<section class="bonus-choice-panel bonus-choice-row"><b>До ${bonusCount(unlocked,'категории','категорий','категорий')} с уровня «${escapeHtml(item.title)}»</b>
+            ${item.image_url?'<img alt="" src="'+escapeHtml(item.image_url)+'">':''}</section>`);
+        }
+        wrap.innerHTML=`<div class="bonus-choice-steps"><div><b>Выбери</b> любимую категорию</div><div><b>Получай</b> ещё ${rate} кэшбэка</div><div><b>Меняй</b> ${period}</div></div>
+          <section class="bonus-choice-panel"><h3><i class="fas fa-heart"></i> ${data.limit===1?'Твоя любимая категория':'Твои любимые категории'}</h3>${cards.join('')}</section>${future.join('')}`;
+      }
+      wrap.scrollTop=0;
+      watchFavoriteTimers(wrap,data,()=>reload().catch(showError));
+      wrap.onclick=async event=>{
+        const btn=event.target.closest('button');
+        if(!btn||busy)return;
+        if(btn.dataset.slot){
+          slot=Number(btn.dataset.slot);
+          if(isMobileBonusProgramPageAvailable()){
+            showBonusProgramPage({title:'Выбрать любимую категорию',content:wrap,onBack:back,screen:'category-'+slot,level});
           }
+          render(data);
           return;
         }
-        try {
-          const json = await apiJson("/api/public/bonus/favorite-categories", {
-            method: "POST",
-            body: { level_id: levelId, category_ids: Array.from(picked) },
-          });
-          const nextData = {
-            ...data,
-            selected_ids: Array.isArray(json?.data?.selected_ids) ? json.data.selected_ids : Array.from(picked),
-            locked: json?.data?.locked === true,
-          };
-          state.homeBonusFavoriteCategoriesByLevel.set(getHomeBonusFavoriteCategoriesCacheKey(levelId), nextData);
-          writeHomeBonusFavoriteCategoriesStorage(levelId, nextData);
-          if (isMobileBonusProgramPageAvailable()) requestBonusProgramHistoryBack();
-          else returnFromBonusNestedSheet(level, options);
-        } catch (err) {
-          console.error("save bonus favorite categories error:", err);
-        }
-      });
-      syncPicked();
+        const category=choices.find(c=>Number(c.id)===Number(btn.dataset.choice));
+        if(!category)return;
+        if(!isHomeBonusJoined()){openProfileSheet();return;}
+        const previous=data.slots.find(s=>Number(s.slot_no)===slot);
+        busy=true;
+        try{
+          const accept=await window.AppModal.confirm({title:'Выбрать «'+category.title+'»?',message:rate+' кэшбэка. Следующая смена '+period+'.',saveText:'Выбрать'});
+          if(!accept || !wrap.isConnected)return;
+          await apiJson('/api/public/bonus/favorite-categories',{method:'POST',body:{level_id:levelId,slot,category_id:category.id,previous_id:previous?.id||0}});
+          slot=0;
+          if(isMobileBonusProgramPageAvailable() && wrap.isConnected && window.history.state?.shopBonusProgramScreen?.startsWith('category-')){
+            window.history.back();
+          }else await reload();
+        }catch(error){showError(error);}
+        finally{busy=false;}
+      };
     };
-    const cachedData = getHomeBonusFavoriteCategoriesCache(levelId);
-    if (cachedData) render(cachedData);
+    function showError(error){
+      console.error('Любимые категории',error);
+      wrap.querySelector('[role=alert]')?.remove();
+      wrap.insertAdjacentHTML('afterbegin','<div role="alert">Не удалось обновить категории. <button type="button">Обновить</button></div>');
+      wrap.querySelector('[role=alert] button').onclick=()=>{slot=0;reload().catch(showError);};
+    }
+    const cachedData=getHomeBonusFavoriteCategoriesCache(levelId);
+    if(cachedData?.policy)render(cachedData);
     else renderLoading();
     if (isMobileBonusProgramPageAvailable()) {
-      const syncPageFooter = () => {
-        const saveButton = wrap.querySelector("[data-save-bonus-favorite-categories]");
-        setBonusProgramPageFooter(saveButton || null);
-      };
       showBonusProgramPage({
-        title: "Выбрать категории",
+        title:slot?'Выбрать любимую категорию':'Любимые категории',
         content: wrap,
-        footer: wrap.querySelector("[data-save-bonus-favorite-categories]"),
-        onBack: () => returnToBonusProgramMainPage(level),
-        screen: "categories",
+        onBack:back,
+        screen: slot?'category-'+slot:'categories',
         level,
       });
-      try {
-        const data = await loadHomeBonusFavoriteCategories(level);
-        render(data || {});
-        syncPageFooter();
-      } catch (err) {
-        console.error("load bonus favorite categories error:", err);
-        wrap.innerHTML = '<div class="shop-bonus-sheet-empty">Не удалось загрузить категории</div>';
-        setBonusProgramPageFooter(null);
-      }
+      void reload().catch(showError);
       return;
     }
     sheetNavigationState.type = "bonus-favorite-categories";
     sheetNavigationState.screen = "main";
     sheetNavigationState.data = { levelId };
     window.AppModal.open({
-      title: "Выбрать категории",
+      title:'Любимые категории',
       content: wrap,
       showCancel: false,
       showSave: false,
@@ -4915,16 +5093,10 @@
     }
     setBonusCardsSheetHeader(true);
     if (typeof setProfileModalSubpageHeader === "function") {
-      setProfileModalSubpageHeader(() => window.AppModal?.close?.("close"));
+      setProfileModalSubpageHeader(back);
     }
     syncMobileUiState("bonus-favorite-categories-sheet-open");
-    try {
-      const data = await loadHomeBonusFavoriteCategories(level);
-      render(data || {});
-    } catch (err) {
-      console.error("load bonus favorite categories error:", err);
-      wrap.innerHTML = '<div class="shop-bonus-sheet-empty">Не удалось загрузить категории</div>';
-    }
+    void reload().catch(showError);
   }
 
   function openHomeBonusCashbackSheet(level, options = {}) {
@@ -4932,7 +5104,6 @@
     if (options.returnToProfile === true) closeActiveProfileModalForSubpage();
     const wrap = document.createElement("div");
     wrap.className = "shop-cart-sheet shop-bonus-cards-sheet shop-bonus-cashback-sheet";
-    const coinName = state.homeBonusConfig?.settings?.bonus_coin_name || "Бонусы";
     
     const favoriteBonus = Math.max(0, Number(level?.favorite_categories_max_bonus_percent || level?.favorite_categories_bonus_percent || 0));
     const favoriteLimit = Math.max(0, Math.floor(Number(level?.favorite_categories_limit || 0)));
@@ -4953,71 +5124,12 @@
         </div>
 
         <div class="shop-bonus-level-metric-card" style="width: 100%; margin-bottom: 12px;">
-          <div class="shop-bonus-level-metric-label">Доп % за рефералов</div>
-          <div class="shop-bonus-level-metric-value"><span>+${escapeHtml(formatShopBonusPercent(level?.referral_bonus_percent, 0))}</span></div>
-        </div>
-
-        <div class="shop-bonus-level-metric-card" style="width: 100%; margin-bottom: 12px;">
           <div class="shop-bonus-level-metric-label">Любимые категории</div>
           <div class="shop-bonus-level-metric-value"><span>${escapeHtml(favoriteText)}</span></div>
         </div>
 
-        <div class="shop-bonus-level-metric-card" style="width: 100%; margin-bottom: 12px; min-height: 80px;">
-          <div class="shop-bonus-level-metric-label">${escapeHtml(coinName)} за сумму заказа</div>
-          <div class="shop-bonus-level-metric-value" style="display: flex; align-items: center; justify-content: space-between; width: 100%;">
-             <span style="font-size: 0.85em; text-align: left; padding-right: 10px;">${getShopBonusRangeSummary(level)}</span>
-             ${getShopBonusRanges(level).length > 0 ? '<button type="button" class="shop-bonus-range-info-btn" data-bonus-ranges-info-btn style="background: #f0f0f0; border: none; border-radius: 50%; width: 28px; height: 28px; color: #666; flex-shrink: 0; display: flex; align-items: center; justify-content: center; padding: 0;"><i class="fas fa-info" style="font-size: 12px;"></i></button>' : ""}
-          </div>
-        </div>
       </div>
     `;
-
-    // Логика поповера рядом с кнопкой "i"
-    wrap.querySelector("[data-bonus-ranges-info-btn]")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const btn = e.currentTarget;
-      
-      // Если поповер уже открыт, закрываем его
-      const existing = document.querySelector(".shop-bonus-active-popover");
-      if (existing) {
-        existing.remove();
-        if (existing._sourceBtn === btn) return; // Если кликнули по той же кнопке, просто закрыли
-      }
-
-      const rows = getShopBonusRangeDetails(level);
-      
-      const popover = document.createElement("div");
-      popover.className = "shop-bonus-active-popover";
-      popover._sourceBtn = btn;
-      popover.style = "position: fixed; background: #fff; border-radius: 12px; padding: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.15); z-index: 100000; font-size: 13px; line-height: 1.5; border: 1px solid #eee; max-width: 260px; pointer-events: auto;";
-      popover.innerHTML = `
-        <div style="font-weight: bold; margin-bottom: 8px; color: #111;">Пороги начисления:</div>
-        ${rows.map((row) => `<div style="margin-bottom: 4px; color: #444;">${escapeHtml(row)}</div>`).join("")}
-      `;
-      
-      // Запрещаем кликам внутри поповера закрывать его
-      popover.addEventListener("click", (ev) => ev.stopPropagation());
-      
-      document.body.appendChild(popover);
-      
-      const rect = btn.getBoundingClientRect();
-      const popRect = popover.getBoundingClientRect();
-      
-      let top = rect.top - popRect.height - 8;
-      if (top < 10) top = rect.bottom + 8;
-      
-      let left = rect.right - popRect.width;
-      if (left < 10) left = 10;
-      
-      popover.style.top = `${top}px`;
-      popover.style.left = `${left}px`;
-      
-      const close = () => {
-        popover.remove();
-        document.removeEventListener("click", close);
-      };
-      setTimeout(() => document.addEventListener("click", close), 0);
-    });
 
     if (isMobileBonusProgramPageAvailable()) {
       showBonusProgramPage({
@@ -5066,53 +5178,103 @@
     syncMobileUiState("bonus-cashback-sheet-open");
   }
 
+  function syncBonusProgramCover(wrap, level) {
+    const settings = state.homeBonusConfig?.settings;
+    const name = settings?.bonus_program_name || "Бонусная программа";
+    const activeLevel = level || getHomeBonusFirstLevel(state.homeBonusConfig);
+    const design = settings?.storefront_design;
+    const configuredLevel = state.homeBonusConfig?.levels
+      ?.find(item => Number(item.id) === Number(activeLevel?.id));
+    const photo = (configuredLevel || activeLevel)?.image_url;
+    window.SharedMarketingBanner.applyBonusDesign(wrap, photo && !activeLevel?.privacy_restricted
+      ? { ...design, image_url: photo } : design);
+    wrap.querySelector(".bonus-cover-heading").textContent = name;
+    wrap.querySelector(".bonus-cover-value").innerHTML = formatShopBonusMoney(getBonusLevelPreviewBalance());
+    if (activeLevel && Number(wrap.dataset.coverLevel) === Number(activeLevel.id)) {
+      wrap.querySelector('[data-cover-rate]').textContent = formatShopBonusPercent(activeLevel.cashback_percent,0);
+      wrap.querySelector('[data-cover-redeem]').textContent = formatShopBonusPercent(activeLevel.redeem_percent,0);
+    }
+    syncBonusInvite(wrap,activeLevel);
+    const upcoming=wrap.querySelector('[data-bonus-upcoming]');
+    const account=state.homeBonusConfig?.account;
+    const dates=[[account?.next_activation,'Станут доступны'],[account?.next_expiry,'Сгорят']]
+      .filter(([row])=>row?.at && row.amount>0).sort(([a],[b])=>a.at-b.at);
+    upcoming.hidden=!dates.length;
+    upcoming.textContent=dates.map(([row,label])=>label+' · '+formatShopBonusNumber(row.amount)+' Б · '+
+      new Date(row.at).toLocaleString('ru-RU',{day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'})).join('\n');
+    const coin = settings?.bonus_coin_name || "Бонусы";
+    wrap.querySelector(".bonus-cover-label").textContent = coin === "Бонусы" ? "Ваши бонусы" : coin;
+    const header = wrap.closest("#appModal,#shopBonusProgramPage")?.querySelector(".app-modal-header,.shop-bonus-program-page-header");
+    if (!header) return;
+    let chip = header.querySelector('.bonus-header-balance');
+    if (!chip) {
+      chip = document.createElement('span');
+      chip.className = 'shop-catalog-header-action shop-catalog-bonus bonus-header-balance';
+      header.append(chip);
+    }
+    syncCatalogBonusButton(chip);
+    header.querySelector("#appModalTitle,[data-bonus-program-page-title]").textContent = name;
+    const marker = wrap.querySelector(".bonus-program-grip");
+    wrap.onscroll = () => window.SharedMarketingBanner.syncPromoHeader(header,null,marker);
+    wrap.onscroll();
+  }
+
   function openHomeBonusLevelSheet(level, options = {}) {
     if (!window.AppModal || typeof window.AppModal.open !== "function") return;
     const returnToProfile = options?.returnToProfile === true;
     if (returnToProfile) closeActiveProfileModalForSubpage();
     const title = String(level?.title || "Уровень").trim() || "Уровень";
-    const favoriteLimit = Math.max(0, Math.floor(Number(level?.favorite_categories_limit || 0)));
-    const favoriteBonusText = formatShopBonusFavoriteCategoriesRange(level);
-    const favoriteCategoriesText = `${favoriteLimit} категорий · ${favoriteBonusText}`;
-    const favoriteCategoriesEnabled = isHomeBonusFavoriteCategoriesEnabled(level);
     const wrap = document.createElement("div");
     wrap.className = "shop-cart-sheet shop-bonus-cards-sheet shop-bonus-level-sheet";
-    const coinName = state.homeBonusConfig?.settings?.bonus_coin_name || "Бонусы";
+    wrap.classList.add("bonus-program-main");
+    wrap.returnToProfile=returnToProfile;
+    wrap.dataset.coverLevel = level?.id;
     wrap.innerHTML = `
-      ${buildHomeBonusLevelProgressHtml(level)}
-      <div class="shop-bonus-level-balance-card">
-        <div class="shop-bonus-level-balance-main">
-          <div class="shop-bonus-level-balance-label">${escapeHtml(coinName)}</div>
-          <div class="shop-bonus-level-balance-value">${formatShopBonusMoney(getBonusLevelPreviewBalance(level))}</div>
+      <div class="bonus-program-cover">
+        <h2 class="bonus-cover-heading"></h2>
+        <div class="bonus-cover-metrics">
+          <div class="bonus-cover-balance">
+            <strong class="bonus-cover-value"></strong><span class="bonus-cover-label"></span>
+          </div>
+          <button type="button" class="bonus-cover-balance" data-open-bonus-cashback>
+            <span class="bonus-cover-rates">
+              <span>Кэшбек</span><strong data-cover-rate></strong>
+              <span>Списание</span><strong data-cover-redeem></strong>
+            </span>
+          </button>
         </div>
-        <button class="shop-bonus-level-accruals-link" type="button">Начисления &gt;</button>
       </div>
-    `;
-    wrap.insertAdjacentHTML("beforeend", `
-      <div class="shop-bonus-level-metric-row${favoriteCategoriesEnabled ? "" : " shop-bonus-level-metric-row--single"}">
-        <div class="shop-bonus-level-metric-card" data-open-bonus-cashback style="cursor:pointer;">
-          <div class="shop-bonus-level-metric-label">Кэшбек</div>
-          <div class="shop-bonus-level-metric-value">
-            <i class="fas fa-undo-alt" aria-hidden="true"></i>
-            <span>${escapeHtml(formatShopBonusPercent(level?.cashback_percent, 0))}</span>
-          </div>
+      <div class="bonus-program-content">
+        <div class="bonus-program-grip" aria-hidden="true"></div>
+        ${buildHomeBonusLevelProgressHtml(level)}
+        <div data-bonus-upcoming hidden></div>
+      <div class="shop-bonus-level-metric-row shop-bonus-level-metric-row--single hidden" data-favorite-row>
+        <div class="shop-bonus-level-metric-card" data-open-bonus-favorite-categories-card role="button" tabindex="0">
+          <div class="shop-bonus-level-metric-label"></div>
+          <div data-bonus-favorite-categories-slot></div>
         </div>
-        ${favoriteCategoriesEnabled ? `<div class="shop-bonus-level-metric-card" data-open-bonus-favorite-categories-card role="button" tabindex="0">
-          <div class="shop-bonus-level-metric-label">${escapeHtml(favoriteCategoriesText)}</div>
-          <div data-bonus-favorite-categories-slot>
-            ${buildHomeBonusFavoriteCategoriesSlotHtml(level)}
-          </div>
-        </div>` : ""}
       </div>
       ${buildHomeBonusSiteMenuRowHtml()}
-    `);
+      <button type="button" class="bonus-invite" data-bonus-invite hidden>
+        <span><strong>Пригласи друга и получи бонусы</strong><small></small></span>
+        <i class="fas fa-gift" aria-hidden="true"></i><i class="fas fa-chevron-right" aria-hidden="true"></i>
+      </button>
+      ${getCustomerToken() ? `<section class="bonus-recent">
+        <div class="bonus-recent-heading">
+          <h3>Последние операции</h3>
+          <button type="button" data-all-bonus-history>Вся история <i class="fas fa-chevron-right" aria-hidden="true"></i></button>
+        </div>
+        <div data-bonus-recent-list>Загружаем…</div>
+      </section>` : ''}
+      </div>
+    `;
     const useBonusProgramPage = isMobileBonusProgramPageAvailable();
     if (useBonusProgramPage) {
       showBonusProgramPage({
         title: state.homeBonusConfig?.settings?.bonus_program_name || "Бонусная программа",
         content: wrap,
         onBack: closeBonusProgramPageToProfile,
-        fromCatalog: options.fromCatalog,
+        fromCatalog: options.fromCatalog ?? !returnToProfile,
         screen: "main",
         level,
       });
@@ -5157,6 +5319,7 @@
     }
     if (!useBonusProgramPage) setBonusCardsSheetHeader(true);
     if (!useBonusProgramPage && returnToProfile) setProfileModalSubpageHeader();
+    syncBonusProgramCover(wrap, level);
     syncMobileUiState("bonus-level-sheet-open");
     wrap.querySelector("[data-open-bonus-cards-current]")?.addEventListener("click", () => {
       const accountLevelId = Number(state.homeBonusConfig?.account?.level_id || 0);
@@ -5167,16 +5330,33 @@
         returnToProfile,
       });
     });
-    wrap.querySelector(".shop-bonus-level-accruals-link")?.addEventListener("click", () => {
-      void openHomeBonusAccrualsSheet({ sourceLevel: level, returnToProfile });
-    });
+    const openHistory = () => void openHomeBonusAccrualsSheet({ sourceLevel: level, returnToProfile });
+    wrap.querySelector("[data-all-bonus-history]")?.addEventListener("click", openHistory);
+    const recent = wrap.querySelector("[data-bonus-recent-list]");
+    if (recent) showBonusHistory(recent);
     wrap.querySelector("[data-open-bonus-cashback]")?.addEventListener("click", () => {
       openHomeBonusCashbackSheet(level, { returnToProfile });
     });
     bindHomeBonusSiteMenuRow(wrap, level, { returnToProfile });
     void updateHomeBonusSiteMenuBadges(wrap);
-    if (favoriteCategoriesEnabled) {
-      updateHomeBonusFavoriteCategoriesSlot(wrap, level, { returnToProfile });
+    const menu=wrap.querySelector('[data-favorite-menu]');
+    if(menu)menu.onclick=()=>openHomeBonusFavoriteCategoriesSheet(level,{returnToProfile});
+    wrap.syncFavoriteLevel = (next,force=false) => {
+      level = next;
+      const row = wrap.querySelector('[data-favorite-row]');
+      const enabled = isHomeBonusFavoriteCategoriesEnabled(level);
+      menu?.classList.toggle('hidden',!enabled);
+      row.classList.toggle('hidden',!enabled);
+      if (!enabled) return;
+      row.querySelector('.shop-bonus-level-metric-label').textContent =
+        '♥ '+(Number(level.favorite_categories_limit)===1?'Любимая категория':'Любимые категории');
+      if(!force)updateHomeBonusFavoriteCategoriesSlot(wrap,level,{returnToProfile});
+      void loadHomeBonusFavoriteCategories(level,{force}).then(() => {
+        if(wrap.isConnected && level===next)updateHomeBonusFavoriteCategoriesSlot(wrap,level,{returnToProfile});
+      }).catch(error=>console.error('Загрузка любимых категорий',error));
+    };
+    wrap.syncFavoriteLevel(level);
+    {
       const favoriteCategoriesCard = wrap.querySelector("[data-open-bonus-favorite-categories-card]");
       const openFavoriteCategories = (event) => {
         if (event?.target?.closest?.("[data-open-bonus-favorite-categories]")) return;
@@ -5187,11 +5367,6 @@
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
         openFavoriteCategories(event);
-      });
-      void loadHomeBonusFavoriteCategories(level).then(() => {
-        updateHomeBonusFavoriteCategoriesSlot(wrap, level, { returnToProfile });
-      }).catch((err) => {
-        console.error("load bonus favorite categories error:", err);
       });
     }
   }
@@ -5204,8 +5379,19 @@
     if (isMobileBonusProgramPageAvailable()) {
       document.getElementById("shopCartPage")?.classList.add("hidden");
       document.body.classList.remove("shop-cart-page-active", "shop-benefits-page-active");
+      const page = document.getElementById("shopBonusProgramPage");
+      const main = page?.querySelector(".bonus-program-main");
+      if (main && page.dataset.bonusProgramScreen === "main") {
+        page.classList.remove("hidden");
+        document.body.classList.add("shop-bonus-program-page-active");
+        setActiveNav(page.dataset.fromCatalog === "1" ? "menu" : "profile");
+        main.onscroll?.();
+        queueMobileUiStateSync("return-from-benefits");
+        return;
+      }
     }
-    if (level) openHomeBonusLevelSheet(level, { returnToProfile: options.returnToProfile === true });
+    if (level) openHomeBonusLevelSheet(level, { returnToProfile: options.returnToProfile === true,
+      fromCatalog: window.history.state?.shopBonusFromCatalog });
   };
 
   function bindHomeBonusLevelTitle(level) {
@@ -5260,12 +5446,31 @@
   async function refreshHomeBonusConfigUi(options = {}) {
     invalidateHomeBonusConfig();
     const config = await loadHomeBonusConfig(options);
+    const current=config && getHomeBonusFirstLevel(config);
+    if(options.force && isHomeBonusFavoriteCategoriesEnabled(current) && isHomeBonusJoined(config)){
+      await loadHomeBonusFavoriteCategories(current,{force:true}).catch(error=>console.error('Обновление любимых категорий',error));
+      if(config!==state.homeBonusConfig)return;
+    }
+    if(config)document.querySelectorAll('.shop-bonus-favorite-categories-sheet').forEach(wrap=>wrap.syncChoice?.(current));
     refreshCheckoutBonusSection();
     if (!document.body.classList.contains("page-kso") && typeof window.refreshShopCartBonusRedeemUi === "function") {
       window.refreshShopCartBonusRedeemUi();
     }
-    const sheet = document.querySelector(".shop-bonus-cards-sheet");
-    if (sheet) renderBonusCardsSheetContent(sheet);
+    if (config) {
+      const active = getHomeBonusFirstLevel(config);
+      document.querySelectorAll(".bonus-program-main").forEach(wrap => {
+        if (active) {
+          wrap.dataset.coverLevel = active.id;
+          wrap.syncFavoriteLevel(active);
+          wrap.querySelector('[data-bonus-retention]').textContent=retentionMessage(active);
+          const {message,progressPercent} = getBonusProgressSummary(active);
+          wrap.querySelector('.shop-bonus-level-progress-name').textContent = message;
+          wrap.querySelector('.shop-bonus-level-progress-fill').style.width = progressPercent+'%';
+        }
+        syncBonusProgramCover(wrap,active);
+      });
+      document.querySelectorAll(".shop-bonus-level-list").forEach(sheet => renderBonusCardsSheetContent(sheet));
+    }
     syncMobileUiState("bonus-config-refresh");
     return config;
   }
@@ -5549,32 +5754,6 @@
   }
   function syncHeaderProfilePhoto(customer) {
     const photoUrl = str((customer?.is_guest ? customer.restricted_photo : customer?.photo) || "").trim();
-    const customerName = customer?.is_guest ? '••••••' : String(customer?.name || customer?.full_name || customer?.phone || "Профиль").trim() || "Профиль";
-    document.querySelectorAll('.shop-bonus-level-progress-card').forEach(card => {
-      const avatar = card.querySelector('.shop-bonus-level-progress-avatar');
-      if (avatar) {
-        let image = avatar.querySelector('img');
-        if (photoUrl) {
-          if (!image) {
-            image = document.createElement('img');
-            image.alt = '';
-            image.loading = 'lazy';
-            avatar.replaceChildren(image);
-          }
-          if (image.getAttribute('src') !== photoUrl) image.src = photoUrl;
-        } else if (image) {
-          const icon = document.createElement('i');
-          icon.className = 'fas fa-user';
-          avatar.replaceChildren(icon);
-        }
-      }
-      const name = card.querySelector('.shop-bonus-level-progress-name');
-      if (name) {
-        name.classList.toggle('shop-private-value', !!customer?.is_guest);
-        const text = name.firstChild;
-        if (text?.nodeType === Node.TEXT_NODE && text.nodeValue !== customerName + ' • ') text.nodeValue = customerName + ' • ';
-      }
-    });
     const image = document.getElementById("shopHeaderProfileImg");
     const fallback = document.querySelector("#shopProfileBtn .shop-header-profile-fallback");
     const navImage = document.getElementById("shopNavProfileImg");
@@ -5594,6 +5773,73 @@
     });
   }
 
+  // Scope personal records by the current login, without persisting the bearer token in IndexedDB.
+  const profileScopeKey = CUSTOMER_CACHE_KEY + ':scope';
+  function profileRecordKey(kind){
+    if(!getCustomerToken() || window.ShopMiniApp?.active)return null;
+    let scope=localStorage.getItem(profileScopeKey);
+    if(!scope){
+      scope=Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+      localStorage.setItem(profileScopeKey,scope);
+    }
+    return profileScopeKey+':'+scope+':'+kind;
+  }
+  async function profileRecord(kind, value){
+    const key=profileRecordKey(kind);
+    if(!key)return null;
+    return checkoutSettingsStorage(value===undefined?'readonly':'readwrite',key,value,{remove:value===null});
+  }
+  function forgetProfileRecords(){
+    for(const kind of ['customer','settings'])void profileRecord(kind,null).catch(console.error);
+    localStorage.removeItem(profileScopeKey);
+  }
+  let profileStatusGeneration=0;
+  let profileRefreshGeneration=0;
+  let profileStatusRequest;
+  function readProfileStatus(refresh=false){
+    const token=getCustomerToken(), generation=profileStatusGeneration;
+    if(profileStatusRequest?.token===token && profileStatusRequest.generation===generation)return profileStatusRequest.promise;
+    const promise=(async()=>{
+      if(!refresh){
+        const cached=await profileRecord('settings').catch(console.error);
+        if(cached)return cached;
+      }
+      const json=await apiJson('/api/public/me/settings-bootstrap');
+      if(token===getCustomerToken() && generation===profileStatusGeneration && !token.startsWith('g_') &&
+         typeof json.data?.phone_verification?.verified==='boolean'){
+        const pending=json.data.phone_verification;
+        await profileRecord('settings',!pending.verified && pending.expires_at ? null : json).catch(console.error);
+      }
+      return json;
+    })().finally(()=>{if(profileStatusRequest?.promise===promise)profileStatusRequest=null;});
+    profileStatusRequest={token,generation,promise};
+    return promise;
+  }
+  function refreshCustomerProfileEvent(message){
+    if(!['customer.profile.changed','customer.messengers.changed','customer.ready'].includes(message.type))return;
+    const token=getCustomerToken();
+    if(!token||token.startsWith('g_'))return;
+    if(message.type!=='customer.profile.changed'){
+      profileStatusGeneration++;
+      const openProfiles=Array.from(document.querySelectorAll('.shop-profile')).filter(p=>p.__refreshMessengerStatus);
+      if(openProfiles.length)openProfiles.forEach(profile=>void profile.__refreshMessengerStatus());
+      else void profileRecord('settings').then(cached=>{
+        if(cached && getCustomerToken()===token)return readProfileStatus(true);
+      }).catch(console.error);
+    }
+    const generation=++profileRefreshGeneration;
+    void apiJson('/api/public/me').then(async({customer})=>{
+      if(customer && generation===profileRefreshGeneration && token===getCustomerToken()){
+        const previous=getCustomerCache();
+        if(previous && previous.phone_verified!==customer.phone_verified){
+          profileStatusGeneration++;
+          await profileRecord('settings',null).catch(console.error);
+        }
+        if(generation===profileRefreshGeneration && token===getCustomerToken() &&
+            JSON.stringify(previous)!==JSON.stringify(customer))setCustomerCache(customer);
+      }
+    }).catch(error=>console.error('PROFILE_REFRESH_FAILED',error));
+  }
   function setCustomerToken(t) {
     if (window.ShopMiniApp?.active) {
       window.ShopMiniApp.token = t;
@@ -5602,6 +5848,7 @@
     }
     try {
       if (getCustomerToken() !== String(t || "")) {
+        forgetProfileRecords();
         localStorage.removeItem(CUSTOMER_CACHE_KEY);
         syncHeaderProfilePhoto(null);
         for (const key of Object.keys(sessionStorage)) if (key.startsWith(`shop-auth-status:${tenantId}:`)) sessionStorage.removeItem(key);
@@ -5618,6 +5865,7 @@
       dispatchCustomerProfileChanged("cache");
       return;
     }
+    if(!c?.is_guest)void profileRecord('customer',c||null).catch(console.error);
     try {
       if (!c) localStorage.removeItem(CUSTOMER_CACHE_KEY);
       else localStorage.setItem(CUSTOMER_CACHE_KEY, JSON.stringify(c));
@@ -5860,7 +6108,7 @@
     const headers = {
       "x-tenant-id": String(tenantId),
       "x-store-id": String(getActiveStoreId()),
-      ...(opts.body ? { "Content-Type": "application/json" } : {}),
+      ...(opts.body && !(opts.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
       ...(token ? { "x-customer-token": token } : {}),
       ...(referralCode ? { "x-referral-code": referralCode } : {}),
       ...(opts.headers || {}),
@@ -5877,7 +6125,7 @@
     try {
       res = await fetch(url, {
         method: opts.method || "GET", headers,
-        body: opts.body ? JSON.stringify(opts.body) : undefined,
+        body: opts.body instanceof FormData ? opts.body : opts.body ? JSON.stringify(opts.body) : undefined,
         signal: opts.signal || controller?.signal,
       });
       reportShopConnection(res.status < 500 ? 'http' : 'server-error');
@@ -6053,6 +6301,7 @@
       });
     },
   };
+  window.shopRealtime.subscribe(refreshCustomerProfileEvent);
   let stockEventsSource = null;
   let stockEventsStoreId = null;
   let stockEventsReconnectTimer = null;
@@ -6943,12 +7192,18 @@
             if(card.dataset.bannerId===payload.banner_id)card.__syncBannerStats?.(payload.stats);
           });
         }
+        if (payload.type === 'bonus.transactions.changed' && bonusHistory) void syncBonusHistory(bonusHistory,false,true);
+        if (payload.type === 'marketing.bonus.changed' || payload.type === 'bonus.transactions.changed') {
+          void refreshHomeBonusConfigUi({ force: true, skipPendingModal: true })
+            .catch(error => console.error('Bonus realtime update failed:', error));
+        }
         if (payload.type === 'marketing.banners.changed') {
           void ensureShopBanners({ refresh: true }).catch(error => console.error('Banner realtime update failed:', error));
         }
         stockEventsLastReplyAt = Date.now();
         reportShopConnection('socket');
         if (payload.type === "ready") {
+          if (bonusHistory) void syncBonusHistory(bonusHistory,false,true);
           stockReconnectAttempt = 0;
           shopRealtimeReady = payload.order_commands === true;
           if (token) socket.send(JSON.stringify({ type: "auth", customer_token: token }));
@@ -7266,6 +7521,13 @@
       }
     });
     const scopeChanged = () => {
+      if (bonusHistory && bonusHistory.key !== bonusHistoryKey()) {
+        bonusHistory = null;
+        document.querySelectorAll('[data-bonus-recent-list],.shop-bonus-accruals-host').forEach(host => {
+          host.replaceChildren();
+          host.closest('.shop-bonus-accruals-sheet')?.querySelector(':popover-open')?.hidePopover();
+        });
+      }
       ensurePublicStockEventsConnection();
       stockEventsCursor = 0;
       stockEventsCursorPrimed = false;
@@ -12021,9 +12283,17 @@
   function syncCatalogBonusButton(button = elCatalogDeliveryWidget?.querySelector(".shop-catalog-bonus")) {
     if (!button) return;
     const account = state.homeBonusConfig?.account;
-    const visible = getHomeBonusFirstLevel(state.homeBonusConfig) && account?.balance != null
+    const level = getHomeBonusFirstLevel(state.homeBonusConfig);
+    const visible = level && account?.balance != null
       && !account.privacy_restricted && (account.is_guest ? account.is_joined === true : isHomeBonusJoined());
     button.classList.toggle("hidden", !visible);
+    const photo = visible && !level.privacy_restricted ? level.image_url || "" : "";
+    if (button._bonusPhoto !== photo) {
+      button._bonusPhoto = photo;
+      button.classList.toggle("has-level-tint", Boolean(photo));
+      if (photo) button.style.setProperty("--bonus-level-photo", "url(" + JSON.stringify(photo) + ")");
+      else button.style.removeProperty("--bonus-level-photo");
+    }
     if (!visible) {
       button.replaceChildren();
       button.removeAttribute("aria-label");
@@ -12032,10 +12302,10 @@
     const balance = formatShopBonusNumber(Math.floor(getBonusLevelPreviewBalance()));
     const icon = getShopBonusCoinIconHtml("22px", "0");
     if (button._bonusIcon !== icon || !button.firstElementChild) {
-      button.innerHTML = icon + "<span></span>";
+      button.innerHTML = "<span></span>" + icon;
       button._bonusIcon = icon;
     }
-    button.lastElementChild.textContent = balance;
+    button.firstElementChild.textContent = balance;
     button.setAttribute("aria-label", "Бонусная программа, баланс " + balance);
   }
 
@@ -12160,6 +12430,10 @@
     renderCatalogPromoBlock();
   };
 
+  function bonusLevelsCacheKey() {
+    return marketingBannerCustomerId() ? 'bonus-levels:'+marketingBannersScope() : '';
+  }
+
   async function loadHomeBonusConfig(options = {}) {
     const loadOptions = options && typeof options === "object" ? options : {};
     const token = getCustomerToken();
@@ -12175,10 +12449,21 @@
       state._homeBonusLoading = null;
     }
     state._homeBonusToken = token;
+    const levelsKey = bonusLevelsCacheKey();
     const request = apiJson("/api/public/bonus/config")
       .then((json) => {
         if (getCustomerToken() !== token || state._homeBonusLoading !== request) return null;
         state.homeBonusConfig = json?.data && typeof json.data === "object" ? json.data : null;
+        if (levelsKey && levelsKey === bonusLevelsCacheKey() && state.homeBonusConfig) {
+          const {settings,levels,account} = state.homeBonusConfig;
+          const snapshot = {
+            levels,
+            settings:{bonus_program_enabled:settings?.bonus_program_enabled,bonus_program_name:settings?.bonus_program_name,
+              allow_redeem_and_accrue:settings?.allow_redeem_and_accrue},
+            account:{id:account?.id,level_id:account?.level_id,joined_at:account?.joined_at}
+          };
+          void checkoutSettingsStorage('readwrite',levelsKey,snapshot).catch(error=>console.error('Сохранение уровней бонусов',error));
+        }
         renderCatalogMenu();
         renderHomeBonusCard();
         if (openCartSheetCtx?.listEl && openCartSheetCtx?.totalEl) {
@@ -21041,11 +21326,14 @@ function updateCartBadge() {
     try {
       if (screen === "my-subscription") openSubscriptionPage({ personal: true, returnToProfile: !historyState.shopBonusFromCatalog });
       else if (screen === "subscription") openSubscriptionPage();
+      else if (screen === "bonus-referrals") openHomeReferralsSheet({sourceLevel:level,returnToProfile:true});
       else if (screen === "referrals") openHomeReferralsSheet({ returnToProfile: true });
       else if (screen === "levels") openHomeBonusCardsSheet({ sourceLevel: level });
       else if (screen === "accruals") void openHomeBonusAccrualsSheet({ sourceLevel: level, returnToProfile: true });
       else if (screen === "cashback") openHomeBonusCashbackSheet(level, { returnToProfile: true });
-      else if (screen === "categories") void openHomeBonusFavoriteCategoriesSheet(level, { returnToProfile: true });
+      else if (screen === "categories" || /^category-\d+$/.test(screen)) {
+        void openHomeBonusFavoriteCategoriesSheet(level,{returnToProfile:true,favoriteSlot:Number(screen.split('-')[1])||0});
+      }
       else openHomeBonusLevelSheet(level, { returnToProfile: !historyState.shopBonusFromCatalog, fromCatalog: historyState.shopBonusFromCatalog });
     } finally {
       bonusProgramHistoryRestoring = false;
@@ -21135,7 +21423,7 @@ function updateCartBadge() {
     document.body.classList.add("shop-bonus-program-page-active");
     document.body.classList.remove("shop-profile-page-active");
     if (elProfilePage) elProfilePage.classList.add("hidden");
-    if (typeof setActiveNav === "function") setActiveNav("profile");
+    if (typeof setActiveNav === "function") setActiveNav(page.dataset.fromCatalog === "1" ? "menu" : "profile");
     if (elMobileCartActions) elMobileCartActions.classList.add("hidden");
     if (elMobileBonusCardsActions) elMobileBonusCardsActions.classList.add("hidden");
     queueMobileUiStateSync(`bonus-program-page-${String(screen || "main")}`);
@@ -21153,7 +21441,8 @@ function updateCartBadge() {
       queueMobileUiStateSync("close-catalog-bonus");
       return;
     }
-    showProfileView();
+    if (elProfilePageContent?.childElementCount) showProfileView();
+    else void ensureShopLateLoaded().then(() => openProfilePanel(null, { forceOpen: true }));
   }
 
   function deactivateBonusProgramPage() {
@@ -22291,7 +22580,7 @@ function updateCartBadge() {
 
     document.addEventListener("touchstart", (event) => {
       cancelPull();
-      if (stateRef.refreshing || !isMobilePullRefreshAvailable()) return;
+      if (event.target.closest?.(".shop-profile-settings-redesign") || stateRef.refreshing || !isMobilePullRefreshAvailable()) return;
       const touch = event.touches && event.touches[0];
       if (!touch || event.touches.length !== 1) return;
       const scrollTarget = getShopPullRefreshScrollTarget(event.target);
@@ -22758,6 +23047,17 @@ if (__shopHasRequiredDom) initCore();
 function updateMobileDeliveryProgress() {}
 async function showDesktopBenefitsView() {}
 
+window.triggerShopLightFeedback = function () {
+  const haptics=window.Telegram?.WebApp?.HapticFeedback;
+  if(typeof haptics?.impactOccurred==="function"){
+    try{
+      haptics.impactOccurred("light");
+      return;
+    }catch(error){console.warn("Telegram haptic feedback unavailable",error);}
+  }
+  navigator.vibrate?.(12);
+};
+
 let __iosBackSwipeGuardBound = false;
 function bindIosBackSwipeGuard() {
   if (__iosBackSwipeGuardBound) return;
@@ -22771,7 +23071,7 @@ function bindIosBackSwipeGuard() {
   let startY = 0;
   let tracking = false;
   let homeBackGesture = false;
-  let promoBackState = null;
+  let edgeBackState = null;
   let forwardGesture = false;
   let backDistance = 0;
   const EDGE_PX = 24;
@@ -22781,7 +23081,7 @@ function bindIosBackSwipeGuard() {
   document.addEventListener("touchstart", (event) => {
     tracking = false;
     homeBackGesture = false;
-    promoBackState = null;
+    edgeBackState = null;
     forwardGesture = false;
     backDistance = 0;
     if (!window.matchMedia("(max-width: 768px)").matches || event.touches.length !== 1) return;
@@ -22789,13 +23089,16 @@ function bindIosBackSwipeGuard() {
     startX = touch.clientX;
     startY = touch.clientY;
     const state=window.history.state;
-    if(startX<=EDGE_PX && !window.AppModal?.isOpen?.() && !event.target.closest('.scratch-foil,input,textarea,select')
-      && ((state?.shopDetailsPage && event.target.closest(state.shopImportantMessageId?'#shopDetailsPage':'#shopDetailsPage.is-banner-page'))
-        || (state?.shopCompanyChatPage && ['important-list','important-details'].includes(state.shopCompanyMessagesScreen)
-          && event.target.closest('#shopCompanyChatOverlay')))){
-      promoBackState=state;
+    const pageBack=state && (state.shopDetailsPage||state.shopOrdersPage||state.shopAddressPage||
+      state.shopFavoritesPage||state.shopCategoriesPage||state.shopBenefitsPage||state.shopBonusProgramPage||
+      state.shopCompanyChatPage||state.shopProfileView||state.shopRootScreen==="profile"||state.shopRootScreen==="cart");
+    if(startX<=EDGE_PX && pageBack && !document.body.classList.contains("page-kso") &&
+       !window.AppModal?.isOpen?.() && !event.target.closest('.scratch-foil,input,textarea,select,[contenteditable="true"]')){
+      // A non-cancelable gesture already belongs to the browser.
+      if(!event.cancelable||event.defaultPrevented)return;
+      if(!event.target.closest('button,a,[role="button"]'))event.preventDefault();
+      edgeBackState=state;
       tracking=true;
-      if(event.cancelable)event.preventDefault();
       return;
     }
     forwardGesture = startX >= window.innerWidth - EDGE_PX;
@@ -22822,7 +23125,8 @@ function bindIosBackSwipeGuard() {
     if (!touch) return;
     const dx = touch.clientX - startX;
     const dy = Math.abs(touch.clientY - startY);
-    if (promoBackState) {
+    if(edgeBackState){
+      if(!event.cancelable||event.touches.length!==1){tracking=false;return;}
       if(dy>Math.max(24,Math.abs(dx)*.6)){tracking=false;return;}
       backDistance=dx;
       if(dx>SWIPE_TRIGGER_PX && event.cancelable)event.preventDefault();
@@ -22839,7 +23143,9 @@ function bindIosBackSwipeGuard() {
   }, { passive: false });
 
   document.addEventListener("touchend", () => {
-    if (tracking && promoBackState && window.history.state===promoBackState && backDistance>=64)window.history.back();
+    if(tracking && edgeBackState && window.history.state===edgeBackState && backDistance>=64){
+      window.history.back();
+    }
     if (tracking && homeBackGesture && backDistance >= 64) window.requestShopHomeBack?.();
     tracking = false;
   }, { passive: true });

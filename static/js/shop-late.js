@@ -9361,25 +9361,9 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     return levels.find((level) => level && String(level.title || "").trim()) || null;
   }
 
-  function getCartBonusFavoriteCategoryCacheKey() {
-    return "current";
-  }
-
-  function getCartBonusFavoriteCategoryIds(levelId) {
-    const key = getCartBonusFavoriteCategoryCacheKey(levelId);
-    const cache = state.homeBonusFavoriteCategoriesByLevel instanceof Map
-      ? state.homeBonusFavoriteCategoriesByLevel.get(key)
-      : null;
-    return Array.isArray(cache?.selected_ids)
-      ? new Set(cache.selected_ids.map((id) => Number(id || 0)).filter((id) => id > 0))
-      : new Set();
-  }
-
-  function getCartBonusFavoriteCategoryPercents(levelId) {
-    const key = getCartBonusFavoriteCategoryCacheKey(levelId);
-    const cache = state.homeBonusFavoriteCategoriesByLevel instanceof Map
-      ? state.homeBonusFavoriteCategoriesByLevel.get(key)
-      : null;
+  function getCartBonusFavoriteCategoryPercents(level) {
+    const levelId = Number(level?.id || 0);
+    const cache = getHomeBonusFavoriteCategoriesCache(levelId);
     const selectedIds = new Set(
       (Array.isArray(cache?.selected_ids) ? cache.selected_ids : [])
         .map((id) => Number(id || 0))
@@ -9389,7 +9373,9 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     (Array.isArray(cache?.categories) ? cache.categories : []).forEach((category) => {
       const categoryId = Number(category?.id || 0);
       if (!(categoryId > 0) || !selectedIds.has(categoryId)) return;
-      percents.set(categoryId, Math.max(0, Number(category?.bonus_percent || category?.bonusPercent || 0)));
+      const slot=cache.slots?.find(row=>Number(row.category_id)===categoryId);
+      if(!slot)return;
+      if (Number(cache.level_id) === levelId) percents.set(categoryId, Math.max(0,Number(level.favorite_categories_bonus_percent)||0));
     });
     return percents;
   }
@@ -9466,7 +9452,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
         .filter((entry) => str(entry?.key || "").trim())
         .map((entry) => [str(entry.key).trim(), roundPrice(Math.max(0, Number(entry?.currentTotal || 0)))])
     );
-    const selectedCategoryPercents = getCustomerToken().startsWith('g_')?new Map():getCartBonusFavoriteCategoryPercents(level?.id);
+    const selectedCategoryPercents = favoritePercents ?? (getCustomerToken().startsWith('g_') ? new Map() : getCartBonusFavoriteCategoryPercents(level));
     return window.ShopBonusAccrual.calculate({cashbackPercent:level?.cashback_percent,ranges:level?.order_bonus_ranges,
       lines:safeItems.filter(item=>str(item?.key||'').trim()).map(item=>({
         line_total:lineTotalsByKey.get(str(item.key).trim())||0,
@@ -18977,7 +18963,7 @@ function applySheetAddressTitle(backMode = "cart") {
         benefitsPagePopHandler = null;
       }
     };
-    const closeBenefitsWithSave = async ({ fromHistory = false, immediate = false } = {}) => {
+    const closeBenefitsWithSave = async ({ fromHistory = false } = {}) => {
       if (
         useCartPage
         && document.body.classList.contains("shop-benefits-page-active")
@@ -18987,13 +18973,6 @@ function applySheetAddressTitle(backMode = "cart") {
         window.history.back();
         return;
       }
-      if (isMobile && useCartPage && !immediate && window.AppModal?.animateClose(benefitsModalShell, {
-        onFinish: () => {
-          if (benefitsModalShell.isConnected && !benefitsWrap.classList.contains("hidden")) {
-            void closeBenefitsWithSave({ fromHistory: true, immediate: true });
-          }
-        },
-      })) return;
       deactivateBenefitsPage();
       clearCheckoutBenefitsDetailReturnState();
       persistBenefitsState();
@@ -19027,6 +19006,13 @@ function applySheetAddressTitle(backMode = "cart") {
         return;
       }
       if (nextScreen === "nav" || nextScreen === "home-site-menu") {
+        if (useCartPage && isMobile && !document.body.classList.contains("page-kso")) {
+          cartPage.classList.add("hidden");
+          document.body.classList.remove("shop-cart-page-active");
+          setActiveNav("menu");
+          queueMobileUiStateSync("close-catalog-benefits");
+          return;
+        }
         closeShopSheetIfOpen();
         if (nextScreen === "home-site-menu" && typeof setActiveNav === "function") {
           setActiveNav("menu");
@@ -19087,9 +19073,8 @@ function applySheetAddressTitle(backMode = "cart") {
       window.addEventListener("popstate", benefitsPagePopHandler, true);
     }
     const animateBenefitsModalEnter = () => {
-      if (previousSheetScreen === "benefits") return;
-      const modalEl = document.getElementById("appModal");
-      window.AppModal?.animateOpen(isMobile ? benefitsModalShell : modalEl);
+      if (previousSheetScreen === "benefits" || (isMobile && useCartPage)) return;
+      window.AppModal?.animateOpen(isMobile ? benefitsModalShell : document.getElementById("appModal"));
     };
     const applyManualBenefitsPromoInput = async (rawValue) => {
       const normalizedValue = normalizeCheckoutBenefitsPromoInputValue(rawValue || "", { trim: true });
@@ -25163,11 +25148,13 @@ function renderSheetAddressList() {
   }
 
   function buildProfileContent({ host, me, onLogout, onLoginSuccess, initialTab, ordersOnly = false, sourceScreen = "", settingsPage = false, returnToProfile = false } = {}) {
+    const profileHome = !ordersOnly && (host === elProfilePageContent || host === elProfileContent || host.classList.contains("shop-profile-page-in-modal"));
+    if (profileHome) settingsPage = true;
     if (me?.is_guest) me = { ...me, name: '', photo: null, birthday: null, privacy_restricted: true };
     async function refreshProfileAfterGuestLogin(fresh) {
       if (!fresh || fresh.is_guest) return;
       await openProfileSheet({ initialTab, ordersOnly, sourceScreen, returnToProfile });
-      if (settingsPage) await openProfileSettingsPage(fresh);
+      if (settingsPage && !profileHome) await openProfileSettingsPage(fresh);
       if (typeof onLoginSuccess === "function") await onLoginSuccess(fresh);
     }
     async function requestGuestProfileAuthorization() {
@@ -25182,6 +25169,8 @@ function renderSheetAddressList() {
     let activePhotoCrop = null;
     let photoCropSaveButton = null;
     let settingsSaved = () => {};
+    let draftPhoto,previewUrl;
+    let phoneNotice;
     let syncSettingsSummary = () => {};
     let guestProfileUpdated = () => {};
     let guestConfirmation = null;
@@ -25416,42 +25405,10 @@ function renderSheetAddressList() {
     birthdayLine.appendChild(birthdayValue);
     info.appendChild(birthdayLine);
 
-    top.appendChild(info);
-    if (!ordersOnly) {
-      const activeBonusLevel = getCartBonusActiveLevel();
-      const buildProgressHtml = typeof window.buildHomeBonusLevelProgressHtml === "function"
-        ? window.buildHomeBonusLevelProgressHtml
-        : null;
-      const progressHtml = activeBonusLevel && buildProgressHtml
-        ? buildProgressHtml(activeBonusLevel)
-        : "";
-      if (progressHtml && !settingsPage) {
-        const bonusProgress = document.createElement("div");
-        bonusProgress.className = "shop-profile-bonus-progress";
-        bonusProgress.innerHTML = progressHtml;
-        const progressButton = bonusProgress.querySelector("[data-open-bonus-cards-current]");
-        if (progressButton) {
-          progressButton.type = "button";
-          progressButton.addEventListener("click", (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            if (typeof window.openShopProfileBonusConditionsPopover === "function") {
-              window.openShopProfileBonusConditionsPopover(progressButton, activeBonusLevel);
-            }
-          });
-        }
-        wrap.appendChild(bonusProgress);
-      }
-    }
+    if(!settingsPage)top.appendChild(info);
     wrap.appendChild(top);
 
     if (!settingsPage && !ordersOnly) {
-      const profileBonusCards = document.createElement("div");
-      profileBonusCards.className = "shop-profile-bonus-cards shop-home-bonus-card";
-      if (typeof window.renderProfileBonusCards === "function") {
-        window.renderProfileBonusCards(profileBonusCards);
-      }
-      wrap.appendChild(profileBonusCards);
       const profileSiteMenu = document.createElement("div");
       profileSiteMenu.className = "shop-profile-site-menu";
       if (typeof window.renderProfileSiteMenu === "function") {
@@ -26116,7 +26073,6 @@ function renderSheetAddressList() {
         });
       }
     }
-    if (!me?.is_guest) void loadMessengerMarketingConsents();
 
     async function loadPushPreferences() {
       const notificationsApi = window.shopCompanyChatNotifications;
@@ -26200,12 +26156,9 @@ function renderSheetAddressList() {
     let tgLoginEnabled = false;
     let settingsBootstrapLoaded = false;
     let settingsBootstrapPromise = null;
-    const settingsCacheKey=async()=>{
-      const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(getCustomerToken()));
-      return `shop-auth-status:${tenantId}:${Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('')}`;
-    };
     const invalidateSettingsCache=async()=>{
-      try{sessionStorage.removeItem(await settingsCacheKey());}catch(error){console.warn('AUTH_STATUS_CACHE_UNAVAILABLE');}
+      profileStatusGeneration++;
+      await profileRecord('settings',null).catch(console.error);
     };
 
     function applyAuthSettingsVisibility() {
@@ -26249,10 +26202,9 @@ function renderSheetAddressList() {
       const requestToken=getCustomerToken();
       settingsBootstrapPromise = (async () => {
         try {
-          let cacheKey,cached;
-          try{cacheKey=await settingsCacheKey();cached=JSON.parse(sessionStorage.getItem(cacheKey)||'null');}catch(error){console.warn('AUTH_STATUS_CACHE_UNAVAILABLE');}
-          const json = !revalidate && cached ? cached : await apiJson("/api/public/me/settings-bootstrap");
-          if (requestToken!==getCustomerToken()) return false;
+          const generation=profileStatusGeneration;
+          const json=await readProfileStatus(revalidate||force);
+          if(requestToken!==getCustomerToken()||generation!==profileStatusGeneration)return false;
           const data = (json && json.data) || {};
           const auth = data.auth_options || {};
           const maxData = data.max || {};
@@ -26282,7 +26234,6 @@ function renderSheetAddressList() {
           setPhoneVerifyUi();
 
           settingsBootstrapLoaded = true;
-          if(cacheKey&&!phoneVerifyAwaitingCode)try{sessionStorage.setItem(cacheKey,JSON.stringify(json));}catch(error){console.warn('AUTH_STATUS_CACHE_UNAVAILABLE');}
           return true;
         } catch {
           settingsBootstrapLoaded = false;
@@ -26622,8 +26573,8 @@ function renderSheetAddressList() {
     if(settingsPage)phoneVerifyAction.append(phoneVerifiedMark);
 
     let phoneVerifyBusy = false;
-    let phoneVerifyVerified = false;
-    let phoneVerifyStatusLoaded = false;
+    let phoneVerifyVerified = me?.phone_verified===true;
+    let phoneVerifyStatusLoaded = typeof me?.phone_verified==="boolean";
     let phoneVerifyAwaitingCode = false;
     let phoneVerifyRequestId = "";
     let phoneVerifyProvider = "";
@@ -26635,6 +26586,7 @@ function renderSheetAddressList() {
 
     function setPhoneVerifyUi() {
       const isGuest=Boolean(me?.is_guest);
+      if(phoneNotice)phoneNotice.hidden=!phoneVerifyStatusLoaded||phoneVerifyVerified;
       phoneVerifyRow.classList.remove('hidden');
       phoneVerifyRow.classList.toggle('has-status-space',settingsPage||!isGuest);
       phoneVerifyRow.classList.toggle('is-checking-phone',!isGuest&&!phoneVerifyStatusLoaded&&!phoneVerifyError);
@@ -26818,36 +26770,125 @@ function renderSheetAddressList() {
       menu.className = "shop-profile-settings-menu";
       const toolbar=document.createElement("div");toolbar.className="shop-profile-settings-toolbar";
       const close=document.createElement("button");close.type="button";close.className="btn btn-icon";close.setAttribute("aria-label","Назад к профилю");close.innerHTML='<i class="fas fa-arrow-left" aria-hidden="true"></i>';
-      close.addEventListener("click",()=>{if(backSettingsScreen())return;if(window.AppModal?.body?.contains(wrap))document.getElementById("shopProfileModalBackBtn")?.click();else if(host.classList.contains("shop-profile-chat-modal-content"))openDesktopChatProfileModal(getCustomerCache()||me);else elProfileSettingsBackBtn?.click();});
-      const toolbarTitle=document.createElement("h2");toolbarTitle.textContent="Настройки";
+      const profileTitle=profileHome?"Профиль":"Настройки";
+      const inModal=()=>window.AppModal?.body?.contains(wrap);
+      const syncProfileClose=()=>{
+        if(!profileHome)return;
+        const main=wrap.dataset.settingsView==="main" || !wrap.dataset.settingsView;
+        const modal=host.closest(".shop-profile-page-in-modal");
+        close.classList.remove("hidden");
+        close.setAttribute("aria-label",main?(modal?"Закрыть профиль":"Назад"):"Назад к профилю");
+        close.innerHTML=main && modal?'<i class="fas fa-times" aria-hidden="true"></i>':'<i class="fas fa-arrow-left" aria-hidden="true"></i>';
+      };
+      syncProfileClose();
+      close.addEventListener("click",()=>{
+        if(backSettingsScreen())return;
+        if(profileHome){
+          if(inModal())window.AppModal.close("close");
+          else {
+            const back=document.getElementById("shopProfileMenuBack");
+            if(back?.onclick)back.click();
+            else restorePreviousPanel();
+          }
+        }else if(inModal())document.getElementById("shopProfileModalBackBtn")?.click();
+        else if(host.classList.contains("shop-profile-chat-modal-content"))openDesktopChatProfileModal(getCustomerCache()||me);
+        else elProfileSettingsBackBtn?.click();
+      });
+      const toolbarTitle=document.createElement("h2");toolbarTitle.textContent=profileTitle;
       const editButton=document.createElement("button");editButton.type="button";editButton.className="btn btn-icon shop-profile-settings-edit";editButton.textContent="Изм.";
+      editButton.setAttribute("aria-label","Редактировать профиль");
       photoCropSaveButton = editButton;
       toolbar.append(close,toolbarTitle,editButton);wrap.prepend(toolbar);
       const heroName=document.createElement("div");heroName.className="shop-profile-settings-hero-name";heroName.textContent=me?.name||"Покупатель";
       const heroPhone=document.createElement("div");heroPhone.className="shop-profile-settings-hero-phone";heroPhone.textContent=me?.phone?formatPhonePlus7(me.phone):"";
-      heroName.replaceChildren(nameValue);
-      nameLine.remove();
-      nameInput.placeholder="Имя";
-      nameInput.setAttribute("aria-label","Имя");
-      nameInput.autocomplete="name";
-      birthdayInput.placeholder="Дата рождения";
-      const nameFieldLabel=document.createElement("span");
-      nameFieldLabel.className="shop-profile-field-label";
-      nameFieldLabel.textContent="Имя";
-      nameFieldLabel.setAttribute("aria-hidden","true");
-      nameValue.append(nameFieldLabel);
-      heroPhone.setAttribute("aria-label","Подтверждённый телефон");
-      birthdayLine.classList.add("shop-profile-birthday-field");
-      birthdayEditBtn.classList.add("shop-profile-birthday-add");
-      birthdayEditBtn.setAttribute("aria-label","Добавить день рождения");
-      birthdayEditBtn.innerHTML='<i class="fas fa-gift" aria-hidden="true"></i><span>Добавить день рождения</span>';
-      birthdayLine.prepend(birthdayEditBtn);
-      const edit=document.createElement("section");edit.className="shop-profile-settings-screen shop-profile-settings-editor hidden";edit.dataset.settingsScreen="edit";photoWrap.append(photoActions);edit.append(info);
-      phoneVerifyRow.classList.add('shop-profile-phone-summary');
-      phoneVerifyTitle.classList.add('hidden');
-      phoneVerifyLeft.prepend(phoneVerifiedMark);
-      top.append(heroName,heroPhone,phoneVerifyRow,edit);photoActions.classList.add("hidden");
-      const personal=document.createElement("div");personal.className="shop-profile-settings-menu shop-profile-settings-personal";
+      heroName.replaceChildren(nameText);
+      const syncContact=()=>{heroPhone.textContent=[me.phone?formatPhonePlus7(me.phone):"",me.username?"@"+me.username:""].filter(Boolean).join(" · ");};
+      syncContact();
+      const edit=document.createElement("section");
+      edit.className="shop-profile-settings-screen profile-draft hidden";
+      edit.dataset.settingsScreen="edit";
+      const username=document.createElement("input"), phone=document.createElement("input");
+      username.maxLength=32;username.autocapitalize="none";username.spellcheck=false;
+      phone.type="tel";phone.autocomplete="tel";
+      const fields={name:nameInput,phone,username,birthday:birthdayInput};
+      for(const [input,label,icon] of [[nameInput,"Имя","user"],[phone,"Номер телефона","phone"],[username,"Имя пользователя","at"],[birthdayInput,"День рождения","cake-candles"]]){
+        const row=document.createElement("label");
+        row.innerHTML='<i class="fas fa-'+icon+'" aria-hidden="true"></i><span>'+label+'</span>';
+        input.className="profile-draft-input";
+        input.setAttribute("aria-label",label);
+        input.placeholder=input===birthdayInput?"дд.мм.гггг":"Указать";
+        row.append(input);edit.append(row);
+      }
+      const feedback=document.createElement("div");
+      feedback.className="profile-feedback";feedback.setAttribute("role","status");
+      const providers=document.createElement('div');providers.className='profile-change-phone';
+      edit.append(providers,feedback);
+      photoBtn.innerHTML='<i class="fas fa-pencil" aria-hidden="true"></i>';
+      photoBtn.setAttribute("aria-label","Заменить фотографию");
+      photoBtn.title="Заменить фотографию";
+      let original,proof,checkTimer,saving=false,editGeneration=0;
+      const normalizePhone=value=>value.replace(/\D/g,'').replace(/^8(?=\d{10}$)/,'7').replace(/^(?=\d{10}$)/,'7');
+      const values=()=>({name:nameInput.value.trim(),phone:normalizePhone(phone.value),username:username.value.trim(),birthday:birthdayInput.value.trim()});
+      const showFeedback=(message,success=false)=>{
+        feedback.textContent=message;
+        feedback.classList.toggle("success",success);
+      };
+      const resetDraft=()=>{
+        ++editGeneration;clearTimeout(checkTimer);proof=null;
+        providers.replaceChildren();showFeedback("");
+        if(previewUrl)URL.revokeObjectURL(previewUrl);
+        previewUrl=null;draftPhoto=undefined;
+        setProfilePhoto(me?.photo||"",true);
+        nameInput.value=me.name||"";
+        birthdayInput.value=me.birthday?formatBirthdayDisplay(me.birthday):"";
+        username.value=me.username||"";
+        phone.value=me.phone?formatPhonePlus7(me.phone):"";
+        original=values();
+      };
+      const usernameHint="Используйте 3–32 символа: латинские буквы, цифры, точку, дефис или подчёркивание.";
+      const validUsername=value=>/^[a-zA-Z0-9._-]{3,32}$/.test(value);
+      username.addEventListener("input",()=>{
+        clearTimeout(checkTimer);showFeedback("");
+        const value=username.value.trim(),generation=editGeneration;
+        if(!value||value===original.username)return;
+        if(!validUsername(value))return showFeedback(usernameHint);
+        checkTimer=setTimeout(async()=>{
+          try{
+            const result=await apiJson("/api/public/me/username?username="+encodeURIComponent(value));
+            if(generation===editGeneration && value===username.value.trim()&&!saving)
+              showFeedback(result.available?"Имя свободно":"Имя уже используется",result.available);
+          }catch(error){if(generation===editGeneration&&value===username.value.trim())showFeedback("Не удалось проверить имя");}
+        },400);
+      });
+      phone.addEventListener("input",()=>{
+        proof=null;providers.replaceChildren();showFeedback("");
+        if(values().phone===original.phone)return;
+        for(const [key,title,button] of [["tg","Telegram",tgLinkBtn],["max","MAX",maxLinkBtn]]){
+          if(button.dataset.linked!=="1")continue;
+          const link=document.createElement("button");
+          link.type="button";link.textContent="Подтвердить через "+title;
+          link.onclick=async()=>{
+            const number=values().phone,generation=editGeneration;
+            if(!/^\d{10,15}$/.test(number))return showFeedback("Проверьте номер телефона");
+            link.disabled=true;
+            try{
+              const response=await apiJson("/api/public/me/phone-change",{method:"POST",body:{phone:number,provider:key}});
+              if(generation!==editGeneration||number!==values().phone)return;
+              proof=response.request_id;
+              const bot=document.createElement("a");
+              bot.href=response.bot_link;bot.target="_blank";bot.rel="noopener noreferrer";bot.textContent="Открыть "+title;
+              providers.replaceChildren(bot);
+              showFeedback("Отправьте свой новый контакт боту и нажмите галочку в профиле.",true);
+              window.AuthCard.openProviderWindow(response.bot_link);
+            }catch(error){showFeedback("Не удалось начать подтверждение номера");}
+            finally{link.disabled=false;}
+          };
+          providers.append(link);
+        }
+        if(!providers.childElementCount)showFeedback("Для смены номера привяжите мессенджер в профиле.");
+      });
+      top.append(heroName,heroPhone,edit);
+      photoActions.classList.add("hidden");
       const notifications = document.createElement("section");
       notifications.className = "shop-profile-settings-screen hidden";
       notifications.dataset.settingsScreen = "notifications";
@@ -26855,21 +26896,50 @@ function renderSheetAddressList() {
       const messengers = document.createElement("section");
       messengers.className = "shop-profile-settings-screen hidden";
       messengers.dataset.settingsScreen = "messengers";
-      messengers.append(maxLinkRow, tgLinkRow);
+      messengers.append(maxLinkRow,tgLinkRow);
+      if(!me.is_guest)messengers.append(phoneVerifyRow);
+      else top.append(phoneVerifyRow);
       const screenHeader = document.createElement("div");
       screenHeader.className = "shop-profile-settings-screen-header hidden";
       const screenBack = document.createElement("button");
       screenBack.type = "button";
       screenBack.className = "btn btn-icon";
       screenBack.setAttribute("aria-label", "Назад к настройкам профиля");
+      let profileScroll=0, returning=false;
+      const mobileProfile=()=>profileHome && host===elProfilePageContent && !host.closest(".shop-profile-page-in-modal")
+        && document.body.classList.contains("shop-profile-page-active") && matchMedia("(max-width:768px)").matches;
+      const requestProfileReturn=()=>{
+        if(!mobileProfile()||!history.state?.shopProfileView)return false;
+        if(!returning){returning=true;history.back();}
+        return true;
+      };
+      wrap.onProfileBack=event=>{
+        if(!mobileProfile()||currentSettingsScreen==="main"||event.state?.shopProfileView||window.AppModal?.isOpen?.())return;
+        event.stopImmediatePropagation();
+        returning=false;
+        if(saving||activePhotoCrop){
+          activePhotoCrop?.abort();
+          history.pushState({...history.state,shopProfileView:currentSettingsScreen},"");
+          return;
+        }
+        showSettingsScreen("main",currentSettingsScreen);
+      };
       screenBack.innerHTML = '<i class="fas fa-arrow-left" aria-hidden="true"></i>';
       const screenTitle = document.createElement("h3");
       screenHeader.append(screenBack, screenTitle);
       let currentSettingsScreen = "main";
       const showSettingsScreen = (screen, trigger = null) => {
         if (screen === 'edit' && me?.is_guest) { void requestGuestProfileAuthorization(); return false; }
-        if (screen === 'messengers') void loadSettingsBootstrap({revalidate:true});
+        if(currentSettingsScreen==="main"&&screen!=="main"){
+          profileScroll=(host.closest(".app-modal-body")||host).scrollTop;
+          if(mobileProfile())window.history.pushState({...window.history.state,shopProfileView:screen},"");
+        }
+        if(screen==="messengers"||screen==="edit")void loadSettingsBootstrap().then(ok=>{
+          if(ok && screen==="edit" && currentSettingsScreen==="edit" && !proof && values().phone!==original.phone)
+            phone.dispatchEvent(new Event("input"));
+        });
         if (screen === 'notifications') {
+          void loadMessengerMarketingConsents();
           if (window.shopCompanyChatNotifications) void loadPushPreferences();
           else if (typeof window.ensureShopChatLoaded === 'function') {
             void window.ensureShopChatLoaded().then(loadPushPreferences).catch(error => {
@@ -26878,46 +26948,99 @@ function renderSheetAddressList() {
             });
           }
         }
-        top.classList.remove("is-photo-expanded");photo.setAttribute("aria-expanded","false");
-        const wasMain=currentSettingsScreen==="main";
+        if(screen==="edit"||currentSettingsScreen==="edit")resetDraft();
+        finishCover(false);
         currentSettingsScreen = screen;
         wrap.dataset.settingsView=screen;
-        top.classList.toggle("hidden", screen !== "main" && screen !== "edit");
+        if (profileHome) (host.closest(".app-modal-body") || host).scrollTop = 0;
+        top.classList.toggle("hidden",screen!=="main"&&screen!=="edit");
         menu.classList.toggle("hidden", screen !== "main");
         edit.classList.toggle("hidden",screen!=="edit");
         toolbar.classList.toggle("hidden",screen!=="main"&&screen!=="edit");
-        toolbarTitle.textContent=screen==="edit"?"Изменить профиль":"Настройки";
-        editButton.classList.toggle("hidden",screen==="edit");
+        toolbarTitle.textContent=screen==="edit"?"Изменить профиль":profileTitle;
+        syncProfileClose();
+        editButton.innerHTML=screen==="edit"?'<i class="fas fa-check" aria-hidden="true"></i>':"Изм.";
+        editButton.setAttribute("aria-label",screen==="edit"?"Сохранить профиль":"Редактировать профиль");
         photoActions.classList.toggle("hidden",screen!=="edit");
         notifications.classList.toggle("hidden", screen !== "notifications");
         messengers.classList.toggle("hidden", screen !== "messengers");
         screenHeader.classList.toggle("hidden", screen === "main"||screen==="edit");
         screenTitle.textContent = screen === "notifications" ? "Уведомления" : screen === "edit" ? "Изменить профиль" : "Мессенджеры";
-        photo.setAttribute("aria-label",screen==="edit"?"Изменить фотографию профиля":"Развернуть фотографию профиля");
+        photo.tabIndex=screen==="edit"?-1:0;
+        photo.setAttribute("aria-label","Развернуть фотографию профиля");
         if(screen==="edit"){
-          setBirthdayEditingMode(false);
-          nameInput.style.setProperty("--profile-label-width",`${nameFieldLabel.offsetWidth+8}px`);
-          birthdayInput.style.setProperty("--profile-label-width",`${birthdayTitle.offsetWidth+8}px`);
+          nameInput.classList.remove("hidden");birthdayInput.classList.remove("hidden");
         }
-        if(screen!=="edit"&&!wasMain){setEditingMode(false);setBirthdayEditingMode(false);}
+        if(screen==="main" && profileHome)(host.closest(".app-modal-body")||host).scrollTop=profileScroll;
+        toolbar.classList.toggle("is-solid",screen==="main"&&profileScroll>12);
         if (screen === "main") menu.querySelector(`[data-settings-target="${trigger || 'notifications'}"]`)?.focus({ preventScroll: true });
-        else if(screen==="edit")photo.focus({preventScroll:true});
+        else if(screen==="edit")photoBtn.focus({preventScroll:true});
         else screenBack.focus({ preventScroll: true });
       };
       guestProfileUpdated=()=>{heroPhone.textContent=me?.phone?formatPhonePlus7(me.phone):'';};
       backSettingsScreen = () => {
+        if(saving)return true;
         if (activePhotoCrop) { activePhotoCrop.abort(); return true; }
         if (currentSettingsScreen === "main") return false;
+        if(requestProfileReturn())return true;
         const previous = currentSettingsScreen;
         showSettingsScreen("main", previous);
         return true;
       };
       screenBack.addEventListener("click", backSettingsScreen);
-      editButton.addEventListener("click",()=>{if(!activePhotoCrop)showSettingsScreen("edit");});
+      async function saveDraft(){
+        if(saving||activePhotoCrop||profileSessionToken!==getCustomerToken())return;
+        clearTimeout(checkTimer);
+        const data=values(),changes={};
+        for(const key of Object.keys(fields))if(data[key]!==original[key])changes[key]=data[key];
+        if(changes.name==="")return showFeedback("Укажите имя");
+        if(changes.username&&!validUsername(changes.username))return showFeedback(usernameHint);
+        if(changes.birthday&&!isValidBirthday(changes.birthday))return showFeedback("Проверьте дату рождения");
+        if("phone" in changes){
+          if(!proof)return showFeedback("Сначала подтвердите новый номер через привязанный мессенджер");
+          changes.phone_request_id=proof;
+        }
+        if(draftPhoto===null&&me.photo)changes.remove_photo=true;
+        if(!draftPhoto&&!Object.keys(changes).length){backSettingsScreen();return;}
+        saving=true;editButton.disabled=close.disabled=true;
+        edit.inert=photoActions.inert=true;
+        try{
+          if(changes.birthday===""){
+            if(!await window.AppModal.confirm({title:"Удалить дату рождения?",message:"Вход по дате рождения станет недоступен.",saveText:"Удалить"}))return;
+            changes.birthday=null;
+          }
+          if(profileSessionToken!==getCustomerToken())return;
+          let body=changes;
+          if(draftPhoto){
+            body=new FormData();
+            body.append("photo",draftPhoto);
+            for(const [key,value] of Object.entries(changes))body.append(key,value??"");
+          }
+          const result=await apiJson(draftPhoto?"/api/public/me/photo":"/api/public/me",{method:draftPhoto?"POST":"PUT",body});
+          if(profileSessionToken!==getCustomerToken())return;
+          if(!result.customer)throw new Error("PROFILE_MISSING");
+          if(changes.phone){
+            await invalidateSettingsCache();
+            settingsBootstrapLoaded=false;
+            if(profileSessionToken!==getCustomerToken())return;
+          }
+          setCustomerCache(result.customer);
+          if(!requestProfileReturn())showSettingsScreen("main","edit");
+        }catch(error){
+          const messages={USERNAME_TAKEN:"Имя уже используется",BAD_USERNAME:usernameHint,BAD_BIRTHDAY:"Проверьте дату рождения",
+            PHONE_PROOF_REQUIRED:"Подтвердите контакт в боте. Если прошло три минуты, запросите подтверждение заново.",
+            CUSTOMER_PHONE_CONFLICT:"Этот номер уже занят",STRONG_AUTH_REQUIRED:"Для изменения данных войдите через мессенджер"};
+          showFeedback(messages[error.message]||"Не удалось сохранить профиль. Повторите попытку.");
+        }finally{
+          saving=false;editButton.disabled=close.disabled=false;edit.inert=photoActions.inert=false;
+        }
+      }
+      editButton.addEventListener("click",()=>{
+        if(activePhotoCrop)return;
+        if(currentSettingsScreen==="edit")void saveDraft();
+        else showSettingsScreen("edit");
+      });
       photo.tabIndex=0;photo.setAttribute("role","button");photo.setAttribute("aria-label","Развернуть фотографию профиля");photo.setAttribute("aria-expanded","false");
-      const photoCamera=document.createElement("span");photoCamera.className="shop-profile-photo-camera";photoCamera.setAttribute("aria-hidden","true");
-      photoCamera.innerHTML='<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 16h6l3-5h10l3 5h6a5 5 0 0 1 5 5v15a5 5 0 0 1-5 5H19M5 29v-8a5 5 0 0 1 5-5"/><circle cx="25" cy="27" r="8"/><path d="M8 34v12M2 40h12"/></svg>';photo.append(photoCamera);
-      let coverTextFrame=0;
       const syncCoverHeaderColors = () => {
         if (!top.classList.contains('is-photo-expanded') || !photoImg.naturalWidth) return;
         const imageRect = photoImg.getBoundingClientRect();
@@ -26949,78 +27072,149 @@ function renderSheetAddressList() {
         } catch (error) { console.warn('PROFILE_COVER_COLOR_UNAVAILABLE', error.name); }
       };
       photoImg.addEventListener('load', syncCoverHeaderColors);
-      const syncCoverText=()=>{
-        if(currentSettingsScreen!=="main"||!wrap.isConnected){
-          [nameText,heroPhone].forEach(element=>element.removeAttribute("data-cover-text"));
-          return;
-        }
+      // Measure both layouts once. Only transforms and the mask change during a drag.
+      const travel=100,collapseAt=60;
+      let pull=null,layout=null,frame=0,distance=0,expanded=false;
+      let progress=0,snap=null,release=null;
+      const moving=[nameText,heroPhone,settingsPanel];
+      const measureCover=()=>{
+        if(layout)return;
+        top.classList.remove("is-photo-expanded");
+        const avatar=photo.getBoundingClientRect();
+        const small=moving.map(node=>node.getBoundingClientRect());
+        const inset=Math.max(0,top.getBoundingClientRect().top-toolbar.getBoundingClientRect().top);
+        top.style.setProperty("--profile-cover-height",Math.round(wrap.clientWidth+32)+"px");
+        top.style.setProperty("--profile-cover-header",inset+"px");
+        top.classList.add("is-photo-expanded","is-cover-moving");
         const cover=photoWrap.getBoundingClientRect();
-        const radius=getComputedStyle(photoWrap).borderTopLeftRadius.replace(/-\s+/g,"-");
-        const resolveRadius=size=>Array.from(radius.matchAll(/(-?\d*\.?\d+)(%|px)/g)).reduce((sum,match)=>sum+Number(match[1])*(match[2]==="%"?size/100:1),0);
-        const rx=resolveRadius(photoWrap.offsetWidth)*cover.width/photoWrap.offsetWidth;
-        const ry=resolveRadius(photoWrap.offsetHeight)*cover.height/photoWrap.offsetHeight;
-        [nameText,heroPhone].forEach(element=>{
-          const rect=element.getBoundingClientRect();
-          element.dataset.coverText=element.textContent;
-          element.style.setProperty("--cover-text-clip",`inset(${cover.top-rect.top}px ${rect.right-cover.right}px ${rect.bottom-cover.bottom}px ${cover.left-rect.left}px round ${rx}px / ${ry}px)`);
+        const large=moving.map(node=>node.getBoundingClientRect());
+        layout={avatar,cover,small,large};
+        for(const node of [nameText,heroPhone])node.dataset.coverText=node.textContent;
+      };
+      const drawCover=pulse=>{
+        const {avatar,cover,small,large}=layout;
+        const rest=1-progress;
+        const stretch=Math.min(travel,distance);
+        const growth=stretch*.65, drop=stretch*.22;
+        const x=(avatar.left-cover.left-growth/2)*rest,y=(avatar.top-cover.top+drop)*rest;
+        const width=cover.width*progress+(avatar.width+growth)*rest;
+        const height=cover.height*progress+(avatar.height+growth)*rest;
+        photoWrap.style.transform=`translate3d(${x}px,${y}px,0) scale(${width/cover.width},${height/cover.height})`;
+        photoWrap.style.borderRadius=(50*rest)+"%";
+        photoWrap.style.setProperty("--profile-shade",progress);
+        const zoom=Math.max(0,distance-travel)/680;
+        photoImg.style.transform="scale("+(1+zoom*progress+pulse)+")";
+        moving.forEach((node,i)=>{
+          const target=large[i];
+          const dx=(small[i].left-target.left)*rest,dy=(small[i].top-target.top+growth+drop)*rest;
+          node.style.transform=`translate3d(${dx}px,${dy}px,0)`;
+          if(node===settingsPanel)return;
+          const left=cover.left+x-target.left-dx,above=cover.top+y-target.top-dy;
+          node.style.setProperty("--cover-text-clip",`inset(${above}px ${target.width-left-width}px ${target.height-above-height}px ${left}px round ${width*rest/2}px / ${height*rest/2}px)`);
         });
-        if(photoWrap.getAnimations().some(animation=>animation.playState==="running"))coverTextFrame=requestAnimationFrame(syncCoverText);
+      };
+      const finishCover=open=>{
+        cancelAnimationFrame(frame);
+        frame=0;pull=null;layout=null;expanded=open;distance=open?travel:0;
+        progress=Number(open);snap=null;release=null;
+        top.classList.toggle("is-photo-expanded",open);
+        top.classList.remove("is-cover-moving");
+        for(const node of [photoWrap,photoImg,...moving])node.style.removeProperty("transform");
+        photoWrap.style.removeProperty("border-radius");
+        photoWrap.style.removeProperty("--profile-shade");
+        for(const node of [nameText,heroPhone]){
+          node.removeAttribute("data-cover-text");
+          node.style.removeProperty("--cover-text-clip");
+        }
+        photo.setAttribute("aria-expanded",String(open));
+        photo.setAttribute("aria-label",open?"Свернуть фотографию профиля":"Развернуть фотографию профиля");
+        if(open)syncCoverHeaderColors();
+      };
+      // The gesture controls stretch/zoom. Only crossing a threshold starts the shape transition.
+      const animateCover=now=>{
+        frame=0;
+        let pulse=0;
+        if(snap){
+          const t=Math.max(0,Math.min(1,(now-snap.time)/320));
+          const end=Number(expanded);
+          progress=end+(snap.from-end)*Math.pow(1-t,3);
+          pulse=.055*Math.sin(Math.PI*t)**2;
+          if(t===1)snap=null;
+        }
+        if(release){
+          const t=Math.max(0,Math.min(1,(now-release.time)/270));
+          const end=expanded?travel:0;
+          distance=end+(release.from-end)*Math.pow(1-t,3);
+          if(t===1)release=null;
+        }
+        drawCover(pulse);
+        if(snap||release)frame=requestAnimationFrame(animateCover);
+        else if(!pull?.active)finishCover(expanded);
+      };
+      const updateCover=(open,settling,feedback=false)=>{
+        const now=performance.now();
+        const reduced=matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if(open!==expanded){
+          expanded=open;
+          snap=reduced?null:{from:progress,time:now};
+          if(reduced)progress=Number(open);
+          if(feedback)window.triggerShopLightFeedback();
+        }
+        if(settling){
+          if(reduced)return finishCover(open);
+          release={from:distance,time:now};
+        }
+        if(!frame)frame=requestAnimationFrame(animateCover);
+      };
+      const settleCover=open=>{
+        measureCover();
+        updateCover(open,true);
       };
       const toggleProfileCover=()=>{
-        if(currentSettingsScreen==="edit"){startPhotoUpload();return;}
-        if(currentSettingsScreen!=="main")return;
+        if(currentSettingsScreen!=="main"||pull?.active)return;
         if(photoImg.classList.contains("hidden")){showSettingsScreen("edit");return;}
-        const textFrames=[nameText,heroPhone].map(element=>{
-          const rect=element.getBoundingClientRect();
-          element.getAnimations().forEach(animation=>animation.cancel());
-          return {element,rect};
-        });
-        photoWrap.getAnimations().forEach(animation=>animation.cancel());
-        photo.getAnimations().forEach(animation=>animation.cancel());
-        const from=photoWrap.getBoundingClientRect();
-        if(!top.classList.contains("is-photo-expanded")){
-          top.style.setProperty("--profile-cover-height",`${top.getBoundingClientRect().height}px`);
-          top.style.setProperty("--profile-cover-header",`${Math.max(0,top.getBoundingClientRect().top-toolbar.getBoundingClientRect().top)}px`);
-          const container=wrap.closest('.app-modal');
-          top.style.setProperty("--profile-cover-radius",window.matchMedia('(max-width:768px)').matches?"22px":container?getComputedStyle(container).borderTopLeftRadius:"34px");
-        }
-        const expanded=top.classList.toggle("is-photo-expanded");
-        if (expanded) syncCoverHeaderColors();
-        if(!window.matchMedia('(prefers-reduced-motion: reduce)').matches){
-          const textTargets=textFrames.map(frame=>({...frame,target:frame.element.getBoundingClientRect()}));
-          const animationStart=document.timeline.currentTime;
-          textTargets.forEach(({element,rect,target})=>{
-            const animation=element.animate([
-              {transform:`translate(${rect.left-target.left}px,${rect.top-target.top}px)`},
-              {transform:'none'}
-            ],{duration:320,easing:'cubic-bezier(.2,.8,.2,1)'});
-            animation.startTime=animationStart;
-          });
-          const to=photoWrap.getBoundingClientRect();
-          if(from.width&&from.height&&to.width&&to.height){
-            photoWrap.animate([
-              {transform:`translate(${from.left-to.left}px,${from.top-to.top}px) scale(${from.width/to.width},${from.height/to.height})`,borderRadius:expanded?'50%':'var(--profile-cover-radius,22px)'},
-              {transform:'none',borderRadius:expanded?'var(--profile-cover-radius,22px)':'50%'}
-            ],{duration:320,easing:'cubic-bezier(.2,.8,.2,1)'});
-            if(!expanded)photo.animate([{borderRadius:'0'},{borderRadius:'50%'}],{duration:320,easing:'cubic-bezier(.2,.8,.2,1)'});
-          }
-        }
-        cancelAnimationFrame(coverTextFrame);
-        syncCoverText();
-        photo.setAttribute("aria-expanded",String(expanded));
-        photo.setAttribute("aria-label",expanded?"Свернуть фотографию профиля":"Развернуть фотографию профиля");
+        settleCover(!expanded);
       };
+      const endPull=()=>{
+        const gesture=pull;
+        pull=null;
+        if(gesture?.active)settleCover(expanded);
+      };
+      wrap.addEventListener("touchstart",event=>{
+        endPull();
+        const scroller=host.closest(".app-modal-body")||host;
+        if(event.touches.length!==1||currentSettingsScreen!=="main"||scroller.scrollTop>0||
+           photoImg.classList.contains("hidden")||event.target.closest(".shop-profile-settings-toolbar"))return;
+        const {clientX:x,clientY:y}=event.touches[0];
+        if(x>24)pull={x,y,scroller,active:false};
+      },{passive:true});
+      wrap.addEventListener("touchmove",event=>{
+        if(!pull)return;
+        if(event.touches.length!==1||!event.cancelable)return endPull();
+        const touch=event.touches[0],dy=touch.clientY-pull.y;
+        if(!pull.active){
+          if(Math.abs(touch.clientX-pull.x)>Math.abs(dy)||pull.scroller.scrollTop>0||(dy<0&&!expanded&&distance===0)){
+            pull=null;return;
+          }
+          if(!dy)return;
+          release=null;
+          pull.active=true;
+          measureCover();
+        }
+        event.preventDefault();
+        pull.y=touch.clientY;
+        distance=Math.max(0,Math.min(travel+204,distance+dy));
+        updateCover(expanded?distance>collapseAt:distance>=travel,false,true);
+      },{passive:false});
+      wrap.addEventListener("touchend",endPull);
+      wrap.addEventListener("touchcancel",endPull);
+      wrap.addEventListener("wheel",event=>{
+        if(event.deltaY>0 && expanded && !frame && !pull)settleCover(false);
+      },{passive:true});
       photo.addEventListener("click",toggleProfileCover);
       photo.addEventListener("keydown",event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();toggleProfileCover();}});
-      syncSettingsSummary=()=>{photoPlaceholder.textContent=(nameText.textContent.match(/\S+/g)||[]).slice(0,2).map(word=>word[0]).join("").toUpperCase();syncCoverText();};
+      syncSettingsSummary=()=>{syncContact();photoPlaceholder.textContent=(nameText.textContent.match(/\S+/g)||[]).slice(0,2).map(word=>word[0]).join("").toUpperCase();};
       settingsSaved=()=>{syncSettingsSummary();showSettingsScreen("main","edit");};
-      for(const [label,icon,action]of [["Изменить фотографию","fa-camera",()=>{}],["Имя","fa-user",()=>nameEditBtn.click()],["Дата рождения","fa-calendar",()=>birthdayEditBtn.click()]]){
-        const button=document.createElement("button");button.type="button";button.className="shop-profile-settings-row shop-profile-settings-nav";
-        const symbol=document.createElement("i");symbol.className=`fas ${icon}`;symbol.setAttribute("aria-hidden","true");
-        const text=document.createElement("span");text.textContent=label;
-        const arrow=document.createElement("i");arrow.className="fas fa-chevron-right";arrow.setAttribute("aria-hidden","true");button.append(symbol,text,arrow);
-        button.addEventListener("click",()=>{if(showSettingsScreen("edit")!==false)action();});personal.append(button);
-      }
       syncSettingsSummary();
       maxLinkTitle.textContent="MAX";tgLinkTitle.textContent="Telegram";
       for (const [left, provider] of [[maxLinkLeft, "max"], [tgLinkLeft, "telegram"]]) {
@@ -27033,18 +27227,37 @@ function renderSheetAddressList() {
         icon.height = 32;
         left.prepend(icon);
       }
-      for (const [screen, label, icon] of [["notifications", "Уведомления", "fa-bell"], ["messengers", "Мессенджеры", "fa-link"]]) {
+      const communication=document.createElement("div");
+      communication.className="shop-profile-group";
+      menu.append(communication);
+      for (const [screen, label, icon] of [["notifications","Уведомления","M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"],["messengers","Мессенджеры","M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l2-2"]]) {
         if(me?.is_guest&&screen==="messengers")continue;
         const button = document.createElement("button");
         button.type = "button";
         button.className = "shop-profile-settings-row shop-profile-settings-nav";
         button.dataset.settingsTarget = screen;
-        const symbol = document.createElement("i");symbol.className = `fas ${icon}`;symbol.setAttribute("aria-hidden", "true");
+        const symbol=document.createElement("span");
+        symbol.className="shop-profile-row-icon";
+        symbol.setAttribute("aria-hidden","true");
+        symbol.innerHTML=buildSiteMenuIconHtml({icon_path:icon});
         const text = document.createElement("span");text.textContent = label;
         const arrow = document.createElement("i");arrow.className = "fas fa-chevron-right";arrow.setAttribute("aria-hidden", "true");
         button.append(symbol, text, arrow);
+        if(screen==="messengers"){
+          phoneNotice=document.createElement("small");
+          phoneNotice.className="profile-phone-alert";
+          phoneNotice.textContent="Номер не подтверждён";
+          phoneNotice.hidden=!phoneVerifyStatusLoaded||phoneVerifyVerified;
+          text.append(phoneNotice);
+        }
         button.addEventListener("click", () => showSettingsScreen(screen));
-        menu.append(button);
+        communication.append(button);
+      }
+      if(profileHome){
+        const links=document.createElement("div");
+        links.className="shop-profile-links";
+        menu.append(links);
+        window.renderProfileSiteMenu(links);
       }
       if(!window.ShopMiniApp?.active && typeof onLogout==="function"){
         const logoutButton=document.createElement("button");
@@ -27069,10 +27282,11 @@ function renderSheetAddressList() {
     host.appendChild(wrap);
 
     const messengerStatusToken = getCustomerToken();
-    wrap.__refreshMessengerStatus = () => {
-      if (messengerStatusToken !== getCustomerToken() || !settingsPanel.getClientRects().length) return;
-      void loadMessengerMarketingConsents();
-      if (wrap.dataset.settingsView === 'notifications') void loadPushPreferences();
+    if(settingsPage)wrap.__refreshMessengerStatus = async () => {
+      if (messengerStatusToken!==getCustomerToken()||!settingsPage)return;
+      if(wrap.dataset.settingsView==="notifications"){void loadMessengerMarketingConsents();void loadPushPreferences();}
+      if(settingsBootstrapPromise)await settingsBootstrapPromise;
+      if(messengerStatusToken!==getCustomerToken())return;
       return loadSettingsBootstrap({revalidate:true});
     };
 
@@ -27487,7 +27701,7 @@ function renderSheetAddressList() {
       }
 
       if (normalizedTab === "settings") {
-        loadSettingsBootstrap({revalidate:true}).then((ok) => {
+        loadSettingsBootstrap().then((ok) => {
           if (ok) return;
           if (!authOptionsLoaded) {
             loadAuthSettingsVisibility().then(() => {
@@ -28206,8 +28420,9 @@ function renderSheetAddressList() {
     let isEditing = false;
     let isBirthdayEditing = false;
 
-    function setProfilePhoto(url) {
+    function setProfilePhoto(url,preview=false) {
       const v = str(url || "").trim();
+      if(!preview){
       syncHeaderProfilePhoto(v ? { photo: v } : null);
       const navProfileImg = document.getElementById("shopNavProfileImg");
       const navProfileFallback = document.querySelector("#shopNavProfile .shop-nav-profile-fallback");
@@ -28221,6 +28436,7 @@ function renderSheetAddressList() {
           navProfileImg.classList.add("hidden");
           navProfileFallback.classList.remove("hidden");
         }
+      }
       }
       if (!v) {
         photoImg.removeAttribute("src");
@@ -28241,14 +28457,18 @@ function renderSheetAddressList() {
       if (!fresh || profileSessionToken !== getCustomerToken() || Number(fresh.id) !== Number(me?.id)) return;
       const previous = (me?.privacy_restricted ? me?.restricted_photo : me?.photo) || "";
       const next = (fresh.privacy_restricted ? fresh.restricted_photo : fresh.photo) || "";
-      me = { ...me, name: fresh.name, birthday: fresh.birthday, photo: fresh.photo, restricted_photo: fresh.restricted_photo, privacy_restricted: fresh.privacy_restricted };
-      if (previous !== next) setProfilePhoto(next);
+      me={...me,...fresh};
+      if(typeof fresh.phone_verified==="boolean"){
+        phoneVerifyStatusLoaded=true;phoneVerifyVerified=fresh.phone_verified;setPhoneVerifyUi();
+      }
+      if(previous!==next && draftPhoto===undefined)setProfilePhoto(next);
       currentName = str(fresh.name || "");
       currentBirthday = settingsPage && !fresh.birthday ? "" : formatBirthdayDisplay(fresh.birthday || "");
       const displayName = fresh.privacy_restricted ? "••••••" : (currentName || "—");
       const displayBirthday = fresh.privacy_restricted ? "••.••.••••" : formatBirthdayDisplay(fresh.birthday || "");
       if (nameText.textContent !== displayName) nameText.textContent = displayName;
       if (birthdayText.textContent !== displayBirthday) birthdayText.textContent = displayBirthday;
+      if(wrap.dataset.settingsView==="edit"){syncSettingsSummary();return;}
       if (!isEditing && document.activeElement !== nameInput && !nameInput.disabled) nameInput.value = currentName;
       if (!isBirthdayEditing && document.activeElement !== birthdayInput && !birthdayInput.disabled) {
         birthdayInput.value = currentBirthday;
@@ -28258,7 +28478,6 @@ function renderSheetAddressList() {
     };
 
     nameEditBtn.addEventListener("click", () => setEditingMode(true));
-    if(settingsPage)nameInput.addEventListener("focus",()=>{if(!isEditing)setEditingMode(true);});
 
     function setEditingMode(next) {
       if (next && me?.is_guest) { void requestGuestProfileAuthorization(); return; }
@@ -28296,7 +28515,6 @@ function renderSheetAddressList() {
     setEditingMode(false);
 
     birthdayEditBtn.addEventListener("click", () => setBirthdayEditingMode(true));
-    if(settingsPage)birthdayInput.addEventListener("focus",()=>{if(!isBirthdayEditing)setBirthdayEditingMode(true);});
 
     function setBirthdayEditingMode(next) {
       if (next && me?.is_guest) { void requestGuestProfileAuthorization(); return; }
@@ -28365,6 +28583,10 @@ function renderSheetAddressList() {
           saveText:"Удалить"
         });
         if(!confirmed)return;
+        if(settingsPage){
+          if(previewUrl)URL.revokeObjectURL(previewUrl);
+          previewUrl=null;draftPhoto=null;setProfilePhoto("",true);return;
+        }
         await apiJson("/api/public/me/photo", { method: "DELETE" });
         setProfilePhoto("");
         me.photo="";
@@ -28416,6 +28638,10 @@ function renderSheetAddressList() {
       if (!croppedFile) return;
 
       const tempUrl = URL.createObjectURL(croppedFile);
+      if(settingsPage){
+        if(previewUrl)URL.revokeObjectURL(previewUrl);
+        previewUrl=tempUrl;draftPhoto=croppedFile;setProfilePhoto(tempUrl,true);return;
+      }
       setProfilePhoto(tempUrl);
 
       photoBtn.disabled = true;
@@ -28490,26 +28716,6 @@ function renderSheetAddressList() {
       await removePhoto();
     });
 
-    if(settingsPage){
-      for(const [input,save,current] of [[nameInput,nameSave,()=>currentName],[birthdayInput,birthdaySave,()=>currentBirthday]]){
-        input.addEventListener("blur",()=>{
-          const value=str(input.value).trim();
-          if(save.disabled)return;
-          if(value===current()){
-            if(input===birthdayInput&&!value)setBirthdayEditingMode(false);
-            return;
-          }
-          if(!value&&input!==birthdayInput){input.setAttribute("aria-invalid","true");return;}
-          input.removeAttribute("aria-invalid");
-          save.click();
-        });
-        input.addEventListener("keydown",event=>{if(event.key==="Enter"){event.preventDefault();input.blur();}});
-      }
-      wrap.addEventListener("pointerdown",event=>{
-        const active=document.activeElement;
-        if((active===nameInput||active===birthdayInput)&&event.target!==active)active.blur();
-      });
-    }
 
     nameSave.addEventListener("click", async () => {
       const v = str(nameInput.value).trim();
@@ -28606,7 +28812,7 @@ function renderSheetAddressList() {
       reloadOrders({ reset: true });
     }
 
-    if (settingsPage) setActiveTab("settings");
+    if (settingsPage && (!profileHome || !phoneVerifyStatusLoaded)) setActiveTab("settings");
 
     // Устанавливаем начальную вкладку, если указана
     if (ordersOnly && initialTab) {
@@ -28627,7 +28833,11 @@ function renderSheetAddressList() {
         returnFromExternalOrderDetails,
       setActiveTab: (tab) => setActiveTab(tab),
       backSettingsScreen: () => backSettingsScreen(),
-      cancelPhotoCrop: () => activePhotoCrop?.abort(),
+      cancelPhotoCrop: () => {
+        activePhotoCrop?.abort();
+        if(previewUrl)URL.revokeObjectURL(previewUrl);
+        previewUrl=null;draftPhoto=undefined;
+      },
       confirmPhone: openPhoneConfirmation,
       customerToken: getCustomerToken(),
       refreshAuth: async () => {
@@ -28654,15 +28864,16 @@ function renderSheetAddressList() {
     closeShopSheetIfOpen();
     elNavMenu?.click();
   });
+  document.addEventListener("scroll",event=>{
+    const scroller=event.target;
+    if(!scroller.matches?.("#shopProfilePageContent, #appModalBody.shop-profile-sheet-body"))return;
+    const toolbar=scroller.querySelector(".shop-profile-settings-toolbar");
+    if(!toolbar)return;
+    const view=toolbar.parentElement.dataset.settingsView;
+    toolbar.classList.toggle("is-solid",(!view||view==="main")&&scroller.scrollTop>12);
+  },{capture:true,passive:true});
   window.addEventListener('shop:customer-profile-changed', event => {
     document.querySelectorAll('.shop-profile').forEach(profile => profile.__syncCustomerProfile?.(event.detail?.customer));
-  });
-  window.shopRealtime.subscribe(message => {
-    if (['customer.profile.changed', 'customer.ready'].includes(message.type) && getCustomerToken()) {
-      void window.loadShopMeBootstrap({force:true}).catch(error => console.error('PROFILE_REFRESH_FAILED', error));
-    }
-    if (!['customer.messengers.changed','customer.ready'].includes(message.type)) return;
-    document.querySelectorAll('.shop-profile').forEach(profile => void profile.__refreshMessengerStatus?.());
   });
 
   function attachProfileMenuOutsideClose(menuEl, toggleBtn) {
@@ -28760,9 +28971,6 @@ function renderSheetAddressList() {
       };
     }
 
-    if (elProfilePageSettingsBtn) {
-      elProfilePageSettingsBtn.onclick = () => void openProfileSettingsPage(me);
-    }
 
     if (elProfileEditBtn && elProfileMenu) {
       elProfileEditBtn.onclick = () => {
@@ -28793,21 +29001,6 @@ function renderSheetAddressList() {
   let activeProfileModalPage = null;
   let restoreProfileSettingsPage = () => {};
 
-  function showProfileModalHeader(me) {
-    const header = document.querySelector(".app-modal-header");
-    const actions = header?.querySelector(".app-modal-actions");
-    if (!header || !actions) return;
-    clearProfileModalMenu();
-    const closeBtn = actions.querySelector(".app-modal-close, [data-modal-close], #appModalCloseBtn");
-    const settingsBtn = document.createElement("button");
-    settingsBtn.id = "shopProfileModalSettingsBtn";
-    settingsBtn.type = "button";
-    settingsBtn.className = "btn btn-icon shop-profile-modal-settings-btn";
-    settingsBtn.setAttribute("aria-label", "Настройки профиля");
-    settingsBtn.innerHTML = '<i class="fas fa-gear" aria-hidden="true"></i>';
-    settingsBtn.onclick = () => void openProfileSettingsPage(me);
-    actions.insertBefore(settingsBtn, closeBtn || actions.lastElementChild);
-  }
 
   async function openProfileSettingsPage(meOverride, { confirmNumber = false, preserveBackground = false, confirmationOptions = {} } = {}) {
     const me = meOverride?.is_guest && !getCustomerToken().startsWith('g_')
@@ -29034,7 +29227,11 @@ function renderSheetAddressList() {
     const navigationGeneration = shopNavigationGeneration;
     const returnNav = document.querySelector('.shop-nav-btn.is-active')?.dataset.tab || "menu";
     const isMobile = window.matchMedia("(max-width: 768px)").matches;
-    const me=window.ShopMiniApp?.active ? await authorizeMiniApp('profile') : await fetchMeSafe();
+    const token=getCustomerToken();
+    const cached=token&&!ordersOnly&&!window.ShopMiniApp?.active&&!token.startsWith('g_')
+      ? getCustomerCache() || await profileRecord('customer').catch(console.error) : null;
+    if(token!==getCustomerToken())return;
+    const me=window.ShopMiniApp?.active ? await authorizeMiniApp('profile') : cached||await fetchMeSafe();
     if(navigationGeneration!==shopNavigationGeneration)return;
     if(!me){
       if (window.ShopMiniApp?.active) return;
@@ -29225,6 +29422,7 @@ function renderSheetAddressList() {
     }
     page._shopOrdersPopHandler = (event) => {
       if (!document.body.classList.contains("shop-orders-page-active")) return;
+      if (event.state?.shopCompanyChatPage || document.body.classList.contains("shop-company-chat-open")) return;
       if(shopPaymentWidgetSession) {
         event.stopImmediatePropagation();
         shopPaymentWidgetSession.finish();
@@ -29312,6 +29510,7 @@ function renderSheetAddressList() {
       title: ordersOnly ? "Мои заказы" : "Профиль",
       content: wrap,
       onClose: ({reason}) => {
+        ctx.cancelPhotoCrop();
         if (reason !== 'payment-choice-transition') showShopPaymentReturn.sequence = (showShopPaymentReturn.sequence || 0) + 1;
         window.shopCompanyChatNotifications?.orderDetailsClosed();
         shopPaymentWidgetSession?.cleanup();
@@ -29362,9 +29561,7 @@ function renderSheetAddressList() {
       window.AppModal.body.classList.toggle("shop-profile-orders-sheet-body", !!ordersOnly);
       window.AppModal.body.classList.toggle("shop-profile-sheet-body", !ordersOnly);
     }
-    if (!ordersOnly && window.AppModal?.body) {
-      showProfileModalHeader(me);
-    }
+    if (!ordersOnly && window.AppModal?.body) clearProfileModalMenu();
     if (ordersOnly) {
       document.body.classList.add("shop-orders-page-active");
       const settingsBtn = document.querySelector(".shop-profile-modal-settings");
@@ -36223,6 +36420,7 @@ function setBottomNavActive(tab) {
       "touchstart",
       (e) => {
         if (
+          e.target.closest?.(".shop-profile-settings-redesign") ||
           document.body?.classList.contains("shop-orders-page-active")
           || document.body?.classList.contains("shop-favorites-page-active")
           || document.body?.classList.contains("shop-categories-page-active")
@@ -36415,6 +36613,8 @@ async function initShopLate() {
         && window.matchMedia?.("(max-width: 768px)").matches === true;
       let shopRootHistoryRestoring = false;
       const shopRootTransientHistoryKeys = [
+        "shopProfileView",
+        "shopDetailsPage","shopDetailsStep",
         "sheet",
         "shopBack",
         "shopCompanyChatPage",
@@ -36428,6 +36628,10 @@ async function initShopLate() {
         "shopCheckoutAuthPage",
         "shopBenefitsPage",
         "shopBenefitsSource",
+        "shopBonusProgramPage",
+        "shopBonusProgramScreen",
+        "shopBonusProgramLevelId",
+        "shopBonusFromCatalog",
         "shopBenefitDetail",
         "shopCategoriesPage",
         "shopFavoritesPage",
@@ -36456,8 +36660,13 @@ async function initShopLate() {
         const nextScreen = String(screen || "home");
         const currentState = window.history.state && typeof window.history.state === "object" ? window.history.state : {};
         const nextState = buildShopRootHistoryState(nextScreen);
-        if (currentState.shopRootPage === true && String(currentState.shopRootScreen || "home") !== "home") {
-          window.history.replaceState(nextState, "", window.location.href);
+        if(currentState.shopRootPage && currentState.shopRootScreen!==nextScreen &&
+           ["cart","profile"].includes(currentState.shopRootScreen) && !currentState.sheet){
+          window.history.pushState(nextState,"",window.location.href);
+          return;
+        }
+        if(currentState.shopRootPage && currentState.shopRootScreen!=="home"){
+          window.history.replaceState(nextState,"",window.location.href);
           return;
         }
         if (currentState.shopRootPage === true && String(currentState.shopRootScreen || "home") === nextScreen) {
@@ -36505,6 +36714,10 @@ async function initShopLate() {
       }
 
       if (shopRootHistoryEnabled) {
+        window.addEventListener("popstate",event=>{
+          if(document.body.classList.contains("shop-profile-page-active") && !document.body.classList.contains("shop-company-chat-open") && !event.state?.shopCompanyChatPage)
+            elProfilePageContent?.querySelector(".shop-profile-settings-redesign")?.onProfileBack?.(event);
+        },true);
         window.requestShopHomeBack = ({ checkOnly = false } = {}) => {
           if (!elNavMenu?.classList.contains("is-active")
             || window.AppModal?.isOpen?.()
@@ -36538,6 +36751,22 @@ async function initShopLate() {
           window.history.replaceState(buildShopRootHistoryState("home", { shopRootGuard: true }), "", window.location.href);
         }, { capture: true });
         window.addEventListener("popstate", (event) => {
+          if(event.state?.shopRootPage && !window.AppModal?.isOpen?.() &&
+             !document.body.matches(".shop-details-page-active,.shop-bonus-program-page-active,.shop-orders-page-active,.shop-address-page-active,.shop-company-chat-open,.shop-benefits-page-active,.shop-favorites-page-active")){
+            if(event.state.shopRootScreen==="profile" && document.body.classList.contains("shop-cart-page-active")){
+              document.getElementById("shopCartPage")?.classList.add("hidden");
+              document.body.classList.remove("shop-cart-page-active");
+              if(elProfilePageContent?.childElementCount && window._profileContext?.customerToken===getCustomerToken())showProfileView();
+              else void openProfilePanel(null,{forceOpen:true});
+              return;
+            }
+            if(event.state.shopRootScreen==="cart" && document.body.classList.contains("shop-profile-page-active")){
+              showCartView();
+              openCartSheet();
+              setActiveNav("cart");
+              return;
+            }
+          }
           if (event.state?.shopRootPage !== true || String(event.state.shopRootScreen || "home") !== "home") {
             return;
           }
@@ -36685,11 +36914,7 @@ async function initShopLate() {
         if (hasSheetHistoryEntry) return;
         const currentState = window.history.state && typeof window.history.state === "object" ? window.history.state : {};
         const nextState = { ...currentState, sheet: true, shopBack: true };
-        if (currentState.shopRootPage === true && String(currentState.shopRootScreen || "home") !== "home") {
-          window.history.replaceState(nextState, '', window.location.href);
-        } else {
-          window.history.pushState(nextState, '', window.location.href);
-        }
+        if(currentState.sheet!==true)window.history.pushState(nextState, '', window.location.href);
         hasSheetHistoryEntry = true;
       };
       if (originalOpen && typeof originalOpen === 'function') {
@@ -36771,12 +36996,11 @@ async function initShopLate() {
           e.stopPropagation();
           // Добавляем запись обратно в историю, чтобы можно было снова нажать "назад"
           isHandlingBackButton = true;
-          if (e.state?.shopRootPage === true && String(e.state.shopRootScreen || "home") === "home") {
-            hasSheetHistoryEntry = false;
-          } else {
-            window.history.pushState({ ...(window.history.state || {}), sheet: true, shopBack: true }, '', window.location.href);
-            hasSheetHistoryEntry = true;
+          const keepSheet=window.AppModal?.isOpen?.() && sheetNavigationState.screen;
+          if(keepSheet && e.state?.sheet!==true){
+            window.history.pushState({ ...(window.history.state || {}), sheet:true,shopBack:true },'',window.location.href);
           }
+          hasSheetHistoryEntry=window.history.state?.sheet===true;
           setTimeout(() => {
             isHandlingBackButton = false;
           }, 0);
