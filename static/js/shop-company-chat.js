@@ -7861,7 +7861,7 @@
   const promoDemos=new Map();
   const promoDemoObserver=new IntersectionObserver(entries=>{
     for(const {target,isIntersecting} of entries){
-      if(isIntersecting && target.isConnected && isCompanyChatPageMode() && !window.matchMedia('(prefers-reduced-motion: reduce)').matches){
+      if(isIntersecting && target.isConnected && !window.matchMedia('(prefers-reduced-motion: reduce)').matches){
         if(!promoDemos.has(target))promoDemos.set(target,window.SharedMarketingBanner.ScratchPromoCode(target,null,{demo:true}));
       }else{
         promoDemos.get(target)?.();

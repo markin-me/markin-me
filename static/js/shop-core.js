@@ -11909,8 +11909,19 @@
 
   function bindCatalogDeliveryWidget() {
     if (!elCatalogDeliveryWidget || elCatalogDeliveryWidget.dataset.bound === "1") return;
-    if (window.matchMedia('(max-width:768px)').matches && !document.body.classList.contains('page-kso')) {
+    if (!document.body.classList.contains('page-kso')) {
       elCatalogDeliveryWidget.replaceChildren(buildCartModeHeader({ catalog: true }));
+      const header = document.querySelector('body.page-shop > header .header-content');
+      if (header) {
+        const mobileHost = elCatalogDeliveryWidget.parentElement;
+        const desktop = window.matchMedia('(min-width: 769px)');
+        const placeHeader = () => {
+          if (desktop.matches) header.append(elCatalogDeliveryWidget);
+          else if (elCatalogDeliveryWidget.parentElement !== mobileHost) mobileHost.prepend(elCatalogDeliveryWidget);
+        };
+        placeHeader();
+        desktop.addEventListener('change', placeHeader);
+      }
       bindCartItemsSectionControls(elCatalogDeliveryWidget);
       elCatalogDeliveryWidget.dataset.bound = '1';
       return;
@@ -15615,9 +15626,6 @@ async function initAddresses() {
     bindClickLazy(elNavProfile);
     if (elCatalogCartTotal) {
       bindClickLazy(elNavCart);
-      window.matchMedia("(max-width: 768px)").addEventListener("change", event => {
-        if (event.matches) updateCartBadge();
-      });
     }
 
     [elCompanyChatOpenBtn, document.getElementById("shopHeaderCompanyChatOpenBtn")].filter(Boolean).forEach((chatButton) => {
@@ -16471,7 +16479,7 @@ async function initAddresses() {
       btn.addEventListener("click", async () => {
         const choice = await window.AppModal.confirm({
           appearance: "cart-clear",
-          zIndex: Math.max(0, ...[document.getElementById("shopCartPage"), document.querySelector(".shop-mobile-bottom-container")]
+          zIndex: Math.max(0, ...[btn.closest("#appModal"), document.getElementById("shopCartPage"), document.querySelector(".shop-mobile-bottom-container")]
             .filter(Boolean).map(element => Number(getComputedStyle(element).zIndex) || 0)) + 1,
           title: "\u041e\u0447\u0438\u0441\u0442\u0438\u0442\u044c \u043a\u043e\u0440\u0437\u0438\u043d\u0443?",
           message: "\u0423\u0442\u043e\u0447\u043d\u044f\u0435\u043c, \u0447\u0442\u043e\u0431\u044b \u0432\u044b \u0441\u043b\u0443\u0447\u0430\u0439\u043d\u043e \u043d\u0435 \u0443\u0434\u0430\u043b\u0438 \u0432\u0430\u0436\u043d\u043e\u0435",
@@ -16511,8 +16519,9 @@ async function initAddresses() {
     });
     rootEl.querySelectorAll(".shop-cart-mode-header__address").forEach((btn) => {
       if (!btn || btn.dataset.cartModeAddressBound === "1") return;
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", async () => {
         if (btn.closest('.shop-cart-mode-header--catalog')) {
+          await ensureShopLateLoaded();
           void openAddressEditorFromCheckout({ preferredMode: window._deliveryMode === 'pickup' ? 'pickup' : 'delivery', backMode: 'header' });
           return;
         }
@@ -18420,7 +18429,7 @@ function syncCatalogCartTotal(total, hasItems) {
   catalogCartAmount = amount;
   catalogCartValue = hasItems ? total : 0;
   elNavCart.setAttribute("aria-label", "Корзина, " + amount);
-  if (!hasItems || !isMobileViewport() || !Element.prototype.animate
+  if (!hasItems || !Element.prototype.animate
     || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
     elCatalogCartTotal.textContent = amount;
     return;
@@ -18452,7 +18461,7 @@ function updateCartBadge() {
   const n = cartCountTotal();
 
   // ????????? badge
-  if (elCatalogCartTotal && isMobileViewport()) {
+  if (elCatalogCartTotal) {
     const snapshot = n > 0 ? getImmediateShopCartPricingSnapshot() : null;
     const total = n <= 0 ? 0 : snapshot && snapshot.visible !== false
       ? snapshot.total : computeCartTotals(cartItemsResolved()).total;
@@ -20865,7 +20874,11 @@ function updateCartBadge() {
       const content = document.createElement("div");
       if (!showBonusProgramPage({ title, content, screen: "my-subscription", fromCatalog: !returnToProfile })) {
         window.AppModal.open({ title, content, showCancel: false, showSave: false,
-          onClose: returnToProfile ? returnToProfileModalFromSubpage : undefined });
+          onClose: returnToProfile ? () => {
+            setSheetHeaderMode("");
+            returnToProfileModalFromSubpage();
+          } : undefined });
+        if (returnToProfile) setSheetHeaderMode("subscreen", { onBack: () => window.AppModal.close("back") });
       }
       return;
     }
