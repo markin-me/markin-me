@@ -2078,8 +2078,12 @@
     return Date.now() < suppressIncomingAlertsUntil;
   }
 
-  function unlockMessageAlertsOnce() {
+  function unlockMessageAlertsOnce(event) {
+    if (!event.isTrusted || navigator.userActivation?.isActive === false) return;
     if (messageAlertUnlockAttempted) return;
+    for (const type of ["click", "pointerup", "keydown"]) {
+      document.removeEventListener(type, unlockMessageAlertsOnce, true);
+    }
     messageAlertUnlockAttempted = true;
 
     // Preload tenant sound asset without playback to avoid false "incoming" dings on first tap.
@@ -2104,8 +2108,9 @@
   }
 
   function playFallbackMessageAlertTone() {
+    if (!messageAlertAudioUnlocked) return;
     const ctx = ensureMessageAlertAudioContext();
-    if (!ctx || !messageAlertAudioUnlocked) return;
+    if (!ctx) return;
     if (ctx.state !== "running") return;
     try {
       const now = ctx.currentTime;
@@ -2142,6 +2147,7 @@
   }
 
   function playOutgoingMessageSendTone() {
+    if (!messageAlertAudioUnlocked && navigator.userActivation?.isActive === false) return;
     const ctx = ensureMessageAlertAudioContext();
     if (!ctx) return;
 
@@ -2249,9 +2255,9 @@
   }
 
   function initMessageAlerts() {
-    document.addEventListener("click", unlockMessageAlertsOnce, { once: true, passive: true, capture: true });
-    document.addEventListener("touchstart", unlockMessageAlertsOnce, { once: true, passive: true, capture: true });
-    document.addEventListener("keydown", unlockMessageAlertsOnce, { once: true });
+    for (const type of ["click", "pointerup", "keydown"]) {
+      document.addEventListener(type, unlockMessageAlertsOnce, { passive: true, capture: true });
+    }
   }
 
   function isWebPushSupported() {
@@ -4398,10 +4404,16 @@
     if(!/^[a-f0-9]{64}$/.test(value || '')){value=Array.from(crypto.getRandomValues(new Uint8Array(32)),byte=>byte.toString(16).padStart(2,'0')).join('');localStorage.setItem('shop_promo_viewer',value);}
     return value;
   }
-  function promoCommand(type,id,body={}){
+  async function promoCommand(type,id,body={}){
     if(!window.shopRealtime)return Promise.reject(new Error('PROMO_SOCKET_UNAVAILABLE'));
+    const token = getCustomerToken() || "";
+    const storeId = getActiveStoreId();
     window.shopRealtime.sync();
-    return window.shopRealtime.request({type,request_id:crypto.randomUUID(),customer_token:getCustomerToken() || '',viewer_token:promoViewerToken(),body:{message_id:Number(id),...body}});
+    if (type === "promo.claim") {
+      await window.shopRealtime.waitUntilReady();
+      if (token !== getCustomerToken() || storeId !== getActiveStoreId()) throw new Error("PROMO_SCOPE_CHANGED");
+    }
+    return window.shopRealtime.request({type,request_id:crypto.randomUUID(),customer_token:token,viewer_token:promoViewerToken(),body:{message_id:Number(id),...body}});
   }
   async function importantMessagesApiJson(url, opts) {
     const options = opts || {};
@@ -7717,7 +7729,13 @@
     return true;
   }
 
+  let siteMenuImportantList = null;
   window.openShopImportantMessage = request => {
+    if (request?.list === true) {
+      siteMenuImportantList = request;
+      showImportantMessagesList({ fromSiteMenu: true });
+      return true;
+    }
     const target=normalizeImportantMessagesOpenRequest(request);
     if(!target?.messageId)throw new Error('IMPORTANT_MESSAGE_ID_REQUIRED');
     return openImportantMessagesFromRequest(request,{clearLocation:false,origin:'banner'});
@@ -8378,14 +8396,16 @@
     persistPendingImportantPromoClaim(itemId);
     suspendMessageCenterForExternalView();
     const retry = function () {
-      if (!getCustomerToken()) return;
+      if (!getCustomerToken() || pendingImportantPromoClaimId !== itemId || pendingImportantPromoClaimStoreId !== getActiveStoreId()) return;
       claimImportantMessagePromo(itemId);
     };
     if (typeof openProfileSheet === "function") {
       openProfileSheet({ onLoginSuccess: retry });
       return;
     }
-    const profileButton = document.getElementById(isCompanyChatPageMode() ? "shopNavProfile" : "shopProfileBtn");
+    const profileButton = isCompanyChatPageMode()
+      ? document.querySelector('.shop-catalog-header-action[data-shop-home-site-menu-key="profile"]')
+      : document.getElementById("shopProfileBtn");
     if (profileButton) profileButton.click();
   }
 
@@ -8402,11 +8422,13 @@
       return Promise.resolve();
     }
     persistPendingImportantPromoClaim(0);
-    const claimScopeKey = getImportantMessagesCacheKey();
+    const claimToken = getCustomerToken();
+    const claimStore = getActiveStoreId();
+    const isCurrentClaim = () => getCustomerToken() === claimToken && getActiveStoreId() === claimStore;
     importantMessagesClaimingIds.add(safeId);
     setImportantMessageClaiming(safeId, true);
     return promoCommand('promo.claim',safeId,{context:{page:location.pathname,placement:importantMessageOrigin==='banner'?'banner':'promo'}}).then(function (json) {
-      if (getImportantMessagesCacheKey() !== claimScopeKey) return;
+      if (!isCurrentClaim()) return;
       const data = json && json.data && typeof json.data === "object" ? json.data : {};
       if(data.promo_claimed!==true || !String(data.promo_code || '').trim())throw new Error('PROMO_CLAIM_NOT_CONFIRMED');
       const current=getImportantMessageById(safeId);
@@ -8429,7 +8451,7 @@
         Promise.resolve(window.refreshBenefitsStore({ force: true })).catch(function () {});
       }
     }).catch(function (err) {
-      if (getImportantMessagesCacheKey() !== claimScopeKey) return;
+      if (!isCurrentClaim()) return;
       if (String(err && err.message || "") === "UNAUTHORIZED") {
         requestImportantPromoLogin(safeId);
         return;
@@ -8438,6 +8460,9 @@
       if(current && ['PROMO_NOT_AVAILABLE','PROMO_CLAIM_UNAVAILABLE'].includes(err?.message)){
         current.promo_claimable=false;
       }else{
+        if (err?.message === "SHOP_WEBSOCKET_UNAVAILABLE") {
+          showToast("Не удалось получить промокод. Проверьте соединение и попробуйте ещё раз.");
+        }
         console.error('PROMO_CLAIM_FAILED',err);
       }
     }).finally(function () {
@@ -8532,7 +8557,7 @@
       shopImportantMessageOrigin:nextScreen==='important-details'?importantMessageOrigin:undefined,
     };
     if (
-      importantMessageOrigin!=='banner'
+      !siteMenuImportantList && importantMessageOrigin!=='banner'
       && currentState.shopRootPage === true
       && String(currentState.shopRootScreen || "home") !== "home"
       && currentState.shopCompanyChatPage !== true
@@ -8612,8 +8637,12 @@
     const returning=messageCenterScreen==='important-details' && importantMessageOrigin==='list' && importantMessagesItems.length>0;
     importantMessageOrigin='list';
     const opts = options || {};
-    if (opts.preserveHistory !== true) pushMessageCenterHistoryState("important-list", 0);
-    setMessageCenterView("important-list");
+    if (opts.fromSiteMenu) {
+      showMessageCenterOverlay("important-list");
+    } else {
+      if (opts.preserveHistory !== true) pushMessageCenterHistoryState("important-list", 0);
+      setMessageCenterView("important-list");
+    }
     if (!returning && !isAdminClientChatMode) loadImportantMessages().catch(function () {});
   }
 
@@ -8748,6 +8777,10 @@
     if (messageCenterScreen === "important-details") {
       replaceMessageCenterHistoryState("important-list", 0);
       showImportantMessagesList({ preserveHistory: true });
+      return;
+    }
+    if (messageCenterScreen === "important-list" && siteMenuImportantList) {
+      closeCompanyChat();
       return;
     }
     if (messageCenterScreen === "important-list" || messageCenterScreen === "support-unavailable" || messageCenterScreen === "support") {
@@ -9003,6 +9036,9 @@
       syncOpenButtonActiveState();
       renderUnreadBadge(liveEntries);
       startUnreadPolling();
+      const menuOrigin = siteMenuImportantList;
+      siteMenuImportantList = null;
+      menuOrigin?.onClose?.();
       return;
     }
     supportChatOpenGeneration += 1;
@@ -15290,7 +15326,10 @@
     if (pendingClaimId > 0 && getCustomerToken()) {
       pendingImportantPromoClaimId = pendingClaimId;
       pendingImportantPromoClaimStoreId = getActiveStoreId();
+      const pendingToken = getCustomerToken();
       Promise.resolve(importantRefreshPromise).finally(function () {
+        if (pendingToken !== getCustomerToken() || pendingImportantPromoClaimId !== pendingClaimId
+          || pendingImportantPromoClaimStoreId !== getActiveStoreId()) return;
         claimImportantMessagePromo(pendingClaimId);
       });
     }

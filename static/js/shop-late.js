@@ -3201,6 +3201,7 @@ async function mountProductDetails(options = {}) {
           categoriesPageClose();
           return;
         }
+        list.dataset.categorySelected = "1";
         selectCategory(c.id, c.title, { alignFirstCard: true });
         closeShopSheetIfOpen();
       });
@@ -3222,7 +3223,7 @@ async function mountProductDetails(options = {}) {
     });
   }
 
-function openCategoriesSheet() {
+function openCategoriesSheet({ returnToProfile = false } = {}) {
   clearProfileModalMenu();
 
   const visibleCategories = getVisibleCategories();
@@ -3270,6 +3271,7 @@ function openCategoriesSheet() {
       const pendingSelection = categoriesPagePendingSelection;
       categoriesPagePendingSelection = null;
       if (pendingSelection) {
+        if (returnToProfile && document.body.classList.contains("shop-profile-page-active")) elNavMenu.click();
         selectCategory(pendingSelection.id, pendingSelection.title, { alignFirstCard: true });
       }
     };
@@ -3318,6 +3320,7 @@ function openCategoriesSheet() {
   sheetNavigationState.screen = null;
   sheetNavigationState.data = null;
 
+  delete list.dataset.categorySelected;
   setAppModalMode("shop");
   setSheetHeaderMode("");
   window.AppModal.open({
@@ -3330,6 +3333,7 @@ function openCategoriesSheet() {
       sheetNavigationState.type = null;
       sheetNavigationState.screen = null;
       sheetNavigationState.data = null;
+      if (returnToProfile && !list.dataset.categorySelected) void returnToProfileModalFromSubpage();
       // Обновляем бейдж после закрытия модального окна
       if (typeof window.updateActiveOrdersBadge === "function") {
         window.updateActiveOrdersBadge();
@@ -10973,6 +10977,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       ? roundPrice(snapshotTotalRaw)
       : fallbackTotal;
 
+    syncCatalogCartTotal(displayTotal, cartCountTotal() > 0);
     if (elCartTotal) {
       elCartTotal.textContent = money(displayTotal);
     }
@@ -19703,6 +19708,7 @@ function applySheetAddressTitle(backMode = "cart") {
   window.addEventListener("popstate", window.__shopCartAddressPopstateHandler, true);
 
   function showSheetAddressList(backMode) {
+    headerAddressFormReady = false;
     document.body.classList.remove("shop-address-form-page-active");
     addressFormPageTitle.classList.add("hidden");
     addressPageToggleHost.classList.remove("hidden");
@@ -19841,12 +19847,12 @@ function applySheetAddressTitle(backMode = "cart") {
     renderSheetPickupList();
   }
 
-  function ensureValidSelectedPickupStoreId(stores) {
+  function ensureValidSelectedPickupStoreId(stores, { commit = true } = {}) {
     const ids = (Array.isArray(stores) ? stores : [])
       .map((s) => Number(s?.id))
       .filter((id) => Number.isFinite(id));
     if (!ids.length) {
-      window._selectedPickupStoreId = null;
+      if (commit) window._selectedPickupStoreId = null;
       return null;
     }
 
@@ -19859,7 +19865,7 @@ function applySheetAddressTitle(backMode = "cart") {
     const fallbackId = (Number.isFinite(activeStoreId) && ids.includes(activeStoreId))
       ? activeStoreId
       : ids[0];
-    window._selectedPickupStoreId = fallbackId;
+    if (commit) window._selectedPickupStoreId = fallbackId;
     return fallbackId;
   }
 
@@ -20064,7 +20070,7 @@ function applySheetAddressTitle(backMode = "cart") {
 
   async function ensureStoresLoaded() {
     if (window._pickupStores && window._pickupStores.length) {
-      ensureValidSelectedPickupStoreId(window._pickupStores);
+      if (!useCartPage || openCartSheetCtx?.addressBackMode !== "header") ensureValidSelectedPickupStoreId(window._pickupStores);
       return;
     }
     try {
@@ -20076,7 +20082,7 @@ function applySheetAddressTitle(backMode = "cart") {
       if (data?.ok && Array.isArray(data.stores)) {
         window._pickupStores = Array.isArray(window.__shopOrderConfig?.checkoutStores)
             ? window._pickupStores : data.stores;
-        ensureValidSelectedPickupStoreId(window._pickupStores);
+        if (!useCartPage || openCartSheetCtx?.addressBackMode !== "header") ensureValidSelectedPickupStoreId(window._pickupStores);
       }
     } catch {}
   }
@@ -20086,7 +20092,7 @@ function applySheetAddressTitle(backMode = "cart") {
     initCustomSelect(wrapEl, prefillCity);
   }
 
-  async function showSheetAddressForm(prefill, editingId, backMode) {
+  async function showSheetAddressForm(prefill, editingId, backMode, withModeToggle = false) {
     if (openCartSheetCtx?.wrapEl !== wrap) return;
     if (useCartPage && !document.body.classList.contains("shop-address-page-active")) {
       addressPageReturnCartScrollTop = Number(cartPageContent?.scrollTop || 0);
@@ -20119,7 +20125,7 @@ function applySheetAddressTitle(backMode = "cart") {
     };
     if (openCartSheetCtx) {
       openCartSheetCtx.addressBackMode = resolvedBackMode;
-      openCartSheetCtx.addressFormReturnScreen = resolveAddressFormReturnScreen();
+      openCartSheetCtx.addressFormReturnScreen = withModeToggle ? "header" : resolveAddressFormReturnScreen();
     }
 
     const addressMapModeEnabled = isAddressMapModeEnabled();
@@ -20171,10 +20177,13 @@ function applySheetAddressTitle(backMode = "cart") {
     const isMobile = window.matchMedia("(max-width: 768px)").matches;
     if (useCartPage && isMobile) {
       document.body.classList.add("shop-address-page-active", "shop-address-form-page-active");
-      addressPageToggleHost.classList.add("hidden");
+      addressPageToggleHost.classList.toggle("hidden", !withModeToggle);
       addressFormPageTitle.textContent = sheetEditingId ? "Редактировать адрес" : "Новый адрес";
-      addressFormPageTitle.classList.remove("hidden");
-      if (window.history.state?.shopAddressFormPage !== true) {
+      addressFormPageTitle.classList.toggle("hidden", withModeToggle);
+      if (withModeToggle) {
+        headerAddressFormReady = true;
+        window.history.replaceState({ ...window.history.state, shopAddressFormPage: true }, "", window.location.href);
+      } else if (window.history.state?.shopAddressFormPage !== true) {
         window.history.pushState(
           {
             ...(window.history.state || {}),
@@ -20370,6 +20379,10 @@ function applySheetAddressTitle(backMode = "cart") {
   let pendingAddressSelection = null;
   let pendingPickupStoreSelection = null;
 
+  function isHeaderPickupSelection() {
+    return useCartPage && openCartSheetCtx?.addressBackMode === "header" && activeToggleMode === "pickup";
+  }
+
   function isDesktopAddressListFooterEnabled() {
     return isDesktopAddressViewport() && isDesktopAddressBackMode(openCartSheetCtx?.addressBackMode);
   }
@@ -20381,13 +20394,23 @@ function applySheetAddressTitle(backMode = "cart") {
   } = {}) {
     if (!addressListActions || !addressListConfirmBtn) return;
     const usePickupMode = mode === "pickup";
-    const showFooter = isDesktopAddressListFooterEnabled();
+    const headerSelection = useCartPage && openCartSheetCtx?.addressBackMode === "header";
+    const showFooter = headerSelection || isDesktopAddressListFooterEnabled();
     addressListActions.classList.toggle("hidden", !showFooter);
-    addressListConfirmBtn.textContent = usePickupMode ? "Заказать здесь" : "Доставить сюда";
+    addressListConfirmBtn.textContent = headerSelection ? "Сохранить" : usePickupMode ? "Заказать здесь" : "Доставить сюда";
     addressListConfirmBtn.disabled = !enabled;
-    addressListConfirmBtn.onclick = typeof handler === "function"
-      ? handler
-      : null;
+    if (headerSelection && !usePickupMode && handler) {
+      addressListConfirmBtn.onclick = async () => {
+        addressListConfirmBtn.disabled = true;
+        try {
+          await confirmSelectedDeliveryAddress();
+        } finally {
+          if (isAddressSheetListActive("delivery")) addressListConfirmBtn.disabled = !pendingAddressSelection;
+        }
+      };
+    } else {
+      addressListConfirmBtn.onclick = typeof handler === "function" ? handler : null;
+    }
   }
 
   function finishAddressSelectionNavigation() {
@@ -20402,6 +20425,19 @@ function applySheetAddressTitle(backMode = "cart") {
   async function confirmSelectedDeliveryAddress({ navigate = true } = {}) {
     const pendingAddress = pendingAddressSelection;
     if (!pendingAddress) return;
+    const fromHeader = useCartPage && openCartSheetCtx?.addressBackMode === "header";
+    const token = getCustomerToken();
+    const saveDefault = () => apiJson(`/api/public/me/addresses/${pendingAddress.id}/default`, { method: "PUT" });
+    if (fromHeader && token && pendingAddress.id) {
+      try {
+        await saveDefault();
+      } catch (error) {
+        alert("Не удалось выбрать адрес");
+        return;
+      }
+      if (openCartSheetCtx?.wrapEl !== wrap || !isAddressSheetListActive("delivery")) return;
+    }
+    if (fromHeader) window._checkoutMethodCode = "delivery";
     setSelectedAddress(pendingAddress._local ? { ...pendingAddress, _local: true } : { ...pendingAddress });
     syncSelectedAddressToCheckoutDraft();
     window._deliveryMode = "delivery";
@@ -20434,10 +20470,9 @@ function applySheetAddressTitle(backMode = "cart") {
       cartPageContent?._shopCartHeaderSync?.();
     };
     void syncCartDeliveryUi();
-    const token = getCustomerToken();
     if (token && pendingAddress.id) {
       try {
-        await apiJson(`/api/public/me/addresses/${pendingAddress.id}/default`, { method: "PUT" });
+        if (!fromHeader) await saveDefault();
         await refreshAddressState({ force: true });
         updateAddressChip();
         if (typeof window.invalidateShopCartPricingSnapshotCache === "function") {
@@ -20454,12 +20489,17 @@ function applySheetAddressTitle(backMode = "cart") {
       updateAddressChip();
     }
     updateHeaderAddressWidget();
+    if (fromHeader && navigate) {
+      if (openCartSheetCtx?.wrapEl === wrap && isAddressSheetListActive("delivery")) requestMobileAddressPageBack();
+      return;
+    }
     if (navigate) finishAddressSelectionNavigation();
   }
 
   function confirmSelectedPickupStore({ navigate = true } = {}) {
     if (!pendingPickupStoreSelection) return;
     window._selectedPickupStoreId = Number(pendingPickupStoreSelection);
+    if (isHeaderPickupSelection()) window._checkoutMethodCode = "takeaway";
     if (window._updatePickupAddressCallback) {
       window._updatePickupAddressCallback();
     }
@@ -20470,6 +20510,11 @@ function applySheetAddressTitle(backMode = "cart") {
     draft.pickup_store_id = Number(pendingPickupStoreSelection);
     saveCheckoutDraft(draft);
     updateHeaderAddressWidget();
+    if (isHeaderPickupSelection()) {
+      updateAddressChip();
+      if (navigate) requestMobileAddressPageBack();
+      return;
+    }
     if (navigate) finishAddressSelectionNavigation();
   }
 
@@ -20599,9 +20644,10 @@ function renderSheetAddressList() {
 
     // select radio on click
     row.addEventListener("click", () => {
+      if (useCartPage && openCartSheetCtx?.addressBackMode === "header" && pendingAddressSelection && addressListConfirmBtn.disabled) return;
       pendingAddressSelection = a;
       updateRadios();
-      if (useCartPage) {
+      if (useCartPage && openCartSheetCtx?.addressBackMode !== "header") {
         void confirmSelectedDeliveryAddress({ navigate: false });
       }
       setAddressListConfirmFooter({
@@ -20718,6 +20764,7 @@ function renderSheetAddressList() {
 
   // --- Delivery / Pickup toggle logic ---
   let activeToggleMode = "delivery";
+  let headerAddressFormReady = false;
 
   async function setToggleMode(mode, { uiOnly = false } = {}) {
     const nextMode = mode === "pickup" ? "pickup" : "delivery";
@@ -20740,6 +20787,29 @@ function renderSheetAddressList() {
     }
 
     invalidateAddressSheetUiState();
+    if (useCartPage && openCartSheetCtx?.addressBackMode === "header"
+      && document.body.classList.contains("shop-address-page-active")
+      && (headerAddressFormReady || !(getCustomerToken() ? state.addresses?.length : loadAddressDraft()))) {
+      const delivery = nextMode === "delivery";
+      if (delivery && !headerAddressFormReady) {
+        await showSheetAddressForm(null, null, "header", true);
+        return;
+      }
+      if (headerAddressFormReady) {
+        addressFormView.classList.toggle("hidden", !delivery);
+        addressListView.classList.toggle("hidden", delivery);
+        document.body.classList.toggle("shop-address-form-page-active", delivery);
+        const addressState = { ...window.history.state };
+        if (delivery) addressState.shopAddressFormPage = true;
+        else delete addressState.shopAddressFormPage;
+        window.history.replaceState(addressState, "", window.location.href);
+        sheetNavigationState.screen = delivery ? "addressForm" : "addressList";
+        setAddressSheetBodyState(!delivery);
+        queueMobileUiStateSync("header-address-mode");
+        if (delivery) return;
+        closeSheetAddressLookupPopover();
+      }
+    }
     const elConfirmBtn = document.getElementById("shopMobileAddressConfirmBtn");
     if (nextMode === "delivery") {
       addressListTop.classList.remove("hidden");
@@ -20876,6 +20946,10 @@ function renderSheetAddressList() {
   async function renderInlinePickupList() {
     const pickupAsyncToken = ++addressSheetAsyncToken;
     pickupInlineList.innerHTML = "";
+    if (isHeaderPickupSelection()) {
+      pendingPickupStoreSelection = null;
+      setAddressListConfirmFooter({ mode: "pickup" });
+    }
     await ensureStoresLoaded();
     if (!isAddressSheetAsyncStateValid(pickupAsyncToken, "pickup")) {
       return;
@@ -20904,7 +20978,7 @@ function renderSheetAddressList() {
       return;
     }
 
-    pendingPickupStoreSelection = ensureValidSelectedPickupStoreId(stores);
+    pendingPickupStoreSelection = ensureValidSelectedPickupStoreId(stores, { commit: !isHeaderPickupSelection() });
 
     const updatePickupRadios = () => {
       pickupInlineList.querySelectorAll(".shop-address-row").forEach((r) => {
@@ -20986,7 +21060,7 @@ function renderSheetAddressList() {
       row.addEventListener("click", () => {
         pendingPickupStoreSelection = Number(store.id);
         updatePickupRadios();
-        if (useCartPage) {
+        if (useCartPage && !isHeaderPickupSelection()) {
           confirmSelectedPickupStore({ navigate: false });
         }
         setAddressListConfirmFooter({
@@ -21184,6 +21258,9 @@ function renderSheetAddressList() {
       }
 
       addressSaved = true;
+      if (headerAddressFormReady && openCartSheetCtx?.addressBackMode === "header" && window._deliveryMode === "pickup") {
+        await setCartModeHeaderMode("delivery");
+      }
       syncSelectedAddressToCheckoutDraft();
       updateAddressChip();
       const backMode = openCartSheetCtx?.addressBackMode || "cart";
@@ -28917,6 +28994,14 @@ function renderSheetAddressList() {
     }
 
     if (!ordersOnly) {
+      const menuBack = document.getElementById("shopProfileMenuBack");
+      if (menuBack) {
+        menuBack.classList.toggle("hidden", sourceScreen !== "home-site-menu");
+        menuBack.onclick = () => {
+          if (window.history.state?.shopRootScreen === "profile") window.history.back();
+          else elNavMenu.click();
+        };
+      }
       await openProfilePanel(me, { initialTab, onLoginSuccess });
       return;
     }
@@ -28988,6 +29073,7 @@ function renderSheetAddressList() {
     }
 
     page.classList.toggle("shop-orders-from-profile",returnToProfile||sourceScreen==="profile");
+    page.querySelector(".shop-orders-page-header h1").textContent = "Мои заказы";
     const closePage = ({ restoreNavigation = true } = {}) => {
       showShopPaymentReturn.sequence = (showShopPaymentReturn.sequence || 0) + 1;
       shopPaymentWidgetSession?.cleanup();
@@ -36461,6 +36547,10 @@ async function initShopLate() {
         });
       }
       // Корзина: при просмотре карточки товара — сразу переключаем на корзину, а не закрываем
+      document.getElementById("shopCartPageBack")?.addEventListener("click", () => {
+        if (window.history.state?.shopRootScreen === "cart") window.history.back();
+        else elNavMenu.click();
+      });
       if (elNavCart) {
         elNavCart.addEventListener("click", () => {
           if (document.body?.classList.contains("shop-cart-page-active")) {

@@ -2781,6 +2781,12 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     { key: 'bought-before', title: '\u0423\u0436\u0435 \u043f\u043e\u043a\u0443\u043f\u0430\u043b\u0438', icon_class: 'fas fa-shopping-bag', enabled: true, sort_order: 7 },
     { key: 'tasks', title: '\u0417\u0430\u0434\u0430\u043d\u0438\u044f', icon_class: 'fas fa-tasks', enabled: true, sort_order: 8 },
     { key: 'product-rating', title: '\u041e\u0446\u0435\u043d\u043a\u0430 \u0442\u043e\u0432\u0430\u0440\u043e\u0432', icon_class: 'fas fa-star-half-alt', enabled: true, sort_order: 9 },
+    { key: 'catalog', title: 'Каталог', icon_class: 'fas fa-th-large', enabled: true, sort_order: 10 },
+    { key: 'categories', title: 'Категории', icon_class: 'fas fa-list', enabled: true, sort_order: 11 },
+    { key: 'support', title: 'Поддержка', icon_class: 'fas fa-headset', enabled: true, sort_order: 12 },
+    { key: 'profile', title: 'Профиль', icon_class: 'fas fa-user', enabled: true, sort_order: 13 },
+    { key: 'important-messages', title: 'Важные сообщения', icon_class: 'fas fa-bell', enabled: true, sort_order: 14 },
+    { key: 'my-subscription', title: 'Моя подписка', icon_class: 'fas fa-crown', enabled: true, sort_order: 15 },
   ]);
 
   function normalizePublicSiteMenuItems(rawValue) {
@@ -2791,6 +2797,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       const key = String(item.key || '').trim();
       if (key) byKey.set(key, item);
     });
+    helpers.upgradeSiteMenuHome(byKey);
     return defaultSiteMenuItems.map((defaults) => {
       const item = byKey.get(defaults.key) || {};
       const title = String(item.title || '').trim();
@@ -2802,6 +2809,8 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         icon_url: iconUrl ? iconUrl.slice(0, 512) : null,
         icon_class: defaults.icon_class,
         sort_order: Number(defaults.sort_order) || 0,
+        ...helpers.siteMenuPlacement(item, defaults),
+        icon_path: helpers.siteMenuPaths[defaults.key],
       };
     });
   }

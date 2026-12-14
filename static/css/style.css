@@ -8882,6 +8882,28 @@ body.page-orders .order-id-select-hit{cursor:inherit;}
   align-items:end;
   gap:12px;
 }
+[data-site-menu-item] .settings-site-menu-icon-btn{
+  width:64px;
+  height:64px;
+  border:0;
+  border-radius:50%;
+  background:#fff;
+  color:#1f2937;
+  box-shadow:0 3px 12px rgba(20,29,48,.11);
+}
+[data-site-menu-icon-default] svg{ display:block; }
+.settings-site-menu-title-field [data-menu-placement]{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  font-size:12px;
+  margin-right:8px;
+}
+.settings-site-menu-title-field [data-menu-placement] .control{
+  width:54px;
+  height:30px;
+  padding:4px;
+}
 .settings-site-menu-icon-btn{
   width:72px;
   aspect-ratio:1 / 1;

@@ -11302,6 +11302,14 @@
         return;
       }
       if (action === 'delete') {
+        if (target.logo) {
+          if (!state.bonusSettingsEditing) return;
+          state[target.logo + 'Draft'] = '';
+          state[target.logo + 'File'] = null;
+          target.input.value = '';
+          target.button.innerHTML = '<i class="fas fa-image" aria-hidden="true"></i>';
+          return;
+        }
         const key = String(target.key || '');
         const item = state.bonusModalSettingsDraft.find((entry) => entry.key === key);
         if (!item) return;
@@ -11327,13 +11335,13 @@
     return popover;
   }
 
-  function openBonusModalPhotoPopover(button, input, key) {
+  function openBonusModalPhotoPopover(button, input, key, logo = null) {
     if (!state.bonusSettingsEditing) return;
     const popover = ensureBonusModalPhotoPopover();
-    bonusModalPhotoPopoverTarget = { button, input, key };
+    bonusModalPhotoPopoverTarget = { button, input, key, logo };
     const deleteBtn = popover.querySelector('[data-bonus-modal-photo-action="delete"]');
     const item = state.bonusModalSettingsDraft.find((entry) => entry.key === key);
-    if (deleteBtn) deleteBtn.classList.toggle('hidden', !String(item?.imageUrl || '').trim());
+    if (deleteBtn) deleteBtn.classList.toggle('hidden', !(logo ? state[logo + 'Draft'] : item?.imageUrl));
     const rect = button.getBoundingClientRect();
     popover.classList.remove('hidden');
     const width = Math.max(180, popover.offsetWidth || 180);
@@ -31617,7 +31625,7 @@
   if (bonusSettingsLogoPreviewBase) {
     bonusSettingsLogoPreviewBase.addEventListener('click', () => {
       if (state.bonusSettingsEditing && bonusSettingsLogoInputBase) {
-        bonusSettingsLogoInputBase.click();
+        openBonusModalPhotoPopover(bonusSettingsLogoPreviewBase, bonusSettingsLogoInputBase, null, 'bonusProgramLogoBase');
       }
     });
   }
@@ -31641,7 +31649,7 @@
   if (bonusSettingsLogoPreviewPaid) {
     bonusSettingsLogoPreviewPaid.addEventListener('click', () => {
       if (state.bonusSettingsEditing && bonusSettingsLogoInputPaid) {
-        bonusSettingsLogoInputPaid.click();
+        openBonusModalPhotoPopover(bonusSettingsLogoPreviewPaid, bonusSettingsLogoInputPaid, null, 'bonusProgramLogoPaid');
       }
     });
   }
@@ -31665,7 +31673,7 @@
   if (bonusSettingsCoinLogoPreview) {
     bonusSettingsCoinLogoPreview.addEventListener('click', () => {
       if (state.bonusSettingsEditing && bonusSettingsCoinLogoInput) {
-        bonusSettingsCoinLogoInput.click();
+        openBonusModalPhotoPopover(bonusSettingsCoinLogoPreview, bonusSettingsCoinLogoInput, null, 'bonusProgramCoinLogo');
       }
     });
   }

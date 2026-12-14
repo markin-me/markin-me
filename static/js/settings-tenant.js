@@ -5159,6 +5159,26 @@
       const visibleInput = row.querySelector("[data-site-menu-visible]");
       const img = row.querySelector("[data-site-menu-icon-img]");
       const defaultIcon = row.querySelector("[data-site-menu-icon-default]");
+      if (defaultIcon && item.icon_path && !defaultIcon.firstElementChild) {
+        defaultIcon.removeAttribute("class");
+        defaultIcon.innerHTML = '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path/></svg>';
+        defaultIcon.querySelector("path").setAttribute("d", item.icon_path);
+      }
+      const field = row.querySelector(".settings-site-menu-title-field");
+      if (!field.querySelector("[data-menu-placement]")) {
+        field.insertAdjacentHTML("beforeend", ["home", "profile"].map(place => {
+          const label = place === "home" ? "Главная" : "Профиль";
+          return `<div data-menu-placement="${place}">
+            <label><input type="checkbox" data-show> ${label}</label>
+            <input class="control" type="number" min="1" max="99" data-order aria-label="Порядок — ${label}" title="Порядок отображения">
+          </div>`;
+        }).join(""));
+      }
+      field.querySelectorAll("[data-menu-placement]").forEach(group => {
+        const place = group.dataset.menuPlacement;
+        group.querySelector("[data-show]").checked = item["show_" + place];
+        group.querySelector("[data-order]").value = item[place + "_order"];
+      });
       const iconUrl = String(item.icon_url || "").trim();
       if (titleInput) titleInput.value = String(item.title || "");
       if (visibleInput) visibleInput.checked = item.enabled !== false && Number(item.enabled) !== 0;
@@ -28128,6 +28148,10 @@
           enabled: visibleInput ? visibleInput.checked : true,
           icon_url: String(row.dataset.siteMenuIconUrl || "").trim() || null,
           icon_class: defaultIcon ? String(defaultIcon.getAttribute("class") || "").trim() : "",
+          show_home: row.querySelector('[data-menu-placement="home"] [data-show]').checked,
+          show_profile: row.querySelector('[data-menu-placement="profile"] [data-show]').checked,
+          home_order: row.querySelector('[data-menu-placement="home"] [data-order]').valueAsNumber,
+          profile_order: row.querySelector('[data-menu-placement="profile"] [data-order]').valueAsNumber,
           sort_order: index
         };
       }).filter((item) => item.key);

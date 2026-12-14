@@ -336,6 +336,7 @@
   const elNavMenu = $("#shopNavMenu");
   const elNavOrders = $("#shopNavOrders");
   const elNavCart = $("#shopNavCart");
+  const elCatalogCartTotal = $("#shopCatalogCartTotal");
   const elNavProfile = $("#shopNavProfile");
   const elNavFav = $("#shopNavFav");
   const elNavChat = $("#shopCompanyChatOpenBtn");
@@ -1303,7 +1304,12 @@
     if (logo) {
       return `<img src="${escapeHtml(logo)}" class="bonus-coin-icon" style="width:${size};height:${size};display:inline-block;vertical-align:middle;margin-top:-2px;margin-left:${margin};" alt="" />`;
     }
-    return '₽';
+    return `<svg class="bonus-coin-icon" aria-hidden="true" viewBox="0 0 24 24" fill="#ff8500" style="width:${size};height:${size};vertical-align:middle;margin-left:${margin}">
+      <ellipse cx="15" cy="5" rx="8" ry="3.5"/>
+      <path d="M7 7.5C10 10.7 20 10.7 23 7.5V10c0 1.6-2.2 2.8-5.3 3.3C17 11 13 10 9 10H7zM18 14.5c2-.3 4-1 5-2v2.4c0 1.4-2 2.7-5 3.2z"/>
+      <ellipse cx="9" cy="14.5" rx="8" ry="3.5"/>
+      <path d="M1 17c3 3.3 13 3.3 16 0v2.2c0 4.7-16 4.7-16 0z"/>
+    </svg>`;
   }
 
   function formatShopBonusMoney(value) {
@@ -3116,6 +3122,13 @@
     return "";
   }
 
+  function buildSiteMenuIconHtml(item) {
+    const url = String(item.icon_url || "").trim();
+    if (url) return `<img src="${escapeHtml(url)}" alt="" loading="lazy" />`;
+    if (!item.icon_path) return `<i class="${escapeHtml(item.icon_class)}"></i>`;
+    return `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${escapeHtml(item.icon_path)}"/></svg>`;
+  }
+
   function buildHomeBonusSiteMenuRowHtml(config = state.homeBonusConfig) {
     const allowedKeys = new Set(["benefits", "promocodes", "discounts", "gifts", "tasks"]);
     const items = (Array.isArray(config?.site_menu_items) ? config.site_menu_items : [])
@@ -3126,16 +3139,12 @@
       <div class="shop-bonus-site-menu-scroll no-scrollbar" aria-label="\u041f\u0443\u043d\u043a\u0442\u044b \u043c\u0435\u043d\u044e">
         ${items.map((item) => {
           const title = String(item?.title || "").trim();
-          const iconUrl = String(item?.icon_url || "").trim();
-          const iconClass = String(item?.icon_class || "fas fa-circle").trim();
           const benefitsSection = getHomeBonusSiteMenuBenefitsSection(item?.key);
           const benefitsCountKey = benefitsSection || "benefits";
           return `
             <button class="shop-bonus-site-menu-item" type="button" data-open-shop-benefits-section="${escapeHtml(benefitsSection)}" data-shop-benefits-count-key="${escapeHtml(benefitsCountKey)}">
               <span class="shop-bonus-site-menu-icon" aria-hidden="true">
-                ${iconUrl
-                  ? `<img src="${escapeHtml(iconUrl)}" alt="" loading="lazy" />`
-                  : `<i class="${escapeHtml(iconClass)}"></i>`}
+                ${buildSiteMenuIconHtml(item)}
                 <span class="shop-bonus-site-menu-badge hidden" data-shop-benefits-count-badge>0</span>
               </span>
               <span class="shop-bonus-site-menu-title">${buildHomeBonusSiteMenuTitleHtml(title)}</span>
@@ -3621,32 +3630,54 @@
 
   window.renderProfileSiteMenu = function renderProfileSiteMenu(host) {
     if (!host) return;
-    host.innerHTML = buildHomeMainSiteMenuRowHtml(state.homeBonusConfig);
+    if (!state.homeBonusConfig) {
+      void loadHomeBonusConfig().then(config => {
+        if (config && host.isConnected) window.renderProfileSiteMenu(host);
+      });
+      return;
+    }
+    host.innerHTML = buildHomeMainSiteMenuRowHtml(state.homeBonusConfig, "profile");
     bindHomeMainSiteMenuRow(host, { returnToProfile: true });
     void updateHomeBonusSiteMenuBadges(host);
   };
 
-  function buildHomeMainSiteMenuRowHtml(config = state.homeBonusConfig) {
-    const allowedKeys = new Set(["my-orders", "favorites", "benefits", "addresses", "bought-before", "tasks", "product-rating"]);
+  function renderCatalogMenu() {
+    const host = document.getElementById("shopCatalogMenu");
+    if (!host) return;
+    const html = buildHomeMainSiteMenuRowHtml();
+    if (host._menuHtml !== html) {
+      host.innerHTML = html;
+      host._menuHtml = html;
+      host.classList.toggle("hidden", !html);
+      const ordersIcon = host.querySelector('[data-shop-home-site-menu-key="my-orders"] .shop-bonus-site-menu-icon');
+      if (ordersIcon) {
+        const badge = document.createElement("span");
+        badge.id = "shopNavOrdersBadge";
+        badge.className = "shop-orders-unread";
+        badge.classList.toggle("hidden", window.__shopOrdersNavBadgeRead === true || !window._activeOrders?.length);
+        ordersIcon.appendChild(badge);
+      }
+      bindHomeMainSiteMenuRow(host);
+    }
+    if (html) void updateHomeBonusSiteMenuBadges(host);
+  }
+
+  function buildHomeMainSiteMenuRowHtml(config = state.homeBonusConfig, place = "home") {
     const items = (Array.isArray(config?.site_menu_items) ? config.site_menu_items : [])
-      .filter((item) => item && allowedKeys.has(String(item.key || "")) && item.enabled !== false)
-      .sort((a, b) => Number(a?.sort_order || 0) - Number(b?.sort_order || 0));
+      .filter(item => item?.enabled && item["show_" + place])
+      .sort((a, b) => a[place + "_order"] - b[place + "_order"]);
     if (!items.length) return "";
     return `
       <div class="shop-bonus-site-menu-scroll shop-home-site-menu-scroll no-scrollbar" aria-label="\u041f\u0443\u043d\u043a\u0442\u044b \u043c\u0435\u043d\u044e">
         ${items.map((item) => {
           const key = String(item?.key || "").trim();
           const title = String(item?.title || "").trim();
-          const iconUrl = String(item?.icon_url || "").trim();
-          const iconClass = String(item?.icon_class || "fas fa-circle").trim();
           const benefitsSection = getHomeBonusSiteMenuBenefitsSection(key);
           const benefitsCountKey = benefitsSection || (key === "benefits" ? "benefits" : "");
           return `
             <button class="shop-bonus-site-menu-item" type="button" data-shop-home-site-menu-key="${escapeHtml(key)}"${benefitsCountKey ? ` data-shop-benefits-count-key="${escapeHtml(benefitsCountKey)}"` : ""}>
               <span class="shop-bonus-site-menu-icon" aria-hidden="true">
-                ${iconUrl
-                  ? `<img src="${escapeHtml(iconUrl)}" alt="" loading="lazy" />`
-                  : `<i class="${escapeHtml(iconClass)}"></i>`}
+                ${buildSiteMenuIconHtml(item)}
                 ${benefitsCountKey ? '<span class="shop-bonus-site-menu-badge hidden" data-shop-benefits-count-badge>0</span>' : ""}
               </span>
               <span class="shop-bonus-site-menu-title">${buildHomeBonusSiteMenuTitleHtml(title)}</span>
@@ -4544,7 +4575,38 @@
     const normalizedKey = String(key || "").trim();
     try {
       await ensureShopLateLoaded();
+      if (normalizedKey === "profile") {
+        if (returnToProfile) return;
+        if (isMobileViewport()) window.pushShopRootScreen("profile");
+        await openProfileSheet({ sourceScreen: "home-site-menu" });
+        return;
+      }
+      if (normalizedKey === "important-messages") {
+        await ensureShopChatLoaded();
+        await window.__shopChatReady;
+        window.openShopImportantMessage({ list: true, onClose: returnToProfile && !isMobileViewport() ? returnToProfileModalFromSubpage : null });
+        return;
+      }
       if (returnToProfile) closeActiveProfileModalForSubpage();
+      if (normalizedKey === "my-subscription") {
+        openSubscriptionPage({ personal: true, returnToProfile });
+        return;
+      }
+      if (normalizedKey === "catalog") {
+        if (returnToProfile && isMobileViewport()) elNavMenu.click();
+        const first = elProductsGrid.querySelector(".shop-category-header[data-cat-id]");
+        if (first) scrollToCategory(first.dataset.catId);
+        return;
+      }
+      if (normalizedKey === "categories") {
+        window.openCategoriesSheet({ returnToProfile });
+        return;
+      }
+      if (normalizedKey === "support") {
+        await ensureShopChatLoaded();
+        document.getElementById("shopSupportChatOpenBtn").click();
+        return;
+      }
       if (normalizedKey === "my-orders" && typeof window.openProfileOrdersSheet === "function") {
         await window.openProfileOrdersSheet({
           sourceScreen: returnToProfile ? "profile" : "home",
@@ -4575,10 +4637,10 @@
         restoreHomeNavAfterHomeSiteMenuOpen();
         return;
       }
-      if ((normalizedKey === "benefits" || normalizedKey === "tasks") && typeof window.openShopBenefitsSheet === "function") {
+      if ((normalizedKey === "benefits" || getHomeBonusSiteMenuBenefitsSection(normalizedKey)) && typeof window.openShopBenefitsSheet === "function") {
         await window.openShopBenefitsSheet({
           sourceScreen: "home-site-menu",
-          section: normalizedKey === "tasks" ? "progress" : "",
+          section: getHomeBonusSiteMenuBenefitsSection(normalizedKey),
           returnContext: returnToProfile ? { returnToProfile: true } : null,
         });
         if(returnToProfile&&normalizedKey==="tasks")window.AppModal?.setTitle?.("Задания");
@@ -5050,6 +5112,7 @@
         title: state.homeBonusConfig?.settings?.bonus_program_name || "Бонусная программа",
         content: wrap,
         onBack: closeBonusProgramPageToProfile,
+        fromCatalog: options.fromCatalog,
         screen: "main",
         level,
       });
@@ -5946,6 +6009,22 @@
   }
   window.shopRealtime = {
     sync: () => ensurePublicStockEventsConnection(),
+    waitUntilReady() {
+      if (shopRealtimeReady && stockEventsSource?.readyState === WebSocket.OPEN) return Promise.resolve();
+      return new Promise((resolve, reject) => {
+        const unsubscribe = this.subscribe(message => {
+          if (message.type !== "ready") return;
+          clearTimeout(timer);
+          unsubscribe();
+          if (shopRealtimeReady) resolve();
+          else reject(shopTransportError());
+        });
+        const timer = setTimeout(() => {
+          unsubscribe();
+          reject(shopTransportError());
+        }, 10000);
+      });
+    },
     subscribe(listener) {
       shopRealtimeListeners.add(listener);
       if (shopRealtimeCustomerReady) queueMicrotask(() => {
@@ -11928,7 +12007,29 @@
     `;
   }
 
+  function syncCatalogBonusButton(button = elCatalogDeliveryWidget?.querySelector(".shop-catalog-bonus")) {
+    if (!button) return;
+    const account = state.homeBonusConfig?.account;
+    const visible = getHomeBonusFirstLevel(state.homeBonusConfig) && account?.balance != null
+      && !account.privacy_restricted && (account.is_guest ? account.is_joined === true : isHomeBonusJoined());
+    button.classList.toggle("hidden", !visible);
+    if (!visible) {
+      button.replaceChildren();
+      button.removeAttribute("aria-label");
+      return;
+    }
+    const balance = formatShopBonusNumber(Math.floor(getBonusLevelPreviewBalance()));
+    const icon = getShopBonusCoinIconHtml("22px", "0");
+    if (button._bonusIcon !== icon || !button.firstElementChild) {
+      button.innerHTML = icon + "<span></span>";
+      button._bonusIcon = icon;
+    }
+    button.lastElementChild.textContent = balance;
+    button.setAttribute("aria-label", "Бонусная программа, баланс " + balance);
+  }
+
   function renderHomeBonusCard() {
+    syncCatalogBonusButton();
     if (!elHomeBonusCard) return;
     const level = getHomeBonusFirstLevel(state.homeBonusConfig);
     const showReferralCard = !!getCustomerToken() && isHomeBonusJoined();
@@ -12059,6 +12160,7 @@
     if (state._homeBonusLoading && state._homeBonusToken === token) return state._homeBonusLoading;
     if (state._homeBonusToken !== token) {
       state.homeBonusConfig = null;
+      syncCatalogBonusButton();
       state._homeBonusLoading = null;
     }
     state._homeBonusToken = token;
@@ -12066,6 +12168,7 @@
       .then((json) => {
         if (getCustomerToken() !== token || state._homeBonusLoading !== request) return null;
         state.homeBonusConfig = json?.data && typeof json.data === "object" ? json.data : null;
+        renderCatalogMenu();
         renderHomeBonusCard();
         if (openCartSheetCtx?.listEl && openCartSheetCtx?.totalEl) {
           const rendered = renderCartInto(openCartSheetCtx.listEl, openCartSheetCtx.totalEl, null);
@@ -12086,6 +12189,7 @@
       .catch((err) => {
         console.error("Failed to load bonus config:", err);
         if (getCustomerToken() !== token || state._homeBonusLoading !== request) return null;
+        syncCatalogBonusButton();
         elHomeBonusCard.classList.add("hidden");
         elHomeBonusCard.innerHTML = "";
         return null;
@@ -12383,13 +12487,6 @@
       section.setAttribute("aria-hidden", "true");
     }
 
-    const toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.className = "shop-cart-mode-switch";
-    toggle.setAttribute("role", "switch");
-    toggle.setAttribute("aria-label", "\u0421\u0430\u043c\u043e\u0432\u044b\u0432\u043e\u0437");
-    toggle.innerHTML = '<span class="shop-cart-mode-switch__thumb" aria-hidden="true"></span><span class="shop-cart-mode-switch__icon" data-mode="delivery"><i class="fas fa-truck" aria-hidden="true"></i></span><span class="shop-cart-mode-switch__icon" data-mode="pickup"><i class="fas fa-store" aria-hidden="true"></i></span>';
-
     const addressBtn = document.createElement("button");
     addressBtn.type = "button";
     addressBtn.className = "shop-cart-mode-header__address";
@@ -12402,11 +12499,48 @@
       </span>
       <i class="fas fa-chevron-right shop-cart-mode-header__address-arrow" aria-hidden="true"></i>
     `;
-    const timing = document.createElement("section");
-    timing.className = "shop-cart-time hidden";
-    timing.innerHTML = '<div class="shop-cart-time__heading"><i class="far fa-calendar-check" aria-hidden="true"></i><span data-cart-time-title></span></div><div class="shop-cart-time__options" role="group"></div><p class="shop-cart-time__error hidden" role="status"></p>';
-    section.append(toggle, addressBtn);
-    if (!catalog) section.append(timing);
+    if (catalog) {
+      const title = document.createElement("span");
+      title.className = "shop-catalog-address-title";
+      const text = addressBtn.querySelector(".shop-cart-mode-header__address-text");
+      text.before(title);
+      title.append(text, addressBtn.querySelector(".shop-cart-mode-header__address-arrow"));
+      section.append(addressBtn);
+      const bonus = document.createElement("button");
+      bonus.type = "button";
+      bonus.className = "shop-catalog-header-action shop-catalog-bonus hidden";
+      bonus.addEventListener("click", () => {
+        const level = getHomeBonusFirstLevel(state.homeBonusConfig);
+        if (level) openHomeBonusLevelSheet(level, { fromCatalog: true });
+      });
+      syncCatalogBonusButton(bonus);
+      section.append(bonus);
+      const icons = elCatalogDeliveryWidget.dataset;
+      for (const [key, label, path] of [
+        ["important-messages", "Важные сообщения", icons.bellIcon],
+        ["profile", "Профиль", icons.profileIcon],
+      ]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "shop-catalog-header-action";
+        button.dataset.shopHomeSiteMenuKey = key;
+        button.setAttribute("aria-label", label);
+        button.innerHTML = buildSiteMenuIconHtml({ icon_path: path });
+        section.append(button);
+      }
+      bindHomeMainSiteMenuRow(section);
+    } else {
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "shop-cart-mode-switch";
+      toggle.setAttribute("role", "switch");
+      toggle.setAttribute("aria-label", "\u0421\u0430\u043c\u043e\u0432\u044b\u0432\u043e\u0437");
+      toggle.innerHTML = '<span class="shop-cart-mode-switch__thumb" aria-hidden="true"></span><span class="shop-cart-mode-switch__icon" data-mode="delivery"><i class="fas fa-truck" aria-hidden="true"></i></span><span class="shop-cart-mode-switch__icon" data-mode="pickup"><i class="fas fa-store" aria-hidden="true"></i></span>';
+      const timing = document.createElement("section");
+      timing.className = "shop-cart-time hidden";
+      timing.innerHTML = '<div class="shop-cart-time__heading"><i class="far fa-calendar-check" aria-hidden="true"></i><span data-cart-time-title></span></div><div class="shop-cart-time__options" role="group"></div><p class="shop-cart-time__error hidden" role="status"></p>';
+      section.append(toggle, addressBtn, timing);
+    }
     updateCartModeHeaderUi(section);
     return section;
   }
@@ -12565,7 +12699,7 @@
   function bindCartModeHeaderSticky(rootEl) {
     if (!rootEl || !rootEl.querySelector) return;
     const headerEl = rootEl.querySelector(".shop-cart-mode-header:not(.shop-cart-mode-header--sticky-proxy)");
-    if (!headerEl || headerEl.querySelector(".shop-cart-mode-switch")) return;
+    if (!headerEl || headerEl.classList.contains("shop-cart-mode-header--catalog") || headerEl.querySelector(".shop-cart-mode-switch")) return;
 
     const container = resolveCartModeHeaderScrollContainer(rootEl, headerEl);
     if (!container) return;
@@ -14198,7 +14332,7 @@ function showProductView() {
     openCartSheet();
     if (!openCartSheetCtx) return;
 
-    if (resolvedMode === "pickup" || hasList || getSelectedAddressLine()) {
+    if (backMode === "header" || resolvedMode === "pickup" || hasList || getSelectedAddressLine()) {
       if (typeof openCartSheetCtx.showSheetAddressList === "function") {
         openCartSheetCtx.showSheetAddressList(backMode || "desktop-panel");
       }
@@ -14566,7 +14700,7 @@ async function initAddresses() {
     if (!header) return;
     let targetEl = header;
     let node = header.nextElementSibling;
-    while (node && !(node.classList && node.classList.contains("shop-category-header"))) {
+    while (isKsoCatalogCache && node && !(node.classList && node.classList.contains("shop-category-header"))) {
       if (node.classList && node.classList.contains("sp-card")) {
         targetEl = node;
         break;
@@ -14577,6 +14711,12 @@ async function initAddresses() {
     isProgrammaticCategoryScroll = true;
     const runScroll = () => {
       const isMobile = window.matchMedia("(max-width: 768px)").matches;
+      if (isMobile && !isKsoCatalogCache) {
+        const headerHeight = document.body.classList.contains("shop-header-collapsed") ? 0
+          : parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--header-height")) || 0;
+        window.scrollTo({ top: Math.max(0, window.scrollY + header.getBoundingClientRect().top - headerHeight - 12), behavior: "smooth" });
+        return;
+      }
       const scrollTarget = isMobile ? targetEl : header;
       if (isMobile) {
         const headerH = Number(getComputedStyle(document.documentElement).getPropertyValue("--header-height")) || 0;
@@ -14606,10 +14746,8 @@ async function initAddresses() {
         const scroller = elProductsScroller;
         const padTop = scroller ? Number.parseFloat(getComputedStyle(scroller).paddingTop || "0") : 0;
         if (elProductsScroller && typeof elProductsScroller.scrollTo === "function") {
-          const targetCenterOffset = Math.max(0, (scroller.clientHeight / 2) - (scrollTarget.offsetHeight / 2) - 200);
-          const top = document.body.classList.contains('page-kso')
-            ? scroller.scrollTop + header.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientTop
-            : scrollTarget.offsetTop - Math.max(0, padTop || 0) - targetCenterOffset;
+          const top = scroller.scrollTop + header.getBoundingClientRect().top
+            - scroller.getBoundingClientRect().top - scroller.clientTop - (isKsoCatalogCache ? 0 : Math.max(0, padTop || 0));
           elProductsScroller.scrollTo({
             top: Math.max(0, top),
             behavior: document.body?.classList.contains("page-kso") ? "auto" : "smooth",
@@ -14638,15 +14776,9 @@ async function initAddresses() {
   }
 
   function updateStickySubcategoryRows() {
-    if (!elProductsGrid) return;
-    if (!isKsoCatalogCache && document.body.classList.contains("shop-details-page-active")) return;
-    if(isKsoCatalogCache&&!isMobileViewport())return;
+    if (!elProductsGrid || !isKsoCatalogCache || !isMobileViewport()) return;
     const rows = Array.from(elProductsGrid.querySelectorAll(".shop-category-subcategory-row"));
     if (!rows.length) return;
-    if (!isMobileViewport()) {
-      rows.forEach((row) => row.classList.remove("is-sticky-past"));
-      return;
-    }
     const headerH = Number(getComputedStyle(document.documentElement).getPropertyValue("--header-height")) || 0;
     const categoryToolbarH = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--shop-catalog-sticky-category-h")) || 44;
     const subcategoryGap = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--shop-catalog-sticky-subcategory-gap")) || 0;
@@ -15481,6 +15613,12 @@ async function initAddresses() {
     bindClickLazy(elCartClearBtn);
     bindClickLazy(elHeaderProfileBtn);
     bindClickLazy(elNavProfile);
+    if (elCatalogCartTotal) {
+      bindClickLazy(elNavCart);
+      window.matchMedia("(max-width: 768px)").addEventListener("change", event => {
+        if (event.matches) updateCartBadge();
+      });
+    }
 
     [elCompanyChatOpenBtn, document.getElementById("shopHeaderCompanyChatOpenBtn")].filter(Boolean).forEach((chatButton) => {
       chatButton.addEventListener(
@@ -16557,11 +16695,10 @@ async function initAddresses() {
       titleWrap.appendChild(titleEl);
 
       sectionHeader.appendChild(titleWrap);
-      if (document.body.classList.contains("page-kso") || window.matchMedia('(max-width:768px)').matches) {
+      if (document.body.classList.contains("page-kso")) {
         const clearBtn = document.createElement("button");
         clearBtn.type = "button";
         clearBtn.className = "shop-cart-items-section__clear";
-        if (!document.body.classList.contains('page-kso')) clearBtn.setAttribute('data-cart-clear', '');
         clearBtn.innerHTML = CART_SECTION_CLEAR_ICON_HTML;
         clearBtn.title = "Очистить корзину";
         clearBtn.setAttribute("aria-label", "Очистить корзину");
@@ -18270,10 +18407,57 @@ function removeFromCartByKey(cartKey, productId) {
   window.initKsoMethodGate = initKsoMethodGate;
   window.resetKsoToMethodGate = resetKsoToMethodGate;
 
+let catalogCartAmount = "";
+let catalogCartValue = 0;
+
+function syncCatalogCartTotal(total, hasItems) {
+  if (!elCatalogCartTotal) return;
+  if (elNavCart.hidden === hasItems) elNavCart.hidden = !hasItems;
+  const amount = hasItems ? money(total) : "";
+  if (catalogCartAmount === amount) return;
+  const previous = catalogCartAmount.replace(/\D/g, "");
+  const direction = total >= catalogCartValue ? 1 : -1;
+  catalogCartAmount = amount;
+  catalogCartValue = hasItems ? total : 0;
+  elNavCart.setAttribute("aria-label", "Корзина, " + amount);
+  if (!hasItems || !isMobileViewport() || !Element.prototype.animate
+    || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    elCatalogCartTotal.textContent = amount;
+    return;
+  }
+
+  const digits = amount.replace(/\D/g, "");
+  let index = previous.length - digits.length;
+  const parts = Array.from(amount, char => {
+    if (!/\d/.test(char)) return char;
+    const start = Number(previous[index++] || 0);
+    const steps = ((Number(char) - start) * direction + 10) % 10;
+    if (!steps) return char;
+    const slot = document.createElement("span");
+    slot.className = "shop-cart-digit";
+    const strip = document.createElement("span");
+    const values = Array.from({ length: steps + 1 }, (_, n) => (start + n * direction + 10) % 10);
+    strip.textContent = (direction > 0 ? values : values.reverse()).join("\n");
+    slot.appendChild(strip);
+    const frames = [{ transform: "translateY(0)" }, { transform: `translateY(-${steps * 1.25}em)` }];
+    strip.animate(direction > 0 ? frames : frames.reverse(), {
+      duration: 460 + steps * 24, easing: "cubic-bezier(.2,.6,.25,1)", fill: "both",
+    }).onfinish = () => slot.replaceWith(char);
+    return slot;
+  });
+  elCatalogCartTotal.replaceChildren(...parts);
+}
+
 function updateCartBadge() {
   const n = cartCountTotal();
 
   // ????????? badge
+  if (elCatalogCartTotal && isMobileViewport()) {
+    const snapshot = n > 0 ? getImmediateShopCartPricingSnapshot() : null;
+    const total = n <= 0 ? 0 : snapshot && snapshot.visible !== false
+      ? snapshot.total : computeCartTotals(cartItemsResolved()).total;
+    syncCatalogCartTotal(total, n > 0);
+  }
   if (elNavCartBadge) {
     elNavCartBadge.textContent = String(n);
     if (n > 0) elNavCartBadge.classList.remove("hidden");
@@ -18292,7 +18476,7 @@ function updateCartBadge() {
 
   // bounce ?????? ????? ?????????? ???????????
   const prev = window.__lastCartCountForNav || 0;
-  if (n > prev && typeof bounceCartNav === "function") bounceCartNav();
+  if (!elCatalogCartTotal && n > prev && typeof bounceCartNav === "function") bounceCartNav();
   window.__lastCartCountForNav = n;
   if (typeof window.syncBenefitsBadgesUi === "function") {
     const benefitsCount = typeof window.getAvailableBenefitsCount === "function"
@@ -18662,6 +18846,7 @@ function updateCartBadge() {
     const total = pricingSnapshot && pricingSnapshot.visible !== false
       ? roundPrice(Number(pricingSnapshot.total || 0))
       : Number(totals.total || 0);
+    syncCatalogCartTotal(total, cartCountTotal() > 0);
     if (elCartTotal) elCartTotal.textContent = money(total);
 
     syncCartFooterVisibilityForCartMode(items.length);
@@ -20674,7 +20859,16 @@ function updateCartBadge() {
     else{subscriptionStoryCloseFromHistory=cleanup;window.history.pushState({...window.history.state,shopBonusProgramPage:true,shopBonusProgramScreen:'subscription',shopSubscriptionStory:true},'',window.location.href);}
   }
 
-  function openSubscriptionPage({ fromBanner = false, onBack, parentContent } = {}) {
+  function openSubscriptionPage({ fromBanner = false, onBack, parentContent, personal = false, returnToProfile = false } = {}) {
+    if (personal) {
+      const title = "Моя подписка";
+      const content = document.createElement("div");
+      if (!showBonusProgramPage({ title, content, screen: "my-subscription", fromCatalog: !returnToProfile })) {
+        window.AppModal.open({ title, content, showCancel: false, showSave: false,
+          onClose: returnToProfile ? returnToProfileModalFromSubpage : undefined });
+      }
+      return;
+    }
     const storefront = state.homeBonusConfig?.subscription_storefront || {};
     const buildFaqContent = () => {
       const { content, notificationSlide } = window.SharedMarketingBanner.createSubscriptionContent(storefront, {
@@ -20811,10 +21005,10 @@ function updateCartBadge() {
   function requestBonusProgramHistoryBack() {
     const page = document.getElementById("shopBonusProgramPage");
     const screen = page?.dataset.bonusProgramScreen;
-    if (screen === "subscription" || screen === "main" || screen === "referrals") {
+    if (page?.dataset.fromCatalog !== "1" && (screen === "subscription" || screen === "main" || screen === "referrals")) {
       const currentHistoryState = window.history.state;
       if (currentHistoryState?.shopBonusProgramPage === true) {
-        const { shopBonusProgramPage, shopBonusProgramScreen, shopBonusProgramLevelId, ...restHistoryState } = currentHistoryState;
+        const { shopBonusProgramPage, shopBonusProgramScreen, shopBonusProgramLevelId, shopBonusFromCatalog, ...restHistoryState } = currentHistoryState;
         window.history.replaceState(restHistoryState, "", window.location.href);
       }
       closeBonusProgramPageToProfile();
@@ -20832,13 +21026,14 @@ function updateCartBadge() {
     const level = getBonusProgramLevelById(historyState?.shopBonusProgramLevelId);
     bonusProgramHistoryRestoring = true;
     try {
-      if (screen === "subscription") openSubscriptionPage();
+      if (screen === "my-subscription") openSubscriptionPage({ personal: true, returnToProfile: !historyState.shopBonusFromCatalog });
+      else if (screen === "subscription") openSubscriptionPage();
       else if (screen === "referrals") openHomeReferralsSheet({ returnToProfile: true });
       else if (screen === "levels") openHomeBonusCardsSheet({ sourceLevel: level });
       else if (screen === "accruals") void openHomeBonusAccrualsSheet({ sourceLevel: level, returnToProfile: true });
       else if (screen === "cashback") openHomeBonusCashbackSheet(level, { returnToProfile: true });
       else if (screen === "categories") void openHomeBonusFavoriteCategoriesSheet(level, { returnToProfile: true });
-      else openHomeBonusLevelSheet(level, { returnToProfile: true });
+      else openHomeBonusLevelSheet(level, { returnToProfile: !historyState.shopBonusFromCatalog, fromCatalog: historyState.shopBonusFromCatalog });
     } finally {
       bonusProgramHistoryRestoring = false;
     }
@@ -20889,9 +21084,10 @@ function updateCartBadge() {
     return page;
   }
 
-  function showBonusProgramPage({ title, content, footer = null, onBack, screen, level = null }) {
+  function showBonusProgramPage({ title, content, footer = null, onBack, screen, level = null, fromCatalog }) {
     if (!isMobileBonusProgramPageAvailable()) return false;
     const page = ensureBonusProgramPage();
+    if (page.classList.contains("hidden")) page.dataset.fromCatalog = fromCatalog ? "1" : "0";
     const contentHost = page.querySelector("[data-bonus-program-page-content]");
     const footerHost = page.querySelector("[data-bonus-program-page-footer]");
     page.querySelector("[data-bonus-program-page-title]").textContent = String(title || "");
@@ -20916,6 +21112,7 @@ function updateCartBadge() {
     ) {
       window.history.pushState({
         ...currentHistoryState,
+        shopBonusFromCatalog: page.dataset.fromCatalog === "1",
         shopBonusProgramPage: true,
         shopBonusProgramScreen: String(screen || "main"),
         shopBonusProgramLevelId: levelId,
@@ -20938,6 +21135,11 @@ function updateCartBadge() {
     document.body.classList.remove("shop-bonus-program-page-active");
     bonusProgramPageBackHandler = null;
     bonusProgramPageLevel = null;
+    if (page?.dataset.fromCatalog === "1") {
+      setActiveNav("menu");
+      queueMobileUiStateSync("close-catalog-bonus");
+      return;
+    }
     showProfileView();
   }
 

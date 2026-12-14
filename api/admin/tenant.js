@@ -1883,6 +1883,12 @@ module.exports = function makeAdminTenantRouter({ db, helpers, ordersEvents, can
     { key: 'bought-before', title: 'РЈР¶Рµ РїРѕРєСѓРїР°Р»Рё', icon_class: 'fas fa-shopping-bag', enabled: true, sort_order: 7 },
     { key: 'tasks', title: 'Р—Р°РґР°РЅРёСЏ', icon_class: 'fas fa-tasks', enabled: true, sort_order: 8 },
     { key: 'product-rating', title: 'РћС†РµРЅРєР° С‚РѕРІР°СЂРѕРІ', icon_class: 'fas fa-star-half-alt', enabled: true, sort_order: 9 },
+    { key: 'catalog', title: 'Каталог', icon_class: 'fas fa-th-large', enabled: true, sort_order: 10 },
+    { key: 'categories', title: 'Категории', icon_class: 'fas fa-list', enabled: true, sort_order: 11 },
+    { key: 'support', title: 'Поддержка', icon_class: 'fas fa-headset', enabled: true, sort_order: 12 },
+    { key: 'profile', title: 'Профиль', icon_class: 'fas fa-user', enabled: true, sort_order: 13 },
+    { key: 'important-messages', title: 'Важные сообщения', icon_class: 'fas fa-bell', enabled: true, sort_order: 14 },
+    { key: 'my-subscription', title: 'Моя подписка', icon_class: 'fas fa-crown', enabled: true, sort_order: 15 },
   ]);
 
   function normalizeSiteMenuItems(rawValue, { fallbackToDefault = true } = {}) {
@@ -1906,6 +1912,7 @@ module.exports = function makeAdminTenantRouter({ db, helpers, ordersEvents, can
       if (!key) return;
       byKey.set(key, item);
     });
+    if (fallbackToDefault) helpers.upgradeSiteMenuHome(byKey);
     const normalized = defaultSiteMenuItems.map((defaults) => {
       const item = byKey.get(defaults.key) || {};
       const title = helpers.strOrNull(item.title);
@@ -1917,13 +1924,16 @@ module.exports = function makeAdminTenantRouter({ db, helpers, ordersEvents, can
         icon_url: iconUrl ? iconUrl.slice(0, 512) : null,
         icon_class: defaults.icon_class,
         sort_order: Number(defaults.sort_order) || 0,
+        ...helpers.siteMenuPlacement(item, defaults),
       };
     });
     return fallbackToDefault || incoming.length ? normalized : [];
   }
 
   function serializeSiteMenuItems(rawValue) {
-    return normalizeSiteMenuItems(rawValue, { fallbackToDefault: true });
+    return normalizeSiteMenuItems(rawValue, { fallbackToDefault: true }).map(item => ({
+      ...item, icon_path: helpers.siteMenuPaths[item.key],
+    }));
   }
 
   function serializeTenantForClient(tenant, extra = {}) {

@@ -1388,9 +1388,16 @@ async function animateProductCartFlight({ productId, comboId, origin, prepared, 
   prepared = prepared || prepareProductCartFlight(catalogImage);
   if (!prepared || !await prepared.ready || document.hidden) return;
   const { image } = prepared;
-  const destination = visibleRect(document.getElementById('shopNavCart'))
-    || visibleRect(document.getElementById('shopCartOpenDesktopBtn'))
-    || visibleRect(document.getElementById('shopCartHeaderTitle'));
+  const cart = document.getElementById('shopNavCart');
+  const icon = cart?.querySelector('.shop-catalog-cart > svg');
+  // The capsule may still be sliding in. Aim at the icon's resting position.
+  const iconRect = icon?.getBoundingClientRect();
+  const targetIcon = iconRect?.width > 0 && iconRect.height > 0;
+  const destination = targetIcon
+    ? { left: iconRect.left, top: cart.offsetTop + (cart.offsetHeight - iconRect.height) / 2,
+        width: iconRect.width, height: iconRect.height }
+    : visibleRect(cart) || visibleRect(document.getElementById('shopCartOpenDesktopBtn'))
+      || visibleRect(document.getElementById('shopCartHeaderTitle'));
   const originVisible = origin?.width > 0 && origin?.height > 0 && origin.bottom > 0
     && origin.top < window.innerHeight && origin.right > 0 && origin.left < window.innerWidth;
   const source = originVisible ? origin : visibleRect(catalogMedia);
@@ -1413,7 +1420,16 @@ async function animateProductCartFlight({ productId, comboId, origin, prepared, 
   image.style.transform = frames[0].transform;
   document.body.appendChild(image);
   const animation = image.animate(frames, { duration: 720, easing: 'cubic-bezier(.3,0,.65,1)', fill: 'forwards' });
-  animation.finished.then(() => image.remove(), () => image.remove());
+  animation.finished.then(() => {
+    image.remove();
+    if (!targetIcon || cart.hidden || !icon.getClientRects().length) return;
+    icon.animate([
+      { transform: 'translateY(0)' },
+      { transform: 'translateY(-5px)', offset: .38 },
+      { transform: 'translateY(1px)', offset: .78 },
+      { transform: 'translateY(0)' },
+    ], { duration: 290, easing: 'ease-out' });
+  }, () => image.remove());
 }
 
 function createQtyPill({

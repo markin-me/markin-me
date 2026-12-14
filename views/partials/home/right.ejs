@@ -1661,6 +1661,25 @@
           <div class="settings-list-title">Пункты меню на сайте</div>
         </div>
         <div class="settings-site-form settings-panel-scroll no-scrollbar">
+          <% for (const [menuKey, menuTitle, menuIcon] of [['catalog','Каталог','fa-th-large'], ['categories','Категории','fa-list'], ['my-subscription','Моя подписка','fa-crown'], ['support','Поддержка','fa-headset'], ['profile','Профиль','fa-user'], ['important-messages','Важные сообщения','fa-bell']]) { %>
+          <div class="settings-site-menu-item-row" data-site-menu-item="<%= menuKey %>">
+            <button class="settings-site-menu-icon-btn" type="button" data-site-menu-icon-btn aria-label="Загрузить иконку пункта <%= menuTitle %>">
+              <img class="settings-site-menu-icon-img hidden" data-site-menu-icon-img alt="" />
+              <i class="fas <%= menuIcon %>" data-site-menu-icon-default aria-hidden="true"></i>
+            </button>
+            <input class="hidden" type="file" data-site-menu-icon-input accept="image/png,image/webp,image/jpeg,image/svg+xml,image/*" />
+            <div class="settings-site-field settings-site-menu-title-field">
+              <div class="settings-site-menu-title-head">
+                <label class="field-label" for="settingsSiteMenu<%= menuKey %>Title">Название пункта <%= menuTitle %></label>
+                <label class="switch settings-site-menu-visible-switch" aria-label="Показывать пункт <%= menuTitle %>">
+                  <input class="switch-input" type="checkbox" data-site-menu-visible checked />
+                  <span class="switch-ui" aria-hidden="true"></span>
+                </label>
+              </div>
+              <input class="control" type="text" id="settingsSiteMenu<%= menuKey %>Title" value="<%= menuTitle %>" />
+            </div>
+          </div>
+          <% } %>
           <div class="settings-site-menu-item-row" data-site-menu-item="my-orders">
             <button class="settings-site-menu-icon-btn" type="button" data-site-menu-icon-btn aria-label="Загрузить иконку пункта Мои заказы">
               <img class="settings-site-menu-icon-img hidden" data-site-menu-icon-img alt="" />

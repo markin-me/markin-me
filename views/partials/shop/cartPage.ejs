@@ -1,6 +1,11 @@
 <section class="shop-cart-page hidden" id="shopCartPage" aria-label="Корзина">
   <header class="shop-page-header shop-cart-page-header" id="shopCartPageHeader">
     <div class="shop-cart-page-titlebar">
+      <% if (!pageClass.split(' ').includes('page-kso')) { %>
+        <button class="shop-page-header-btn" id="shopCartPageBack" type="button" aria-label="Назад в каталог">
+          <i class="fas fa-arrow-left" aria-hidden="true"></i>
+        </button>
+      <% } %>
       <strong>Корзина</strong>
       <button class="btn btn-icon shop-cart-header-clear" data-cart-clear type="button" aria-label="Очистить корзину" title="Очистить корзину">
         <i class="fas fa-trash-can" aria-hidden="true"></i>

@@ -1291,7 +1291,7 @@ async function renderShop(req, res) {
     const tenantId = tenantView && tenantView.id ? tenantView.id : 1;
     // This render contains public tenant configuration only, never a customer session.
     res.set('X-Shop-Shell', `v1:${tenantId}`);
-    res.render('pages/shop', { pageTitle, tenant: tenantView, tenantId });
+    res.render('pages/shop', { pageTitle, tenant: tenantView, tenantId, siteMenuPaths: helpers.siteMenuPaths });
   } catch (err) {
     console.error('Ошибка загрузки страницы:', err);
     res.status(500).send('Ошибка загрузки страницы');
