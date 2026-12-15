@@ -9431,14 +9431,15 @@
     if(node && state.importantMessageDraft)node.outerHTML=buildPromoPhoto(state.importantMessageDraft);
   }
   async function updatePromoPhoto(file,bonus=false){
-    const level=bonus==='level', referral=bonus==='referral';
+    const level=bonus==='level', referral=bonus==='referral', join=bonus==='join';
     const owner=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey && tab.type===(referral?'bonus-referral-card':level?'bonus-level':bonus?'bonus-settings-brand':'campaign-source'));
     const scope=bonus?bonusScope:promoScope,cache=scope();
     const id=level||referral?owner?.key:bonus?'bonus-cover':Number(owner?.id);
     if(!owner || importantMessagePhotoUploadingIds.has(id))return;
     if(!bonus){syncImportantMessageDraftFromForm();persistPromoDraft();}
-    const key=owner.key,imageUrl=referral?state.referralDesignDraft.image_url:level?state.bonusLevelEditorDraft.image_url:bonus?state.bonusDesignDraft.image_url:state.importantMessageDraft?.image_url;
-    const editor=referral?$('#bonusReferralPhotoEditor'):level?$('#bonusLevelPhotoEditor'):bonus?$('#bonusDesignEditor'):elImportantMessagesEditor;
+    const joinSetting=draft=>draft.bonusModalSettingsDraft.find(item=>item.key==='join');
+    const key=owner.key,imageUrl=join?joinSetting(state).imageUrl:referral?state.referralDesignDraft.image_url:level?state.bonusLevelEditorDraft.image_url:bonus?state.bonusDesignDraft.image_url:state.importantMessageDraft?.image_url;
+    const editor=join?$('#bonusJoinPhoto'):referral?$('#bonusReferralPhotoEditor'):level?$('#bonusLevelPhotoEditor'):bonus?$('#bonusDesignEditor'):elImportantMessagesEditor;
     importantMessagePhotoUploadingIds.add(id);
     if(level||referral)delete editor.dataset.photo;
     editor.querySelectorAll('.promo-photo-actions button').forEach(button=>button.disabled=true);
@@ -9448,16 +9449,18 @@
         const response=await fetch(imageUrl);if(!response.ok)throw new Error('PHOTO_READ_FAILED');
         const blob=await response.blob();file=new File([blob],'promo-photo',{type:blob.type});
       }
-      const cropped=await cropBannerCover(file,{aspectRatio:bonus?1:3/4,outputWidth:1200,title:referral?'Фото рефералов':level?'Фото уровня':bonus?'Фон бонусной программы':'Фото промо',cornerRadius:30});
+      const cropped=await cropBannerCover(file,{aspectRatio:bonus?1:3/4,outputWidth:1200,title:join?'Фото страницы вступления':referral?'Фото рефералов':level?'Фото уровня':bonus?'Фон бонусной программы':'Фото промо',cornerRadius:30});
       if(!cropped || cache.namespace!==scope().namespace || !tabsState.tabs.includes(owner))return;
       const uploaded=await uploadTenantAsset(referral?'referral_cover_image':bonus?'bonus_modal_image':'important_message_image',cropped);
       if(cache.namespace!==scope().namespace || !tabsState.tabs.includes(owner))return;
       if(bonus){
         if(tabsState.activeKey===key){
-          (referral?state.referralDesignDraft:level?state.bonusLevelEditorDraft:state.bonusDesignDraft).image_url=uploaded.url;
+          if(join)joinSetting(state).imageUrl=uploaded.url;
+          else (referral?state.referralDesignDraft:level?state.bonusLevelEditorDraft:state.bonusDesignDraft).image_url=uploaded.url;
           captureBonusDraft(owner);
         }else if(owner.draft){
-          (referral?owner.draft.referralDesignDraft:level?owner.draft:owner.draft.bonusDesignDraft).image_url=uploaded.url;
+          if(join)joinSetting(owner.draft).imageUrl=uploaded.url;
+          else (referral?owner.draft.referralDesignDraft:level?owner.draft:owner.draft.bonusDesignDraft).image_url=uploaded.url;
           void persistBonusTabs();
         }
         return;
@@ -11505,7 +11508,7 @@
 
   function renderBonusSettingsModalsTabContent() {
     if (!bonusSettingsModalsWrap) return;
-    const rows = getBonusModalSettingsSource();
+    const rows = getBonusModalSettingsSource().filter(row=>row.key!=='join');
     const isEditing = state.bonusSettingsEditing === true;
     bonusSettingsModalsWrap.innerHTML = `
       <div class="settings-site-form bonus-modal-settings-form">
@@ -13950,10 +13953,43 @@
     renderBonusLevelPhoto(current);
   }
 
+  const levelPreview = $('#bonusLevelChangePreview');
+  function getLevelPreviewSources(current) {
+    if (!current || current.accessType === 'paid') return {};
+    const levels = state.bonusLevels.filter(item => item.accessType !== 'paid' &&
+      (item.isActive !== false || item.id === current.id));
+    const index = levels.findIndex(item => item.id === current.id);
+    const position = index < 0 ? levels.length : index;
+    return { 'level-up': levels[position - 1], 'level-down': levels[position + 1] };
+  }
+
+  levelPreview?.addEventListener('click', event => {
+    const modalKey = event.target.closest('[data-change]')?.dataset.change;
+    if (!modalKey) return;
+    const level = getActiveBonusLevelForInfo();
+    const fromLevel = getLevelPreviewSources(level)[modalKey];
+    if (!fromLevel) return;
+    const setting = getBonusModalSettingsSource(state.bonusModalSettings).find(item => item.key === modalKey);
+    window.SharedMarketingBanner.openBonusModal({
+      modalKey, level, fromLevel, title: setting.title, description: setting.description,
+      totalRewardBonusAmount: level.rewardBonusAmount
+    });
+  });
+
   function renderBonusLevelPhoto(current, referral=false) {
     const host=$(referral?'#bonusReferralPhotoEditor':'#bonusLevelPhotoEditor');
     if(!host || !current)return;
     const busy=importantMessagePhotoUploadingIds.has(tabsState.activeKey);
+    if (!referral && levelPreview && (levelPreview.levels !== state.bonusLevels ||
+        levelPreview.levelId !== current.id || levelPreview.busy !== busy || levelPreview.accessType !== current.accessType)) {
+      Object.assign(levelPreview, { levels: state.bonusLevels, levelId: current.id, busy, accessType: current.accessType });
+      const sources = getLevelPreviewSources(current);
+      levelPreview.hidden = !sources['level-up'] && !sources['level-down'];
+      for (const button of levelPreview.querySelectorAll('[data-change]')) {
+        button.hidden = !sources[button.dataset.change];
+        button.disabled = busy;
+      }
+    }
     const key=JSON.stringify([current.id,current.image_url,busy]);
     if(host.dataset.photo===key)return;
     host.dataset.photo=key;
@@ -14354,6 +14390,16 @@
     const editor=$('#bonusDesignEditor'), design=state.bonusDesignDraft;
     if(!editor || !design)return;
     if(photo){
+      const setting=state.bonusModalSettingsDraft.find(item=>item.key==='join');
+      if(setting){
+        const page=design.join_page ||= {};
+        $('#bonusJoinPhoto').innerHTML=buildPromoPhoto({image_url:setting.imageUrl},'Фото страницы вступления');
+        for(const input of editor.querySelectorAll('[data-join-design],[data-join-field]')){
+          const value=input.dataset.joinField?setting[input.dataset.joinField]:page[input.dataset.joinDesign];
+          if(input.type==='checkbox')input.checked=value!==false;
+          else input.value=value ?? window.SharedMarketingBanner.joinDefaults[input.dataset.joinDesign] ?? '';
+        }
+      }
       editor.querySelector('[data-bonus-photo]').innerHTML=buildPromoPhoto(design,'Фон бонусной программы');
       for(const input of editor.querySelectorAll('[data-design]')){
         if(input.type==='checkbox')input.checked=design[input.dataset.design]!==false;
@@ -14368,14 +14414,40 @@
   }
 
   const designEditor=$('#bonusDesignEditor');
+  designEditor?.addEventListener('click',event=>{
+    const tab=event.target.closest('[data-design-tab]');
+    if(tab){
+      for(const button of designEditor.querySelectorAll('[data-design-tab]'))button.setAttribute('aria-pressed',String(button===tab));
+      for(const panel of designEditor.querySelectorAll('[data-design-panel]'))panel.hidden=panel.dataset.designPanel!==tab.dataset.designTab;
+    }
+    if(event.target.closest('[data-join-preview]')){
+      const levels=state.bonusLevels.filter(level=>level.isActive!==false);
+      const setting=state.bonusModalSettingsDraft.find(item=>item.key==='join');
+      const content=window.SharedMarketingBanner.createBonusJoinPage({
+        setting, design:state.bonusDesignDraft.join_page, levels,
+        points:state.bonusPointAmountDraft, rubles:state.bonusRubleAmountDraft
+      });
+      void window.SharedProductDetails.open({presentation:true,storefrontPreview:createMarketingStorefrontPreview(),title:setting.title,content});
+    }
+  });
   designEditor?.addEventListener('input',event=>{
+    const {joinField,joinDesign}=event.target.dataset;
+    if(joinField || joinDesign){
+      const value=event.target.type==='checkbox'?event.target.checked:event.target.value;
+      if(joinField)updateBonusModalSetting('join',{[joinField]:value});
+      else {
+        state.bonusDesignDraft.join_page[joinDesign]=value;
+        scheduleBonusDraft();
+      }
+      return;
+    }
     const key=event.target.dataset.design;
     if(!key)return;
     const input=event.target;
     state.bonusDesignDraft[key]=input.type==='checkbox'?input.checked:input.type==='range'?input.valueAsNumber:input.value;
     renderBonusDesign();
   });
-  for(const [editor,kind] of [[designEditor,true],[$('#bonusReferralPhotoEditor'),'referral'],[$('#bonusLevelPhotoEditor'),'level']]){
+  for(const [editor,kind] of [[designEditor?.querySelector('[data-design-panel="card"]'),true],[$('#bonusJoinPhoto'),'join'],[$('#bonusReferralPhotoEditor'),'referral'],[$('#bonusLevelPhotoEditor'),'level']]){
     editor?.addEventListener('change',event=>{
       if(!event.target.matches('[data-promo-photo]'))return;
       const file=event.target.files?.[0];
@@ -14386,7 +14458,10 @@
       if(event.target.closest('[data-promo-photo-replace]'))editor.querySelector('[data-promo-photo]').click();
       if(event.target.closest('[data-promo-photo-crop]'))void updatePromoPhoto(null,kind);
       if(event.target.closest('[data-promo-photo-remove]')){
-        if(kind==='referral'){
+        if(kind==='join'){
+          updateBonusModalSetting('join',{imageUrl:''});
+          renderBonusDesign(true);
+        } else if(kind==='referral'){
           state.referralDesignDraft.image_url=null;
           renderBonusLevelPhoto(state.referralDesignDraft,true);
         } else if(kind==='level')applyBonusLevelEditorDraftPatch({image_url:null});

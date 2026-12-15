@@ -675,5 +675,297 @@
     return key === 'telegram' ? '<i class="fab fa-telegram" style="color:#229ed9" aria-hidden="true"></i>' : '<i class="fas fa-globe" aria-hidden="true"></i>';
   }
 
-  window.SharedMarketingBanner=Object.freeze({referralIcon,applyBonusDesign,promoScratchHtml,ScratchPromoCode,createActionButton,createSubscriptionContent,createContent,actionFor,buildPromoContent,syncPromoHeader,bindPromoScroll,openStoryReply,createCollectionContent,resolveCategoryGroups,formatCount,syncEngagement,createEngagement});
+  const joinDefaults=Object.freeze({
+    background_color:'#ffffff',title_color:'#171b28',description_color:'#505866',
+    button_color:'#ff7518',button_text_color:'#ffffff',button_text:'Вступить в программу'
+  });
+
+  function openBonusModal(options, html) {
+    document.querySelectorAll(".shop-bonus-program-modal-overlay").forEach(node=>node.remove());
+    const overlay = document.createElement("div");
+    overlay.className = "shop-bonus-program-modal-overlay";
+    if (html) overlay.innerHTML = html;
+    else {
+      const {level, modalKey, title, description, fromLevel, totalRewardBonusAmount, detailsHtml} = options;
+      const up = modalKey === 'level-up';
+      const reward = up ? Number(totalRewardBonusAmount || 0) : 0;
+      const percent = value => Number(value || 0).toLocaleString('ru-RU')+'%';
+      const metrics = [
+        ['Кешбэк',percent(level.cashback_percent ?? level.cashbackPercent)],
+        ['Списание',percent(level.redeem_percent ?? level.redeemPercent)]
+      ];
+      const favorite = level.favorite_categories_bonus_percent ?? level.favoriteCategoriesBonusPercent;
+      if (favorite>0 && (level.favorite_categories_limit ?? level.favoriteCategoriesLimit)>0)
+        metrics.push(['Любимые категории','+'+percent(favorite)]);
+      overlay.innerHTML=`
+        <div class="shop-bonus-program-modal bonus-change" role="dialog" aria-modal="true" aria-label="${escape(title)}">
+          <button type="button" class="bonus-change-close" aria-label="Закрыть"><i class="fas fa-xmark"></i></button>
+          <div class="bonus-change-panel">
+            <div class="bonus-change-content">
+              <strong class="bonus-change-title">${escape(title)}</strong>
+              <div class="bonus-change-path">${escape(fromLevel.title)} <i class="fas fa-arrow-${up?'up':'down'}"></i> <b>${escape(level.title)}</b></div>
+              ${description?'<p>'+escape(description)+'</p>':''}
+              <div class="bonus-change-stats">${metrics.map(([label,value])=>'<div><b>'+value+'</b>'+label+'</div>').join('')}</div>
+              ${reward>0?'<div class="bonus-change-reward"><i class="fas fa-gift"></i> Бонусы за повышение <b>+'+reward.toLocaleString('ru-RU')+'</b></div>':''}
+              ${detailsHtml || ''}
+            </div>
+            <div class="bonus-change-error" role="alert"></div>
+            <button type="button" class="shop-bonus-program-modal-confirm">${up?'Отлично!':'Понятно'}</button>
+          </div>
+        </div>`;
+      const card=overlay.firstElementChild;
+      if(level.image_url)card.style.backgroundImage='url('+JSON.stringify(level.image_url)+')';
+      card.style.backgroundColor=level.main_color || level.mainColor || '#f5d4ab';
+    }
+    const surface = overlay.querySelector(".shop-bonus-program-modal");
+    const closeBonusModal = (onClosed) => {
+      const finish = () => { overlay.remove(); onClosed?.(); };
+      if (!window.AppModal?.animateClose(surface, { backdrop: overlay, onFinish: finish })) finish();
+    };
+    const confirmBtn = overlay.querySelector(".shop-bonus-program-modal-confirm");
+    const closeBtn = overlay.querySelector(".bonus-change-close");
+    closeBtn?.addEventListener("click", () => confirmBtn.click());
+    const cancelBtn = overlay.querySelector(".shop-bonus-program-modal-cancel");
+    const detailsToggle = overlay.querySelector("[data-bonus-modal-details-toggle]");
+    const detailsList = overlay.querySelector("[data-bonus-modal-details-list]");
+    detailsToggle?.addEventListener("click", () => {
+      const expanded = detailsToggle.getAttribute("aria-expanded") === "true";
+      detailsToggle.setAttribute("aria-expanded", expanded ? "false" : "true");
+      if (detailsList) detailsList.hidden = expanded;
+    });
+    confirmBtn?.addEventListener("click", async () => {
+      if (confirmBtn.disabled) return;
+      confirmBtn.disabled = true;
+      try {
+        if (typeof options.onConfirm === "function") {
+          const shouldClose = await options.onConfirm(overlay);
+          if (shouldClose === false) return;
+        }
+        closeBonusModal();
+      } catch (error) {
+        if (!options.level || !overlay.querySelector(".bonus-change-error")) throw error;
+        console.error("Ошибка подтверждения уведомления", error);
+        overlay.querySelector(".bonus-change-error").textContent = "Не удалось подтвердить. Попробуйте ещё раз.";
+      } finally {
+        if (document.body.contains(overlay) && !surface.inert) confirmBtn.disabled = false;
+      }
+    });
+    cancelBtn?.addEventListener("click", () => {
+      closeBonusModal(options.onCancel);
+    });
+    document.body.appendChild(overlay);
+    window.AppModal?.animateOpen(surface, { backdrop: overlay });
+    closeBtn?.focus({preventScroll:true});
+    return overlay;
+  }
+
+  function renderBonusCarousel(wrap, levels, selectedId, onSelect) {
+    wrap.innerHTML = `
+      <div class="shop-bonus-cards-carousel">
+        <div class="bonus-level-caption" data-level-title></div>
+        ${levels.length>1?'<div class="bonus-level-dots" aria-hidden="true">'+levels.map(()=>'<span></span>').join('')+'</div>':''}
+        <button class="shop-bonus-cards-carousel__arrow shop-bonus-cards-carousel__arrow--prev" type="button" aria-label="Предыдущий уровень">
+          <i class="fas fa-chevron-left" aria-hidden="true"></i>
+        </button>
+        <div class="shop-bonus-cards-carousel__track" data-bonus-cards-track>
+          ${levels.map((level) => `
+            <div class="shop-bonus-cards-carousel__slide">
+              ${level.image_url ? `<img loading="lazy" src="${escape(level.image_url)}" alt="${escape(level.title)}">` : `<strong>${escape(level.title)}</strong>`}
+            </div>
+          `).join("")}
+        </div>
+        <button class="shop-bonus-cards-carousel__arrow shop-bonus-cards-carousel__arrow--next" type="button" aria-label="Следующий уровень">
+          <i class="fas fa-chevron-right" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div class="bonus-level-details">
+        <div class="bonus-level-metrics" data-level-metrics></div>
+        <div class="bonus-level-terms"></div>
+        <div class="shop-bonus-cards-conditions-host" data-bonus-cards-conditions-host></div>
+      </div>
+    `;
+
+    const track = wrap.querySelector("[data-bonus-cards-track]");
+    const initialLevelId = Number(wrap.dataset.selectedLevel || selectedId || 0);
+    const initialIndex = initialLevelId > 0
+      ? Math.max(0, levels.findIndex((level) => Number(level?.id || 0) === initialLevelId))
+      : 0;
+    let activeIndex = initialIndex;
+    let scrollTimer = null;
+    const getActiveIndex = () => {
+      if (!track) return 0;
+      const slides = Array.from(track.querySelectorAll(".shop-bonus-cards-carousel__slide"));
+      if (!slides.length) return 0;
+      const trackRect = track.getBoundingClientRect();
+      const center = trackRect.left + trackRect.width / 2;
+      let bestIndex = 0;
+      let bestDistance = Infinity;
+      slides.forEach((slide, index) => {
+        const rect = slide.getBoundingClientRect();
+        const slideCenter = rect.left + rect.width / 2;
+        const distance = Math.abs(slideCenter - center);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          bestIndex = index;
+        }
+      });
+      return bestIndex;
+    };
+    const syncActiveAdvantages = () => {
+      if (!track.isConnected) return;
+      const nextIndex = getActiveIndex();
+      if (nextIndex === activeIndex) return;
+      activeIndex = nextIndex;
+      onSelect(activeIndex);
+    };
+    const scrollToStep = (direction) => {
+      if (!track) return;
+      const firstSlide = track.querySelector(".shop-bonus-cards-carousel__slide");
+      const step = firstSlide ? firstSlide.getBoundingClientRect().width : track.clientWidth;
+      track.scrollBy({
+        left: direction * Math.max(1, step),
+        behavior: document.body?.classList.contains("page-kso") ? "auto" : "smooth",
+      });
+    };
+    const scrollToIndex = (index) => {
+      if (!track) return;
+      const slides = Array.from(track.querySelectorAll(".shop-bonus-cards-carousel__slide"));
+      const slide = slides[Math.max(0, Math.min(slides.length - 1, Number(index || 0)))];
+      if (!slide) return;
+      const left = slide.offsetLeft - Math.max(0, (track.clientWidth - slide.clientWidth) / 2);
+      track.scrollTo({ left: Math.max(0, left), behavior: "auto" });
+    };
+    wrap.querySelector(".shop-bonus-cards-carousel__arrow--prev")?.addEventListener("click", () => scrollToStep(-1));
+    wrap.querySelector(".shop-bonus-cards-carousel__arrow--next")?.addEventListener("click", () => scrollToStep(1));
+    track?.addEventListener("scroll", () => {
+      if (scrollTimer) clearTimeout(scrollTimer);
+      scrollTimer = setTimeout(syncActiveAdvantages, 90);
+    }, { passive: true });
+    requestAnimationFrame(() => scrollToIndex(activeIndex));
+    onSelect(activeIndex);
+  }
+
+  function showBonusLevel(wrap, level, index, current, formatShopBonusPercent){
+    wrap.querySelectorAll('.bonus-level-dots span').forEach((dot,i)=>dot.classList.toggle('active',i===index));
+    const caption = wrap.querySelector('[data-level-title]');
+    caption.textContent = current ? 'Твой '+level.title : level.title;
+    caption.classList.toggle('is-current',!!current);
+    const metrics = [
+      ['bolt',formatShopBonusPercent(level.cashback_percent ?? level.cashbackPercent),'Кэшбек баллами'],
+      ['percent',formatShopBonusPercent(level.redeem_percent ?? level.redeemPercent),'Списание бонусами'],
+      ['heart',Number(level.favorite_categories_limit ?? level.favoriteCategoriesLimit ?? 0),'Любимые категории',Number(level.favorite_categories_bonus_percent ?? level.favoriteCategoriesBonusPercent ?? 0)]
+    ];
+    wrap.querySelector('[data-level-metrics]').innerHTML = metrics.map(([icon,value,label,rate]) =>
+      `<div><strong>${escape(String(value))}<i class="fas fa-${icon}" aria-hidden="true"></i></strong>${label}${rate > 0 ? '<small>+'+formatShopBonusPercent(rate)+'</small>' : ''}</div>`
+    ).join('');
+    const duration=(value,unit)=>new Intl.NumberFormat('ru-RU',{style:'unit',unit:unit.slice(0,-1),unitDisplay:'long'}).format(value);
+    const delay=level.activation_delay_value ?? level.activationDelayValue;
+    const delayUnit=level.activation_delay_unit ?? level.activationDelayUnit;
+    const lifetime=level.lifetime_value ?? level.lifetimeValue;
+    const unit=level.lifetime_unit ?? level.lifetimeUnit;
+    const terms=wrap.querySelector('.bonus-level-terms');
+    const activation=delay>0 && ['hours','days'].includes(delayUnit)?'Через '+duration(delay,delayUnit):'Сразу';
+    const expires=lifetime>0 && ['hours','days','months'].includes(unit)?duration(lifetime,unit):'Бессрочно';
+    terms.innerHTML='<div>Активация бонусов <b>'+activation+'</b></div><div>Срок действия бонусов <b>'+expires+'</b></div>';
+  }
+
+  function createBonusJoinPage({setting={},design,levels,points,rubles,onConfirm,onLevels}){
+    const page=document.createElement('div');
+    page.className='bonus-join-page';
+    const d={...joinDefaults,...design};
+    for(const key of Object.keys(joinDefaults)){
+      if(key.endsWith('_color'))page.style.setProperty('--join-'+key,d[key]);
+    }
+    const number=value=>Number(value || 0).toLocaleString('ru-RU');
+    const rows=levels.filter(item=>(item.access_type ?? item.accessType)!=='paid');
+    const level=rows.find(item=>(item.access_type ?? item.accessType)==='join') || rows[0] || {};
+    const reward=level.reward_bonus_amount ?? level.rewardBonusAmount;
+    const cashback=item=>item.cashback_percent ?? item.cashbackPercent;
+    const redeem=item=>item.redeem_percent ?? item.redeemPercent;
+    const image=setting.image_url || setting.imageUrl;
+    const rate=points>0 && rubles>0?rubles/points:0;
+    const price=value=>value.toLocaleString('ru-RU',{minimumFractionDigits:Number.isInteger(value)?0:2,maximumFractionDigits:6})+' ₽';
+    const title=(setting.title || '').trim() || 'Присоединение к программе';
+    function requirements(item){
+      if((item.access_type ?? item.accessType)!=='conditions')return '';
+      const targets=[
+        ['Сумма заказов',item.requirement_amount ?? item.requirementAmount,' ₽'],
+        ['Заказы',item.requirement_orders ?? item.requirementOrders],
+        ['Приглашённые друзья',item.requirement_referrals ?? item.requirementReferrals],
+        ['Начислено бонусов',item.requirement_bonus_accrued ?? item.requirementBonusAccrued],
+        ['Списано бонусов',item.requirement_bonus_redeemed ?? item.requirementBonusRedeemed]
+      ].filter(([,amount])=>amount>0);
+      if(!targets.length)return '';
+      const count=Math.min(targets.length,Math.max(1,Number(item.requirement_match_count ?? item.requirementMatchCount ?? 1)));
+      const period=item.requirement_period_days ?? item.requirementPeriodDays;
+      return '<b>Условия перехода</b><br>Выполните '+count+' из '+targets.length+(period>0?' за '+number(period)+' дн.':'')+
+        targets.map(([label,amount,unit=''])=>'<br>'+label+' · '+number(amount)+unit).join('');
+    }
+    const stats=[
+      d.show_cashback!==false && cashback(level)>0 && ['Кешбэк',number(cashback(level))+'%'],
+      d.show_redeem!==false && redeem(level)>0 && ['Оплата бонусами','до '+number(redeem(level))+'%']
+    ].filter(Boolean);
+    page.innerHTML=`
+      ${image?'<img class="bonus-join-photo" alt="">':''}
+      ${onLevels?'':'<div class="bonus-join-header"><span>'+escape(title)+'</span></div>'}
+      <div class="bonus-join-scroll">
+        <div class="bonus-join-cover"></div>
+        <section class="bonus-join-sheet">
+          <div class="bonus-join-info">
+          <h2>${escape(title)}</h2>
+          ${setting.description?'<p>'+escape(setting.description)+'</p>':''}
+          ${d.show_reward!==false && reward>0?`<div class="bonus-join-gift"><i class="fas fa-gift"></i> Бонусы за вступление <b>+${number(reward)}</b></div>`:''}
+          ${stats.length?`<div class="bonus-join-stats">${stats.map(([title,value])=>`<div><b>${value}</b>${title}</div>`).join('')}</div>`:''}
+          ${rate?'<div class="bonus-join-rate">Стоимость бонуса <b>1 бонус = '+price(rate)+'</b></div>':''}
+          ${d.show_levels!==false && rows.length?'<button class="bonus-join-levels" type="button">Уровни программы <i class="fas fa-chevron-right"></i></button>':''}
+          </div>
+        </section>
+      </div>
+      <div class="bonus-join-footer">
+        <button type="button" class="bonus-join-action" ${onConfirm?'':'disabled'}>${escape(d.button_text.trim() || joinDefaults.button_text)}</button>
+      </div>`;
+    if(image)page.querySelector('img').src=image;
+    const header=page.querySelector('.bonus-join-header');
+    const scroll=page.querySelector('.bonus-join-scroll');
+    const heading=scroll.querySelector('h2');
+    const open=page.querySelector('.bonus-join-levels');
+    let navigate;
+    page.setNavigationHandler=handler=>{navigate=handler;};
+    const getHeader=()=>header || page.closest('#appModal,#shopBonusProgramPage')?.querySelector('.app-modal-header,.shop-bonus-program-page-header');
+    scroll.onscroll=()=>syncPromoHeader(getHeader(),null,heading);
+    page.onscroll=scroll.onscroll;
+    if(open)open.onclick=()=>{
+      const wrap=document.createElement('div');
+      wrap.className='shop-bonus-level-list bonus-join-viewer';
+      if(onLevels){
+        onLevels(wrap);
+      }else{
+        page.append(wrap);
+        page.classList.add('viewing-levels');
+        header.firstChild.textContent='Уровни программы';
+        navigate?.(()=>{
+          wrap.remove();
+          page.classList.remove('viewing-levels');
+          header.firstChild.textContent=title;
+          scroll.onscroll();
+          navigate(null);
+          open.focus({preventScroll:true});
+        });
+      }
+      renderBonusCarousel(wrap,rows,level.id,index=>{
+        const selected=rows[index];
+        showBonusLevel(wrap,selected,index,false,value=>number(value)+'%');
+        const host=wrap.querySelector('[data-bonus-cards-conditions-host]');
+        host.innerHTML=requirements(selected);
+        host.hidden=!host.innerHTML;
+      });
+      const marker=wrap.querySelector('.bonus-level-metrics');
+      wrap.onscroll=()=>syncPromoHeader(header || wrap.closest('#appModal,#shopBonusProgramPage')?.querySelector('.app-modal-header,.shop-bonus-program-page-header'),null,marker);
+      wrap.onscroll();
+    };
+    if(onConfirm)page.querySelector('.bonus-join-action').onclick=onConfirm;
+    return page;
+  }
+
+  window.SharedMarketingBanner=Object.freeze({openBonusModal,renderBonusCarousel,showBonusLevel,joinDefaults,createBonusJoinPage,referralIcon,applyBonusDesign,promoScratchHtml,ScratchPromoCode,createActionButton,createSubscriptionContent,createContent,actionFor,buildPromoContent,syncPromoHeader,bindPromoScroll,openStoryReply,createCollectionContent,resolveCategoryGroups,formatCount,syncEngagement,createEngagement});
 })(window);

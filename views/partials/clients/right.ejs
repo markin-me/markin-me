@@ -479,6 +479,28 @@
     <div id="bonusSettingsBrandWrap" class="banner-settings-panel hidden">
       <section id="bonusDesignEditor" class="bonus-tariff-settings-card">
         <h3>Оформление бонусной программы</h3>
+        <div class="bonus-design-tabs">
+          <button type="button" aria-pressed="true" data-design-tab="card">Карточка бонусов</button>
+          <button type="button" aria-pressed="false" data-design-tab="join">Вступление</button>
+        </div>
+        <div data-design-panel="join" hidden>
+          <label class="switch"><input class="switch-input" type="checkbox" data-join-field="enabled"><span class="switch-ui"></span>Показывать страницу</label>
+          <div id="bonusJoinPhoto"></div>
+          <label>Заголовок<input class="control" data-join-field="title"></label>
+          <label>Описание<textarea class="control" rows="3" data-join-field="description"></textarea></label>
+          <label class="switch"><input class="switch-input" type="checkbox" data-join-design="show_reward"><span class="switch-ui"></span>Показывать подарок</label>
+          <label class="switch"><input class="switch-input" type="checkbox" data-join-design="show_cashback"><span class="switch-ui"></span>Показывать кешбэк</label>
+          <label class="switch"><input class="switch-input" type="checkbox" data-join-design="show_redeem"><span class="switch-ui"></span>Показывать списание</label>
+          <label class="switch"><input class="switch-input" type="checkbox" data-join-design="show_levels"><span class="switch-ui"></span>Показывать уровни</label>
+          <label>Фон нижнего блока<input type="color" data-join-design="background_color"></label>
+          <label>Цвет заголовка<input type="color" data-join-design="title_color"></label>
+          <label>Цвет описания<input type="color" data-join-design="description_color"></label>
+          <label>Цвет кнопки<input type="color" data-join-design="button_color"></label>
+          <label>Текст на кнопке<input type="color" data-join-design="button_text_color"></label>
+          <label>Текст кнопки<input class="control" maxlength="60" data-join-design="button_text"></label>
+          <button type="button" class="btn" data-join-preview><i class="fas fa-eye"></i> Предпросмотр</button>
+        </div>
+        <div data-design-panel="card">
         <div data-bonus-photo></div>
         <div class="bonus-design-preview">
           <strong data-bonus-preview-title></strong>
@@ -508,6 +530,7 @@
         <label>Цвет блока кэшбэка<input type="color" data-design="cashback_color"></label>
         <label>Текст и иконка кэшбэка<input type="color" data-design="cashback_text_color"></label>
         <label>Непрозрачность кэшбэка<input type="range" min="0" max="100" data-design="cashback_opacity"><output></output></label>
+        </div>
       </section>
       <div class="bonus-tariff-settings-grid">
         <!-- Base Tariff Section -->
@@ -1711,6 +1734,10 @@
           autocomplete="off"></textarea>
       </div>
       <div id="bonusLevelPhotoEditor"></div>
+      <div id="bonusLevelChangePreview" hidden>
+        <button type="button" class="btn" data-change="level-up"><i class="fas fa-eye"></i> Повышение</button>
+        <button type="button" class="btn" data-change="level-down"><i class="fas fa-eye"></i> Понижение</button>
+      </div>
 
       <div class="bonus-level-rules-wrap" id="bonusLevelRulesWrap">
         <div class="bonus-level-access-wrap">

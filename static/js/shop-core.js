@@ -1415,7 +1415,6 @@
       if (typeof options.onConfirm === "function") void options.onConfirm();
       return;
     }
-    document.querySelectorAll(".shop-bonus-program-modal-overlay").forEach((node) => node.remove());
     const level = options.level || options.toLevel || getHomeBonusFirstLevel(state.homeBonusConfig);
     const title = String(setting?.title || options.title || "").trim() || (
       modalKey === "level-up" ? "\u041f\u043e\u0432\u044b\u0448\u0435\u043d\u0438\u0435 \u0443\u0440\u043e\u0432\u043d\u044f"
@@ -1423,27 +1422,22 @@
           : "\u041f\u0440\u0438\u0441\u043e\u0435\u0434\u0438\u043d\u0435\u043d\u0438\u0435 \u043a \u043f\u0440\u043e\u0433\u0440\u0430\u043c\u043c\u0435"
     );
     const description = String(setting?.description || options.description || "").trim();
+    if (options.joinPage) return openBonusJoinPage(options, { ...setting, title, description });
     const customContentHtml = String(options.customContentHtml || "");
     const confirmText = String(options.confirmText || "").trim() || "Подтвердить";
     const cancelText = String(options.cancelText || "").trim();
-    const fromTitle = String(options.fromLevel?.title || options.fromLevelTitle || "").trim();
-    const toTitle = String(options.toLevel?.title || level?.title || options.toLevelTitle || "").trim();
-    const transitionHtml = (modalKey === "level-up" || modalKey === "level-down") && (fromTitle || toTitle)
-      ? `<div class="shop-bonus-program-modal-transition">
-          <span>${escapeHtml(fromTitle || "\u0423\u0440\u043e\u0432\u0435\u043d\u044c")}</span>
-          <i class="fas ${modalKey === "level-down" ? "fa-arrow-down" : "fa-arrow-right"}" aria-hidden="true"></i>
-          <span>${escapeHtml(toTitle || "\u0423\u0440\u043e\u0432\u0435\u043d\u044c")}</span>
-        </div>`
-      : "";
-    const overlay = document.createElement("div");
-    overlay.className = "shop-bonus-program-modal-overlay";
-    overlay.innerHTML = `
+    if (modalKey === "level-up" || modalKey === "level-down") {
+      return window.SharedMarketingBanner.openBonusModal({
+        ...options, title, description, level,
+        detailsHtml: buildShopBonusProgramModalDetailsHtml(options.levelSteps),
+      });
+    }
+    const html = `
       <div class="shop-bonus-program-modal" role="dialog" aria-modal="true">
         ${options.showImage === false ? "" : `<div class="shop-bonus-program-modal-image">${buildShopBonusProgramModalImageHtml(setting, modalKey)}</div>`}
         <div class="shop-bonus-program-modal-title">${escapeHtml(title)}</div>
         ${description ? `<div class="shop-bonus-program-modal-description">${escapeHtml(description)}</div>` : ""}
         ${customContentHtml}
-        ${transitionHtml}
         ${options.showStats === false ? "" : buildShopBonusProgramModalStatsHtml(level, options)}
         ${options.showDetails === false ? "" : buildShopBonusProgramModalDetailsHtml(options.levelSteps)}
         <div class="shop-bonus-program-modal-actions">
@@ -1452,38 +1446,7 @@
         </div>
       </div>
     `;
-    const closeBonusModal = (onClosed) => {
-      const finish = () => { overlay.remove(); onClosed?.(); };
-      if (!window.AppModal?.animateClose(overlay.querySelector(".shop-bonus-program-modal"), { backdrop: overlay, onFinish: finish })) finish();
-    };
-    const confirmBtn = overlay.querySelector(".shop-bonus-program-modal-confirm");
-    const cancelBtn = overlay.querySelector(".shop-bonus-program-modal-cancel");
-    const detailsToggle = overlay.querySelector("[data-bonus-modal-details-toggle]");
-    const detailsList = overlay.querySelector("[data-bonus-modal-details-list]");
-    detailsToggle?.addEventListener("click", () => {
-      const expanded = detailsToggle.getAttribute("aria-expanded") === "true";
-      detailsToggle.setAttribute("aria-expanded", expanded ? "false" : "true");
-      if (detailsList) detailsList.hidden = expanded;
-    });
-    confirmBtn?.addEventListener("click", async () => {
-      if (confirmBtn.disabled) return;
-      confirmBtn.disabled = true;
-      try {
-        if (typeof options.onConfirm === "function") {
-          const shouldClose = await options.onConfirm(overlay);
-          if (shouldClose === false) return;
-        }
-        closeBonusModal();
-      } finally {
-        if (document.body.contains(overlay)) confirmBtn.disabled = false;
-      }
-    });
-    cancelBtn?.addEventListener("click", () => {
-      closeBonusModal(options.onCancel);
-    });
-    document.body.appendChild(overlay);
-    window.AppModal?.animateOpen(overlay.querySelector(".shop-bonus-program-modal"), { backdrop: overlay });
-    return overlay;
+    return window.SharedMarketingBanner.openBonusModal(options, html);
   }
 
   function maybeShowPendingBonusModalEvent() {
@@ -2368,17 +2331,7 @@
       : null;
     const current = baseLevel && Number(level.id) === baseLevelId && !data.account?.is_guest && !data.account?.privacy_restricted;
     wrap.dataset.selectedLevel = level.id;
-    const caption = wrap.querySelector('[data-level-title]');
-    caption.textContent = current ? 'Твой '+level.title : level.title;
-    caption.classList.toggle('is-current',!!current);
-    const metrics = [
-      ['bolt',formatShopBonusPercent(level.cashback_percent),'Кэшбек баллами'],
-      ['percent',formatShopBonusPercent(level.redeem_percent),'Списание бонусами'],
-      ['heart',Number(level.favorite_categories_limit || 0),'Любимые категории',Number(level.favorite_categories_bonus_percent || 0)]
-    ];
-    wrap.querySelector('[data-level-metrics]').innerHTML = metrics.map(([icon,value,label,rate]) =>
-      `<div><strong>${escapeHtml(String(value))}<i class="fas fa-${icon}" aria-hidden="true"></i></strong>${label}${rate > 0 ? '<small>+'+formatShopBonusPercent(rate)+'</small>' : ''}</div>`
-    ).join('');
+    window.SharedMarketingBanner.showBonusLevel(wrap, level, index, current, formatShopBonusPercent);
     const next = current && levels[index+1];
     const passed = baseLevel && isHomeBonusJoined(data) && index < levels.indexOf(baseLevel) && level.access_type === 'conditions';
     const target = next || level;
@@ -2416,87 +2369,8 @@
       if (modalTitle) modalTitle.textContent = data.settings.bonus_program_name;
     }
 
-    wrap.innerHTML = `
-      <div class="shop-bonus-cards-carousel">
-        <div class="bonus-level-caption" data-level-title></div>
-        <button class="shop-bonus-cards-carousel__arrow shop-bonus-cards-carousel__arrow--prev" type="button" aria-label="Предыдущий уровень">
-          <i class="fas fa-chevron-left" aria-hidden="true"></i>
-        </button>
-        <div class="shop-bonus-cards-carousel__track" data-bonus-cards-track>
-          ${levels.map((level) => `
-            <div class="shop-bonus-cards-carousel__slide">
-              ${level.image_url ? `<img loading="lazy" src="${escapeHtml(level.image_url)}" alt="${escapeHtml(level.title)}">` : `<strong>${escapeHtml(level.title)}</strong>`}
-            </div>
-          `).join("")}
-        </div>
-        <button class="shop-bonus-cards-carousel__arrow shop-bonus-cards-carousel__arrow--next" type="button" aria-label="Следующий уровень">
-          <i class="fas fa-chevron-right" aria-hidden="true"></i>
-        </button>
-      </div>
-      <div class="bonus-level-details">
-        <div class="bonus-level-metrics" data-level-metrics></div>
-        <div class="shop-bonus-cards-conditions-host" data-bonus-cards-conditions-host></div>
-      </div>
-    `;
-
-    const track = wrap.querySelector("[data-bonus-cards-track]");
-    const initialLevelId = Number(wrap.dataset.selectedLevel || options.initialLevelId || data.account?.level_id || 0);
-    const initialIndex = initialLevelId > 0
-      ? Math.max(0, levels.findIndex((level) => Number(level?.id || 0) === initialLevelId))
-      : 0;
-    let activeIndex = initialIndex;
-    let scrollTimer = null;
-    const getActiveIndex = () => {
-      if (!track) return 0;
-      const slides = Array.from(track.querySelectorAll(".shop-bonus-cards-carousel__slide"));
-      if (!slides.length) return 0;
-      const trackRect = track.getBoundingClientRect();
-      const center = trackRect.left + trackRect.width / 2;
-      let bestIndex = 0;
-      let bestDistance = Infinity;
-      slides.forEach((slide, index) => {
-        const rect = slide.getBoundingClientRect();
-        const slideCenter = rect.left + rect.width / 2;
-        const distance = Math.abs(slideCenter - center);
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          bestIndex = index;
-        }
-      });
-      return bestIndex;
-    };
-    const syncActiveAdvantages = () => {
-      if (!track.isConnected) return;
-      const nextIndex = getActiveIndex();
-      if (nextIndex === activeIndex) return;
-      activeIndex = nextIndex;
-      updateBonusCardsSheetAdvantages(wrap, levels, activeIndex, data);
-    };
-    const scrollToStep = (direction) => {
-      if (!track) return;
-      const firstSlide = track.querySelector(".shop-bonus-cards-carousel__slide");
-      const step = firstSlide ? firstSlide.getBoundingClientRect().width : track.clientWidth;
-      track.scrollBy({
-        left: direction * Math.max(1, step),
-        behavior: document.body?.classList.contains("page-kso") ? "auto" : "smooth",
-      });
-    };
-    const scrollToIndex = (index) => {
-      if (!track) return;
-      const slides = Array.from(track.querySelectorAll(".shop-bonus-cards-carousel__slide"));
-      const slide = slides[Math.max(0, Math.min(slides.length - 1, Number(index || 0)))];
-      if (!slide) return;
-      const left = slide.offsetLeft - Math.max(0, (track.clientWidth - slide.clientWidth) / 2);
-      track.scrollTo({ left: Math.max(0, left), behavior: "auto" });
-    };
-    wrap.querySelector(".shop-bonus-cards-carousel__arrow--prev")?.addEventListener("click", () => scrollToStep(-1));
-    wrap.querySelector(".shop-bonus-cards-carousel__arrow--next")?.addEventListener("click", () => scrollToStep(1));
-    track?.addEventListener("scroll", () => {
-      if (scrollTimer) clearTimeout(scrollTimer);
-      scrollTimer = setTimeout(syncActiveAdvantages, 90);
-    }, { passive: true });
-    requestAnimationFrame(() => scrollToIndex(activeIndex));
-    updateBonusCardsSheetAdvantages(wrap, levels, activeIndex, data);
+    window.SharedMarketingBanner.renderBonusCarousel(wrap, levels, options.initialLevelId || data.account?.level_id,
+      index => updateBonusCardsSheetAdvantages(wrap, levels, index, data));
     const header = wrap.closest('#appModal,#shopBonusProgramPage')?.querySelector('.app-modal-header,.shop-bonus-program-page-header');
     if(header){
       const marker=wrap.querySelector('.bonus-level-metrics');
@@ -2511,7 +2385,13 @@
     const header = main.closest('#appModal').querySelector('.app-modal-header');
     const heading = header.querySelector('#appModalTitle');
     const oldTitle = heading.textContent;
-    const scrollTop = main.scrollTop;
+    const originActions = wrap.classList.contains('bonus-join-page')
+      ? Array.from(header.querySelectorAll('.shop-profile-modal-settings,.shop-profile-header-actions,#shopProfileModalSettingsBtn,#shopProfileModalLogoutBtn,.shop-delivery-toggle-wrap'))
+        .map(node => ({node, parent: node.parentNode, next: node.nextSibling}))
+      : [];
+    originActions.forEach(({node}) => node.remove());
+    const scrollHost = main.querySelector('.bonus-join-scroll') || main;
+    const scrollTop = scrollHost.scrollTop;
     header.querySelector('.bonus-header-balance')?.remove();
     main.replaceWith(wrap);
     if (title) heading.textContent = title;
@@ -2538,7 +2418,10 @@
         const recent = main.querySelector('[data-bonus-recent-list]');
         if (recent) showBonusHistory(recent);
       }
-      main.scrollTop = scrollTop;
+      for (const {node, parent, next} of originActions.reverse()) {
+        parent.insertBefore(node, next?.parentNode === parent ? next : null);
+      }
+      scrollHost.scrollTop = scrollTop;
       main.onscroll?.();
     };
     setProfileModalSubpageHeader(onBack || wrap.restoreBonusParent);
@@ -5452,15 +5335,92 @@
     if (config) {
       const active = getHomeBonusFirstLevel(config);
       document.querySelectorAll(".bonus-program-main.shop-bonus-level-sheet").forEach(wrap => wrap.syncBonusLevel(active));
-      document.querySelectorAll(".shop-bonus-level-list").forEach(sheet => renderBonusCardsSheetContent(sheet));
+      document.querySelectorAll(".shop-bonus-level-list:not(.bonus-join-viewer)").forEach(sheet => renderBonusCardsSheetContent(sheet));
     }
     syncMobileUiState("bonus-config-refresh");
     return config;
   }
   window.refreshShopHomeBonusConfigUi = refreshHomeBonusConfigUi;
 
+  function openBonusJoinPage(options, setting) {
+    const { settings, levels } = options.joinPage;
+    const mobile = isMobileBonusProgramPageAvailable();
+    const modal = window.AppModal;
+    const title = setting.title;
+    const fromCatalog = !document.body.classList.contains("shop-profile-page-active");
+    const content = window.SharedMarketingBanner.createBonusJoinPage({
+      setting, design: settings.storefront_design?.join_page, levels,
+      points: settings.bonus_point_amount, rubles: settings.bonus_ruble_amount,
+      onLevels(wrap) {
+        if (mobile) {
+          content.levelsView = wrap;
+          content.joinScrollTop = content.querySelector(".bonus-join-scroll").scrollTop;
+          showBonusProgramPage({ title: "Уровни программы", content: wrap, screen: "join-levels" });
+        } else {
+          showBonusModalSubpage(wrap, { parentSheet: content }, "Уровни программы");
+        }
+      },
+      async onConfirm(event) {
+        event.currentTarget.disabled = true;
+        if (mobile) {
+          content.afterJoinClose = options.onConfirm;
+          requestBonusProgramHistoryBack();
+          return;
+        }
+        if (content.restoreBonusParent) content.restoreBonusParent();
+        else await modal.close("back");
+        options.onConfirm();
+      },
+    });
+    if (mobile) {
+      const page = ensureBonusProgramPage();
+      page.joinContent = content;
+      content.showJoin = () => {
+        showBonusProgramPage({ title, content, screen: "join", fromCatalog });
+        content.querySelector(".bonus-join-scroll").scrollTop = content.joinScrollTop || 0;
+        content.onscroll();
+      };
+      content.showJoin();
+      return;
+    }
+    const parent = modal.isOpen() && modal.body.firstElementChild;
+    if (parent && ["cart","profile","bonus-cards"].includes(sheetNavigationState.type)) {
+      showBonusModalSubpage(content, { parentSheet: parent }, title);
+    } else {
+      modal.open({
+        title, content, hideFooter: true, showCancel: false, showSave: false,
+        onClose: () => {
+          setBonusCardsSheetHeader(false);
+          modal.body.classList.remove("shop-cart-sheet-body","shop-cart-sheet-screen-benefits","shop-bonus-cards-sheet-body");
+          document.getElementById("appModalCloseBtn")?.classList.remove("hidden");
+        },
+      });
+      modal.body.classList.add("shop-cart-sheet-body","shop-cart-sheet-screen-benefits","shop-bonus-cards-sheet-body");
+      setBonusCardsSheetHeader(true);
+    }
+    content.onscroll();
+  }
+
   async function joinHomeBonusProgram(options = {}) {
     const joinOptions = options && typeof options === "object" ? options : {};
+    if (!joinOptions.confirmed || joinOptions.recheck) {
+      const config = await loadHomeBonusConfig({ force: true, skipPendingModal: true });
+      if (!config?.settings?.bonus_program_enabled || !Array.isArray(config.levels)) {
+        showToast("Бонусная программа сейчас недоступна");
+        return;
+      }
+      if (isHomeBonusJoined(config) || config.account?.is_joined === true) {
+        if (joinOptions.reopenBonusSheet) openHomeBonusCardsSheet();
+        return;
+      }
+      if (!joinOptions.confirmed) {
+        openShopBonusProgramModal({
+          modalKey: "join", joinPage: config,
+          onConfirm: () => joinHomeBonusProgram({ ...joinOptions, confirmed: true }),
+        });
+        return;
+      }
+    }
     const token = getCustomerToken();
     if (!token) {
       if (typeof openProfileSheet === "function") {
@@ -5470,7 +5430,7 @@
             if (window.AppModal?.isOpen?.() && sheetNavigationState.type === "profile") {
               await window.AppModal.close("sheet");
             }
-            void joinHomeBonusProgram({ reopenBonusSheet, confirmed: true, showJoinModalAfterSuccess: true });
+            void joinHomeBonusProgram({ ...joinOptions, reopenBonusSheet, confirmed: true, recheck: true });
           },
         });
       }
@@ -5481,23 +5441,8 @@
       openLoginSheet({onSuccess: customer => {
         if (!customer || customer.is_guest || getCustomerToken().startsWith("g_")) return;
         window.AppModal?.close("bonus-join-login");
-        void joinHomeBonusProgram(joinOptions);
+        void joinHomeBonusProgram({ ...joinOptions, recheck: true });
       }});
-      return;
-    }
-    if (!joinOptions.confirmed) {
-      const config = await loadHomeBonusConfig({ force: true, skipPendingModal: true });
-      if (isHomeBonusJoined(config)) {
-        if (joinOptions.reopenBonusSheet) openHomeBonusCardsSheet();
-        return;
-      }
-      const levels = Array.isArray(config?.levels) ? config.levels : [];
-      const level = levels.find((item) => String(item?.access_type || "") === "join") || getHomeBonusFirstLevel(config);
-      openShopBonusProgramModal({
-        modalKey: "join",
-        level,
-        onConfirm: () => joinHomeBonusProgram({ ...joinOptions, confirmed: true }),
-      });
       return;
     }
     if (joinHomeBonusProgram._busy) return;
@@ -5509,22 +5454,15 @@
       const joinJson = await apiJson("/api/public/bonus/join", { method: "POST", body: {} });
       await refreshHomeBonusConfigUi();
       if (typeof joinOptions.onSuccess === "function") joinOptions.onSuccess(joinJson);
-      const joinedNow = !joinJson?.data?.already_joined;
       if (joinOptions.reopenBonusSheet) {
         openHomeBonusCardsSheet();
-      }
-      if (joinedNow && joinOptions.showJoinModalAfterSuccess) {
-        openShopBonusProgramModal({
-          modalKey: "join",
-          level: getHomeBonusFirstLevel(state.homeBonusConfig),
-        });
       }
       if (!joinJson?.data?.already_joined && typeof showToast === "function") showToast("Вы присоединились к бонусной программе");
     } catch (err) {
       const msg = String(err?.message || "");
       if(err?.httpStatus===403&&msg==='CUSTOMER_VERIFICATION_REQUIRED'){
         if(typeof showToast==='function')showToast('Подтвердите номер для доступа к бонусам. Гостевые адреса сохранены.');
-        if(typeof openLoginSheet==='function')openLoginSheet({onSuccess:customer=>{if(customer&&!customer.is_guest)void joinHomeBonusProgram({...joinOptions,confirmed:true});}});
+        if(typeof openLoginSheet==='function')openLoginSheet({onSuccess:customer=>{if(customer&&!customer.is_guest)void joinHomeBonusProgram({...joinOptions,confirmed:true,recheck:true});}});
         return;
       }
       if (err?.httpStatus === 401 || msg === "UNAUTHORIZED") {
@@ -5536,7 +5474,7 @@
               if (window.AppModal?.isOpen?.() && sheetNavigationState.type === "profile") {
                 await window.AppModal.close("sheet");
               }
-              void joinHomeBonusProgram({ reopenBonusSheet, confirmed: true, showJoinModalAfterSuccess: true });
+              void joinHomeBonusProgram({ ...joinOptions, reopenBonusSheet, confirmed: true, recheck: true });
             },
           });
         }
@@ -12274,12 +12212,18 @@
     `;
   }
 
+  function isCatalogBonusJoined() {
+    const account = state.homeBonusConfig?.account;
+    return account?.is_guest ? account.is_joined === true : isHomeBonusJoined();
+  }
+
   function syncCatalogBonusButton(button = elCatalogDeliveryWidget?.querySelector(".shop-catalog-bonus")) {
     if (!button) return;
     const account = state.homeBonusConfig?.account;
     const level = getHomeBonusFirstLevel(state.homeBonusConfig);
-    const visible = level && account?.balance != null
-      && !account.privacy_restricted && (account.is_guest ? account.is_joined === true : isHomeBonusJoined());
+    const joined = isCatalogBonusJoined();
+    const iconOnly = !joined && button.matches("button.shop-catalog-bonus");
+    const visible = level && (iconOnly || (joined && account?.balance != null && !account.privacy_restricted));
     button.classList.toggle("hidden", !visible);
     const design = state.homeBonusConfig?.settings?.storefront_design;
     const mode = design?.chip_mode || "photo";
@@ -12291,7 +12235,7 @@
       button.style.backgroundColor = color;
       button.style.color = brightness < 128000 ? "#ffffff" : "#1f2937";
     }
-    const photo = mode === "photo" && visible && !level.privacy_restricted ? level.image_url || "" : "";
+    const photo = mode === "photo" && visible && joined && !level.privacy_restricted ? level.image_url || "" : "";
     if (button._bonusPhoto !== photo) {
       button._bonusPhoto = photo;
       button.classList.toggle("has-level-tint", Boolean(photo));
@@ -12303,14 +12247,15 @@
       button.removeAttribute("aria-label");
       return;
     }
-    const balance = formatShopBonusNumber(Math.floor(getBonusLevelPreviewBalance()));
+    const balance = iconOnly ? "" : formatShopBonusNumber(Math.floor(getBonusLevelPreviewBalance()));
     const icon = getShopBonusCoinIconHtml("22px", "0");
     if (button._bonusIcon !== icon || !button.firstElementChild) {
       button.innerHTML = "<span></span>" + icon;
       button._bonusIcon = icon;
     }
+    button.firstElementChild.hidden = iconOnly;
     button.firstElementChild.textContent = balance;
-    button.setAttribute("aria-label", "Бонусная программа, баланс " + balance);
+    button.setAttribute("aria-label", iconOnly ? "Вступить в бонусную программу" : "Бонусная программа, баланс " + balance);
   }
 
   function renderHomeBonusCard() {
@@ -12810,6 +12755,7 @@
       bonus.type = "button";
       bonus.className = "shop-catalog-header-action shop-catalog-bonus hidden";
       bonus.addEventListener("click", () => {
+        if (!isCatalogBonusJoined()) return openHomeGuestBonusAction();
         const level = getHomeBonusFirstLevel(state.homeBonusConfig);
         if (level) openHomeBonusLevelSheet(level, { fromCatalog: true });
       });
@@ -21329,6 +21275,15 @@ function updateCartBadge() {
       || getBonusProgramLevelById(historyState?.shopBonusProgramLevelId);
     bonusProgramHistoryRestoring = true;
     try {
+      if (screen === "join" || screen === "join-levels") {
+        const join = document.getElementById("shopBonusProgramPage")?.joinContent;
+        if (!join || isHomeBonusJoined()) return;
+        if (screen === "join-levels" && join.levelsView) {
+          showBonusProgramPage({ title: "Уровни программы", content: join.levelsView, screen, fromCatalog: historyState.shopBonusFromCatalog });
+          join.levelsView.onscroll?.();
+        } else join.showJoin();
+        return;
+      }
       if (screen === "my-subscription") openSubscriptionPage({ personal: true, returnToProfile: !historyState.shopBonusFromCatalog });
       else if (screen === "subscription") openSubscriptionPage();
       else if (screen === "friends" || screen === "bonus-friends") openHomeReferralsSheet({full:true,sourceLevel:screen==='bonus-friends'?level:null,returnToProfile:true});
@@ -21349,6 +21304,18 @@ function updateCartBadge() {
   function ensureBonusProgramHistoryBinding() {
     if (bonusProgramHistoryBound) return;
     window.addEventListener("popstate", (event) => {
+      const joinPage = document.getElementById("shopBonusProgramPage");
+      if (joinPage?.joinContent && !joinPage.classList.contains("hidden") &&
+          ["join","join-levels"].includes(joinPage.dataset.bonusProgramScreen)) {
+        const join = joinPage.joinContent;
+        if (event.state?.shopBonusProgramPage) renderBonusProgramHistoryState(event.state);
+        else closeBonusProgramPageToProfile();
+        if (join.afterJoinClose) {
+          delete joinPage.joinContent;
+          join.afterJoinClose();
+        }
+        return;
+      }
       if (event.state?.shopBenefitsPage === true || event.state?.shopCompanyChatPage === true) return;
       if (subscriptionStoryCloseFromHistory && event.state?.shopSubscriptionStory !== true) {
         subscriptionStoryCloseFromHistory();
@@ -21397,6 +21364,9 @@ function updateCartBadge() {
     if (fromCatalog != null || page.classList.contains("hidden")) page.dataset.fromCatalog = fromCatalog ? "1" : "0";
     const contentHost = page.querySelector("[data-bonus-program-page-content]");
     const footerHost = page.querySelector("[data-bonus-program-page-footer]");
+    const back = page.querySelector("[data-bonus-program-page-back]");
+    back.setAttribute("aria-label", screen === "join" ? "Закрыть" : "Назад");
+    back.querySelector("i").className = screen === "join" ? "fas fa-xmark" : "fas fa-arrow-left";
     page.querySelector("[data-bonus-program-page-title]").textContent = String(title || "");
     contentHost.replaceChildren(content);
     contentHost.scrollTop = 0;

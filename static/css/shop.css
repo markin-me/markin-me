@@ -16354,6 +16354,37 @@ body.page-shop #shopCartFooterActions > #shopCartClearBtn{
   display: none !important;
 }
 
+body.page-shop:not(.page-kso) :is(.shop-cart-footer-actions,.shop-mobile-cart-actions-cart).has-cart-hours:not(.hidden){
+  display:grid;
+  grid-template-columns:auto minmax(0,1fr);
+  row-gap:7px;
+}
+.has-cart-hours > .shop-cart-benefits-button{grid-column:1;grid-row:1}
+.has-cart-hours > :is(.shop-checkout-btn,.shop-cart-hours){grid-column:2}
+.has-cart-hours > .shop-cart-hours{
+  text-align:center;
+  color:var(--color-text-muted);
+  font-size:13px;
+  line-height:1.3;
+}
+body.page-shop .has-cart-hours.is-cart-closed > .shop-checkout-btn:not(.shop-cart-preorder),
+body.page-shop .has-cart-hours > .shop-cart-preorder[hidden]{display:none}
+.has-cart-hours.is-cart-closed > .shop-cart-hours{
+  display:grid;
+  border:0;
+  opacity:1;
+  font-family:inherit;
+  cursor:default;
+  place-items:center;
+  min-height:var(--shop-mobile-action-h,52px);
+  padding:0 10px;
+  border-radius:999px;
+  background:color-mix(in srgb,var(--shop-buy) 20%,var(--color-surface,#fff));
+  color:var(--color-text);
+  font-weight:700;
+}
+body.page-shop .has-cart-hours > .shop-cart-preorder{white-space:normal;padding-inline:10px}
+
 .shop-cart-benefits-button{
   display: none;
 }
@@ -17397,20 +17428,20 @@ body.page-shop:not(.page-kso) :is(.shop-cart-footer-actions, .shop-mobile-cart-a
   box-shadow: 0 0 0 1px rgba(255,255,255,0.2);
 }
 
-#shopBonusProgramPage:has(.bonus-program-main,.shop-bonus-level-list,.shop-bonus-accruals-sheet){
+#shopBonusProgramPage:has(.bonus-program-main,.bonus-join-page,.shop-bonus-level-list,.shop-bonus-accruals-sheet){
   top:0;
   --bonus-safe-top:env(safe-area-inset-top,0px);
   --bonus-safe-bottom:env(safe-area-inset-bottom,0px);
 }
-#shopBonusProgramPage > .shop-bonus-program-page-content:has(> :is(.bonus-program-main,.shop-bonus-level-list,.shop-bonus-accruals-sheet)),
-#appModal > #appModalBody:has(> :is(.bonus-program-main,.shop-bonus-level-list,.shop-bonus-accruals-sheet)){
+#shopBonusProgramPage > .shop-bonus-program-page-content:has(> :is(.bonus-program-main,.bonus-join-page,.shop-bonus-level-list,.shop-bonus-accruals-sheet)),
+#appModal > #appModalBody:has(> :is(.bonus-program-main,.bonus-join-page,.shop-bonus-level-list,.shop-bonus-accruals-sheet)){
   padding:0;
   overflow:hidden;
   min-height:0;
   display:flex;
   flex-direction:column;
 }
-:is(#shopBonusProgramPage,#appModal):has(.bonus-program-main,.shop-bonus-level-list,.shop-bonus-accruals-sheet) > :is(.shop-bonus-program-page-header,.app-modal-header){
+:is(#shopBonusProgramPage,#appModal):has(.bonus-program-main,.bonus-join-page,.shop-bonus-level-list,.shop-bonus-accruals-sheet) > :is(.shop-bonus-program-page-header,.app-modal-header){
   position:absolute;
   inset:0 0 auto;
   z-index:5;
@@ -17424,20 +17455,22 @@ body.page-shop:not(.page-kso) :is(.shop-cart-footer-actions, .shop-mobile-cart-a
   box-shadow:none;
   pointer-events:none;
 }
-:is(#shopBonusProgramPage,#appModal):has(.bonus-program-main,.shop-bonus-level-list) > header h1,
-#appModal:has(.bonus-program-main,.shop-bonus-level-list) #appModalTitle{
+:is(#shopBonusProgramPage,#appModal):has(.bonus-program-main,.bonus-join-page,.shop-bonus-level-list) > header h1,
+#appModal:has(.bonus-program-main,.bonus-join-page,.shop-bonus-level-list) #appModalTitle{
   opacity:var(--promo-header-progress,0);
   color:#171b28;
   white-space:nowrap;
   overflow:hidden;
   text-overflow:ellipsis;
 }
-:is(#shopBonusProgramPage,#appModal):has(.bonus-program-main,.shop-bonus-level-list,.shop-bonus-accruals-sheet) > :is(header,.app-modal-header) button{
+:is(#shopBonusProgramPage,#appModal):has(.bonus-program-main,.bonus-join-page,.shop-bonus-level-list,.shop-bonus-accruals-sheet) > :is(header,.app-modal-header) button{
   pointer-events:auto;
   background:#ffffffdc;
   color:#171b28;
   border-radius:50%;
 }
+#appModal:has(> #appModalBody > :is(.bonus-join-page,.bonus-join-viewer)) :is(.shop-cart-header-clear,.app-modal-footer){display:none}
+:is(#appModal,#shopBonusProgramPage) .bonus-join-viewer{isolation:isolate}
 :is(#shopBonusProgramPage,#appModal) .bonus-program-main{
   flex:1 1 auto;
   min-height:0;
@@ -18869,101 +18902,9 @@ body.page-shop:not(.page-kso) .shop-bonus-site-menu-item:active .shop-bonus-site
 #appModal:has(.bonus-program-main) .app-modal-header:has(.bonus-header-balance:not(.hidden)) #appModalTitle{
   max-width:calc(100% - 108px);
 }
-.bonus-level-caption.is-current{background:var(--shop-accent,#ed7000);color:white}
-.bonus-level-metrics small{display:block;color:var(--shop-accent,#ed7000);margin-top:4px;font-size:14px}
 :is(#shopBonusProgramPage,#appModal) .shop-bonus-level-list{
   flex:1 1 auto;min-height:0;gap:0;isolation:isolate;padding:0;overflow:auto;overscroll-behavior:contain;
   background:var(--color-surface);scrollbar-width:none;
-}
-.shop-bonus-level-list .shop-bonus-cards-carousel{
-  position:sticky;top:0;padding:0;
-}
-.bonus-level-caption{
-  position:absolute;z-index:2;inset:auto 0 36px;margin-inline:auto;pointer-events:none;
-  padding:10px 20px;width:fit-content;max-width:85%;overflow-wrap:anywhere;text-align:center;
-  border-radius:24px;background:#ffffffdb;color:#555d6c;font-weight:750;font-size:19px;
-}
-.shop-bonus-level-list .shop-bonus-cards-carousel__track{
-  gap:0;padding:0;scroll-behavior:auto;
-}
-.shop-bonus-level-list .shop-bonus-cards-carousel__slide{
-  flex:0 0 100%;min-width:0;aspect-ratio:1;align-items:center;overflow:hidden;
-}
-.shop-bonus-cards-carousel__slide img{width:100%;height:100%;object-fit:cover}
-.shop-bonus-cards-carousel__slide strong{font-size:26px;text-align:center;overflow-wrap:anywhere}
-#shopBonusProgramPage .shop-bonus-cards-carousel__arrow{display:none}
-.bonus-level-details{
-  position:relative;z-index:2;flex:none;min-height:100%;margin-top:-18px;box-sizing:border-box;
-  background:var(--color-surface);border-radius:34px 34px 0 0;box-shadow:0 -6px 26px #1919190a;
-  padding:28px 16px calc(36px + var(--bonus-safe-bottom,0px));display:flex;flex-direction:column;gap:20px;
-}
-.bonus-level-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;text-align:center;font-size:14px;font-weight:750}
-.bonus-level-metrics strong{
-  position:relative;display:grid;place-items:center;box-sizing:border-box;width:min(78px,100%);aspect-ratio:1;margin:0 auto 20px;
-  border:4px solid var(--shop-accent,#ed7000);border-radius:50%;background:#f5f4f2;box-shadow:inset 0 0 0 4px white;font-size:18px;color:#191919;
-}
-.bonus-level-metrics i{
-  position:absolute;bottom:-14px;left:50%;transform:translateX(-50%);width:32px;line-height:32px;
-  background:#242424;color:white;border-radius:50%;font-size:14px;
-}
-.bonus-level-details .shop-bonus-cards-conditions{border:0;border-radius:22px;background:var(--color-surface-muted,#f6f7f8)}
-.bonus-level-details .shop-bonus-cards-conditions+.shop-bonus-cards-conditions{margin-top:12px}
-.bonus-level-details p{white-space:pre-line;overflow-wrap:anywhere}
-.shop-bonus-cards-carousel{
-  position: relative;
-  width: 100%;
-  flex: 0 0 auto;
-}
-
-.shop-bonus-cards-carousel__track{
-  position: relative;
-  z-index: 1;
-  display: flex;
-  gap: 14px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scroll-snap-type: x mandatory;
-  scroll-behavior: smooth;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
-  padding: 8px 42px 18px;
-}
-
-.shop-bonus-cards-carousel__track::-webkit-scrollbar{
-  display: none;
-}
-
-.shop-bonus-cards-carousel__slide{
-  flex: 0 0 300px;
-  display: flex;
-  justify-content: center;
-  scroll-snap-align: center;
-}
-
-.shop-bonus-cards-carousel__arrow{
-  position: absolute;
-  top: 50%;
-  z-index: 5;
-  width: 34px;
-  height: 34px;
-  border: none;
-  border-radius: 999px;
-  background: rgba(248, 250, 252, .94);
-  color: var(--color-text-muted);
-  box-shadow: 0 8px 20px rgba(15, 23, 42, .12);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transform: translateY(-50%);
-}
-
-.shop-bonus-cards-carousel__arrow--prev{
-  left: 10px;
-}
-
-.shop-bonus-cards-carousel__arrow--next{
-  right: 10px;
 }
 
 .shop-bonus-cards-advantages-host{
@@ -28668,17 +28609,6 @@ body.page-shop-install{
   }
 }
 
-.shop-bonus-program-modal-overlay{
-  position:fixed;
-  inset:0;
-  z-index:100500;
-  display:flex;
-  align-items:center;
-  justify-content:center;
-  padding:22px;
-  background:rgba(15, 23, 42, 0.42);
-}
-
 .shop-bonus-program-modal{
   width:min(340px, calc(100vw - 44px));
   border-radius:28px;
@@ -30554,10 +30484,10 @@ html.shop-ios-standalone body.page-shop:not(.page-kso) :is(.modal-backdrop, .she
     flex: 0 0 auto;
   }
   /* These screens include both safe areas inside their own scrolling content. */
-  html.shop-ios-standalone body.page-shop.shop-bonus-program-page-active:has(> #shopBonusProgramPage:not(.hidden) :is(.bonus-program-main,.shop-bonus-level-list,.shop-bonus-accruals-sheet))::before{
+  html.shop-ios-standalone body.page-shop.shop-bonus-program-page-active:has(> #shopBonusProgramPage:not(.hidden) :is(.bonus-program-main,.bonus-join-page,.shop-bonus-level-list,.shop-bonus-accruals-sheet))::before{
     content:none;
   }
-  html.shop-ios-standalone body.page-shop:not(.page-kso) > #shopBonusProgramPage > .shop-bonus-program-page-content:not(:has(> :is(.bonus-program-main,.shop-bonus-level-list,.shop-bonus-accruals-sheet))){
+  html.shop-ios-standalone body.page-shop:not(.page-kso) > #shopBonusProgramPage > .shop-bonus-program-page-content:not(:has(> :is(.bonus-program-main,.bonus-join-page,.shop-bonus-level-list,.shop-bonus-accruals-sheet))){
     padding-bottom: calc(12px + var(--shop-pwa-safe-bottom));
     scroll-padding-bottom: var(--shop-pwa-safe-bottom);
   }
@@ -31440,7 +31370,7 @@ body:not(.page-kso) #appModal.shop-product-immersive.shared-product-presentation
     box-shadow:0 20px 60px rgba(15,23,42,.35);
     transform:translateX(44px);
   }
-  body.page-shop:not(.page-kso) #appModal.app-modal.is-open{transform:translateX(0)}
+  body.page-shop:not(.page-kso) #appModal.app-modal.is-open:not(:has(> .app-modal-body > .shop-auth--browser.shop-auth--client-layout)){transform:translateX(0)}
   body.page-shop:not(.page-kso) #appModal:has(.shop-cart-sheet--checkout-overlay-active) > .app-modal-header,
   body.page-shop:not(.page-kso) .shop-cart-sheet-footer:not(:has(> .shop-cart-footer-actions:not(.hidden), > .shop-checkout-footer-actions:not(.hidden))){
     display:none;
@@ -31465,7 +31395,7 @@ body:not(.page-kso) #appModal.shop-product-immersive.shared-product-presentation
   body.page-shop:not(.page-kso) #appModal:not(.shop-product-immersive,.shared-product-presentation) > .app-modal-header{
     padding-inline:68px;
   }
-  body.page-shop:not(.page-kso) #appModal.app-modal:has(> #appModalBody > :is(.bonus-program-main,.shop-bonus-level-list,.shop-bonus-accruals-sheet)) > .app-modal-header{
+  body.page-shop:not(.page-kso) #appModal.app-modal:has(> #appModalBody > :is(.bonus-program-main,.bonus-join-page,.shop-bonus-level-list,.shop-bonus-accruals-sheet)) > .app-modal-header{
     position:absolute;
     background:rgba(255,255,255,var(--promo-header-progress,0));
   }

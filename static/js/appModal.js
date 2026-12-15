@@ -324,7 +324,7 @@
     const el = bodyEl.querySelector(
       "input:not([type='hidden']):not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled])"
     );
-    if (el) el.focus();
+    if (el) el.focus({ preventScroll: !!el.closest(".bonus-join-page") });
   }
 
   function setButtons(opts) {

@@ -118,6 +118,16 @@ function normalizeStorefrontDesign(value) {
   const design = typeof value === 'string' ? JSON.parse(value) : value;
   return {
     image_url: normalizeBonusImage(design?.image_url),
+    join_page: {
+      background_color: normalizeHexColorOrDefault(design?.join_page?.background_color, '#ffffff'),
+      title_color: normalizeHexColorOrDefault(design?.join_page?.title_color, '#171b28'),
+      description_color: normalizeHexColorOrDefault(design?.join_page?.description_color, '#505866'),
+      button_color: normalizeHexColorOrDefault(design?.join_page?.button_color, '#ff7518'),
+      button_text_color: normalizeHexColorOrDefault(design?.join_page?.button_text_color, '#ffffff'),
+      button_text: toText(design?.join_page?.button_text).slice(0,60) || 'Вступить в программу',
+      ...Object.fromEntries(['show_reward','show_cashback','show_redeem','show_levels'].map(key =>
+        [key, Boolean(boolFlag(design?.join_page?.[key], true))])),
+    },
     referrals: {
       image_url: normalizeBonusImage(design?.referrals?.image_url),
       website_enabled: boolFlag(design?.referrals?.website_enabled, true),
