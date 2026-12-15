@@ -1666,7 +1666,7 @@
     if (requiredOrderReady && targetScope?.complete) {
       const missingPassports = requested.filter((id) => !passportsByProductId.has(id)
         && (manifest.passportIds || []).some((value) => Number(value) === id));
-      if (requiredEditorReady && !editorReferencesLoaded
+      if ((requiredEditorReady || options.respectVariantVisibility) && !editorReferencesLoaded
         && uniqueIds(manifest.editorPassportIds).some((id) => requested.includes(id))) {
         await loadEditorReferences();
       }
@@ -1676,6 +1676,7 @@
       if (options.force === true) return true;
       if (options.storefrontRevisions?.[id] && durableStorefrontRevisions.get(id) !== options.storefrontRevisions[id]) return true;
       if (!requiredOrderReady) return !productsById.has(id);
+      if (options.respectVariantVisibility && passportsByProductId.get(id)?.editor?.variants_visibility_respected !== true) return true;
       if (options.awaitPersistence === true) {
         return !(requiredEditorReady ? durableEditorReadyProductIds.has(id) : durableOrderReadyProductIds.has(id));
       }

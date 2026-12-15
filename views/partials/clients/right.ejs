@@ -63,6 +63,58 @@
       <div class="empty-text">Нажмите на подписку в истории, чтобы посмотреть прогресс и доставки</div>
     </div>
 
+    <div id="subscriptionDelivery" class="banner-settings-panel settings-right-panel-fixed-footer hidden">
+      <form id="mealDeliveryForm" class="settings-panel-scroll subscription-info-list">
+        <strong>Интервалы доставки</strong>
+        <div id="mealIntervals" class="subscription-info-list"></div>
+        <button type="button" class="btn btn-ghost" data-add>+ Добавить интервал</button>
+      </form>
+      <div class="panel-footer"><div class="product-footer-actions">
+        <button type="submit" form="mealDeliveryForm" class="product-footer-btn product-footer-save">Сохранить</button>
+      </div></div>
+    </div>
+    <div id="subscriptionMenuPanel" class="banner-settings-panel settings-right-panel-fixed-footer hidden subscription-plan-editor">
+      <form id="mealForm" class="settings-panel-scroll">
+        <fieldset class="meal-fields">
+          <div id="mealCovers">
+            <div data-cover="photo_square"></div>
+            <div data-cover="photo_wide"></div>
+          </div>
+          <label class="field-label">Название меню<input class="control" name="menuTitle" required maxlength="150"></label>
+          <div class="field-label">Период действия
+            <div id="mealValidity"></div>
+            <div id="mealPeriod">
+              <% for (const [key,label] of [['start','С'],['end','По']]) { %>
+                <div class="date-filter discount-period-filter">
+                  <button type="button" class="control discount-period-trigger" data-bound="<%= key %>" aria-haspopup="dialog" aria-expanded="false">
+                    <i class="fas fa-calendar-day"></i><%= label %> <span></span>
+                  </button>
+                </div>
+              <% } %>
+            </div>
+          </div>
+          <div class="field-label">Повторение<div id="mealMode"></div></div>
+          <label class="subscription-inline-reward-field">Дней в цикле
+            <span class="discount-inline-value-control subscription-inline-value-control subscription-number-stepper">
+              <input id="mealLength" name="lengthDays" class="control bonus-coin-rate-input subscription-number-input" type="number" min="1" max="31" required>
+              <span class="subscription-number-stepper-buttons">
+                <button type="button" class="subscription-number-stepper-btn" data-subscription-step-target="mealLength" data-subscription-step="1" aria-label="Добавить день"><i class="fas fa-caret-up"></i></button>
+                <button type="button" class="subscription-number-stepper-btn" data-subscription-step-target="mealLength" data-subscription-step="-1" aria-label="Убрать день"><i class="fas fa-caret-down"></i></button>
+              </span>
+            </span>
+          </label>
+          <div class="weekdays-selector" id="mealWeek"></div>
+          <label class="switch"><input type="checkbox" name="enabled" class="switch-input"><span class="switch-ui"></span><span class="switch-text">Меню включено</span></label>
+          <strong>Состав меню</strong>
+        </fieldset>
+        <div id="mealDateDetails" hidden></div>
+        <div class="subscription-info-list" id="mealDays"></div>
+      </form>
+      <div class="panel-footer"><div class="product-footer-actions">
+        <button type="button" id="mealDelete" class="product-footer-btn product-footer-delete" title="Удалить" aria-label="Удалить"><i class="fas fa-trash"></i></button>
+        <button type="submit" form="mealForm" id="mealSave" class="product-footer-btn product-footer-save">Сохранить</button>
+      </div></div>
+    </div>
     <div id="subscriptionPlanEmpty" class="empty-state hidden">
       <div class="empty-icon"><i class="fas fa-list-check"></i></div>
       <div class="empty-title">Выберите условие</div>
@@ -118,7 +170,11 @@
               <div class="subscription-mode-tabs" id="subscriptionPlanModeTabs" role="group" aria-label="Режим подписки">
                 <button class="subscription-mode-tab is-active" type="button" data-subscription-mode="ready">Готовая подписка</button>
                 <button class="subscription-mode-tab" type="button" data-subscription-mode="custom">Клиент выбирает сам</button>
+                <button class="subscription-mode-tab" type="button" data-subscription-mode="lunch">Обед дня</button>
               </div>
+              <label class="hidden" id="subscriptionMenuField">Меню для подписки
+                <select class="control" id="subscriptionMenuSelect"></select>
+              </label>
               <label class="switch hidden" id="subscriptionDayCountModeField">
                 <input class="switch-input" type="checkbox" id="subscriptionPlanCustomerSelectDaysSwitch" />
                 <span class="switch-ui" aria-hidden="true"></span>

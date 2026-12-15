@@ -547,10 +547,10 @@
               return child.parentId === node.id && hasNodeAccess(child);
             });
           };
-          document.querySelectorAll('.page-col-left [data-rbac-node]').forEach(function (element) {
+          document.querySelectorAll('.page-col-left [data-rbac-node], [data-view-content="subscription-info"] [data-rbac-node]').forEach(function (element) {
             var node = nodeMap.get(element.getAttribute('data-rbac-node'));
             if (!node) return;
-            var visible = document.body.classList.contains('team-rbac-permission-mode') || hasNodeAccess(node);
+            var visible = document.body.classList.contains('team-rbac-permission-mode') || hasNodeAccess(node) || hasNodeAccess(nodeMap.get(element.getAttribute('data-rbac-also')));
             var hasChildren = registryNodes.some(function (child) { return child.parentId === node.id; });
             var target = hasChildren ? (element.closest('.acc-item') || element) : element;
             target.classList.toggle('hidden', !visible);

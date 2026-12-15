@@ -31133,6 +31133,7 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   gap: 1px;
   overflow: visible;
 }
+.page-clients .meal-cards .shop-combo-picker-row,
 body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) :is(#appModal,#shopDetailsPage) .shop-combo-presentation-content .shop-combo-detail--picker .shop-combo-picker-row{
   --color-text: #fff;
   display: grid;
@@ -31149,11 +31150,13 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   color: #fff;
   box-shadow: none;
 }
+.page-clients .meal-cards .shop-combo-picker-row.is-selected,
 body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) :is(#appModal,#shopDetailsPage) .shop-combo-presentation-content .shop-combo-detail--picker .shop-combo-picker-row.is-selected{
   --color-text: #1f2937;
   background: #fff;
   color: #1f2937;
 }
+.meal-cards .shop-combo-picker-row > :is(.cart-thumb,picture),
 .shop-combo-presentation-content .shop-combo-picker-row > :is(.cart-thumb,picture){
   grid-column: 1;
   grid-row: 1;
@@ -31165,6 +31168,7 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   border: 0;
   border-radius: 28px;
 }
+.meal-cards .shop-combo-picker-row > picture > img,
 .shop-combo-presentation-content .shop-combo-picker-row > picture > img{
   display: block;
   width: 100%;
@@ -31174,6 +31178,7 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   border: 0;
   border-radius: 28px;
 }
+.meal-cards .shop-combo-picker-row > .shop-combo-picker-mid,
 .shop-combo-presentation-content .shop-combo-picker-row > .shop-combo-picker-mid{
   grid-column: 1;
   grid-row: 2;
@@ -31184,6 +31189,7 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   padding: 8px 2px 14px;
   text-align: center;
 }
+.meal-cards .shop-combo-picker-row .cart-title,
 .shop-combo-presentation-content .shop-combo-picker-row .cart-title{
   flex: 0 0 2.4em;
   height: 2.4em;
@@ -31195,6 +31201,7 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   -webkit-line-clamp: 2;
   line-clamp: 2;
 }
+.meal-cards .shop-combo-candidate-price,
 .shop-combo-presentation-content .shop-combo-candidate-price{
   flex: 0 0 auto;
   margin-top: 0;

@@ -391,6 +391,7 @@
     currentOnClose = typeof options.onClose === "function" ? options.onClose : null;
 
     currentOptions = {
+      asMobilePage: options.asMobilePage === true,
       closeOnBackdrop: options.closeOnBackdrop !== false,
       closeOnEsc: options.closeOnEsc !== false,
       saveOnCtrlEnter: options.saveOnCtrlEnter !== false,
@@ -400,13 +401,19 @@
     setButtons(options);
     setBusy(false);
 
-    backdrop.classList.remove("hidden");
+    const asPage = options.asMobilePage === true;
+    if (asPage) {
+      modal.dataset.mobilePage = "1";
+      modal.setAttribute("role","region");
+      modal.removeAttribute("aria-modal");
+    }
+    backdrop.classList.toggle("hidden",asPage);
     modal.classList.remove("hidden");
-    backdrop.classList.add("is-active");
+    backdrop.classList.toggle("is-active",!asPage);
     modal.classList.add("is-open");
     fitMobileAuthViewport();
-    if (!nested && !resuming) animateOpen(modal, { backdrop, scale: !modal.classList.contains('app-modal-auth-viewport') });
-    backdrop.setAttribute("aria-hidden", "false");
+    if (!asPage && !nested && !resuming) animateOpen(modal, { backdrop, scale: !modal.classList.contains('app-modal-auth-viewport') });
+    backdrop.setAttribute("aria-hidden", String(asPage));
     modal.setAttribute("aria-hidden", "false");
 
     document.body.classList.add("modal-open");
@@ -426,6 +433,12 @@
       bodyEl.scrollTop = parent.scrollTop;
       parent.focus?.focus?.({preventScroll:true});
       return;
+    }
+    if (modal.dataset.mobilePage==="1" && currentOptions.asMobilePage) {
+      immediate = true;
+      delete modal.dataset.mobilePage;
+      modal.setAttribute("role","dialog");
+      modal.setAttribute("aria-modal","true");
     }
     if (immediate) cancelCloseAnimation(modal);
     if (!immediate) {

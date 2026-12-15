@@ -3057,8 +3057,8 @@ function dispatchAdminOrderCommand(message, res) {
   return new Promise((resolve, reject) => {
     res.once('finish', resolve);
     const creating = message.type === 'order.create';
-    const subscription = ['orders.subscribe', 'clients.subscribe', 'references.subscribe', 'banners.subscribe', 'promos.subscribe'].includes(message.type);
-    const subscriptionPath = message.type === 'promos.subscribe' ? '/important-messages/events' : message.type === 'banners.subscribe' ? '/banners' : message.type === 'clients.subscribe' ? '/clients' : '/orders/changes';
+    const subscription = ['orders.subscribe', 'clients.subscribe', 'references.subscribe', 'banners.subscribe', 'promos.subscribe', 'meals.subscribe'].includes(message.type);
+    const subscriptionPath = message.type === 'meals.subscribe' ? '/subscriptions/plans/schedule' : message.type === 'promos.subscribe' ? '/important-messages/events' : message.type === 'banners.subscribe' ? '/banners' : message.type === 'clients.subscribe' ? '/clients' : '/orders/changes';
     const req = {
       app, method: subscription ? 'GET' : creating ? 'POST' : 'PUT',
       url: subscription ? subscriptionPath : creating ? '/orders' : `/orders/${Number(message.order_id)}`,
@@ -3067,7 +3067,7 @@ function dispatchAdminOrderCommand(message, res) {
       validateCheckout: typeof message.validateCheckout === 'function' ? message.validateCheckout : null,
       headers: {
         authorization: `Bearer ${String(message.token || '')}`,
-        'x-store-id': String(message.store_id), 'x-rbac-context': subscription ? (['courier', 'cash'].includes(message.context) ? message.context : ['clients.subscribe','promos.subscribe'].includes(message.type) ? 'marketing' : 'orders') : 'new-order',
+        'x-store-id': String(message.store_id), 'x-rbac-context': subscription ? (['courier', 'cash'].includes(message.context) ? message.context : ['clients.subscribe','promos.subscribe','meals.subscribe'].includes(message.type) ? 'marketing' : 'orders') : 'new-order',
         'idempotency-key': message.request_id,
       },
       get(name) { return this.headers[String(name).toLowerCase()]; },

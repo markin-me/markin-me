@@ -400,7 +400,7 @@
 
   let overlayGeneration = 0;
   let closeSelectionOverlay = null;
-  function bindCollectionNavigation({collection,container,shell,title,isCurrent,onStepBack,enterStep,readOnly=false,nested=false,loadCombo,renderCombo,storefrontPreview=null}) {
+  function bindCollectionNavigation({collection,container,shell,title,isCurrent,onStepBack,enterStep,readOnly=false,nested=false,loadCombo,renderCombo,storefrontPreview=null,selection=null}) {
     let generation=0, productHost=null, disposed=false, scrollTop=0, nestedBack=null;
     const promoPresentation=shell.classList.contains('marketing-promo-presentation') || collection.classList.contains('marketing-banner-photo');
     const titleNode=shell.querySelector('.app-modal-title,.shop-details-page-header-title');
@@ -420,13 +420,14 @@
       collection.scrollTop=scrollTop;
       if(enterStep)collection.resumeStory?.();
       nativeRuntime()?.syncAllProductCardsFromCart?.(null,collection);
-      shell.classList.toggle('marketing-banner-presentation',shell.id==='appModal');
+      shell.classList.toggle('marketing-banner-presentation',shell.id==='appModal' && !selection);
       shell.classList.toggle('marketing-promo-presentation',promoPresentation);
       shell.style.removeProperty('--product-header-progress');
       if(titleNode)titleNode.textContent=title || '';
       nestedBack=null;
       onStepBack?.(null);
       if(backButton)backButton.innerHTML=originalBack;
+      selection?.onReturn();
     };
     const enter=()=>{
       if(enterStep)collection.pauseStory?.();
@@ -470,9 +471,12 @@
       enter();
       onStepBack?.(requestBack);
       try {
-        await mount({productId,container:productHost,presentation:true,inlineActions:true,mode:readOnly && !storefrontPreview?'readonly':'cart',readOnly:readOnly && !storefrontPreview,storefrontPreview,
-          prefillItem:configuration,
-          showIngredientControls:!!storefrontPreview,cartFlightSource:collection.querySelector(`.sp-card[data-product-id="${Number(productId)}"] .sp-media`),onBack:requestBack,isCurrent:()=>!disposed && request===generation && isCurrent()});
+        await mount({productId,container:productHost,presentation:true,inlineActions:true,mode:selection?'selection':readOnly && !storefrontPreview?'readonly':'cart',readOnly:readOnly && !storefrontPreview,storefrontPreview,
+          prefillItem:selection?getSelection(productId,configuration).configuration:configuration,
+          ...(selection?{onSave:item=>{
+            if(!disposed && request===generation && isCurrent() && selection.onSave(productId,item)!==false)requestBack();
+          }}:{}),
+          showIngredientControls:!!selection || !!storefrontPreview,cartFlightSource:collection.querySelector(`.sp-card[data-product-id="${Number(productId)}"] .sp-media`),onBack:requestBack,isCurrent:()=>!disposed && request===generation && isCurrent()});
       } catch(error){
         if(!disposed && request===generation && isCurrent())requestBack();
         throw error;
@@ -517,7 +521,7 @@
   async function openPresentation(options) {
     if (!options.content) await ensureDetails();
     const content = document.createElement("div");
-    content.className = "shop-product-immersive-content" + (options.combo ? " shop-combo-presentation-content" : "");
+    content.className = "shop-product-immersive-content" + (options.combo || options.selection ? " shop-combo-presentation-content" : "");
     let disposed = false;
     let mobilePresentation = false;
     const close = () => window.AppModal.close("back");
@@ -540,6 +544,7 @@
     window.AppModal.open({
       title: options.title || options.product?.name || options.combo?.title || "", content,
       presentationClass: "shop-product-immersive",
+      asMobilePage: options.mobilePage===true && document.body.classList.contains('admin-mobile-pages'),
       showCancel: false, showSave: false, closeOnBackdrop: true, closeOnEsc: false,
       onClose: () => {
         disposed = true;
@@ -554,7 +559,7 @@
       },
     });
     modal.classList.add("shared-product-presentation");
-    if (options.content) modal.classList.add('marketing-banner-presentation');
+    if (options.content && !options.selection) modal.classList.add('marketing-banner-presentation');
     modal.addEventListener("click", handleClose, true);
     document.addEventListener("keydown", handleKey, true);
     const current = () => !disposed && content.isConnected && (!options.isCurrent || options.isCurrent());
@@ -567,13 +572,13 @@
     setStepBack(close);
     if (options.content) {
       content.replaceChildren(options.content);
-      if ((options.content.classList.contains('marketing-banner-collection') || options.content.classList.contains('marketing-banner-photo'))) {
+      if (options.selection || (options.content.classList.contains('marketing-banner-collection') || options.content.classList.contains('marketing-banner-photo'))) {
         content.__shopProductPresentationCleanup = bindCollectionNavigation({collection:options.content,
-          container:content,shell:modal,title:options.title,isCurrent:current,onStepBack:setStepBack,readOnly:true,storefrontPreview:options.storefrontPreview});
+          container:content,shell:modal,title:options.title,isCurrent:current,onStepBack:setStepBack,readOnly:!options.selection,selection:options.selection,storefrontPreview:options.storefrontPreview});
       }
       options.content.setNavigationHandler?.(callback=>setStepBack(callback || close));
       mobilePresentation = window.__adminMobilePages?.openSubview(options.title || '', close, {
-        global:true,key:'marketing-banner-preview',element:modal,
+        global:true,key:options.selection?'shared-product-preview':'marketing-banner-preview',element:modal,
         beforeBack:()=>{if(stepBack!==close){stepBack();return false;}return true;},
       }) === true;
       return;
@@ -1389,7 +1394,12 @@
   }
 
   window.SharedProductDetails = Object.freeze({
-    configure(options, { merge = false } = {}) { source = merge ? { ...source, ...options } : options || {}; },
+    configure(options, { merge = false } = {}) {
+      const previous = source;
+      const configured = merge ? { ...source, ...options } : options || {};
+      source = configured;
+      return () => { if (source === configured) source = previous; };
+    },
     retainPaidAutoAddItem: item => getRuntime().retainPaidAutoAddItem(item),
     getAutoAddConfigurationKey: item => getRuntime().getAutoAddConfigurationKey(item),
     renderOptionCatalogRows, renderComboBlockProductCard, renderOptionProductCard, renderSelectionRows, renderProductPickerTabs, renderCategoryPickerRows, applySelectionControl,

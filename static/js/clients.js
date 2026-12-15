@@ -1493,6 +1493,7 @@
     const res = await fetch('/api/admin/tenant/upload', {
       method: 'POST',
       headers: { ...(token ? {Authorization:`Bearer ${token}`} : {}),
+        ...(field === 'subscription_menu_photo' ? {'x-rbac-node':'marketing.subscription_plans'} : {}),
         ...(field === 'referral_cover_image' ? {'x-rbac-node':'marketing.referrals'} : field === 'bonus_modal_image' ? {'x-rbac-node':'marketing.bonus_settings'} : {}) },
       body: form,
     });
@@ -3287,13 +3288,16 @@
     }, { passive: false });
   }
 
-  if (elBannersPlacementTrack) {
-    elBannersPlacementTrack.addEventListener('wheel', (event) => {
+  function scrollPlacementTrack(event) {
+      const track = event.target.closest('.banners-placement-track');
+      if (!track) return;
       if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-      if (elBannersPlacementTrack.scrollWidth <= elBannersPlacementTrack.clientWidth) return;
+      if (track.scrollWidth <= track.clientWidth) return;
       event.preventDefault();
-      elBannersPlacementTrack.scrollLeft += event.deltaY;
-    }, { passive: false });
+      track.scrollLeft += event.deltaY;
+  }
+  for (const track of [elBannersPlacementTrack, $('#mealCalendar'), right$('#mealDays')].filter(Boolean)) {
+    track.addEventListener('wheel', scrollPlacementTrack, { passive: false });
   }
   if (bannerPhotoRail) {
     bannerPhotoRail.addEventListener('wheel', (event) => {
@@ -4718,17 +4722,20 @@
     renderDiscountCenterContent();
   }
 
+  let mealPeriodContext = null;
   function renderTabs() {
     if (!clientTabsHeader || !clientTabs) return;
     const hasTabs = tabsState.tabs.length > 0;
     const isSubscriptionHistoryView = state.currentView === 'subscription-history';
     const isSubscriptionSettingsView = state.currentView === 'subscription-settings';
     const isSubscriptionInfoView = state.currentView === 'subscription-info';
-    const visibleTabs = state.currentView?.startsWith('bonus-')
+    const visibleTabs = state.currentView === 'subscription-menus'
+      ? tabsState.tabs.filter(tab => tab.type === 'subscription-menu')
+      : state.currentView?.startsWith('bonus-')
       ? tabsState.tabs.filter(tab => tab.type.startsWith('bonus-'))
         : isSubscriptionHistoryView || isSubscriptionSettingsView || isSubscriptionInfoView
           ? tabsState.tabs.filter((tab) => ['subscription-history', 'subscription-plan', 'subscription-global-settings', 'subscription-info'].includes(tab.type))
-        : tabsState.tabs.filter(tab => !tab.type.startsWith('bonus-'));
+        : tabsState.tabs.filter(tab => !tab.type.startsWith('bonus-') && tab.type !== 'subscription-menu');
     const hasVisibleTabs = visibleTabs.length > 0;
     clientTabsHeader.classList.toggle("hidden", !hasVisibleTabs);
     clientTabsHomeBtn?.classList.add('hidden');
@@ -4784,6 +4791,7 @@
       chatRightForceEmpty = false;
     }
     const previousTab = tabsState.tabs.find(item => item.key === tabsState.activeKey);
+    if (mealPeriodContext) closeDiscountPeriodPopover();
     if (previousTab?.base !== undefined) captureBonusDraft(previousTab);
     if(previousTab?.key!==key){
       if(previousTab?.type==='banner' && ['banner_action','story_action'].includes(state.discountPickerTarget))closeDiscountPicker();
@@ -4884,6 +4892,8 @@
     let idx = tabsState.tabs.findIndex((t) => t.key === key);
     if (idx === -1) return;
     const closedTab = tabsState.tabs[idx];
+    if (closedTab.type === 'subscription-menu' && closedTab.busy) return;
+    if (mealPeriodContext?.tab===closedTab) closeDiscountPeriodPopover();
     if (closedTab.base !== undefined) {
       if (bonusSaving) return;
       clearTimeout(closedTab.draftTimer);
@@ -4986,7 +4996,8 @@
     }
 
     if (wasActive) {
-      const remaining = tabsState.tabs.filter(tab => tab.type.startsWith('bonus-') === closedTab.type.startsWith('bonus-'));
+      const remaining = tabsState.tabs.filter(tab => (tab.type === 'subscription-menu') === (closedTab.type === 'subscription-menu')
+        && tab.type.startsWith('bonus-') === closedTab.type.startsWith('bonus-'));
       if (remaining.length > 0) {
         const newIdx = Math.min(idx, remaining.length - 1);
         await setActiveTabKey(remaining[newIdx].key);
@@ -11021,6 +11032,8 @@
     if (elSubscriptionHistoryBtn) {
       elSubscriptionHistoryBtn.classList.toggle('is-active', state.currentView === 'subscription-history');
     }
+    $('#subscriptionMenusBtn')?.classList.toggle('is-active', state.currentView === 'subscription-menus');
+
     if (elSubscriptionSettingsBtn) {
       elSubscriptionSettingsBtn.classList.toggle('is-active', state.currentView === 'subscription-settings');
     }
@@ -18936,6 +18949,15 @@
   }
 
   function closeDiscountPeriodPopover() {
+    if (mealPeriodContext) {
+      const context = mealPeriodContext;
+      mealPeriodContext = null;
+      state.discountPeriod = context.previous;
+      context.parent.append(elDePeriodPopover);
+      elDePeriodPopover.setAttribute('aria-label',context.label);
+      elDePeriodReset.hidden = context.resetHidden;
+      context.trigger.setAttribute('aria-expanded','false');
+    }
     if (elDePeriodPopover) {
       elDePeriodPopover.style.left = '';
       elDePeriodPopover.style.top = '';
@@ -19027,6 +19049,7 @@
   }
 
   function discardIncompleteDiscountPeriodSelection() {
+    if (mealPeriodContext) return;
     if (state.discountPeriod?.start && !state.discountPeriod?.end) {
       hydrateDiscountPeriodStateFromInputs();
     }
@@ -19037,7 +19060,7 @@
 
     const gap = 8;
     const viewportPadding = 12;
-    const triggerRect = elDePeriodTrigger.getBoundingClientRect();
+    const triggerRect = (mealPeriodContext?.trigger || elDePeriodTrigger).getBoundingClientRect();
     const popoverRect = elDePeriodPopover.getBoundingClientRect();
     const popoverWidth = popoverRect.width || Math.min(280, window.innerWidth - (viewportPadding * 2));
     const popoverHeight = popoverRect.height || 320;
@@ -19137,7 +19160,8 @@
       if (endKey && key === endKey) classes.push('is-end');
       if (startKey && endKey && key > startKey && key < endKey) classes.push('is-in-range');
       if (key === todayKey) classes.push('is-today');
-      cells.push(`<button class="${classes.join(' ')}" type="button" data-discount-period-date="${escapeHtml(key)}">${day}</button>`);
+      const disabled = mealPeriodContext?.trigger.dataset.bound==='end' && key<startKey;
+      cells.push(`<button class="${classes.join(' ')}" type="button" ${disabled?'disabled':''} data-discount-period-date="${escapeHtml(key)}">${day}</button>`);
     }
 
     elDePeriodGrid.innerHTML = cells.join('');
@@ -19161,6 +19185,7 @@
   }
 
   function resetDiscountPeriodState() {
+    if (mealPeriodContext) return;
     state.discountPeriod.start = null;
     state.discountPeriod.end = null;
     state.discountPeriod.viewYear = null;
@@ -19175,6 +19200,12 @@
 
     const currentStart = state.discountPeriod?.start;
     const currentEnd = state.discountPeriod?.end;
+    if (mealPeriodContext) {
+      const bound = mealPeriodContext.trigger.dataset.bound;
+      state.discountPeriod[bound] = clickedDate;
+      if (bound==='start' && currentEnd && clickedDate>currentEnd) state.discountPeriod.end=null;
+      return applyMealPeriod();
+    }
     if (currentStart && currentEnd) {
       state.discountPeriod.start = clickedDate;
       state.discountPeriod.end = null;
@@ -24778,7 +24809,680 @@
       : `до ${count} товаров`;
   }
 
+  const scheduleUrl = '/api/admin/subscriptions/plans/schedule';
+  const mealWeek = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
+  let mealSession;
+
+  async function loadPlanMenuOptions(draft,data=null) {
+    const select = right$('#subscriptionMenuSelect');
+    try {
+      if (!data) {
+        select.replaceChildren(new Option('Загрузка…', ''));
+        const session = await getMealSession();
+        if (session!==mealSession) return;
+        data = session.data;
+      }
+      if (state.subscriptionPlanDraft !== draft) return;
+      select.replaceChildren(new Option(data.menus.length ? 'Выберите меню' : 'Сначала создайте меню', ''));
+      const active = data.menus.find(menu => menu.active);
+      if (active) select.add(new Option('Автосмена по расписанию', 'active'));
+      for (const menu of data.menus) {
+        const complete = menu.days.every(day => day.items.length);
+        const option = new Option(menu.title + (complete ? ' · Закрепить' : ' · Не заполнено'), menu.id);
+        option.disabled = !complete;
+        select.add(option);
+      }
+      select.value = String(draft.menu_id || (active ? 'active' : ''));
+      select.onchange = () => { draft.menu_id = select.value; };
+    } catch (error) {
+      if (state.subscriptionPlanDraft === draft) select.replaceChildren(new Option(error.message, ''));
+    }
+  }
+
+  function mealIndex(menu, date) {
+    const start = parseDateKey(menu.start);
+    const weekday = day => (day.getDay() + 6) % 7;
+    if (!start || date < start || !menu.weekdays.includes(weekday(date))) return -1;
+    if (menu.mode === 'month') return (date.getDate() - 1) % menu.days.length;
+    // Count only enabled weekdays before this date, independent of DST.
+    const elapsed = (Date.parse(toDateKey(date)) - Date.parse(menu.start)) / 86400000;
+    const remainder = elapsed % 7;
+    const count = Math.floor(elapsed / 7) * menu.weekdays.length
+      + menu.weekdays.filter(day => (day - weekday(start) + 7) % 7 < remainder).length;
+    return count % menu.days.length;
+  }
+
+  const mealForm = right$('#mealForm');
+  const mealCenter = $('#subscriptionMenus');
+  const mealStore = () => localStorage.getItem('activeStoreId') || '1';
+  const activeMealTab = () => tabsState.tabs.find(tab => tab.type === 'subscription-menu' && tab.key === tabsState.activeKey);
+  const mealToday = () => formatImportantScheduleLocal(new Date(), mealSession.data.timezone).slice(0,10);
+
+  function renderMealPeriod(menu) {
+    for (const button of right$$('#mealPeriod [data-bound]')) {
+      const date = parseDateKey(menu[button.dataset.bound]);
+      $('span',button).textContent = date ? date.toLocaleDateString('ru-RU') : 'Выбрать дату';
+      button.title = button.textContent.trim();
+    }
+  }
+
+  function applyMealPeriod() {
+    const {tab} = mealPeriodContext;
+    const {start,end} = state.discountPeriod;
+    tab.draft.start = toDateKey(start);
+    tab.draft.end = end ? toDateKey(end) : null;
+    renderMealPeriod(tab.draft);
+    closeDiscountPeriodPopover();
+  }
+
+  right$('#mealPeriod')?.addEventListener('click',event => {
+    event.stopPropagation();
+    const trigger = event.target.closest('[data-bound]');
+    if (!trigger) return;
+    if (mealPeriodContext?.trigger===trigger) return closeDiscountPeriodPopover();
+    if (mealPeriodContext) closeDiscountPeriodPopover();
+    const tab = activeMealTab();
+    if (!tab) return;
+    mealPeriodContext = {tab,trigger,previous:state.discountPeriod,parent:elDePeriodPopover.parentElement,
+      label:elDePeriodPopover.getAttribute('aria-label'),resetHidden:elDePeriodReset.hidden};
+    elDePeriodReset.hidden = true;
+    const focus = parseDateKey(tab.draft[trigger.dataset.bound] || tab.draft.start);
+    state.discountPeriod = {start:parseDateKey(tab.draft.start),end:parseDateKey(tab.draft.end),
+      viewYear:focus.getFullYear(),viewMonth:focus.getMonth()};
+    trigger.parentElement.append(elDePeriodPopover);
+    trigger.setAttribute('aria-expanded','true');
+    elDePeriodPopover.setAttribute('aria-label','Период действия меню');
+    elDePeriodPopover.hidden = false;
+    elDePeriodPopover.classList.remove('hidden');
+    renderDiscountPeriodCalendar();
+  });
+
+  function mealDaySummary(day,menu,index) {
+    const photos = day.items.slice(0,2).map(item=>mealProductPhoto(item) || '/static/img/placeholder.png');
+    const extra = day.items.length-photos.length;
+    return `<span class="meal-thumbs">${photos.map(url=>`<img loading="lazy" src="${escapeHtml(url)}" alt="">`).join('')}${extra>0?`<span class="meal-extra">+${extra}</span>`:''}</span>
+          <small>${escapeHtml(menu.title)}</small><small>День ${index+1}</small>
+          <strong>${money(subscriptionDayTotal(1,day.items))}</strong>`;
+  }
+
+  function renderMealCalendar() {
+    const {month,expanded,data} = mealSession;
+    const today = mealToday();
+    const year = month.getFullYear(), m = month.getMonth();
+    const calendar = $('#mealCalendar',mealCenter);
+    $('#mealMonth').textContent = month.toLocaleDateString('ru-RU',{month:'long',year:'numeric'});
+    const expand = $('#mealExpand',mealCenter);
+    expand.setAttribute('aria-expanded',String(expanded));
+    expand.setAttribute('aria-label',expanded?'Свернуть календарь':'Развернуть календарь');
+    $('i',expand).className = expanded?'fas fa-chevron-up':'fas fa-chevron-down';
+    calendar.className = expanded?'date-grid':'banners-placement-track no-scrollbar';
+    const cells = expanded ? mealWeek.map(name=>`<b>${name}</b>`) : [];
+    if (expanded) for(let i=0;i<(month.getDay()+6)%7;i++) cells.push('<span></span>');
+    const count = new Date(year,m+1,0).getDate();
+    for(let n=1;n<=count;n++){
+      const date = new Date(year,m,n);
+      const key = toDateKey(date);
+      const menu = data.menus.find(entry=>entry.active && entry.start<=key && (!entry.end || key<=entry.end));
+      const index = menu ? mealIndex(menu,date) : -1;
+      const day = index>=0 ? menu.dayOverrides?.[key] || menu.days[index] : null;
+      cells.push(`<button type="button" class="date-cell ${key===today?'is-today':''}"
+        ${day ? `data-menu="${menu.id}" data-date="${key}"` : 'disabled'}>
+        <b>${expanded?'':mealWeek[(date.getDay()+6)%7]+' '}${n}</b>
+        ${day ? mealDaySummary(day,menu,index) : '<span>—</span>'}
+      </button>`);
+    }
+    calendar.innerHTML = cells.join('');
+    const current = $('.is-today',calendar);
+    if (!expanded) calendar.scrollLeft = current ? current.offsetLeft - calendar.clientWidth/2 + current.offsetWidth/2 : 0;
+  }
+
+  function renderMealOverview() {
+    const today = mealToday();
+    const list = $('#mealMenusList');
+    list.innerHTML = mealSession.data.menus.map(menu=>{
+      const status = !menu.active?'Выключено':menu.start>today?'Запланировано':menu.end && menu.end<today?'Завершено':'Действует';
+      return `<button type="button" class="order-row subscription-info-list-item ${activeMealTab()?.id===menu.id?'is-active':''}" data-menu="${menu.id}">
+        ${menu.photo_square?`<img class="meal-cover-thumb" src="${escapeHtml(menu.photo_square)}" alt="">`:'<i class="fas fa-utensils meal-cover-thumb"></i>'}
+        <span class="meal-summary"><strong>${escapeHtml(menu.title)}</strong>
+        <small>${menu.end || menu.start>today ? formatDiscountPeriodSummary(menu.start,menu.end) : 'Бессрочно'} · ${menu.weekdays.map(i=>mealWeek[i]).join(', ')}</small>
+        <small>${menu.mode==='month'?'По числам месяца':'Цикл'} · Заполнено ${menu.days.filter(day=>day.items.length).length}/${menu.days.length}</small></span>
+        <span class="meal-status" data-enabled="${menu.active && menu.start<=today && (!menu.end || menu.end>=today)}">${status}</span></button>`;
+    }).join('') || '<div class="empty-hint">Пока нет меню. Нажмите «+» для создания.</div>';
+    renderMealCalendar();
+    clearTimeout(mealSession.timer);
+    const localTime = formatImportantScheduleLocal(new Date(),mealSession.data.timezone);
+    const minutes = Number(localTime.slice(11,13))*60 + Number(localTime.slice(14));
+    mealSession.timer = setTimeout(()=>{
+      if (state.currentView!=='subscription-menus') return;
+      if (mealSession.followToday) mealSession.month = parseDateKey(mealToday().slice(0,7)+'-01');
+      renderMealOverview();
+    },(1440-minutes)*60000-new Date().getSeconds()*1000);
+  }
+
+  $('#mealMonthNav')?.addEventListener('click',event=>{
+    const btn = event.target.closest('[data-month]');
+    if (!btn || !mealSession?.month) return;
+    mealSession.followToday = false;
+    mealSession.month.setMonth(mealSession.month.getMonth()+Number(btn.dataset.month));
+    renderMealCalendar();
+  });
+  mealCenter?.addEventListener('click',event=>{
+    const btn = event.target.closest('button');
+    if (!btn || !mealSession?.data) return;
+    if (btn.id==='mealExpand') {
+      mealSession.expanded = !mealSession.expanded;
+      renderMealCalendar();
+    } else if (btn.dataset.menu) {
+      const menu = mealSession.data.menus.find(entry=>entry.id===Number(btn.dataset.menu));
+      if (menu) openMealTab(menu,btn.dataset.date);
+    }
+  });
+
+  function renderMealCover(node,menu) {
+    const key = node.dataset.cover;
+    const label = key==='photo_square'?'1:1':'16:9';
+    node.innerHTML = `<span class="field-label">Фото ${label}</span>` + buildPromoPhoto({image_url:menu[key]},'Фото меню '+label);
+  }
+
+  function mealProductPhoto(item) {
+    const product = window.CatalogRepository.getProduct(item.product_id || item.id);
+    return product?.photos?.[0] || item.photo || item.photos?.[0] || '';
+  }
+
+  function mealProductCard(item,selected,onOpen,onRemove) {
+    const id = Number(item.product_id || item.id);
+    const product = window.CatalogRepository.getProduct(id);
+    const title = [item.variant_label,product?.name || item.title || item.name].filter(Boolean).join(' ');
+    const {row,mid} = window.SharedProductDetails.createComboProductRow({
+      photo:mealProductPhoto(item),title,picker:true,selected
+    });
+    row.dataset.mealProduct = id;
+    const price = document.createElement('strong');
+    price.className = 'shop-combo-candidate-price';
+    price.textContent = item.priceError ? 'Ошибка расчёта' : (item.qty>1 ? item.qty+' × ' : '')+money(item.price);
+    if (item.priceError) price.title=item.priceError;
+    mid.append(price);
+    row.addEventListener('click',onOpen);
+    row.addEventListener('keydown',event=>{
+      if (event.target===row && ['Enter',' '].includes(event.key)) { event.preventDefault(); onOpen(); }
+    });
+    if (onRemove) {
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'meal-remove';
+      remove.setAttribute('aria-label','Убрать '+title);
+      remove.innerHTML = '<i class="fas fa-times"></i>';
+      remove.onclick = event=>{event.stopPropagation();onRemove();};
+      row.append(remove);
+    }
+    return row;
+  }
+
+  function refreshMealDay(tab,i=tab.index) {
+    const row = $('#mealDays',mealForm).children[i], day = tab.draft.days[i];
+    if (!row || !day || tab!==activeMealTab()) return;
+    const previous = $('.meal-cards',row)?.scrollLeft || 0;
+    const label = tab.date ? 'Обед дня' : 'День '+(i+1);
+    row.innerHTML = `<div class="meal-row"><strong>${label}</strong>
+      <span>${day.items.length?money(subscriptionDayTotal(1,day.items)):''}</span>
+      <button type="button" class="icon-btn" data-products="${i}" aria-label="Добавить блюда · ${label}"><i class="fas fa-plus"></i></button></div>`;
+    if (!day.items.length) return;
+    const strip = document.createElement('div');
+    strip.className = 'meal-cards banners-placement-track no-scrollbar';
+    day.items.forEach((item,j)=>strip.append(mealProductCard(item,false,()=>{
+      tab.index = i;
+      openSubscriptionDraftItemDetails(i+1,j+1,day).catch(error=>{closeSubscriptionItemPicker();alert(error.message);});
+    },()=>{day.items.splice(j,1);refreshMealDay(tab,i);})));
+    row.append(strip);
+    strip.scrollLeft = previous;
+  }
+
+  function renderMealDays(tab) {
+    $('#mealDays',mealForm).replaceChildren(...tab.draft.days.map(()=>document.createElement('div')));
+    tab.draft.days.forEach((day,i)=>refreshMealDay(tab,i));
+  }
+
+  function showMealTab(tab) {
+    const menu = tab.draft;
+    const fieldsWrap = $('.meal-fields',mealForm);
+    const details = right$('#mealDateDetails');
+    fieldsWrap.disabled = fieldsWrap.hidden = !!tab.date;
+    details.hidden = !tab.date;
+    right$('#mealDelete').classList.toggle('hidden',!!tab.date);
+    right$('#mealSave').textContent = 'Сохранить';
+    if (tab.date) {
+      details.innerHTML = `<strong>${escapeHtml(tab.menuTitle)}</strong><small>${tab.title} · День ${tab.cycleIndex+1} цикла</small>`;
+    } else {
+      $$('[data-cover]',mealForm).forEach(node=>renderMealCover(node,menu));
+      const fields = mealForm.elements;
+      fields.menuTitle.value = menu.title;
+      fields.lengthDays.value = menu.days.length;
+      fields.enabled.checked = menu.active;
+      const validity = right$('#mealValidity');
+      validity.innerHTML = createCustomSelect([
+        {value:'unlimited',label:'Бессрочно'},
+        {value:'period',label:'Период'},
+      ],tab.validity,'banner-editor-select');
+      initCustomSelects(validity);
+      const period = right$('#mealPeriod');
+      period.hidden = tab.validity==='unlimited';
+      renderMealPeriod(menu);
+      $('.custom-select',validity).addEventListener('cs-change',event=>{
+        if (mealPeriodContext) closeDiscountPeriodPopover();
+        tab.validity = event.detail.value;
+        period.hidden = tab.validity==='unlimited';
+        if (period.hidden) fields.enabled.checked = menu.active = true;
+      });
+      const mode = $('#mealMode',mealForm);
+      mode.innerHTML = createCustomSelect([{value:'cycle',label:'По выбранным дням недели'},{value:'month',label:'С первого числа каждого месяца'}],menu.mode,'banner-editor-select');
+      initCustomSelects(mode);
+      $('.custom-select',mode).addEventListener('cs-change',event=>{tab.draft.mode=event.detail.value;});
+      $('#mealWeek',mealForm).innerHTML = mealWeek.map((name,i)=>`<label class="weekday-checkbox"><input type="checkbox" name="weekday" value="${i}" ${menu.weekdays.includes(i)?'checked':''}><span>${name}</span></label>`).join('');
+    }
+    renderMealDays(tab);
+    mealForm.scrollTop = 0;
+    resetTwoStepButton(right$('#mealDelete'));
+    setMealBusy(tab,!!tab.busy);
+    $$('#mealMenusList [data-menu]').forEach(btn=>btn.classList.toggle('is-active',Number(btn.dataset.menu)===(tab.menuId || menu.id)));
+    if (tab.index>=0) requestAnimationFrame(()=>{
+      if (activeMealTab()===tab) $('#mealDays',mealForm).children[tab.index]?.scrollIntoView({block:'nearest'});
+    });
+  }
+
+  async function openMealTab(menu,date) {
+    if (!mealSession?.data && mealSession?.loading) {
+      try { await mealSession.loading; }
+      catch (error) { alert(error.message); return; }
+      if (state.currentView!=='subscription-menus') return;
+    }
+    if (!mealSession?.data || mealSession.store!==mealStore()) return alert('Откройте раздел заново для загрузки расписания.');
+    const id = date ? menu.id+'@'+date : menu?.id || 'new';
+    const title = date ? parseDateKey(date).toLocaleDateString('ru-RU') : menu?.title || 'Новое меню';
+    ensureTab({type:'subscription-menu',id,title,retainedView:'subscription-menus',
+      onActivate:()=>{
+        const tab = activeMealTab();
+        if (!tab.draft && date) {
+          const cycleIndex = mealIndex(menu,parseDateKey(date));
+          const override = menu.dayOverrides?.[date];
+          Object.assign(tab,{date,cycleIndex,menuId:menu.id,menuTitle:menu.title,index:0,
+            originalRevision:menu.revision,dayRevision:override?.revision,
+            draft:{days:[structuredClone(override || menu.days[cycleIndex])]}});
+        } else if (!tab.draft) {
+          tab.originalRevision = menu?.revision;
+          tab.draft = menu ? structuredClone(menu) : {title:'',mode:'cycle',start:mealToday(),end:null,active:true,
+            weekdays:[0,1,2,3,4,5,6],days:Array.from({length:7},()=>({items:[]}))};
+          tab.validity = menu && (menu.end || menu.start>mealToday()) ? 'period' : 'unlimited';
+          tab.index = -1;
+        }
+        tab.onActivate = ()=>showMealTab(tab);
+        showMealTab(tab);
+      }
+    });
+  }
+
+  function setMealBusy(tab,busy) {
+    tab.busy = busy;
+    if (tab!==activeMealTab()) return;
+    mealForm.inert = busy;
+    right$('#mealSave').disabled = right$('#mealDelete').disabled = busy;
+  }
+
+  mealForm?.addEventListener('input',event=>{
+    const menu = activeMealTab()?.draft;
+    if (!menu) return;
+    const field = event.target;
+    if (field.name==='menuTitle') menu.title = field.value;
+    if (field.name==='enabled') menu.active = field.checked;
+    if (field.name==='weekday') menu.weekdays = $$('input[name=weekday]:checked',mealForm).map(input=>Number(input.value));
+  });
+
+  mealForm?.addEventListener('change',async event=>{
+    const tab = activeMealTab();
+    if (!tab || tab.busy) return;
+    const menu = tab.draft, field = event.target;
+    if (field.name==='lengthDays' && field.validity.valid) {
+      const length = Number(field.value);
+      if (menu.days.slice(length).some(day=>day.items.length) && !confirm('Убрать заполненные дни за пределами нового цикла?')) {
+        field.value = menu.days.length;
+        return;
+      }
+      menu.days = Array.from({length},(_,i)=>menu.days[i] || {items:[]});
+      if (tab.index>=length) tab.index = -1;
+      renderMealDays(tab);
+    }
+    if (field.files?.[0]) await changeMealCover(tab,field.closest('[data-cover]'),field.files[0]);
+  });
+
+  async function changeMealCover(tab,node,file) {
+    const key = node.dataset.cover;
+    const square = key==='photo_square';
+    setMealBusy(tab,true);
+    try {
+      if (!file) {
+        const response = await fetch(tab.draft[key]);
+        if (!response.ok) throw new Error('Не удалось прочитать фото');
+        file = new File([await response.blob()],'menu-photo',{type:response.headers.get('Content-Type')});
+      }
+      const cropped = await cropBannerCover(file,{aspectRatio:square?1:16/9,outputWidth:square?1200:1600,title:'Фото меню',cornerRadius:0});
+      if (!cropped || !tabsState.tabs.includes(tab)) return;
+      tab.draft[key] = (await uploadTenantAsset('subscription_menu_photo',cropped)).url;
+    } catch (error) { alert(error.message); }
+    finally {
+      if (activeMealTab()===tab) renderMealCover(node,tab.draft);
+      setMealBusy(tab,false);
+    }
+  }
+
+  right$('#mealCovers')?.addEventListener('click',event=>{
+    const tab = activeMealTab(), node = event.target.closest('[data-cover]');
+    if (!tab || !node || tab.busy) return;
+    if (event.target.closest('[data-promo-photo-replace]')) $('input',node).click();
+    if (event.target.closest('[data-promo-photo-crop]')) void changeMealCover(tab,node);
+    if (event.target.closest('[data-promo-photo-remove]')) {
+      delete tab.draft[node.dataset.cover];
+      renderMealCover(node,tab.draft);
+    }
+  });
+
+  right$('#mealDays')?.addEventListener('click',async event=>{
+    const tab = activeMealTab(), btn = event.target.closest('[data-products]');
+    if (!btn || !tab || tab.busy) return;
+    tab.index = Number(btn.dataset.products);
+    try { await openSubscriptionItemPickerV2(tab.index+1,1,tab.draft.days[tab.index]); }
+    catch (error) {closeSubscriptionItemPicker();alert(error.message);}
+  });
+
+  async function saveMealChanges(changes) {
+    const session = mealSession;
+    if (session.store!==mealStore()) throw new Error('Магазин изменился. Откройте раздел заново.');
+    if (session.saving) throw new Error('Дождитесь сохранения расписания');
+    session.saving = true;
+    try {
+      const {data} = await apiJson(scheduleUrl,{method:'PUT',body:{revision:session.data.revision,...changes}});
+      if (session!==mealSession) return;
+      storeMealSchedule(session,data);
+      return data;
+    } catch (error) {
+      if (error.status===409) session.pending = true;
+      throw error;
+    } finally {
+      session.saving = false;
+      if (session.pending) void refreshMealSchedule(session).catch(reportMealSyncError);
+    }
+  }
+
+  async function saveMealTab(remove=false) {
+    const tab = activeMealTab();
+    if (!tab || tab.busy) return;
+    if (tab.date) {
+      if (remove) return;
+      const current = mealSession.data.menus.find(entry=>entry.id===tab.menuId);
+      if (!current || current.revision!==tab.originalRevision || current.dayOverrides?.[tab.date]?.revision!==tab.dayRevision) {
+        return alert('Меню или обед на эту дату изменён. Закройте вкладку и откройте дату заново.');
+      }
+      const items = tab.draft.days[0].items;
+      if (!items.length) return alert('Добавьте хотя бы одно блюдо.');
+      setMealBusy(tab,true);
+      try {
+        const data = await saveMealChanges({dayChange:{menuId:tab.menuId,date:tab.date,items}});
+        if (!data) return;
+        const saved = data.menus.find(entry=>entry.id===tab.menuId);
+        const day = saved.dayOverrides[tab.date];
+        tab.dayRevision = day.revision;
+        const cell = $('#mealCalendar [data-date="'+tab.date+'"]',mealCenter);
+        if (cell && state.currentView==='subscription-menus') {
+          const heading = $('b',cell);
+          cell.replaceChildren(heading);
+          cell.insertAdjacentHTML('beforeend',mealDaySummary(day,saved,tab.cycleIndex));
+        }
+        if (activeMealTab()===tab) {
+          setMealBusy(tab,false);
+          await closeTab(tab.key);
+        }
+      } catch (error) { alert(error.message); }
+      finally { setMealBusy(tab,false); }
+      return;
+    }
+    if (remove && !tab.draft.id) return closeTab(tab.key);
+    const savedMenu = mealSession.data.menus.find(menu=>menu.id===tab.id);
+    if (tab.draft.id && (!savedMenu || savedMenu.revision!==tab.originalRevision)) {
+      return alert('Меню изменено или удалено в другой вкладке. Черновик сохранён в этой вкладке. Откройте меню заново для просмотра новой версии.');
+    }
+    if (mealPeriodContext) closeDiscountPeriodPopover();
+    const menu = {...tab.draft};
+    delete menu.dayOverrides;
+    if (!remove && tab.validity==='unlimited') {
+      const today = mealToday();
+      // Keep the cycle anchor when editing an existing open-ended menu.
+      menu.start = savedMenu && !savedMenu.end && savedMenu.start<=today ? savedMenu.start : today;
+      menu.end = null;
+    } else if (!remove && !menu.end && !(savedMenu && !savedMenu.end && savedMenu.start===menu.start && menu.start>mealToday())) {
+      return alert('Выберите дату окончания периода или режим «Бессрочно».');
+    }
+    setMealBusy(tab,true);
+    try {
+      const data = await saveMealChanges(remove?{deleteId:tab.id}:{menu});
+      if (!data) return;
+      if (remove) {
+        setMealBusy(tab,false);
+        await closeTab(tab.key);
+      } else {
+        const saved = tab.draft.id ? data.menus.find(menu=>menu.id===tab.id) : data.menus.at(-1);
+        const oldKey = tab.key;
+        tab.draft.id = saved.id;
+        tab.draft.start = saved.start;
+        tab.draft.end = saved.end;
+        if (activeMealTab()===tab) renderMealPeriod(tab.draft);
+        tab.originalRevision = saved.revision;
+        tab.id = saved.id;
+        tab.key = buildTabKey(tab.type,tab.id);
+        tab.title = saved.title;
+        if (tabsState.activeKey===oldKey) tabsState.activeKey = tab.key;
+        if (oldKey!==tab.key) window.__adminMobilePages?.forgetRightView('clients:' + oldKey);
+        if (oldKey!==tab.key && tabsState.activeKey===tab.key) await setActiveTabKey(tab.key);
+        else renderTabs();
+        if (activeMealTab()===tab) {
+          const save = right$('#mealSave');
+          save.textContent = 'Сохранено';
+          clearTimeout(save.resetTimer);
+          save.resetTimer = setTimeout(()=>{save.textContent='Сохранить';},1400);
+        }
+      }
+      if (state.currentView==='subscription-menus') renderMealOverview();
+    } catch (error) { alert(error.message); }
+    finally { setMealBusy(tab,false); }
+  }
+
+  mealForm?.addEventListener('submit',event=>{
+    event.preventDefault();
+    void saveMealTab();
+  });
+  attachTwoStepButton(right$('#mealDelete'),()=>saveMealTab(true));
+
+  function addMealInterval(slot = {}) {
+    right$('#mealIntervals').insertAdjacentHTML('beforeend',`<div class="meal-row">
+      <input class="control" aria-label="С" type="time" required value="${slot.from||''}"> —
+      <input class="control" aria-label="До" type="time" required value="${slot.to||''}">
+      <button type="button" class="icon-btn" data-delete aria-label="Удалить интервал"><i class="fas fa-trash"></i></button></div>`);
+  }
+
+  const deliveryKey = buildTabKey('subscription-info','delivery');
+  async function activateMealDelivery() {
+    const tab = tabsState.tabs.find(item=>item.key===deliveryKey);
+    if (!tab) return;
+    const panel = right$('#subscriptionDelivery');
+    if (!tab.dirtyIntervals) panel.inert = true;
+    try {
+      const session = await getMealSession();
+      if (session!==mealSession || tabsState.activeKey!==deliveryKey || !tabsState.tabs.includes(tab)) return;
+      if (!tab.dirtyIntervals) renderMealDelivery(tab);
+      panel.inert = false;
+    } catch (error) { reportMealSyncError(error); }
+  }
+
+  function renderMealDelivery(tab) {
+    const center = right$('#subscriptionDelivery');
+    const session = mealSession;
+    const intervalKey = ()=>session.data.intervals.map(slot=>slot.from+'-'+slot.to).join(',');
+    const original = intervalKey();
+    if (tab.intervalSession===session && tab.originalIntervals===original && !tab.dirtyIntervals) return;
+    tab.intervalSession=session;
+    tab.originalIntervals=original;
+    tab.dirtyIntervals = false;
+    center.oninput = ()=>{tab.dirtyIntervals=true;};
+    right$('#mealIntervals').replaceChildren();
+    mealSession.data.intervals.forEach(addMealInterval);
+    center.onclick = event=>{
+      if (event.target.closest('[data-add],[data-delete]')) tab.dirtyIntervals=true;
+      if (event.target.closest('[data-add]')) addMealInterval();
+      event.target.closest('[data-delete]')?.closest('.meal-row').remove();
+    };
+    center.onsubmit = async event=>{
+      event.preventDefault();
+      if (session!==mealSession || !tabsState.tabs.includes(tab) || original!==intervalKey()) return alert('Интервалы изменились. Закройте вкладку доставки и откройте её заново.');
+      const intervals = $$('.meal-row',center).map(row=>{
+        const [from,to] = $$('input',row);
+        return {from:from.value,to:to.value};
+      });
+      center.inert = true;
+      try {
+        if (await saveMealChanges({intervals}) && session===mealSession && tabsState.tabs.includes(tab)) renderMealDelivery(tab);
+      } catch (error) { alert(error.message); }
+      finally { center.inert = false; }
+    };
+  }
+
+  function reportMealSyncError(error) {
+    console.error('Subscription schedule sync failed',error);
+    showBonusLevelRequirementsValidationMessage('Не удалось обновить расписание меню');
+  }
+
+  function storeMealSchedule(session,data) {
+    session.data = data;
+    session.writes = (session.writes || Promise.resolve())
+      .then(()=>session.cache.set('schedule',data))
+      .catch(reportMealSyncError);
+  }
+
+  function showMealSchedule(session) {
+    if (session!==mealSession || !session.data) return;
+    if (state.currentView==='subscription-menus') {
+      if (session.followToday) session.month = parseDateKey(mealToday().slice(0,7)+'-01');
+      renderMealOverview();
+    } else if (state.currentView==='subscription-info' && tabsState.activeKey===deliveryKey) {
+      const tab = tabsState.tabs.find(item=>item.key===deliveryKey);
+      if (tab && !tab.dirtyIntervals) renderMealDelivery(tab);
+    } else if (state.currentView==='subscription-settings' && state.subscriptionPlanDraft?.subscription_mode==='lunch') {
+      void loadPlanMenuOptions(state.subscriptionPlanDraft,session.data);
+    }
+  }
+
+  function refreshMealSchedule(session) {
+    if (session!==mealSession || session.store!==mealStore()) return Promise.resolve();
+    if (session.saving || session.sync) {
+      session.pending = true;
+      return session.sync || Promise.resolve();
+    }
+    session.pending = false;
+    const previous = session.data;
+    const url = previous ? scheduleUrl+'?revision='+previous.revision : scheduleUrl;
+    session.sync = apiJson(url).then(({data})=>{
+      if (session!==mealSession || session.store!==mealStore() || session.data!==previous) return;
+      if (data.unchanged && previous.timezone===data.timezone) return;
+      storeMealSchedule(session,data.unchanged ? {...previous,timezone:data.timezone} : data);
+      if (previous) showMealSchedule(session);
+    }).finally(()=>{
+      session.sync = null;
+      if (session.pending && !session.saving) void refreshMealSchedule(session).catch(reportMealSyncError);
+    });
+    return session.sync;
+  }
+
+  async function getMealSession() {
+    const cache = window.AdminPersistentCache.scope({domain:'marketing:subscription-menus',version:1});
+    if (!mealSession || mealSession.cache.namespace!==cache.namespace || mealSession.store!==mealStore()) {
+      if (mealSession) {
+        clearTimeout(mealSession.timer);
+        mealSession.unsubscribe?.();
+        if (activeMealTab()) tabsState.activeKey = null;
+        tabsState.tabs = tabsState.tabs.filter(tab=>tab.type!=='subscription-menu');
+        $('#mealCalendar').replaceChildren();
+        $('#mealMenusList').replaceChildren();
+        renderTabs();
+      }
+      mealSession = {store:mealStore(),cache,followToday:true};
+    }
+    const session = mealSession;
+    if (session.loading) return session.loading;
+    if (session.data && session.unsubscribe) return session;
+    session.loading = (async()=>{
+      if (!session.data) {
+        try { session.data = (await cache.getEntry('schedule',{allowStale:true}))?.data; }
+        catch(error) { reportMealSyncError(error); }
+      }
+      if (session!==mealSession) return session;
+      session.unsubscribe ||= window.AdminPersistentCache.realtime.subscribe('meals',()=>({}),message=>{
+        if (message.type==='meals.error') return reportMealSyncError(message.error);
+        if (message.type==='meals.event' && Number(message.event?.data?.revision)<=session.data?.revision) return;
+        if (message.type==='meals.ready' && session.sync) return;
+        if (['meals.event','meals.ready','meals.invalidate'].includes(message.type)) {
+          void refreshMealSchedule(session).catch(reportMealSyncError);
+        }
+      });
+      if (session.data) void refreshMealSchedule(session).catch(reportMealSyncError);
+      else await refreshMealSchedule(session);
+      return session;
+    })().finally(()=>{session.loading=null;});
+    return session.loading;
+  }
+
+  async function openMealSchedule(view) {
+    const list = $('#mealMenusList');
+    if (!mealSession?.data) list.textContent='Загрузка…';
+    try {
+      const session = await getMealSession();
+      if (session!==mealSession || state.currentView!==view) return;
+      updateRightPanel();
+      showMealSchedule(session);
+      if (view==='subscription-menus') {
+        const repo = window.CatalogRepository;
+        await Promise.all([repo.init({metadataLoader:refreshMealCatalogMetadata}),window.SharedProductDetails.preload()]);
+        void repo.startSync().catch(reportMealSyncError);
+        const ids = [...new Set(session.data.menus.flatMap(menu=>[...menu.days,...Object.values(menu.dayOverrides || {})].flatMap(day=>day.items.map(item=>Number(item.product_id || item.id)))))];
+        const missing = ids.filter(id=>!repo.getProduct(id));
+        if (missing.length) await repo.loadProducts(missing);
+        if (session===mealSession && state.currentView===view && missing.some(id=>repo.getProduct(id))) renderMealCalendar();
+      }
+    } catch (error) {
+      if (!mealSession?.data) list.textContent = error.message;
+      else reportMealSyncError(error);
+    }
+  }
+
+  $('#subscriptionMenusBtn')?.addEventListener('click',()=>openMarketingCenter('subscription-menus','Меню для подписки'));
+  document.addEventListener('tenantStoreChanged',()=>{
+    if (!mealSession) return;
+    if (state.subscriptionItemPicker?.mealDay) closeSubscriptionItemPicker();
+    if (mealPeriodContext) closeDiscountPeriodPopover();
+    const delivery = tabsState.tabs.find(tab=>tab.key===deliveryKey);
+    if (delivery) {
+      delivery.intervalSession = null;
+      delivery.dirtyIntervals = false;
+      right$('#mealIntervals').replaceChildren();
+    }
+    if (state.currentView==='subscription-info' && tabsState.activeKey===deliveryKey) {
+      void activateMealDelivery();
+    } else if (state.currentView==='subscription-menus') {
+      void openMealSchedule(state.currentView);
+    } else {
+      mealSession.unsubscribe?.();
+      mealSession.unsubscribe = null;
+    }
+  });
+  $('#subscriptionDeliveryBtn')?.addEventListener('click',()=>openSubscriptionInfoTab('delivery','Настройка доставки',''));
+
   function subscriptionModeText(plan) {
+    if (plan?.settings?.subscription_mode === 'lunch') return 'Обед дня · ' + plan.delivery_count + ' дн.';
     return String(plan?.settings?.subscription_mode || 'custom') === 'ready'
       ? 'Готовая подписка'
       : 'Клиент выбирает сам';
@@ -25019,7 +25723,8 @@
       old_price_total: Number(plan?.settings?.old_price_total || 0),
       bonus_reward_type: ['none', 'percent', 'fixed'].includes(String(plan?.bonus_reward_type || '')) ? plan.bonus_reward_type : 'none',
       bonus_reward_value: Number(plan?.bonus_reward_value || 0),
-      subscription_mode: ['ready', 'custom'].includes(String(plan?.settings?.subscription_mode || '')) ? plan.settings.subscription_mode : 'custom',
+      menu_id: plan?.settings?.menu_id || null,
+      subscription_mode: ['ready', 'custom', 'lunch'].includes(String(plan?.settings?.subscription_mode || '')) ? plan.settings.subscription_mode : 'custom',
       day_count_mode: ['fixed', 'customer_select'].includes(String(plan?.settings?.day_count_mode || '')) ? plan.settings.day_count_mode : 'fixed',
       discount_reward_type: ['none', 'percent', 'fixed'].includes(String(plan?.settings?.discount_reward_type || '')) ? plan.settings.discount_reward_type : 'none',
       discount_reward_value: Number(plan?.settings?.discount_reward_value || 0),
@@ -25406,6 +26111,7 @@
       id,
       title,
       onActivate: async () => {
+        if (id==='delivery') return activateMealDelivery();
         if (subscriptionInfoEmptyText) subscriptionInfoEmptyText.textContent = placeholder;
         if (id === 'faq') {
           await loadSubscriptionStorefrontSettings();
@@ -25478,16 +26184,20 @@
 
   function setSubscriptionPlanMode(mode) {
     if (!state.subscriptionPlanDraft) state.subscriptionPlanDraft = createSubscriptionPlanDraft();
-    state.subscriptionPlanDraft.subscription_mode = mode === 'ready' ? 'ready' : 'custom';
+    state.subscriptionPlanDraft.subscription_mode = mode;
     syncSubscriptionPlanModeUi();
   }
 
   function syncSubscriptionPlanModeUi() {
-    const mode = state.subscriptionPlanDraft?.subscription_mode === 'ready' ? 'ready' : 'custom';
+    const mode = state.subscriptionPlanDraft?.subscription_mode || 'custom';
+    const lunch = mode === 'lunch';
+    right$('#subscriptionMenuField')?.classList.toggle('hidden', !lunch);
+    subscriptionPlanItemsPerOrderInput?.closest('label')?.classList.toggle('hidden', lunch);
+    if (lunch) loadPlanMenuOptions(state.subscriptionPlanDraft);
     $$('[data-subscription-mode]', subscriptionPlanModeTabs || document).forEach((button) => {
       button.classList.toggle('is-active', button.dataset.subscriptionMode === mode);
     });
-    if (subscriptionItemsSection) subscriptionItemsSection.classList.remove('hidden');
+    if (subscriptionItemsSection) subscriptionItemsSection.classList.toggle('hidden', lunch);
     if (subscriptionItemsHint) {
       subscriptionItemsHint.textContent = mode === 'ready'
         ? 'Товары будут выбраны администратором из каталога.'
@@ -25501,7 +26211,7 @@
     }
     if (subscriptionPlanPriceRow) subscriptionPlanPriceRow.classList.toggle('hidden', mode !== 'ready');
     if (subscriptionPlanDeliveryCountLabel) {
-      subscriptionPlanDeliveryCountLabel.textContent = mode === 'custom' ? 'Дней' : 'Заказов';
+      subscriptionPlanDeliveryCountLabel.textContent = mode === 'ready' ? 'Заказов' : 'Дней';
     }
     renderSubscriptionItemsGrid();
   }
@@ -25550,8 +26260,7 @@
     state.subscriptionPlanDraft.items = items;
   }
 
-  function subscriptionDayTotal(dayIndex) {
-    const items = Array.isArray(state.subscriptionPlanDraft?.items) ? state.subscriptionPlanDraft.items : [];
+  function subscriptionDayTotal(dayIndex, items = state.subscriptionPlanDraft?.items || []) {
     const day = Math.max(1, Number(dayIndex || 1));
     return items
       .filter((item) => Number(item?.day_index || item?.day || 1) === day)
@@ -25640,9 +26349,9 @@
     }
   }
 
-  function getStorefrontCategoryChildren(parentId) {
+  function getStorefrontCategoryChildren(parentId,categories=state.catalogCategories) {
     const safeParentId = Number(parentId || 0);
-    return (Array.isArray(state.catalogCategories) ? state.catalogCategories : [])
+    return (Array.isArray(categories) ? categories : [])
       .filter((category) => {
         if (String(category?.code || '').trim() === 'all') return false;
         if (Number(category?.is_active ?? 1) !== 1) return false;
@@ -25652,6 +26361,12 @@
   }
 
   function setSubscriptionPickerHeader({ title = 'Выбор товара подписки', showBack = false, showClose = true, onBack = null } = {}) {
+    const picker = state.subscriptionItemPicker;
+    if (picker?.mealDay) {
+      document.getElementById('appModalTitle').textContent = title;
+      picker.setBack(showBack ? onBack : null);
+      return;
+    }
     window.AdminBenefitsModal?.show({
       title,
       showBack,
@@ -25671,6 +26386,7 @@
   }
 
   function getSubscriptionPickerItemsPerOrder() {
+    if (state.subscriptionItemPicker?.mealDay) return 9;
     return Math.min(9, Math.max(1, Number(subscriptionPlanItemsPerOrderInput?.value || state.subscriptionPlanDraft?.items_per_order || 1) || 1));
   }
 
@@ -25774,6 +26490,7 @@
   }
 
   function renderSubscriptionItemsGrid() {
+    if (state.subscriptionPlanDraft?.subscription_mode === 'lunch') return;
     if (!subscriptionItemsGrid) return;
     const count = getSubscriptionItemsPerOrderValue();
     const days = Math.max(1, Math.floor(Number(subscriptionPlanDeliveryCountInput?.value || state.subscriptionPlanDraft?.delivery_count || 1)) || 1);
@@ -25851,6 +26568,14 @@
 
   function closeSubscriptionItemPicker() {
     const { backdrop, closeBtn } = getClientBenefitsOverlayElements();
+    state.subscriptionItemPicker?.unsubscribe?.();
+    state.subscriptionItemPicker?.releaseSource?.();
+    if (state.subscriptionItemPicker?.mealDay) {
+      const picker = state.subscriptionItemPicker;
+      state.subscriptionItemPicker = null;
+      picker.close?.();
+      return;
+    }
     state.subscriptionItemPicker?.productLazyObserver?.disconnect?.();
     if (backdrop) backdrop.classList.remove('bonus-range-editor-overlay');
     if (backdrop) backdrop.classList.remove('subscription-item-picker-overlay');
@@ -25859,13 +26584,33 @@
     window.AdminBenefitsModal?.hide();
   }
 
-  async function openSubscriptionDraftItemDetails(dayIndex, slotIndex) {
+  async function openSubscriptionDraftItemDetails(dayIndex, slotIndex, mealDay=null) {
     const day = Math.max(1, Number(dayIndex || 1));
     const slot = Math.max(1, Number(slotIndex || 1));
-    const item = getSubscriptionDraftItem(day, slot);
+    const item = mealDay ? mealDay.items[slot-1] : getSubscriptionDraftItem(day, slot);
     const productId = Number(item?.product_id || item?.id || 0);
     if (!item || !(productId > 0)) return;
-    state.subscriptionItemPicker = { dayIndex: day, slotIndex: slot, screen: 'details', selectedItems: new Map([[productId, item]]) };
+    state.subscriptionItemPicker = { mealDay, dayIndex: day, slotIndex: slot, screen: 'details', selectedItems: new Map([[productId, item]]) };
+    if (mealDay) {
+      const picker = state.subscriptionItemPicker;
+      await prepareMealProducts([productId]);
+      if (picker!==state.subscriptionItemPicker) return;
+      return window.SharedProductDetails.open({
+        productId, presentation:true, inlineActions:true, mode:'selection', mobilePage:true,
+        product:window.CatalogRepository.getProductPassport(productId).product,
+        initialValue:window.SharedProductDetails.getSelection(productId,item).configuration,
+        isCurrent:()=>state.subscriptionItemPicker===picker,
+        onOpen:(_,close)=>{picker.close=close;},
+        onBack:()=>{picker.close=null;if(state.subscriptionItemPicker===picker)closeSubscriptionItemPicker();},
+        onSave:nextItem=>{
+          const tab = activeMealTab();
+          if (tab?.draft.days[day-1]===mealDay) {
+            mealDay.items[slot-1] = {...nextItem,product_id:productId,day_index:1,slot_index:slot};
+            refreshMealDay(tab,day-1);
+          }
+        },
+      });
+    }
     const { backdrop, body } = getClientBenefitsOverlayElements();
     if (!body) return;
     if (backdrop) {
@@ -25877,7 +26622,7 @@
     if (!frame?.root || !frame.scrollEl) return;
     body.appendChild(frame.root);
     const closeDetails = () => {
-      renderSubscriptionItemsGrid();
+      if (!mealDay) renderSubscriptionItemsGrid();
       closeSubscriptionItemPicker();
     };
     setSubscriptionPickerHeader({
@@ -25916,8 +26661,8 @@
     });
   }
 
-  function getStorefrontCatalogCategories() {
-    return (Array.isArray(state.catalogCategories) ? state.catalogCategories : [])
+  function getStorefrontCatalogCategories(categories=state.catalogCategories) {
+    return (Array.isArray(categories) ? categories : [])
       .filter((category) => {
         if (String(category?.code || '').trim() === 'all') return false;
         if (Number(category?.is_active ?? 1) !== 1) return false;
@@ -26077,9 +26822,15 @@
 
   function renderSubscriptionItemPickerCategoriesV2(shell, footerEl = null) {
     if (!shell) return;
-    setSubscriptionPickerHeader({ title: 'Выбор товара подписки', showBack: false, showClose: true });
+    const picker = state.subscriptionItemPicker;
+    if (picker?.mealDay) {
+      picker.products = null;
+      picker.categoryId = null;
+    }
+    setSubscriptionPickerHeader({ title: picker?.mealDay?'Добавить блюда':'Выбор товара подписки', showBack: false, showClose: true });
     renderSubscriptionPickerFooter(footerEl, '');
-    const categories = getStorefrontCatalogCategories();
+    const categories = getStorefrontCatalogCategories(picker?.categories);
+    if (picker?.mealDay) renderSubscriptionSelectionFooter(footerEl);
     shell.innerHTML = `
       <div class="subscription-picker-category-list">
         ${categories.length ? categories.map((category) => {
@@ -26237,47 +26988,109 @@
     `;
   }
 
-  function renderSubscriptionItemPickerProductsV2(shell, category, footerEl = null) {
-    if (!shell || !category) return;
-    const rootCategoryId = Number(state.subscriptionItemPicker?.rootCategoryId || category?.id || 0);
-    const activeCategoryId = Number(state.subscriptionItemPicker?.categoryId || rootCategoryId || 0);
-    const cacheEntry = subscriptionCatalogProductsByCategory.get(activeCategoryId) || null;
-    const products = Array.isArray(cacheEntry?.items) ? cacheEntry.items : [];
-    state.catalogProducts = products.slice();
+  function renderSubscriptionSelectionFooter(footerEl) {
     const selectedIds = getSubscriptionPickerSelectedIds();
-    const subcategories = getStorefrontCategoryChildren(rootCategoryId);
-    setSubscriptionPickerHeader({
-      title: String(category?.title || 'Категория').trim() || 'Категория',
-      showBack: true,
-      showClose: false,
-      onBack: () => {
-        state.subscriptionItemPicker.screen = 'categories';
-        state.subscriptionItemPicker.rootCategoryId = null;
-        state.subscriptionItemPicker.categoryId = null;
-        renderSubscriptionItemPickerCategoriesV2(shell, footerEl);
-      },
-    });
+    if (state.subscriptionItemPicker?.mealDay) {
+      footerEl.innerHTML = `<button type="button" class="shop-checkout-btn shop-pd-action shop-combo-action" data-subscription-picker-save-selection><span class="shop-pd-action-label">Сохранить выбор (${selectedIds.size})</span></button>`;
+      return;
+    }
     renderSubscriptionPickerFooter(footerEl, `
       <div class="subscription-picker-footer-actions">
         <button type="button" class="btn btn-primary" data-subscription-picker-save-selection>Сохранить выбор${selectedIds.size ? ` (${selectedIds.size})` : ''}</button>
       </div>
     `);
-    shell.innerHTML = `
-      <div class="subscription-picker-products-head">
-        ${subcategories.length ? `
-          <div class="subscription-picker-subchips">
-            <button type="button" class="shop-chip-btn subscription-picker-subchip${activeCategoryId === rootCategoryId ? ' is-active' : ''}" data-subscription-picker-subcategory="${rootCategoryId}">Все</button>
-            ${subcategories.map((sub) => `
-              <button type="button" class="shop-chip-btn subscription-picker-subchip${Number(sub?.id || 0) === activeCategoryId ? ' is-active' : ''}" data-subscription-picker-subcategory="${Number(sub?.id || 0)}">${escapeHtml(String(sub?.title || '').trim() || `#${Number(sub?.id || 0)}`)}</button>
-            `).join('')}
-          </div>
-        ` : ''}
-      </div>
-      <div class="subscription-picker-product-list">
-        ${products.length ? products.map((product) => subscriptionPickerProductCardHtml(product)).join('') : '<div class="option-picker-empty">Товары в этой категории не найдены</div>'}
-        ${cacheEntry?.hasMore ? '<div class="subscription-picker-load-sentinel" data-subscription-picker-load-more aria-hidden="true"></div>' : ''}
-      </div>
-    `;
+  }
+
+  function renderSubscriptionItemPickerProductsV2(shell, category, footerEl = null, changedId = null) {
+    if (!shell || !category) return;
+    const rootCategoryId = Number(state.subscriptionItemPicker?.rootCategoryId || category?.id || 0);
+    const activeCategoryId = Number(state.subscriptionItemPicker?.categoryId || rootCategoryId || 0);
+    const picker = state.subscriptionItemPicker;
+    const cacheEntry = picker.mealDay ? {items:picker.products} : subscriptionCatalogProductsByCategory.get(activeCategoryId) || null;
+    const products = Array.isArray(cacheEntry?.items) ? cacheEntry.items : [];
+    if (!picker.mealDay) state.catalogProducts = products.slice();
+    const pendingList = picker.mealDay && picker.products && $('.subscription-picker-product-list[aria-busy="true"]',shell);
+    if (pendingList) {
+      pendingList.removeAttribute('aria-busy');
+      pendingList.replaceChildren();
+      if (!products.length) pendingList.textContent='Товары в этой категории не найдены';
+    } else {
+      const subcategories = getStorefrontCategoryChildren(rootCategoryId,picker.categories);
+      setSubscriptionPickerHeader({
+        title: String(category?.title || 'Категория').trim() || 'Категория',
+        showBack: true,
+        showClose: false,
+        onBack: () => {
+          state.subscriptionItemPicker.screen = 'categories';
+          state.subscriptionItemPicker.rootCategoryId = null;
+          state.subscriptionItemPicker.categoryId = null;
+          renderSubscriptionItemPickerCategoriesV2(shell, footerEl);
+          if (picker.mealDay) shell.parentElement.scrollTop=picker.categoriesScroll || 0;
+        },
+      });
+      renderSubscriptionSelectionFooter(footerEl);
+      if (picker.mealDay && changedId && picker.updateCard) {
+        picker.updateCard(changedId);
+        return;
+      }
+      shell.innerHTML = `
+        <div class="subscription-picker-products-head">
+          ${subcategories.length ? `
+            <div class="subscription-picker-subchips">
+              <button type="button" class="shop-chip-btn subscription-picker-subchip${activeCategoryId === rootCategoryId ? ' is-active' : ''}" data-subscription-picker-subcategory="${rootCategoryId}">Все</button>
+              ${subcategories.map((sub) => `
+                <button type="button" class="shop-chip-btn subscription-picker-subchip${Number(sub?.id || 0) === activeCategoryId ? ' is-active' : ''}" data-subscription-picker-subcategory="${Number(sub?.id || 0)}">${escapeHtml(String(sub?.title || '').trim() || `#${Number(sub?.id || 0)}`)}</button>
+              `).join('')}
+            </div>
+          ` : ''}
+        </div>
+        <div class="subscription-picker-product-list">
+          ${products.length ? (picker.mealDay?'':products.map((product) => subscriptionPickerProductCardHtml(product)).join('')) : '<div class="option-picker-empty">Товары в этой категории не найдены</div>'}
+          ${cacheEntry?.hasMore ? '<div class="subscription-picker-load-sentinel" data-subscription-picker-load-more aria-hidden="true"></div>' : ''}
+        </div>
+      `;
+    }
+    if (picker.mealDay) {
+      const list = $('.subscription-picker-product-list',shell);
+      const chips = $('.subscription-picker-subchips',shell);
+      if (chips && !pendingList) chips.scrollLeft=picker.chipsScroll || 0;
+      if (!picker.products) {
+        list.setAttribute('aria-busy','true');
+        list.textContent='Загрузка блюд…';
+        return;
+      }
+      list.classList.add('meal-cards');
+      const createCard = product=>{
+        const id = Number(product.id);
+        const selected = picker.selectedItems.get(id);
+        let item = selected;
+        if (!item) {
+          try {
+            const display = window.SharedProductDetails.getSelectionPresentation(id,null);
+            if (!display) throw new Error('PRODUCT_PASSPORT_UNAVAILABLE:'+id);
+            item = {...product,price:display.price};
+          } catch (error) {
+            console.error('Subscription product pricing failed',id,error);
+            item = {...product,priceError:error.message};
+          }
+        }
+        const remove = ()=>{
+          picker.selectedItems.delete(id);
+          picker.updateCard(id);
+          renderSubscriptionSelectionFooter(footerEl);
+        };
+        return mealProductCard(item,!!selected,()=>picker.configure(product,category),selected?remove:null);
+      };
+      picker.updateCard = id=>{
+        const row = list.querySelector('[data-meal-product="'+Number(id)+'"]');
+        if (!row) return;
+        const product = window.CatalogRepository.getProduct(id);
+        if (!product || Number(product.is_active ?? 1)!==1 || Number(product.site_visibility ?? 1)!==1) row.remove();
+        else row.replaceWith(createCard(product));
+      };
+      products.forEach(product=>list.append(createCard(product)));
+      return;
+    }
     setupSubscriptionProductLazyLoading(shell, category, footerEl);
   }
 
@@ -26417,10 +27230,82 @@
     window.SharedProductDetails?.prefetch?.(productIds).catch(console.error);
   }
 
-  async function openSubscriptionItemPickerV2(dayIndex, slotIndex) {
+  async function prepareMealProducts(ids,pricingOnly=false) {
+    const repo = window.CatalogRepository;
+    const picker = state.subscriptionItemPicker;
+    const ensurePassports = keys=>repo.ensureProducts(keys,{
+      requiredCompleteness:'order-ready',awaitPersistence:true,respectVariantVisibility:true,
+    });
+    await Promise.all([ensurePassports(ids),window.SharedProductDetails.preload(),ensureDiscountPickerTenantPriceRoundingSettings()]);
+    if (picker!==state.subscriptionItemPicker) return;
+    picker.releaseSource ||= window.SharedProductDetails.configure({
+      getPassport:id=>{
+        const passport = repo.getProductPassport(id);
+        return repo.isOrderReadyPassport(passport) && passport.editor?.variants_visibility_respected===true ? passport : null;
+      },ensurePassports,
+      getRounding:()=>state.discountPickerTenantRounding,
+      getUnitConversions:()=>repo.getEditorReferences().unitConversions || [],
+    });
+    await window.SharedProductDetails.prepareSelections(ids,{pricingOnly,costing:pricingOnly});
+  }
+
+  async function discoverMealProducts(categoryId) {
+    const repo = window.CatalogRepository, scope = repo.getScope();
+    const category_ids = categoryId ? repo.getDescendantCategoryIds(categoryId) : [];
+    const {data} = await apiJson('/api/admin/catalog/product-targets',{method:'POST',body:{category_ids}});
+    const ids = [...new Set(data.product_ids.map(Number))];
+    if (scope.namespace!==repo.getScope().namespace || Number(data.tenant_id)!==Number(scope.tenantId)
+        || Number(data.store_id)!==Number(scope.storeId) || ids.length!==Number(data.total)) throw new Error('Каталог изменился. Откройте выбор заново.');
+    repo.setCoverageTarget(ids,{categoryId});
+    return ids;
+  }
+
+  async function refreshMealCatalogMetadata({categories,targets}) {
+    const repo = window.CatalogRepository;
+    if (categories) {
+      const scope = repo.getScope();
+      const response = await apiJson('/api/prod_categories');
+      if (repo.getScope().namespace!==scope.namespace) return;
+      await repo.replaceCategories(response.data);
+    }
+    if (targets) {
+      const tracked = repo.getTrackedCoverageCategoryIds();
+      if (repo.getCoverageTargetIds()) tracked.push(null);
+      for (const id of tracked) await discoverMealProducts(id);
+      await repo.flushPersistence();
+    }
+  }
+
+  async function loadMealCategory(picker,categoryId) {
+    const repo = window.CatalogRepository;
+    const scope = repo.getScope();
+    const categories = repo.getDescendantCategoryIds(categoryId);
+    let ids = repo.getCoverageTargetIds({categoryId});
+    if (!ids && repo.getCoverageTargetIds()) {
+      const all = repo.getCoverageTargetIds();
+      await repo.loadProducts(all);
+      const records = repo.getProducts(all);
+      if (records.length===all.length && records.every(product=>product.categoryIds?.length)) {
+        ids = [...new Set(categories.flatMap(id=>repo.getProductsForCategory(id).map(item=>item.id)))];
+      }
+    }
+    if (!ids) {
+      ids = await discoverMealProducts(categoryId);
+      await repo.flushPersistence();
+    }
+    const current = ()=>picker===state.subscriptionItemPicker && categoryId===picker.categoryId && scope.namespace===repo.getScope().namespace;
+    for (let offset=0;offset<ids.length && current();offset+=100) {
+      await prepareMealProducts(ids.slice(offset,offset+100),true);
+    }
+    if (!current()) return;
+    picker.products = repo.getProducts(ids).filter(item=>Number(item.is_active ?? 1)===1 && Number(item.site_visibility ?? 1)===1);
+  }
+
+  async function openSubscriptionItemPickerV2(dayIndex, slotIndex, mealDay = null) {
     window.SharedProductDetails?.preload?.().catch(console.error);
-    const mode = state.subscriptionPlanDraft?.subscription_mode === 'ready' ? 'ready' : 'custom';
+    const mode = (mealDay || state.subscriptionPlanDraft?.subscription_mode === 'ready') ? 'ready' : 'custom';
     state.subscriptionItemPicker = {
+      mealDay,
       dayIndex: Math.max(1, Number(dayIndex || 1)),
       slotIndex: Math.max(1, Number(slotIndex || 1)),
       mode,
@@ -26428,25 +27313,52 @@
       categoryId: null,
       screen: 'categories',
       selectedProduct: null,
-      selectedItems: getSubscriptionPickerSelectionSeed(dayIndex, slotIndex),
+      selectedItems: mealDay ? new Map(mealDay.items.map(item => [Number(item.product_id || item.id), {...item}])) : getSubscriptionPickerSelectionSeed(dayIndex, slotIndex),
       defaultHydrationPromises: new Map(),
     };
-    await loadCatalogCategories();
-    setSubscriptionPickerHeader({ title: 'Выбор товара подписки', showBack: false, showClose: true });
-
-    const { backdrop, body } = getClientBenefitsOverlayElements();
-    if (!body) return;
-    if (backdrop) backdrop.classList.add('bonus-range-editor-overlay');
-    if (backdrop) backdrop.classList.add('subscription-item-picker-overlay');
-    body.innerHTML = '';
-
-    const frame = window.AdminBenefitsModal?.createScrollableFrame({ hasFooter: true });
-    if (!frame?.root || !frame.scrollEl) return;
-    body.appendChild(frame.root);
-
+    const picker = state.subscriptionItemPicker;
+    if (mealDay) {
+      const repo = window.CatalogRepository;
+      await repo.loadCategories();
+      if (!repo.getAllCategories().length) await refreshMealCatalogMetadata({categories:true});
+      if (state.subscriptionItemPicker!==picker) return;
+      picker.categories = repo.getAllCategories().map(category=>({...category,title:category.title || category.name,parent_id:Number(category.parentId ?? category.parent_id)||null}));
+    } else await loadCatalogCategories();
+    const frame = window.AdminBenefitsModal.createScrollableFrame({ hasFooter: true });
     const shell = document.createElement('div');
     shell.className = 'bonus-range-editor-modal subscription-item-picker-modal';
     frame.scrollEl.appendChild(shell);
+    if (mealDay) {
+      frame.root.className = 'shop-combo-view meal-picker';
+      frame.scrollEl.className = 'shop-combo-detail-scroll';
+      frame.footerEl.className = 'shop-pd-footer shop-combo-footer is-combo-return';
+      frame.root.setNavigationHandler = callback=>{picker.setBack=callback;};
+      await window.SharedProductDetails.open({
+        title:'Добавить блюда', presentation:true, mobilePage:true, content:frame.root,
+        isCurrent:()=>picker===state.subscriptionItemPicker,
+        onOpen:(_,close)=>{picker.close=close;},
+        onBack:()=>{picker.close=null;if(picker===state.subscriptionItemPicker)closeSubscriptionItemPicker();},
+        selection:{
+          onSave(productId,item) {
+            if (!picker.selectedItems.has(productId) && picker.selectedItems.size>=getSubscriptionPickerItemsPerOrder()) {
+              showBonusLevelRequirementsValidationMessage(`Можно выбрать не больше ${getSubscriptionPickerItemsPerOrder()} товаров в заказ`);
+              return false;
+            }
+            picker.selectedItems.set(productId,{...item,product_id:productId,subscription_default_selection:false});
+          },
+          onReturn() {
+            renderSubscriptionItemPickerProductsV2(shell,picker.root,frame.footerEl,picker.productId);
+            frame.scrollEl.scrollTop=picker.scrollTop;
+          },
+        },
+      });
+      if (picker!==state.subscriptionItemPicker) return;
+    } else {
+      setSubscriptionPickerHeader({title:'Выбор товара подписки'});
+      const {backdrop,body}=getClientBenefitsOverlayElements();
+      backdrop?.classList.add('bonus-range-editor-overlay','subscription-item-picker-overlay');
+      body.replaceChildren(frame.root);
+    }
     renderSubscriptionItemPickerCategoriesV2(shell, frame.footerEl);
 
     const showSubscriptionProductDetails = async (product, rootCategory) => {
@@ -26462,7 +27374,23 @@
           )
         : null;
       const initialValue = selectedValue?.subscription_default_selection === true ? null : selectedValue;
+      if (mealDay) {
+        if (picker.opening) return;
+        picker.opening=true;
+        picker.root=rootCategory;
+        picker.openCategory=picker.categoryId;
+        picker.productId=productId;
+        picker.scrollTop=frame.scrollEl.scrollTop;
+        try {
+          await prepareMealProducts([productId]);
+          if (picker===state.subscriptionItemPicker && shell.isConnected && picker.categoryId===picker.openCategory) {
+            await frame.root.openProduct(productId,initialValue);
+          }
+        } finally { picker.opening=false; }
+        return;
+      }
       const returnToProducts = () => {
+        if (picker!==state.subscriptionItemPicker) return;
         frame.scrollEl.innerHTML = '';
         frame.scrollEl.appendChild(shell);
         renderSubscriptionItemPickerProductsV2(shell, rootCategory, frame.footerEl);
@@ -26485,6 +27413,7 @@
         productId,
         mode: 'subscription',
         initialValue,
+        isCurrent:()=>picker===state.subscriptionItemPicker && host.isConnected,
         onBack: returnToProducts,
         onSave: (item) => {
           const nextSelected = state.subscriptionItemPicker?.selectedItems instanceof Map
@@ -26505,8 +27434,44 @@
       });
     };
 
+    if (mealDay) {
+      picker.configure = (product,category)=>showSubscriptionProductDetails(product,category).catch(error=>{
+        if (state.subscriptionItemPicker===picker) {
+          showBonusLevelRequirementsValidationMessage(error.message);
+        }
+      });
+      picker.unsubscribe = window.CatalogRepository.subscribe(event=>{
+        if (event.type!=='products' || !picker.products) return;
+        event.ids.forEach(id=>picker.updateCard?.(id));
+      });
+    }
     shell.addEventListener('click', async (event) => {
       const categoryBtn = event.target.closest?.('[data-subscription-picker-category]');
+      if (mealDay) {
+        const target = categoryBtn || event.target.closest('[data-subscription-picker-subcategory]');
+        if (!target) return;
+        const id = Number(target.dataset.subscriptionPickerCategory || target.dataset.subscriptionPickerSubcategory);
+        if (categoryBtn) {
+          picker.rootCategoryId = id;
+          picker.categoriesScroll = frame.scrollEl.scrollTop;
+        }
+        picker.chipsScroll = $('.subscription-picker-subchips',shell)?.scrollLeft || 0;
+        frame.scrollEl.scrollTop = 0;
+        const root = picker.categories.find(entry=>Number(entry.id)===picker.rootCategoryId);
+        picker.categoryId = id;
+        picker.products = null;
+        picker.updateCard = null;
+        renderSubscriptionItemPickerProductsV2(shell,root,frame.footerEl);
+        try {
+          await loadMealCategory(picker,id);
+          if (picker===state.subscriptionItemPicker && picker.categoryId===id) renderSubscriptionItemPickerProductsV2(shell,root,frame.footerEl);
+        } catch(error) {
+          if (picker!==state.subscriptionItemPicker || picker.categoryId!==id) return;
+          renderSubscriptionItemPickerCategoriesV2(shell,frame.footerEl);
+          showBonusLevelRequirementsValidationMessage(error.message);
+        }
+        return;
+      }
       if (categoryBtn) {
         const categoryId = Number(categoryBtn.dataset.subscriptionPickerCategory || 0);
         const category = getStorefrontCatalogCategories().find((item) => Number(item.id) === categoryId) || null;
@@ -26641,10 +27606,18 @@
     frame.root.addEventListener('click', async (event) => {
       const saveSelectionBtn = event.target.closest?.('[data-subscription-picker-save-selection]');
       if (saveSelectionBtn) {
-        const pendingDefaults = Array.from(state.subscriptionItemPicker?.defaultHydrationPromises?.values?.() || []);
+        const picker = state.subscriptionItemPicker;
+        const pendingDefaults = Array.from(picker?.defaultHydrationPromises?.values?.() || []);
         if (pendingDefaults.length) await Promise.all(pendingDefaults);
-        saveSubscriptionPickerSelection();
-        renderSubscriptionItemsGrid();
+        if (!picker || picker !== state.subscriptionItemPicker) return;
+        if (picker.mealDay) {
+          if (!activeMealTab()?.draft.days.includes(picker.mealDay)) return;
+          picker.mealDay.items = Array.from(picker.selectedItems.values(), item => ({...item, day_index: 1}));
+          refreshMealDay(activeMealTab(),activeMealTab().draft.days.indexOf(picker.mealDay));
+        } else {
+          saveSubscriptionPickerSelection();
+          renderSubscriptionItemsGrid();
+        }
         closeSubscriptionItemPicker();
       }
     });
@@ -26690,6 +27663,10 @@
   }
 
   async function saveSubscriptionPlan() {
+    const lunch = state.subscriptionPlanDraft?.subscription_mode === 'lunch';
+    const selectedMenu = right$('#subscriptionMenuSelect')?.value;
+    const menuId = selectedMenu === 'active' ? selectedMenu : Number(selectedMenu);
+    if (lunch && !menuId) return alert('Выберите меню для подписки');
     const draftItems = Array.isArray(state.subscriptionPlanDraft?.items) ? state.subscriptionPlanDraft.items : [];
     const id = state.activeSubscriptionPlanId;
     const body = {
@@ -26706,6 +27683,7 @@
       bonus_reward_value: subscriptionPlanBonusRewardValueInput?.value || 0,
       settings: {
         subscription_mode: state.subscriptionPlanDraft?.subscription_mode || 'custom',
+        ...(lunch ? {menu_id: menuId} : {}),
         day_count_mode: subscriptionPlanCustomerSelectDaysSwitch?.checked === true ? 'customer_select' : 'fixed',
         discount_reward_type: getSubscriptionRewardPayloadType('discount', subscriptionPlanDiscountRewardValueInput?.value),
         discount_reward_value: subscriptionPlanDiscountRewardValueInput?.value || 0,
@@ -26715,7 +27693,7 @@
       },
       sort_order: state.subscriptionPlanDraft?.sort_order || 0,
       is_active: subscriptionPlanActiveSwitch?.checked === true,
-      items: draftItems,
+      items: lunch ? [] : draftItems,
     };
     const isNew = id === 'new' || !Number(id || 0);
     try {
@@ -26731,7 +27709,7 @@
       if (saved?.id) openSubscriptionPlanTab(saved.id);
     } catch (error) {
       console.error('Failed to save subscription plan:', error);
-      alert('Не удалось сохранить подписку');
+      alert(lunch && error.status === 400 ? error.message : 'Не удалось сохранить подписку');
     }
   }
 
@@ -26741,6 +27719,13 @@
 
 
   function switchView(viewName, fromTab = false) {
+    $('#mealMonthNav')?.classList.toggle('hidden',viewName!=='subscription-menus');
+    if (mealPeriodContext) closeDiscountPeriodPopover();
+    const leavingMeals = state.currentView === 'subscription-menus' && viewName !== state.currentView;
+    if (leavingMeals) {
+      clearTimeout(mealSession?.timer);
+      if (!fromTab && activeMealTab()) tabsState.activeKey = null;
+    }
     if (!fromTab && viewName !== state.currentView && (viewName.startsWith('bonus-') || state.currentView?.startsWith('bonus-'))) {
       if (bonusSaving) return;
       const previous = tabsState.tabs.find(tab => tab.key === tabsState.activeKey);
@@ -26754,7 +27739,7 @@
     }
     if(state.currentView!==viewName && state.discountPickerLevel)closeDiscountPicker();
     state.currentView = viewName;
-    if (!fromTab && (viewName.startsWith('bonus-') || tabsState.tabs.some(tab => tab.type.startsWith('bonus-')))) renderTabs();
+    if (!fromTab && (leavingMeals || viewName.startsWith('bonus-') || tabsState.tabs.some(tab => tab.type.startsWith('bonus-')))) renderTabs();
     syncImportantMessagesProgressStream();
     if (elOnlineCount) elOnlineCount.classList.toggle('hidden', viewName !== 'clients');
 
@@ -26773,8 +27758,9 @@
         'bonus-referrals': 'Рефералы',
         'bonus-settings': 'Журнал событий',
         'subscription-history': 'История подписок',
+        'subscription-menus': 'Меню для подписки',
         'subscription-settings': 'Настройка подписки',
-        'subscription-info': 'Информация',
+        'subscription-info': 'Настройки',
       };
       elToolbarText.textContent = titles[viewName] || 'Клиенты';
     }
@@ -26815,6 +27801,8 @@
             'bonus-referrals': 'fas fa-user-friends',
             'bonus-settings': 'fas fa-list',
             'subscription-history': 'fas fa-calendar-check',
+            'subscription-info': 'fas fa-gear',
+            'subscription-menus': 'fas fa-utensils',
             'subscription-settings': 'fas fa-list-check',
           };
           icon.className = icons[viewName] || 'fas fa-users';
@@ -26848,7 +27836,7 @@
     if (elImportantMessagesEnabledSwitch) elImportantMessagesEnabledSwitch.checked = state.importantMessagesEnabled === true;
     if (elImportantMessagesSearchWrap) elImportantMessagesSearchWrap.classList.toggle('hidden', viewName !== 'important-messages');
     if (elImportantMessagesFilterWrap) elImportantMessagesFilterWrap.classList.toggle('hidden', viewName !== 'important-messages');
-    if (elAddBtn) elAddBtn.classList.toggle('hidden', viewName === 'bonus-rewards' || viewName === 'bonus-cards' || viewName === 'bonus-referrals' || viewName === 'bonus-settings' || viewName === 'subscription-history');
+    if (elAddBtn) elAddBtn.classList.toggle('hidden', viewName === 'bonus-rewards' || viewName === 'bonus-cards' || viewName === 'bonus-referrals' || viewName === 'bonus-settings' || viewName === 'subscription-history' || viewName === 'subscription-info');
     if (elImportantMessagesRightWrap) elImportantMessagesRightWrap.classList.toggle('hidden', viewName !== 'important-messages');
 
     syncBonusToolbarState();
@@ -26891,6 +27879,9 @@
       if (!state.subscriptionHistoryLoaded && !state.subscriptionHistoryLoading) {
         loadSubscriptionHistory().catch(console.error);
       }
+    } else if (viewName === 'subscription-menus') {
+      renderTabs();
+      void openMealSchedule(viewName);
     } else if (viewName === 'subscription-settings') {
       window.SharedProductDetails?.preload?.().catch(console.error);
       loadCatalogCategories().catch(console.error);
@@ -26916,6 +27907,10 @@
   }
 
   function updateRightPanel() {
+    const mealView = state.currentView==='subscription-menus';
+    const deliveryVisible = state.currentView==='subscription-info' && tabsState.activeKey===deliveryKey;
+    right$('#subscriptionDelivery')?.classList.toggle('hidden',!deliveryVisible);
+    right$('#subscriptionMenuPanel')?.classList.toggle('hidden', state.currentView !== 'subscription-menus' || !activeMealTab());
     syncBannerToolbar();
     const bannerSettingsTab=['banner-settings','banner-event'].includes(tabsState.tabs.find(tab=>tab.key===tabsState.activeKey)?.type);
     document.getElementById('bannerEngagementSettings')?.classList.toggle('hidden',!bannerSettingsTab);
@@ -27022,7 +28017,7 @@
       && hasClientId
       && state.currentView === 'clients';
 
-    if (state.currentView === 'important-messages' || sourceCampaign || state.currentView === 'bonus-rewards' || isBonusCardsView || isBonusReferralsView || isBonusSettingsView || isSubscriptionHistoryView || isSubscriptionSettingsView || isSubscriptionInfoView) {
+    if (mealView || state.currentView === 'important-messages' || sourceCampaign || state.currentView === 'bonus-rewards' || isBonusCardsView || isBonusReferralsView || isBonusSettingsView || isSubscriptionHistoryView || isSubscriptionSettingsView || isSubscriptionInfoView) {
       if (clientEmpty) clientEmpty.classList.add('hidden');
       if (clientInfoWrap) clientInfoWrap.classList.add('hidden');
       if (clientOrderInfoWrap) clientOrderInfoWrap.classList.add('hidden');
@@ -27067,7 +28062,7 @@
       if (subscriptionPlanEditorFooter) subscriptionPlanEditorFooter.classList.toggle('hidden', !isSubscriptionPlanTab || !isSubscriptionView);
       if (subscriptionGlobalSettingsWrap) subscriptionGlobalSettingsWrap.classList.toggle('hidden', !isSubscriptionGlobalSettingsTab || !isSubscriptionView);
       if (subscriptionGlobalSettingsFooter) subscriptionGlobalSettingsFooter.classList.toggle('hidden', !isSubscriptionGlobalSettingsTab || !isSubscriptionView);
-      if (subscriptionInfoEmptyWrap) subscriptionInfoEmptyWrap.classList.toggle('hidden', !isSubscriptionInfoTab || isSubscriptionFaqTab || isSubscriptionAboutTab || !isSubscriptionInfoView);
+      if (subscriptionInfoEmptyWrap) subscriptionInfoEmptyWrap.classList.toggle('hidden', !isSubscriptionInfoTab || deliveryVisible || isSubscriptionFaqTab || isSubscriptionAboutTab || !isSubscriptionInfoView);
       if (subscriptionFaqWrap) subscriptionFaqWrap.classList.toggle('hidden', !isSubscriptionFaqTab || !isSubscriptionInfoView);
       if (subscriptionFaqFooter) subscriptionFaqFooter.classList.toggle('hidden', !isSubscriptionFaqTab || !isSubscriptionInfoView);
       if (subscriptionInfoSlidesWrap && !inlineBannerStories) subscriptionInfoSlidesWrap.classList.toggle('hidden', !isSubscriptionAboutTab || !isSubscriptionInfoView);
@@ -29995,6 +30990,8 @@
         openDiscountEditor(null);
       } else if (state.currentView === 'important-messages') {
         openImportantMessageEditor(null);
+      } else if (state.currentView === 'subscription-menus') {
+        openMealTab();
       } else if (state.currentView === 'subscription-settings') {
         openSubscriptionPlanTab('new');
       } else {
@@ -30062,7 +31059,7 @@
 
   if (elSubscriptionInfoBtn) {
     elSubscriptionInfoBtn.addEventListener('click', () => {
-      openMarketingCenter('subscription-info', 'Информация');
+      openMarketingCenter('subscription-info', 'Настройки');
     });
   }
   if (subscriptionPreviewInfoBtn) {

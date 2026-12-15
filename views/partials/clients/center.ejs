@@ -162,6 +162,11 @@
         <button class="icon-btn hidden" id="bonusTableAdd" type="button" title="Добавить уровень" aria-label="Добавить уровень"><i class="fas fa-plus"></i></button>
         <button class="icon-btn hidden" id="bonusTableSettings" data-rbac-node="marketing.bonus_settings" type="button" title="Настройки бонусов" aria-label="Настройки бонусов"><i class="fas fa-gear"></i></button>
         <button class="icon-btn hidden" id="clientsBannerSettingsBtn" type="button" data-rbac-node="marketing.banners" data-rbac-action="update" title="Настройки баннеров" aria-label="Настройки баннеров"><i class="fas fa-gear" aria-hidden="true"></i></button>
+        <div class="date-popover-header hidden" id="mealMonthNav">
+          <button type="button" class="icon-btn btn-xs" data-month="-1" aria-label="Предыдущий месяц"><i class="fas fa-chevron-left"></i></button>
+          <strong id="mealMonth" class="date-popover-title"></strong>
+          <button type="button" class="icon-btn btn-xs" data-month="1" aria-label="Следующий месяц"><i class="fas fa-chevron-right"></i></button>
+        </div>
         <button id="clientsAddBtn" class="icon-btn" type="button" aria-label="Добавить" title="Добавить">
           <i class="fas fa-plus"></i>
         </button>
@@ -240,6 +245,18 @@
         <div class="empty-hint hidden" id="subscriptionHistoryEmptyHint">Пока нет оформленных подписок.</div>
       </div>
 
+      <div class="content-view hidden" data-view-content="subscription-menus">
+        <div id="subscriptionMenus">
+          <div class="banners-placement-head">
+            <div class="banners-placement-title">Календарь обедов</div>
+            <div class="date-popover-header">
+              <button type="button" id="mealExpand" class="icon-btn" aria-label="Развернуть календарь" aria-expanded="false"><i class="fas fa-chevron-down"></i></button>
+            </div>
+          </div>
+          <div id="mealCalendar"></div>
+          <div class="banners-list-scroll"><div id="mealMenusList" class="orders-list subscription-info-list"></div></div>
+        </div>
+      </div>
       <div class="content-view hidden" data-view-content="subscription-settings">
         <div class="orders-list" id="subscriptionPlansList"></div>
         <div class="empty-hint hidden" id="subscriptionPlansEmptyHint">Пока нет условий подписки. Нажмите «+», чтобы создать первое.</div>
@@ -247,13 +264,14 @@
 
       <div class="content-view hidden" data-view-content="subscription-info">
         <div class="orders-list subscription-info-list">
-          <button class="order-row subscription-info-list-item" type="button" id="subscriptionPreviewInfoBtn">
+          <button class="order-row subscription-info-list-item" type="button" id="subscriptionDeliveryBtn" data-rbac-node="marketing.subscription_plans"><strong>Настройка доставки</strong></button>
+          <button class="order-row subscription-info-list-item" type="button" id="subscriptionPreviewInfoBtn" data-rbac-node="marketing.subscription_info">
             <strong>Настройка превью</strong>
           </button>
-          <button class="order-row subscription-info-list-item" type="button" id="subscriptionAboutInfoBtn">
+          <button class="order-row subscription-info-list-item" type="button" id="subscriptionAboutInfoBtn" data-rbac-node="marketing.subscription_info">
             <strong>Что такое подписка</strong>
           </button>
-          <button class="order-row subscription-info-list-item" type="button" id="subscriptionFaqInfoBtn">
+          <button class="order-row subscription-info-list-item" type="button" id="subscriptionFaqInfoBtn" data-rbac-node="marketing.subscription_info">
             <strong>Часто задаваемые вопросы</strong>
           </button>
         </div>

@@ -50,7 +50,7 @@
 #importantMessagesRightWrap .promo-channel-push{margin-left:10px;font-size:12px}
 #importantMessagesRightWrap .promo-channel-push.is-disabled{opacity:.45;cursor:not-allowed}
 #importantMessagesRightWrap .promo-channel-banner:has(input:checked){background:var(--primary-12);border-color:var(--color-primary);color:var(--color-primary)}
-#importantMessagesRightWrap .promo-messages-editor-form input.control:not([type=checkbox]){border-radius:999px;background:var(--color-surface)}
+:is(#importantMessagesRightWrap,#subscriptionMenuPanel) .promo-messages-editor-form input.control:not([type=checkbox]){border-radius:999px;background:var(--color-surface)}
 #importantMessagesEditor:has(>.promo-settings-form){display:block;min-width:0;width:100%}
 #importantMessagesRightWrap .promo-settings-form{display:grid;align-content:start;gap:14px;width:100%;min-width:0}
 .promo-settings-form>h3{margin:0 0 4px}

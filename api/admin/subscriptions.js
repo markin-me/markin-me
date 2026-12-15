@@ -231,7 +231,8 @@ function normalizePlanPayload(body = {}) {
   const itemsSource = Object.prototype.hasOwnProperty.call(body, 'items_json') ? body.items_json : body.items;
   const settingsSource = Object.prototype.hasOwnProperty.call(body, 'settings_json') ? body.settings_json : body.settings;
   const settings = normalizeJsonObject(settingsSource);
-  settings.subscription_mode = enumValue(settings.subscription_mode, ['ready', 'custom'], 'custom');
+  settings.subscription_mode = enumValue(settings.subscription_mode, ['ready', 'custom', 'lunch'], 'custom');
+  if (settings.subscription_mode === 'lunch') settings.day_count_mode = 'fixed';
   settings.day_count_mode = enumValue(settings.day_count_mode, ['fixed', 'customer_select'], 'fixed');
   settings.discount_reward_type = enumValue(settings.discount_reward_type, ['none', 'percent', 'fixed'], 'none');
   settings.discount_reward_value = nonNegativeNumber(settings.discount_reward_value, 0);
@@ -356,6 +357,138 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
     return mapPlan(row);
   }
 
+  async function readSchedule(tenantId, storeId, knownRevision = null) {
+    const [[row]] = await db.query(
+      'SELECT revision, IF(revision=?,NULL,menus_json) menus_json, IF(revision=?,NULL,intervals_json) intervals_json FROM mkt_subscription_menus WHERE tenant_id=? AND store_id=?',
+      [knownRevision, knownRevision, tenantId, storeId]
+    );
+    const [[{ timezone }]] = await db.query(
+      "SELECT COALESCE(NULLIF(s.timezone,''),NULLIF(t.timezone,''),'UTC') timezone FROM ten_tenants t LEFT JOIN ten_stores s ON s.tenant_id=t.id AND s.id=? WHERE t.id=?",
+      [storeId, tenantId]
+    );
+    if (Number(row?.revision || 0) === knownRevision) return {revision:knownRevision, timezone, unchanged:true};
+    if (!row) return { revision: 0, menus: [], intervals: [], timezone };
+    const array = value => Array.isArray(value) ? value : JSON.parse(value);
+    return { revision: Number(row.revision), menus: array(row.menus_json), intervals: array(row.intervals_json), timezone };
+  }
+
+  function requireSchedule(condition, message) {
+    if (!condition) throw Object.assign(new Error(message), { statusCode: 400 });
+  }
+
+  function validateMenu(menu) {
+    for (const url of [menu.photo_square, menu.photo_wide]) {
+      requireSchedule(!url || (typeof url === 'string' && /^(?:\/[^/]|https?:\/\/)/i.test(url)), 'Проверьте обложки меню');
+    }
+    requireSchedule(typeof menu?.title === 'string' && menu.title.trim() && menu.title.length <= 150, 'Введите название меню');
+    requireSchedule(['cycle', 'month'].includes(menu.mode) && typeof menu.active === 'boolean', 'Проверьте режим меню');
+    const date = new Date(menu.start);
+    if (menu.end != null) {
+      const end = new Date(menu.end);
+      requireSchedule(typeof menu.end === 'string' && Number.isFinite(end.getTime()) && end.toISOString().slice(0,10) === menu.end && end >= date, 'Проверьте окончание периода');
+    }
+    requireSchedule(typeof menu.start === 'string' && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === menu.start && date.getUTCFullYear() >= 100, 'Укажите дату начала');
+    requireSchedule(Array.isArray(menu.weekdays) && menu.weekdays.length && menu.weekdays.every(day => Number.isInteger(day) && day >= 0 && day < 7), 'Выберите дни недели');
+    requireSchedule(new Set(menu.weekdays).size === menu.weekdays.length, 'Дни недели повторяются');
+    requireSchedule(Array.isArray(menu.days) && menu.days.length >= 1 && menu.days.length <= 31, 'Укажите от 1 до 31 дня');
+    for (const day of menu.days) validateMealDay(day,menu.active);
+  }
+
+  function validateMealDay(day,active) {
+    requireSchedule(Array.isArray(day?.items) && day.items.length <= 9 && day.items.every(item => Number.isSafeInteger(Number(item?.product_id || item?.id)) && Number(item.product_id || item.id) > 0), 'Проверьте товары меню');
+    requireSchedule(!day.photo || (typeof day.photo === 'string' && /^(?:\/[^/]|https?:\/\/)/i.test(day.photo)), 'Проверьте фото');
+    requireSchedule(!active || day.items.length, 'Заполните все дни перед активацией');
+  }
+
+  router.get('/plans/schedule', async (req, res) => {
+    try {
+      const revision = Number(req.query.revision);
+      res.json({ ok: true, data: await readSchedule(helpers.getTenantId(req), helpers.getStoreId(req), Number.isSafeInteger(revision) ? revision : null) });
+    } catch (err) {
+      console.error('Subscription schedule read failed', err);
+      res.status(500).json({ ok: false, error: 'Не удалось загрузить меню и интервалы доставки' });
+    }
+  });
+
+  router.put('/plans/schedule', async (req, res) => {
+    const conflict = () => res.status(409).json({ ok: false, error: 'Расписание изменилось. Откройте раздел заново.' });
+    try {
+      const tenant = helpers.getTenantId(req);
+      const store = helpers.getStoreId(req);
+      const data = await readSchedule(tenant, store);
+      const { revision, menu, intervals, deleteId, dayChange } = req.body;
+      if (revision !== data.revision) return conflict();
+      if (deleteId != null) {
+        const index = data.menus.findIndex(entry => entry.id === deleteId);
+        requireSchedule(index >= 0, 'Меню не найдено');
+        const [plans] = await db.query('SELECT title, settings_json FROM mkt_subscription_plans WHERE tenant_id=? AND store_id=?', [tenant, store]);
+        const linked = plans.find(plan => normalizeJsonObject(plan.settings_json).menu_id === deleteId);
+        requireSchedule(!linked, 'Сначала измените меню в подписке «' + linked?.title + '»');
+        data.menus.splice(index, 1);
+      } else if (dayChange) {
+        const { menuId, date, items } = dayChange;
+        const target = data.menus.find(entry => entry.id === menuId);
+        const day = new Date(date);
+        requireSchedule(typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)
+          && Number.isFinite(day.getTime()) && day.toISOString().slice(0,10) === date, 'Проверьте дату обеда');
+        requireSchedule(target?.active && target.start <= date && (!target.end || date <= target.end)
+          && target.weekdays.includes((day.getUTCDay()+6)%7), 'На эту дату меню не действует');
+        validateMealDay({items},true);
+        target.dayOverrides ||= {};
+        target.dayOverrides[date] = {items,revision:revision+1};
+      } else if (menu) {
+        validateMenu(menu);
+        menu.revision = revision + 1;
+        const index = data.menus.findIndex(entry => entry.id === menu.id);
+        if (menu.id == null) menu.id = Math.max(Date.now(), ...data.menus.map(entry => entry.id + 1));
+        else requireSchedule(index >= 0, 'Меню не найдено');
+        if (menu.active) {
+          const overlap = data.menus.find(other => other.active && other.id !== menu.id
+            && (!other.end || menu.start <= other.end) && (!menu.end || other.start <= menu.end));
+          requireSchedule(!overlap, 'Период пересекается с меню «' + overlap?.title + '»');
+        }
+        // Calendar edits are independent of the repeating menu draft.
+        delete menu.dayOverrides;
+        if (data.menus[index]?.dayOverrides) menu.dayOverrides = data.menus[index].dayOverrides;
+        if (index < 0) data.menus.push(menu);
+        else data.menus[index] = menu;
+      } else {
+        const time = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+        requireSchedule(Array.isArray(intervals) && intervals.every(slot => typeof slot?.from === 'string' && typeof slot.to === 'string' && time.test(slot.from) && time.test(slot.to) && slot.from < slot.to), 'Проверьте время начала и окончания');
+        intervals.sort((a,b) => a.from.localeCompare(b.from));
+        requireSchedule(intervals.every((slot,i) => !i || slot.from >= intervals[i-1].to), 'Интервалы пересекаются');
+        data.intervals = intervals;
+      }
+      const values = [JSON.stringify(data.menus), JSON.stringify(data.intervals), tenant, store];
+      const [result] = revision
+        ? await db.query('UPDATE mkt_subscription_menus SET menus_json=?, intervals_json=?, revision=revision+1 WHERE tenant_id=? AND store_id=? AND revision=?', [...values, revision])
+        : await db.query('INSERT INTO mkt_subscription_menus (menus_json, intervals_json, tenant_id, store_id) VALUES (?,?,?,?)', values);
+      if (!result.affectedRows) return conflict();
+      data.revision++;
+      ordersEvents.publish(tenant, store, 'subscription.schedule.changed', {revision:data.revision});
+      res.json({ ok: true, data });
+    } catch (err) {
+      if (err.code === 'ER_DUP_ENTRY') return conflict();
+      if (!err.statusCode) console.error('Subscription schedule save failed', err);
+      res.status(err.statusCode || 500).json({ ok: false, error: err.statusCode ? err.message : 'Не удалось сохранить расписание' });
+    }
+  });
+
+  async function checkedPlan(req, tenant, store) {
+    const payload = normalizePlanPayload(req.body);
+    const settings = JSON.parse(payload.settings_json);
+    if (settings.subscription_mode === 'lunch') {
+      const { menus } = await readSchedule(tenant, store);
+      const selected = menus.filter(menu => settings.menu_id === 'active' ? menu.active : menu.id === settings.menu_id);
+      requireSchedule(selected.length, 'Выберите меню');
+      requireSchedule(selected.every(menu => menu.days.every(day => day.items.length)), 'Заполните все дни выбранного меню');
+      payload.item_selection_mode = 'exact';
+      payload.items_per_order = Math.max(...selected.flatMap(menu => menu.days.map(day => day.items.length)));
+      payload.items_json = '[]';
+    }
+    return payload;
+  }
+
   router.get('/plans', async (req, res) => {
     try {
       const tenantId = helpers.getTenantId(req);
@@ -381,7 +514,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
     try {
       const tenantId = helpers.getTenantId(req);
       const storeId = helpers.getStoreId(req);
-      const payload = normalizePlanPayload(req.body);
+      const payload = await checkedPlan(req, tenantId, storeId);
       const [result] = await db.query(
         `INSERT INTO mkt_subscription_plans
           (tenant_id, store_id, title, description, icon_url, theme_color, delivery_count, items_per_order, item_selection_mode,
@@ -421,7 +554,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
       const storeId = helpers.getStoreId(req);
       const id = Number(req.params.id || 0);
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ ok: false, error: 'INVALID_PLAN_ID' });
-      const payload = normalizePlanPayload(req.body);
+      const payload = await checkedPlan(req, tenantId, storeId);
       const [result] = await db.query(
         `UPDATE mkt_subscription_plans
              SET title = ?, description = ?, icon_url = ?, theme_color = ?, delivery_count = ?, items_per_order = ?,
