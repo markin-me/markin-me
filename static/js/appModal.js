@@ -19,6 +19,8 @@
   let currentOnSave = null;
   let currentOnSecondarySave = null;
   let currentOnClose = null;
+  let resumablePage = null;
+  let parentPage = null;
   let currentPresentationClass = null;
   let closeSeq = 0;
   let dismissConfirmation = null;
@@ -267,6 +269,7 @@
   }
 
   function clearBody() {
+    modal.dispatchEvent(new Event("app-modal-content-clear"));
     for (const child of bodyEl.children) child.__shopProductPresentationCleanup?.();
     bodyEl.innerHTML = "";
   }
@@ -356,13 +359,23 @@
     btnSave.disabled = busy;
   }
 
-  function open(opts) {
+  function open(opts, resuming = false) {
     const options = opts || {};
+    const nested = options.subpage && resumablePage && isOpen();
+    if (nested) {
+      parentPage = { options: resumablePage, scrollTop: bodyEl.scrollTop, focus: document.activeElement };
+      resumablePage.onSuspend?.();
+    } else if (parentPage && !resuming) {
+      const previous = parentPage;
+      parentPage = null;
+      previous.options.onClose?.({reason:"navigate"});
+    }
+    resumablePage = options.onResume ? options : null;
     dismissHighlight?.({ immediate: true });
     cancelCloseAnimation(modal);
 
     // запомним, откуда открыли
-    lastActiveEl = document.activeElement;
+    if (!nested && !resuming) lastActiveEl = document.activeElement;
 
     setTitle(options.title || "");
     setContent(options.content || "");
@@ -392,17 +405,28 @@
     backdrop.classList.add("is-active");
     modal.classList.add("is-open");
     fitMobileAuthViewport();
-    animateOpen(modal, { backdrop, scale: !modal.classList.contains('app-modal-auth-viewport') });
+    if (!nested && !resuming) animateOpen(modal, { backdrop, scale: !modal.classList.contains('app-modal-auth-viewport') });
     backdrop.setAttribute("aria-hidden", "false");
     modal.setAttribute("aria-hidden", "false");
 
     document.body.classList.add("modal-open");
-    setTimeout(focusFirstControl, 0);
+    if (nested) bodyEl.scrollTop = 0;
+    if (!resuming) setTimeout(focusFirstControl, 0);
   }
 
   function close(reason, { immediate = false } = {}) {
     if(dismissConfirmation){dismissConfirmation(false);return;}
     if (!isOpen()) return;
+    if (parentPage && reason === "back") {
+      const parent = parentPage;
+      parentPage = null;
+      currentOnClose?.({reason:"subpage-back"});
+      open(parent.options, true);
+      parent.options.onResume();
+      bodyEl.scrollTop = parent.scrollTop;
+      parent.focus?.focus?.({preventScroll:true});
+      return;
+    }
     if (immediate) cancelCloseAnimation(modal);
     if (!immediate) {
       if (pendingClose) return pendingClose;
@@ -450,6 +474,8 @@
     }, 120);
 
     const cb = currentOnClose;
+    const parent = parentPage;
+    parentPage = resumablePage = null;
     currentOnSave = null;
     currentOnSecondarySave = null;
     setHeaderNotice("");
@@ -470,6 +496,7 @@
         console.error(e);
       }
     }
+    parent?.options.onClose?.({reason:reason || "close"});
   }
 
   async function handleSave() {
@@ -708,6 +735,7 @@
     setButtons,
     setBusy,
     isOpen,
+    hasParent: () => !!parentPage,
     get body() {
       return bodyEl;
     },

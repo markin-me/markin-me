@@ -1,4 +1,5 @@
 const express = require('express');
+const {getReferralBotLinks} = require('../messengerDelivery');
 
 const BONUS_LEVEL_ACCESS_TYPES = new Set(['conditions', 'join', 'paid']);
 const BONUS_LEVEL_REQUIREMENT_MODES = new Set(['and', 'or']);
@@ -117,6 +118,12 @@ function normalizeStorefrontDesign(value) {
   const design = typeof value === 'string' ? JSON.parse(value) : value;
   return {
     image_url: normalizeBonusImage(design?.image_url),
+    referrals: {
+      image_url: normalizeBonusImage(design?.referrals?.image_url),
+      website_enabled: boolFlag(design?.referrals?.website_enabled, true),
+      max_enabled: boolFlag(design?.referrals?.max_enabled),
+      telegram_enabled: boolFlag(design?.referrals?.telegram_enabled),
+    },
     background_color: normalizeHexColorOrDefault(design?.background_color, '#ffe7d2'),
     title_color: normalizeHexColorOrDefault(design?.title_color, '#171b28'),
     balance_color: normalizeHexColorOrDefault(design?.balance_color, '#ed6500'),
@@ -127,6 +134,8 @@ function normalizeStorefrontDesign(value) {
     cashback_color: normalizeHexColorOrDefault(design?.cashback_color, '#ffffff'),
     cashback_text_color: normalizeHexColorOrDefault(design?.cashback_text_color, '#171b28'),
     cashback_opacity: opacityPercent(design?.cashback_opacity, 'INVALID_SETTINGS', 90),
+    chip_mode: ['custom', 'none'].includes(design?.chip_mode) ? design.chip_mode : 'photo',
+    chip_color: normalizeHexColorOrDefault(design?.chip_color, '#ffffff'),
   };
 }
 
@@ -1204,6 +1213,7 @@ function normalizedConfigParts(config = {}) {
   const referralLevels = normalizeReferralLevels(config.referral_levels || config.referralLevels || []);
   const categoryGroups = normalizeCategoryGroups(config.category_groups || config.categoryGroups || []);
   const modalSettings = normalizeBonusModalSettings(config.modal_settings || config.modalSettings || []);
+  const {referrals, ...bonusDesign} = settings.storefront_design;
   const settingsByPermission = {
     'marketing.bonus_base.update': {
       bonus_program_enabled: settings.bonus_program_enabled,
@@ -1215,6 +1225,7 @@ function normalizedConfigParts(config = {}) {
       bonus_program_logo_paid: settings.bonus_program_logo_paid,
     },
     'marketing.referrals.update': {
+      referrals,
       referral_program_enabled: settings.referral_program_enabled,
       referral_registration_reward: settings.referral_registration_reward,
       referral_first_purchase_reward: settings.referral_first_purchase_reward,
@@ -1235,7 +1246,7 @@ function normalizedConfigParts(config = {}) {
       bonus_coin_name: settings.bonus_coin_name,
       bonus_coin_logo: settings.bonus_coin_logo,
       favorite_change_unit:settings.favorite_change_unit,favorite_change_value:settings.favorite_change_value,
-      storefront_design: settings.storefront_design,
+      storefront_design: bonusDesign,
     },
   };
   return {
@@ -1852,6 +1863,9 @@ module.exports = function makeAdminBonusRouter({ db, helpers, can, ordersEvents 
   router.get('/config', async (req, res) => {
     try {
       const tenantId = helpers.getTenantId(req);
+      if (req.query.referral_bots === '1') {
+        return res.json({ok:true,referral_bots:await getReferralBotLinks(db,tenantId)});
+      }
       const data = await loadConfig(db, tenantId, req.query.history !== '0');
       return res.json({ ok: true, ...data, revision: bonusRevision(data) });
     } catch (err) {
@@ -1867,12 +1881,23 @@ module.exports = function makeAdminBonusRouter({ db, helpers, can, ordersEvents 
       if (req.body?.settings && !Object.hasOwn(req.body.settings, 'storefront_design')) {
         req.body.settings.storefront_design = current.settings.storefront_design;
       }
+      const design = req.body?.settings?.storefront_design;
+      if (design && typeof design === 'object' && !Object.hasOwn(design, 'referrals')) {
+        design.referrals = current.settings.storefront_design.referrals;
+      }
       const requiredPermissions = changedBonusConfigPermissions(current, req.body || {});
       for (const permissionKey of requiredPermissions) {
         const grant = await can(req.user, permissionKey);
         if (!grant.allowed) {
           return res.status(403).json({ ok: false, error: grant.error || 'FORBIDDEN' });
         }
+      }
+      const channels = normalizeStorefrontDesign(design).referrals;
+      const newlyEnabled = ['max','telegram'].filter(key => channels[key+'_enabled']
+        && !current.settings.storefront_design.referrals[key+'_enabled']);
+      if (newlyEnabled.length) {
+        const bots = await getReferralBotLinks(db,tenantId);
+        if (newlyEnabled.some(key => !bots[key])) throw makeHttpError('REFERRAL_BOT_UNAVAILABLE');
       }
       await saveConfig(db, tenantId, req.body || {});
       const data = await loadConfig(db, tenantId, req.query.history !== '0');

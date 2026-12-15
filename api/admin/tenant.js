@@ -246,6 +246,7 @@ module.exports = function makeAdminTenantRouter({ db, helpers, ordersEvents, can
     android_icon_url: 'settings.company.update',
     site_menu_item_icon: 'settings.site.update',
     bonus_modal_image: 'marketing.bonus_settings.update',
+    referral_cover_image: 'marketing.referrals.update',
     important_message_image: 'marketing.broadcasts.update',
     subscription_storefront_image: 'marketing.subscription_info.update',
     subscription_storefront_button_icon: 'marketing.subscription_info.update',
@@ -3417,6 +3418,7 @@ async function fetchStoreWithHours(tenantId, storeId) {
         'android_icon_url',
         'site_menu_item_icon',
         'bonus_modal_image',
+        'referral_cover_image',
         'important_message_image',
         'subscription_storefront_image',
         'subscription_storefront_button_icon',
@@ -3479,7 +3481,7 @@ async function fetchStoreWithHours(tenantId, storeId) {
         ? (await db.query(`SELECT ${field} AS url FROM ten_tenants WHERE id=? LIMIT 1`, [tenantId]))[0][0]?.url
         : null;
 
-      if (field === 'site_menu_item_icon' || field === 'bonus_modal_image' || field === 'important_message_image' || field === 'subscription_storefront_image' || field === 'subscription_storefront_button_icon' || field === 'subscription_info_slide_image') {
+      if (field === 'site_menu_item_icon' || field === 'bonus_modal_image' || field === 'referral_cover_image' || field === 'important_message_image' || field === 'subscription_storefront_image' || field === 'subscription_storefront_button_icon' || field === 'subscription_info_slide_image') {
         const [rows] = await db.query(
           'SELECT * FROM ten_tenants WHERE id=? LIMIT 1',
           [tenantId]

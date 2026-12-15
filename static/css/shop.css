@@ -8155,6 +8155,23 @@ body.page-shop .shop-company-chat-btn > .shop-company-chat-unread{
   }
 }
 
+#appModal:has(> #shopCompanyChatOverlay) > :is(.app-modal-header,.app-modal-body,.app-modal-footer){
+  visibility:hidden;
+}
+#appModal > #shopCompanyChatOverlay{
+  position:absolute;
+  padding:0;
+  background:transparent;
+  transition:none;
+  border-radius:inherit;
+}
+#appModal > #shopCompanyChatOverlay .shop-company-chat-modal{
+  width:100%;
+  height:100%;
+  max-height:100%;
+  box-shadow:none;
+  transition:none;
+}
 .shop-company-chat-overlay{
   --shop-chat-mobile-glass-control-border: rgba(255, 255, 255, 0.86);
   --shop-chat-mobile-glass-control-bg: rgba(255, 255, 255, 0.68);
@@ -18379,50 +18396,100 @@ body.page-shop:not(.page-kso) .shop-bonus-site-menu-item:active .shop-bonus-site
   box-shadow: 0 10px 22px rgba(255, 106, 19, .22);
 }
 
+.shop-referrals-sheet [data-all-friends]{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:8px;
+  width:calc(100% - 24px);
+  min-height:46px;
+  margin:16px 12px 0;
+  border:0;
+  border-radius:24px;
+  color:var(--shop-accent,#ff6b18);
+  background:color-mix(in srgb,currentColor 11%,var(--color-surface));
+  font:inherit;
+  font-size:15px;
+  font-weight:700;
+  cursor:pointer;
+}
+.shop-referrals-sheet [data-all-friends] i{font-size:11px}
+.shop-referrals-sheet [data-all-friends]:active{background:color-mix(in srgb,currentColor 19%,var(--color-surface))}
+.referral-photo-link{display:block;width:100%;padding:0;border:0;border-radius:26px;overflow:hidden;cursor:pointer}
+.referral-photo-link img{display:block;width:100%;aspect-ratio:1;object-fit:cover}
 .shop-referrals-sheet{
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   padding-bottom: calc(76px + env(safe-area-inset-bottom));
 }
 
-.shop-referrals-filter-sticky{
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  background: var(--color-surface);
-  padding: 12px 12px 8px;
+.shop-referrals-sheet .bonus-program-content > h3{
+  margin:22px 6px 12px;
+  font-size:17px;
 }
-
-.shop-referrals-filter-chips{
-  display: flex;
-  gap: 8px;
-  overflow-x: auto;
-  scrollbar-width: none;
-  -webkit-overflow-scrolling: touch;
+.shop-referrals-sheet .shop-referrals-invite-card{
+  margin:18px 6px 0;
+  padding:0;
+  box-shadow:none;
+  font-size:14px;
+  grid-template-columns:minmax(0,1fr);
 }
-
-.shop-referrals-filter-chips::-webkit-scrollbar{
-  display: none;
+.referral-rewards,.referral-totals,.referral-channels{
+  display:grid;
+  grid-auto-flow:column;
+  grid-auto-columns:minmax(0,1fr);
+  gap:8px;
 }
-
-.shop-referrals-filter-chip{
-  flex: 0 0 auto;
-  min-height: 34px;
-  border: none;
-  border-radius: 999px;
-  background: var(--color-surface-muted, #f3f4f6);
-  color: var(--color-text-muted);
-  padding: 0 14px;
-  font-size: 13px;
-  line-height: 1;
-  font-weight: 900;
-  cursor: pointer;
+.referral-rewards > div,.referral-totals{
+  border-radius:20px;
+  background:var(--color-surface);
+  box-shadow:0 5px 22px #17203312;
+  padding:14px 10px;
 }
-
-.shop-referrals-filter-chip.is-active{
-  background: var(--shop-accent, #ff6b18);
-  color: #fff;
-  box-shadow: 0 8px 18px rgba(255, 107, 24, .22);
+.referral-rewards > div,.referral-totals > div{
+  display:grid;
+  grid-template-columns:auto minmax(0,1fr);
+  align-content:start;
+  align-items:center;
+  gap:3px 7px;
+  font-size:12px;
+  overflow-wrap:anywhere;
+}
+.referral-rewards i,.referral-totals i{
+  color:var(--shop-accent,#ff6b18);
+  font-size:16px;
+  grid-row:1 / 3;
+}
+.referral-rewards i{
+  background:#ff8a1917;
+  border-radius:14px;
+  padding:11px;
+}
+.referral-rewards strong{font-size:21px}
+.referral-rewards small{grid-column:1 / -1;color:var(--color-text-muted);font-size:11px;margin-top:4px}
+.referral-totals{gap:0}
+.referral-totals > div{font-size:11px;align-content:center;justify-content:center;padding-inline:5px}
+.referral-totals > div + div{border-left:1px solid var(--color-border)}
+.referral-totals strong{font-size:15px}
+.referral-channels button{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:5px;
+  border:1px solid transparent;
+  background:var(--color-surface-2);
+  border-radius:18px;
+  min-height:38px;
+  font-size:13px;
+  font-weight:700;
+  color:var(--color-text);
+  cursor:pointer;
+}
+.referral-channels button[aria-pressed=true]{border-color:var(--shop-accent,#ff6b18)}
+@media(max-width:370px){
+  .referral-totals > div,.referral-rewards > div{grid-template-columns:1fr;text-align:center;justify-items:center}
+  .referral-totals i,.referral-rewards i{grid-row:auto}
+  .referral-channels button{font-size:12px;padding:2px}
 }
 
 .shop-referrals-list{
@@ -18688,6 +18755,14 @@ body.page-shop:not(.page-kso) .shop-bonus-site-menu-item:active .shop-bonus-site
   gap: 10px;
 }
 
+#appModalBody:has(> .shop-bonus-favorite-categories-sheet),
+.shop-bonus-program-page-content:has(> .shop-bonus-favorite-categories-sheet),
+#appModalBody.shop-cart-sheet-body > .shop-bonus-favorite-categories-sheet{
+  background:#f2f3f5;
+}
+#appModalBody > .shop-bonus-favorite-categories-sheet{
+  box-sizing:border-box;padding-inline:16px;
+}
 .bonus-choice-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;counter-reset:step}
 .bonus-choice-steps>div,.bonus-choice-panel{background:#fff;color:#1f2937;border-radius:24px;padding:16px}
 .bonus-choice-steps>div{display:flex;flex-direction:column;gap:4px;padding:14px 10px;font-size:14px;min-height:120px;overflow-wrap:anywhere}
@@ -20677,6 +20752,15 @@ body.page-shop:not(.page-kso) .shop-checkout-overlay-host--page .shop-checkout-p
   height: 40px;
 }
 
+body.page-shop:not(.page-kso) .shop-checkout-overlay-host--page .shop-checkout-overlay-footer .shop-checkout-footer-actions{
+  grid-template-columns:minmax(0,1fr);
+  grid-template-areas:"submit";
+}
+body.page-shop:not(.page-kso) .shop-checkout-overlay-host--page .shop-checkout-overlay-footer .shop-checkout-submit-btn{
+  grid-area:submit;
+  width:100%;
+  min-width:0;
+}
 body.page-shop:not(.page-kso) .shop-checkout-overlay-host--page .shop-checkout-overlay-footer .shop-checkout-back{
   display: none;
 }
@@ -22775,6 +22859,9 @@ body.page-shop:not(.page-kso) .shop-checkout-bonus-accrual{
   #appModal .app-modal-body:has(.shop-profile-settings-redesign){background:var(--color-surface-2);}
   #appModal .shop-profile-settings-redesign > .shop-profile-settings-toolbar,
   #appModal .shop-profile-settings-redesign > .shop-profile-settings-screen-header{margin:-16px -16px 12px;padding:16px;min-height:72px;box-sizing:border-box;background:var(--color-surface);}
+  #appModal .shop-profile-page-in-modal .shop-profile-settings-redesign > .shop-profile-settings-screen-header{
+    position:sticky;top:0;z-index:5;flex:0 0 64px;min-height:64px;margin:0 -16px;padding:12px 16px;
+  }
   #appModal .shop-profile-settings-redesign:has(.is-photo-expanded) > .shop-profile-settings-toolbar{background:transparent;}
 }
 .shop-profile-settings-toolbar h2{margin:0;flex:1;text-align:left;font-family:inherit;font-size:20px;font-weight:700;line-height:1.2;}

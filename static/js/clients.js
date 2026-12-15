@@ -1493,7 +1493,7 @@
     const res = await fetch('/api/admin/tenant/upload', {
       method: 'POST',
       headers: { ...(token ? {Authorization:`Bearer ${token}`} : {}),
-        ...(field === 'bonus_modal_image' ? {'x-rbac-node':'marketing.bonus_settings'} : {}) },
+        ...(field === 'referral_cover_image' ? {'x-rbac-node':'marketing.referrals'} : field === 'bonus_modal_image' ? {'x-rbac-node':'marketing.bonus_settings'} : {}) },
       body: form,
     });
     const data = await res.json().catch(() => null);
@@ -1599,7 +1599,10 @@
     else payload.modal_settings = buildBonusModalSettingsPayload(true);
     payload.settings.favorite_change_unit=overrides.bonusCategoryGroups ? state.bonusChangeUnitDraft : original.settings.favorite_change_unit;
     payload.settings.favorite_change_value=overrides.bonusCategoryGroups ? state.bonusChangeValueDraft : original.settings.favorite_change_value;
-    payload.settings.storefront_design = overrides.bonusCategoryGroups ? state.bonusDesignDraft : original.settings.storefront_design;
+    payload.settings.storefront_design = {
+      ...(overrides.bonusCategoryGroups ? state.bonusDesignDraft : original.settings.storefront_design),
+      referrals: overrides.referralDesign || original.settings.storefront_design?.referrals
+    };
     payload.revision = state.bonusRevision;
     const node = overrides.bonusCategoryGroups ? 'marketing.bonus_settings' :
       overrides.referralLevels || overrides.referralProgramEnabled != null || overrides.referralCardMainColor ? 'marketing.referrals' :
@@ -1642,7 +1645,7 @@
   let bonusSaving = false, bonusWrite = Promise.resolve(), bonusRestored = false;
   const brandFields = ['bonusProgramNameBase','bonusProgramNamePaid','bonusProgramLogoBase','bonusProgramLogoPaid',
     'bonusProgramCoinName','bonusProgramCoinLogo','bonusPointAmount','bonusRubleAmount','bonusCategoryGroups','bonusModalSettings','bonusDesign','bonusChangeUnit','bonusChangeValue'];
-  const referralFields = ['referralFirstPurchaseReward','referralRegistrationReward','referralCardMainColor',
+  const referralFields = ['referralDesign','referralFirstPurchaseReward','referralRegistrationReward','referralCardMainColor',
     'referralCardBaseColor','referralCardContentColor','referralCardButtonColor','referralCardQrEnabled',
     'referralCardTitleBackgroundEnabled','referralCardTitleBackgroundColor','referralCardTitleBackgroundOpacity'];
 
@@ -1705,7 +1708,10 @@
       renderBonusLevelInfo();
     } else if (tab.type === 'bonus-referral-card') {
       enterReferralEditMode();
-      if (tab.id === 'referral-card') Object.assign(state,draft);
+      if (tab.id === 'referral-card') {
+        Object.assign(state,draft);
+        void refreshReferralBots(tab);
+      }
       else state.bonusReferralLevelsDraft[Number(tab.id)] = draft;
       renderBonusReferralCardInfo();
     } else {
@@ -1726,7 +1732,8 @@
   async function commitBonusTab(remove = false) {
     const tab = activeBonusTab();
     if (bonusSaving || tab?.base === undefined) return;
-    if ((tab.type==='bonus-settings-brand' && importantMessagePhotoUploadingIds.has('bonus-cover')) ||
+    if ((tab.id==='referral-card' && importantMessagePhotoUploadingIds.has(tab.key)) ||
+        (tab.type==='bonus-settings-brand' && importantMessagePhotoUploadingIds.has('bonus-cover')) ||
         (tab.type==='bonus-level' && importantMessagePhotoUploadingIds.has(tab.key))) {
       alert('Дождитесь загрузки фотографии');
       return;
@@ -1758,7 +1765,10 @@
       await closeTab(tab.key);
     } catch (error) {
       console.error(error);
-      alert(error.status === 409 ? 'Настройки изменились на сервере. Черновик сохранён.' : 'Не удалось сохранить изменения. '+error.message);
+      if (error.message === 'REFERRAL_BOT_UNAVAILABLE') {
+        void refreshReferralBots(tab);
+        alert('Бот недоступен. Проверьте подключение в настройках сайта.');
+      } else alert(error.status === 409 ? 'Настройки изменились на сервере. Черновик сохранён.' : 'Не удалось сохранить изменения. '+error.message);
       if (error.status === 409) void loadBonusCardsStorage(true).catch(console.error);
     } finally {
       bonusSaving = false;
@@ -1819,7 +1829,9 @@
     const settings = json?.settings && typeof json.settings === 'object' ? json.settings : {};
     state.bonusChangeUnit=settings.favorite_change_unit || 'days';
     state.bonusChangeValue=Number(settings.favorite_change_value || 30);
-    state.bonusDesign = {cashback_color:'#ffffff',cashback_text_color:'#171b28',cashback_opacity:90,...settings.storefront_design};
+    state.bonusDesign = {cashback_color:'#ffffff',cashback_text_color:'#171b28',cashback_opacity:90,chip_mode:'photo',chip_color:'#ffffff',...settings.storefront_design};
+    state.referralDesign = state.bonusDesign.referrals || {website_enabled:true};
+    delete state.bonusDesign.referrals;
     state.bonusProgramEnabled = settings.bonus_program_enabled === true;
     state.bonusProgramEnabledDraft = state.bonusProgramEnabled;
     state.bonusPointAmount = normalizeBonusPointRateValue(settings.bonus_point_amount, 1);
@@ -9419,16 +9431,16 @@
     if(node && state.importantMessageDraft)node.outerHTML=buildPromoPhoto(state.importantMessageDraft);
   }
   async function updatePromoPhoto(file,bonus=false){
-    const level=bonus==='level';
-    const owner=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey && tab.type===(level?'bonus-level':bonus?'bonus-settings-brand':'campaign-source'));
+    const level=bonus==='level', referral=bonus==='referral';
+    const owner=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey && tab.type===(referral?'bonus-referral-card':level?'bonus-level':bonus?'bonus-settings-brand':'campaign-source'));
     const scope=bonus?bonusScope:promoScope,cache=scope();
-    const id=level?owner?.key:bonus?'bonus-cover':Number(owner?.id);
+    const id=level||referral?owner?.key:bonus?'bonus-cover':Number(owner?.id);
     if(!owner || importantMessagePhotoUploadingIds.has(id))return;
     if(!bonus){syncImportantMessageDraftFromForm();persistPromoDraft();}
-    const key=owner.key,imageUrl=level?state.bonusLevelEditorDraft.image_url:bonus?state.bonusDesignDraft.image_url:state.importantMessageDraft?.image_url;
-    const editor=level?$('#bonusLevelPhotoEditor'):bonus?$('#bonusDesignEditor'):elImportantMessagesEditor;
+    const key=owner.key,imageUrl=referral?state.referralDesignDraft.image_url:level?state.bonusLevelEditorDraft.image_url:bonus?state.bonusDesignDraft.image_url:state.importantMessageDraft?.image_url;
+    const editor=referral?$('#bonusReferralPhotoEditor'):level?$('#bonusLevelPhotoEditor'):bonus?$('#bonusDesignEditor'):elImportantMessagesEditor;
     importantMessagePhotoUploadingIds.add(id);
-    if(level)delete editor.dataset.photo;
+    if(level||referral)delete editor.dataset.photo;
     editor.querySelectorAll('.promo-photo-actions button').forEach(button=>button.disabled=true);
     try{
       if(!file){
@@ -9436,16 +9448,16 @@
         const response=await fetch(imageUrl);if(!response.ok)throw new Error('PHOTO_READ_FAILED');
         const blob=await response.blob();file=new File([blob],'promo-photo',{type:blob.type});
       }
-      const cropped=await cropBannerCover(file,{aspectRatio:bonus?1:3/4,outputWidth:1200,title:level?'Фото уровня':bonus?'Фон бонусной программы':'Фото промо',cornerRadius:30});
+      const cropped=await cropBannerCover(file,{aspectRatio:bonus?1:3/4,outputWidth:1200,title:referral?'Фото рефералов':level?'Фото уровня':bonus?'Фон бонусной программы':'Фото промо',cornerRadius:30});
       if(!cropped || cache.namespace!==scope().namespace || !tabsState.tabs.includes(owner))return;
-      const uploaded=await uploadTenantAsset(bonus?'bonus_modal_image':'important_message_image',cropped);
+      const uploaded=await uploadTenantAsset(referral?'referral_cover_image':bonus?'bonus_modal_image':'important_message_image',cropped);
       if(cache.namespace!==scope().namespace || !tabsState.tabs.includes(owner))return;
       if(bonus){
         if(tabsState.activeKey===key){
-          (level?state.bonusLevelEditorDraft:state.bonusDesignDraft).image_url=uploaded.url;
+          (referral?state.referralDesignDraft:level?state.bonusLevelEditorDraft:state.bonusDesignDraft).image_url=uploaded.url;
           captureBonusDraft(owner);
         }else if(owner.draft){
-          (level?owner.draft:owner.draft.bonusDesignDraft).image_url=uploaded.url;
+          (referral?owner.draft.referralDesignDraft:level?owner.draft:owner.draft.bonusDesignDraft).image_url=uploaded.url;
           void persistBonusTabs();
         }
         return;
@@ -9457,7 +9469,8 @@
     finally{
       importantMessagePhotoUploadingIds.delete(id);
       if(tabsState.activeKey===key) {
-        if(level)renderBonusLevelPhoto(state.bonusLevelEditorDraft);
+        if(referral)renderBonusLevelPhoto(state.referralDesignDraft,true);
+        else if(level)renderBonusLevelPhoto(state.bonusLevelEditorDraft);
         else if(bonus)renderBonusDesign(true);
         else syncPromoPhotoPreview();
       }
@@ -13937,14 +13950,14 @@
     renderBonusLevelPhoto(current);
   }
 
-  function renderBonusLevelPhoto(current) {
-    const host=$('#bonusLevelPhotoEditor');
+  function renderBonusLevelPhoto(current, referral=false) {
+    const host=$(referral?'#bonusReferralPhotoEditor':'#bonusLevelPhotoEditor');
     if(!host || !current)return;
     const busy=importantMessagePhotoUploadingIds.has(tabsState.activeKey);
     const key=JSON.stringify([current.id,current.image_url,busy]);
     if(host.dataset.photo===key)return;
     host.dataset.photo=key;
-    host.innerHTML=buildPromoPhoto(current,'Фото уровня');
+    host.innerHTML=buildPromoPhoto(current,referral?'Фото рефералов':'Фото уровня');
     if(busy)host.querySelectorAll('button').forEach(button=>button.disabled=true);
   }
 
@@ -14196,7 +14209,57 @@
     }
   }
 
+  const referralLinks = $('#bonusReferralLinks');
+  referralLinks?.addEventListener('input', event => {
+    const input=event.target;
+    if(!input.dataset.link || !state.referralEditing)return;
+    state.referralDesignDraft[input.dataset.link]=input.checked;
+    scheduleBonusDraft();
+  });
+
+  async function refreshReferralBots(tab) {
+    const request = (tab.botRequest || 0) + 1;
+    tab.botRequest = request;
+    tab.referralBots = null;
+    try {
+      const result = await apiJson('/api/admin/bonus/config?referral_bots=1',{headers:{'x-rbac-node':'marketing.referrals'}});
+      if (activeBonusTab() !== tab || request !== tab.botRequest) return;
+      tab.referralBots = result.referral_bots;
+      renderReferralLinks(state.referralDesignDraft);
+    } catch (error) {
+      if (activeBonusTab() !== tab || request !== tab.botRequest) return;
+      console.error('Referral channels unavailable',error);
+      tab.referralBots = undefined;
+      renderReferralLinks(state.referralDesignDraft);
+    }
+  }
+
+  function renderReferralLinks(design) {
+    if (!design || !referralLinks) return;
+    const bots = activeBonusTab()?.referralBots;
+    const channels = [['website','на сайт',getBonusReferralShopUrl()],['max','в MAX',bots?.max],['telegram','в Telegram',bots?.telegram]];
+    const key = JSON.stringify([bots === null,channels]);
+    if (referralLinks.dataset.channels !== key) {
+      referralLinks.dataset.channels = key;
+      referralLinks.innerHTML = channels.map(([id,title,url]) =>
+        '<div class="bonus-referrals-right-row"><span>'+window.SharedMarketingBanner.referralIcon(id)+
+        ' Пригласить '+title+'</span><label class="switch" style="justify-self:end"><input class="switch-input" aria-label="Пригласить '+title+'" type="checkbox" data-link="'+id+'_enabled"'+(url?'':' disabled')+'><span class="switch-ui" aria-hidden="true"></span></label></div>'+
+        (url ? '<span class="bonus-referrals-invite-link">'+escapeHtml(url)+'</span>' :
+          bots === null ? '<small>Проверяем подключение…</small>' :
+          !bots ? '<small>Не удалось проверить подключение. Откройте карточку повторно.</small>' :
+          '<small>Бот недоступен для клиентов. <a href="/dashboard/settings#site">Настроить</a></small>')).join('');
+    }
+    for (const input of referralLinks.querySelectorAll('[data-link]')) {
+      input.checked = !input.disabled && !!design[input.dataset.link];
+    }
+  }
+
   function renderBonusReferralRightHome() {
+    const design = state.referralEditing ? state.referralDesignDraft : state.referralDesign;
+    if (design && activeBonusTab()?.id==='referral-card') {
+      renderBonusLevelPhoto(design,true);
+      renderReferralLinks(design);
+    }
     const firstPurchaseReward = state.referralEditing
       ? state.referralFirstPurchaseRewardDraft
       : state.referralFirstPurchaseReward;
@@ -14298,6 +14361,7 @@
       }
       if(importantMessagePhotoUploadingIds.has('bonus-cover'))editor.querySelectorAll('.promo-photo-actions button').forEach(btn=>btn.disabled=true);
     }
+    editor.querySelector('[data-design="chip_color"]').closest('label').classList.toggle('hidden',design.chip_mode!=='custom');
     for(const range of editor.querySelectorAll('input[type=range][data-design]'))range.nextElementSibling.textContent=range.value+'%';
     editor.querySelector('[data-bonus-preview-title]').textContent=state.bonusProgramNameBaseDraft || 'Бонусная программа';
     window.SharedMarketingBanner.applyBonusDesign(editor,design);
@@ -14311,7 +14375,7 @@
     state.bonusDesignDraft[key]=input.type==='checkbox'?input.checked:input.type==='range'?input.valueAsNumber:input.value;
     renderBonusDesign();
   });
-  for(const [editor,kind] of [[designEditor,true],[$('#bonusLevelPhotoEditor'),'level']]){
+  for(const [editor,kind] of [[designEditor,true],[$('#bonusReferralPhotoEditor'),'referral'],[$('#bonusLevelPhotoEditor'),'level']]){
     editor?.addEventListener('change',event=>{
       if(!event.target.matches('[data-promo-photo]'))return;
       const file=event.target.files?.[0];
@@ -14322,7 +14386,10 @@
       if(event.target.closest('[data-promo-photo-replace]'))editor.querySelector('[data-promo-photo]').click();
       if(event.target.closest('[data-promo-photo-crop]'))void updatePromoPhoto(null,kind);
       if(event.target.closest('[data-promo-photo-remove]')){
-        if(kind==='level')applyBonusLevelEditorDraftPatch({image_url:null});
+        if(kind==='referral'){
+          state.referralDesignDraft.image_url=null;
+          renderBonusLevelPhoto(state.referralDesignDraft,true);
+        } else if(kind==='level')applyBonusLevelEditorDraftPatch({image_url:null});
         else {
           state.bonusDesignDraft.image_url=null;
           renderBonusDesign(true);
@@ -14411,6 +14478,7 @@
   }
 
   function enterReferralEditMode() {
+    state.referralDesignDraft=structuredClone(state.referralDesign);
     state.referralEditing = true;
     state.referralProgramEnabledDraft = state.referralProgramEnabled === true;
     state.referralFirstPurchaseRewardDraft = state.referralFirstPurchaseReward;
@@ -14427,6 +14495,8 @@
   }
 
   async function saveReferralEditMode() {
+    const bots = activeBonusTab()?.referralBots;
+    const design = state.referralDesignDraft;
     const nextFirstPurchaseReward = normalizeBonusReferralRewardValue(state.referralFirstPurchaseRewardDraft, 0);
     const nextRegistrationReward = normalizeBonusReferralRewardValue(state.referralRegistrationRewardDraft, 0);
     const nextCardMainColor = normalizeHexColor(state.referralCardMainColorDraft, '#f3f4f6');
@@ -14438,6 +14508,12 @@
     const nextCardTitleBackgroundColor = normalizeHexColor(state.referralCardTitleBackgroundColorDraft, '#ffffff');
     const nextCardTitleBackgroundOpacity = normalizeBannerOpacity(state.referralCardTitleBackgroundOpacityDraft, 90);
     await persistBonusCardsStorage({
+        referralDesign: {
+          image_url: design.image_url,
+          website_enabled: design.website_enabled,
+          max_enabled: bots ? !!bots.max && !!design.max_enabled : state.referralDesign.max_enabled,
+          telegram_enabled: bots ? !!bots.telegram && !!design.telegram_enabled : state.referralDesign.telegram_enabled,
+        },
         referralFirstPurchaseReward: nextFirstPurchaseReward,
         referralRegistrationReward: nextRegistrationReward,
         referralCardMainColor: nextCardMainColor,

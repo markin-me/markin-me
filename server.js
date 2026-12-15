@@ -2051,7 +2051,7 @@ function extractMaxAppLaunchToken(req) {
   ];
   for (const candidate of candidates) {
     const raw = String(candidate || '').trim();
-    if (!raw) continue;
+    if (!raw || (candidate === req.query.startapp && /^ref_r\d+_\d+_[a-f0-9]+$/i.test(raw))) continue;
     const prefixed = raw.match(/^(?:ptoken|token|login|auth)[:=](.+)$/i);
     const token = prefixed && prefixed[1] ? String(prefixed[1]).trim() : raw;
     if (token) return token;

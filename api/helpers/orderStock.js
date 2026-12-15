@@ -942,7 +942,7 @@ async function buildStockAvailabilityForOrderItems({
   };
 }
 
-async function applyStockUpdates({ db, tenantId, storeId, deductions }) {
+async function applyStockUpdates({ db, tenantId, storeId, deductions, productsById }) {
   for (const item of deductions) {
     const productId = Number(item.productId);
     const deductQty = roundQty(item.qty);
@@ -973,6 +973,10 @@ async function applyStockUpdates({ db, tenantId, storeId, deductions }) {
     const error = new Error('OUT_OF_STOCK');
     error.code = 'OUT_OF_STOCK';
     error.productId = productId;
+    error.shortages = [{
+      productId, productName: String(productsById.get(productId)?.name || ''),
+      requiredQty: deductQty, availableQty: roundQty(rows[0].qty),
+    }];
     throw error;
   }
 }
@@ -1058,6 +1062,7 @@ async function applyStockDeductionForOrderItems({
 
   await applyStockUpdates({
     db,
+    productsById,
     tenantId,
     storeId,
     deductions: normalizedDeductions,

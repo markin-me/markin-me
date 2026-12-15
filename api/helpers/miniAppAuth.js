@@ -29,7 +29,7 @@ function verifyInitData(raw, token) {
     try { chat = JSON.parse(params.get('chat')); } catch { reject('MINI_APP_DATA_INVALID'); }
   }
   // Canonical signed content, rather than URL encoding, is the replay key.
-  return { uid: String(user.id), launchHash: hash(`${hash(token).toString('hex')}:${signature.toLowerCase()}`),
+  return { startParam: params.get('start_param'), uid: String(user.id), launchHash: hash(`${hash(token).toString('hex')}:${signature.toLowerCase()}`),
     photoUrl: typeof user.photo_url === 'string' ? user.photo_url : null,
     chatId: Number.isSafeInteger(chat?.id) && ['private', 'dialog', 'DIALOG'].includes(chat.type) ? String(chat.id) : null };
 }

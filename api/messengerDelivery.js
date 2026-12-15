@@ -102,18 +102,28 @@ async function getTenantBotConfig(db, tenantId, provider, options = {}) {
     ...(provider === 'max' ? { miniAppEnabled: Number(row.max_mini_app_enabled) === 1 } : {}), brand: String(row.site_name || row.name || '').trim() };
 }
 
-async function getTenantChannelAvailability(db, tenantId) {
+async function getTenantChannelAvailability(db, tenantId, { customerMiniApp = false } = {}) {
   const channels = {};
   for (const provider of ['max', 'tg']) {
     try {
-      await getTenantBotConfig(db, tenantId, provider);
-      channels[provider] = { available: true };
+      const config = await getTenantBotConfig(db, tenantId, provider, {customer:customerMiniApp});
+      const available = !customerMiniApp || provider !== 'max' || config.miniAppEnabled;
+      channels[provider] = { available };
+      if (customerMiniApp && available) channels[provider].identifier = config.identifier;
     } catch (error) {
       if (!['TENANT_BOT_UNAVAILABLE', 'BOT_TENANT_CONFLICT'].includes(error.code)) throw error;
       channels[provider] = { available: false, reason: error.code };
     }
   }
   return channels;
+}
+
+async function getReferralBotLinks(db, tenantId) {
+  const {tg,max} = await getTenantChannelAvailability(db, tenantId, {customerMiniApp:true});
+  return {
+    telegram: tg.identifier ? 'https://t.me/' + encodeURIComponent(tg.identifier) : null,
+    max: max.identifier ? 'https://max.ru/' + encodeURIComponent(max.identifier) : null,
+  };
 }
 
 function getTenantWebhookSecret(config) {
@@ -247,6 +257,7 @@ module.exports = {
   deliverCode,
   getTenantBotConfig,
   getTenantChannelAvailability,
+  getReferralBotLinks,
   getTenantWebhookSecret,
   verifyTenantWebhookSecret,
 };

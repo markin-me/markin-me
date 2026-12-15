@@ -670,5 +670,10 @@
     root.style.setProperty('--bonus-ink',d.balance_text_color || '#ffffff');
   }
 
-  window.SharedMarketingBanner=Object.freeze({applyBonusDesign,promoScratchHtml,ScratchPromoCode,createActionButton,createSubscriptionContent,createContent,actionFor,buildPromoContent,syncPromoHeader,bindPromoScroll,openStoryReply,createCollectionContent,resolveCategoryGroups,formatCount,syncEngagement,createEngagement});
+  function referralIcon(key) {
+    if (key === 'max') return '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" style="vertical-align:middle"><path fill="#4966ef" fill-rule="evenodd" d="M12 1a11 11 0 1 1-5.8 20.3L2 22l.7-4.1A11 11 0 0 1 12 1Zm0 5a6 6 0 1 1-3.1 11.1l-2.2.5.4-2.2A6 6 0 0 1 12 6Z"/></svg>';
+    return key === 'telegram' ? '<i class="fab fa-telegram" style="color:#229ed9" aria-hidden="true"></i>' : '<i class="fas fa-globe" aria-hidden="true"></i>';
+  }
+
+  window.SharedMarketingBanner=Object.freeze({referralIcon,applyBonusDesign,promoScratchHtml,ScratchPromoCode,createActionButton,createSubscriptionContent,createContent,actionFor,buildPromoContent,syncPromoHeader,bindPromoScroll,openStoryReply,createCollectionContent,resolveCategoryGroups,formatCount,syncEngagement,createEngagement});
 })(window);

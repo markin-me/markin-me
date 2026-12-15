@@ -71,7 +71,7 @@ const {
   verifyCodeChallenge,
   browserBinding, createBrowserRequest, consumeBrowserRequest,verifyCustomerBrowserCode,
 } = require('../messengerAuth');
-const { buildProviderLink, deliverCode, getTenantBotConfig, assertBrowserProviderReady, assertTenantTelegramContact, assertTenantMaxContact } = require('../messengerDelivery');
+const { buildProviderLink, deliverCode, getTenantBotConfig, getReferralBotLinks, assertBrowserProviderReady, assertTenantTelegramContact, assertTenantMaxContact } = require('../messengerDelivery');
 const customerAuth=require('../helpers/customerAuth');
 const customerBonus=require('../helpers/customerBonus');
 const { setMarketingConsent } = require('../messengerMarketingConsent');
@@ -107,7 +107,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
   const browserCustomerTenant=req=>Number(req._resolvedTenant?.id || req._localStorefrontTenantId || 0);
   // Shared Mini App entry URLs also send the storefront's tenant candidate.
   // The Mini App router verifies initData with that tenant's bot before using it.
-  router.use('/auth/mini-app', require('./miniAppAuth')({db,helpers,
+  router.use('/auth/mini-app', require('./miniAppAuth')({db,helpers,bindCustomerReferral,
     tenantFromRequest:req=>Number(req._resolvedTenant?.id || req.headers['x-tenant-id']),
     sendError:(res,error)=>sendCustomerMessengerError(res,error),telegramPollingReady}));
   router.use(['/bonus','/checkout/benefits'],async(req,res,next)=>{
@@ -997,6 +997,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
   }
 
   function getIncomingReferralCode(req) {
+    if (str(req.headers?.['x-customer-token']).startsWith('ma_')) return '';
     return normalizeReferralCode(
       req?.query?.ref
       || req?.query?.referral
@@ -1266,7 +1267,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     return { reward_id: rewardId, transaction_id: transactionId || null };
   }
 
-  async function bindCustomerReferral(queryable, { tenantId, storeId, customerId, referralCode } = {}) {
+  async function bindCustomerReferral(queryable, { tenantId, storeId, customerId, referralCode, afterCommit } = {}) {
     const normalizedTenantId = Number(tenantId || 0);
     const normalizedCustomerId = Number(customerId || 0);
     const code = normalizeReferralCode(referralCode);
@@ -1343,9 +1344,13 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         rewardKey: `registration:${referralId}:${normalizedCustomerId}`,
       });
     }
-    if (referralId > 0) ordersEvents?.publish(normalizedTenantId, 0, 'reference.changed', {
-      names: ['client-benefits'], customer_id: normalizedCustomerId,
-    });
+    if (referralId > 0) {
+      const notify = () => ordersEvents?.publish(normalizedTenantId, 0, 'reference.changed', {
+        names: ['client-benefits'], customer_id: normalizedCustomerId,
+      });
+      if (afterCommit) afterCommit.push(notify);
+      else notify();
+    }
     return referralId > 0 ? { id: referralId } : null;
   }
 
@@ -1738,21 +1743,26 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     const accountId = Number(accountRow?.id || 0);
     const rows = Array.isArray(levelRows) ? levelRows : [];
     if (!(tenantId > 0) || !(customerId > 0) || !(accountId > 0) || !accountRow?.joined_at || !rows.length) {
-      return accountRow || null;
+      return { account: accountRow || null, progressByLevel: new Map() };
     }
     if(typeof queryable.getConnection==='function')return customerBonus.transaction(queryable,async conn=>{
       const [[locked]]=await conn.query('SELECT * FROM mkt_customer_bonus_accounts WHERE tenant_id=? AND id=? FOR UPDATE',[tenantId,accountId]);
       return promotePublicBonusAccountIfEligible(conn,tenantId,customer,locked,rows);
     });
     let currentAccount = { ...accountRow };
+    let progressByLevel = new Map();
     for (let guard = 0; guard < rows.length; guard += 1) {
-      const currentLevelId = Number(currentAccount.level_id || 0);
-      const currentIndex = rows.findIndex((row) => Number(row?.id || 0) === currentLevelId);
-      if (currentIndex < 0) break;
-      const nextLevel = rows.slice(currentIndex + 1).find((row) => String(row?.access_type || '').trim() === 'conditions');
+      const assignedId = currentAccount.level_id;
+      const currentLevel = assignedId == null
+        ? rows.find(row => row.access_type === 'join')
+        : rows.find(row => Number(row.id) === Number(assignedId));
+      if (!currentLevel) break;
+      const currentLevelId = Number(currentLevel.id);
+      const currentIndex = rows.indexOf(currentLevel);
+      progressByLevel = await loadPublicBonusProgressByLevel(tenantId, customer, rows,
+        { ...currentAccount, level_id: currentLevelId }, queryable);
+      const nextLevel = rows.slice(currentIndex + 1).find(row => row.access_type === 'conditions');
       if (!nextLevel) break;
-
-      const progressByLevel = await loadPublicBonusProgressByLevel(tenantId, customer, rows, currentAccount, queryable);
       const progress = progressByLevel.get(Number(nextLevel.id || 0));
       if (!isPublicBonusProgressComplete(progress)) break;
 
@@ -1765,8 +1775,8 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
              balance=COALESCE(balance, 0) + ?,
              total_accrued=COALESCE(total_accrued, 0) + ?,
              level_assigned_at=NOW(),retention_started_at=NOW(),retention_until=DATE_ADD(NOW(),INTERVAL NULLIF(?,0) DAY)
-         WHERE tenant_id=? AND id=? AND customer_id=? AND level_id=?`,
-        [Number(nextLevel.id), rewardAmount, rewardAmount, Number(nextLevel.retention_period_days)||0, tenantId, accountId, customerId, currentLevelId]
+         WHERE tenant_id=? AND id=? AND customer_id=? AND level_id <=> ?`,
+        [Number(nextLevel.id), rewardAmount, rewardAmount, Number(nextLevel.retention_period_days)||0, tenantId, accountId, customerId, assignedId]
       );
       if (!(Number(updateResult?.affectedRows || 0) > 0)) break;
 
@@ -1782,22 +1792,12 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
          VALUES (?, ?, 'level_up', ?, ?, NOW())`,
         [tenantId, customerId, currentLevelId || null, Number(nextLevel.id)]
       );
-      currentAccount = {
-        ...currentAccount,
-        level_id: Number(nextLevel.id),
-        balance: nextBalance,
-        level_assigned_at: new Date(),
-      };
+      [[currentAccount]] = await queryable.query(
+        'SELECT * FROM mkt_customer_bonus_accounts WHERE tenant_id=? AND id=? FOR UPDATE',
+        [tenantId, accountId]
+      );
     }
-
-    const [[updatedAccountRow]] = await queryable.query(
-      `SELECT id, customer_id, level_id, balance, status, joined_at, level_assigned_at,retention_started_at,retention_until,last_downgrade_at
-       FROM mkt_customer_bonus_accounts
-       WHERE tenant_id=? AND customer_id=?
-       LIMIT 1`,
-      [tenantId, customerId]
-    );
-    return updatedAccountRow || accountRow;
+    return {account: currentAccount, progressByLevel};
   }
 
   function normalizeProductBlocksConfig(rawValue, fallbackValue = null) {
@@ -3912,7 +3912,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         }
         return res.json({ok:true,data:{enabled:Number(settingsRow?.bonus_program_enabled||0)===1,level:level?mapPublicBonusLevelRow(level,{rangesByLevel,activeFavoriteGroup}):null,favorite_percents:favoritePercents}});
       }
-      const promotedAccount = await promotePublicBonusAccountIfEligible(db, tenantId, customer, loadedAccount, levelRows);
+      const {account: promotedAccount, progressByLevel} = await promotePublicBonusAccountIfEligible(db, tenantId, customer, loadedAccount, levelRows);
       let account = mapPublicBonusAccountRow(promotedAccount);
       if(account?.joined_at && !guest){
         const [upcoming]=await db.query(`SELECT activated, UNIX_TIMESTAMP(IF(activated=1,expires_at,available_at))*1000 AS due_at,
@@ -3938,7 +3938,6 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
           show_title_on_card:true,qr_enabled:false} : null;
         account={is_guest:true,is_joined:false,can_redeem:false,privacy_restricted:true,restricted_level:restrictedLevel};
       }
-      const progressByLevel = await loadPublicBonusProgressByLevel(tenantId, customer, levelRows, promotedAccount);
       const [referralRows] = await db.query(
         `SELECT id, code, title, invited_count, percent, sort_order, is_active
          FROM mkt_referral_levels
@@ -4392,6 +4391,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       return res.json({
         ok: true,
         data: {
+          referral_bots: await getReferralBotLinks(db,tenantId),
           invite_url: await buildReferralInviteUrl(db, req, tenantId, referralCode?.code || ''),
           code: referralCode?.code || '',
           stats: {
@@ -25070,69 +25070,6 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       if (blockedIds.length) return res.status(409).json({ ok: false, error: 'STANDALONE_PURCHASE_DISABLED', product_ids: [...new Set(blockedIds)] });
       if (!ids.length && !hasCombos) return res.status(400).json({ ok: false, error: 'BAD_ITEMS' });
 
-      // availability check for products (stock + ingredients) РІР‚вЂќ РЎвЂљР С•Р В»РЎРЉР С”Р С• Р ВµРЎРѓР В»Р С‘ Р Р† Р В·Р В°Р С”Р В°Р В·Р Вµ Р ВµРЎРѓРЎвЂљРЎРЉ Р С•Р В±РЎвЂ№РЎвЂЎР Р…РЎвЂ№Р Вµ РЎвЂљР С•Р Р†Р В°РЎР‚РЎвЂ№
-      // KSO uses the normalized selection's transactional stock check below.
-      if (ids.length && !isKsoOrder) {
-        const [availability] = await db.query(
-          `SELECT p.id,
-              CASE
-                WHEN (s.qty IS NULL OR s.qty > 0) AND NOT EXISTS (
-                  SELECT 1
-                  FROM prod_product_ingredients i
-                  JOIN prod_product_stocks si
-                    ON si.tenant_id=i.tenant_id AND si.store_id=? AND si.product_id=i.ingredient_id
-                  WHERE i.tenant_id=p.tenant_id AND i.product_id=p.id
-                    AND si.qty IS NOT NULL AND si.qty <= 0
-                ) AND NOT EXISTS (
-                  SELECT 1
-                  FROM prod_option_assignments oa
-                  JOIN prod_option_groups og
-                    ON og.tenant_id=oa.tenant_id AND og.id=oa.group_id
-                  WHERE oa.tenant_id=p.tenant_id
-                    AND oa.assign_type='product' AND oa.assign_id=p.id
-                    AND oa.is_active=1
-                    AND og.is_active=1
-                    AND COALESCE(og.out_of_stock_action, 1)=0
-                    AND NOT EXISTS (
-                      SELECT 1
-                      FROM prod_option_items oi
-                      JOIN prod_products op
-                        ON op.tenant_id=oi.tenant_id AND op.id=oi.target_product_id
-                      LEFT JOIN prod_product_stocks ops
-                        ON ops.tenant_id=op.tenant_id AND ops.store_id=? AND ops.product_id=op.id
-                      WHERE oi.tenant_id=oa.tenant_id AND oi.group_id=oa.group_id
-                        AND oi.target_type='product'
-                        AND oi.is_active=1
-                        AND op.is_active=1
-                        AND op.site_visibility=1
-                        AND (ops.qty IS NULL OR ops.qty > 0)
-                        AND NOT EXISTS (
-                          SELECT 1
-                          FROM prod_product_ingredients ip
-                          JOIN prod_product_stocks ips
-                            ON ips.tenant_id=ip.tenant_id AND ips.store_id=? AND ips.product_id=ip.ingredient_id
-                          WHERE ip.tenant_id=op.tenant_id AND ip.product_id=op.id
-                            AND ips.qty IS NOT NULL AND ips.qty <= 0
-                        )
-                    )
-                )
-                THEN 1 ELSE 0
-              END AS is_available
-           FROM prod_products p
-           LEFT JOIN prod_product_stocks s
-             ON s.tenant_id = p.tenant_id AND s.store_id = ? AND s.product_id = p.id
-           WHERE p.tenant_id=? AND p.id IN (${ids.map(() => '?').join(',')})`,
-          [storeId, storeId, storeId, storeId, tenantId, ...ids]
-        );
-
-        const foundIds = new Set(availability.map(r => Number(r.id)));
-        const notAvailable = availability.some(r => Number(r.is_available || 0) !== 1);
-        const missing = ids.some((id) => !foundIds.has(Number(id)));
-        if (notAvailable || missing) {
-          return res.status(409).json({ ok: false, error: 'OUT_OF_STOCK' });
-        }
-      }
-
       let byId = new Map();
       if (ids.length) {
         const [products] = await db.query(
@@ -25496,60 +25433,16 @@ window.location.replace(${JSON.stringify(redirectUrl)});
             p.sale_mode AS product_sale_mode,
             p.preorder_settings_json AS product_preorder_settings_json,
             p.price AS product_price,
-            CASE
-              WHEN p.id IS NULL THEN 0
-              WHEN (ps.qty IS NULL OR ps.qty > 0) AND NOT EXISTS (
-                SELECT 1
-                FROM prod_product_ingredients pi
-                JOIN prod_product_stocks psi
-                  ON psi.tenant_id=pi.tenant_id AND psi.store_id=? AND psi.product_id=pi.ingredient_id
-                WHERE pi.tenant_id=p.tenant_id AND pi.product_id=p.id
-                  AND psi.qty IS NOT NULL AND psi.qty <= 0
-              ) AND NOT EXISTS (
-                SELECT 1
-                FROM prod_option_assignments oa
-                JOIN prod_option_groups og
-                  ON og.tenant_id=oa.tenant_id AND og.id=oa.group_id
-                WHERE oa.tenant_id=p.tenant_id
-                  AND oa.assign_type='product' AND oa.assign_id=p.id
-                  AND oa.is_active=1
-                  AND og.is_active=1
-                  AND COALESCE(og.out_of_stock_action, 1)=0
-                  AND NOT EXISTS (
-                    SELECT 1
-                    FROM prod_option_items oi
-                    JOIN prod_products op
-                      ON op.tenant_id=oi.tenant_id AND op.id=oi.target_product_id
-                    LEFT JOIN prod_product_stocks ops
-                      ON ops.tenant_id=op.tenant_id AND ops.store_id=? AND ops.product_id=op.id
-                    WHERE oi.tenant_id=oa.tenant_id AND oi.group_id=oa.group_id
-                      AND oi.target_type='product'
-                      AND oi.is_active=1
-                      AND op.is_active=1
-                      AND op.site_visibility=1
-                      AND (ops.qty IS NULL OR ops.qty > 0)
-                      AND NOT EXISTS (
-                        SELECT 1
-                        FROM prod_product_ingredients ip
-                        JOIN prod_product_stocks ips
-                          ON ips.tenant_id=ip.tenant_id AND ips.store_id=? AND ips.product_id=ip.ingredient_id
-                        WHERE ip.tenant_id=op.tenant_id AND ip.product_id=op.id
-                          AND ips.qty IS NOT NULL AND ips.qty <= 0
-                      )
-                  )
-              )
-              THEN 1 ELSE 0
-            END AS is_available
+            p.is_active AS product_active
           FROM prod_option_items i
           LEFT JOIN prod_products p
             ON p.tenant_id=i.tenant_id AND p.id=i.target_product_id
-          LEFT JOIN prod_product_stocks ps
-            ON ps.tenant_id = p.tenant_id AND ps.store_id = ? AND ps.product_id = p.id
           WHERE i.tenant_id=? AND i.id IN (${placeholders}) AND i.is_active=1`,
-          [storeId, storeId, storeId, storeId, tenantId, ...allOptionItemIds]
+          [tenantId, ...allOptionItemIds]
         );
 
-        if (!isKsoOrder && optionRows.some((row) => Number(row.is_available || 0) !== 1)) {
+        // Embedded options consume their selected configuration, not the standalone product's own options.
+        if (!isKsoOrder && optionRows.some(row => !row.product_id || Number(row.product_active) !== 1)) {
           return res.status(409).json({ ok: false, error: 'OUT_OF_STOCK' });
         }
 
@@ -26984,6 +26877,16 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       } else if (useClientPricingSnapshotMode) {
         deliveryCost = 0;
         total = roundPrice(Number(pricingSnapshotSummary?.total || total));
+      }
+
+      // Delivery can change the store. Exact selected quantities are checked under lock below.
+      if (ids.length && !isKsoOrder) {
+        const availability = await buildPublicProductAvailabilityMap(tenantId, orderStoreId, ids);
+        const unavailable = [...new Set(ids)].filter(id => !availability.get(id));
+        if (unavailable.length) {
+          const shortages = unavailable.map(productId => ({productId,productName:byId.get(productId)?.name}));
+          return res.status(409).json({ok:false,error:'OUT_OF_STOCK',data:{shortages}});
+        }
       }
 
       // Timezone РЎвЂћР С‘Р В»Р С‘Р В°Р В»Р В°, Р С” Р С”Р С•РЎвЂљР С•РЎР‚Р С•Р СРЎС“ Р С—РЎР‚Р С‘Р Р†РЎРЏР В·Р В°Р Р… Р В·Р В°Р С”Р В°Р В· (orderStoreId)

@@ -74,12 +74,13 @@
 .promo-list-row.is-pinned{background:var(--color-success-bg,#dcfce7)}
 .promo-table-actions .icon-btn.is-active{background:#dcfce7;color:#15803d}
 .promo-thumb-pin{position:absolute;bottom:3px;left:3px;display:flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;background:#16a34a;color:#fff;font-size:10px}
-:is(#importantMessagesRightWrap,#bonusDesignEditor,#bonusLevelPhotoEditor) .promo-inline-photo{display:flex;align-items:flex-start;gap:10px;min-width:0}
+:is(#importantMessagesRightWrap,#bonusDesignEditor,#bonusLevelPhotoEditor,#bonusReferralPhotoEditor) .promo-inline-photo{display:flex;align-items:flex-start;gap:10px;min-width:0}
 #bonusDesignEditor{display:grid;gap:12px;padding:16px;margin-bottom:16px}
 #bonusDesignEditor h3{margin:0;font-size:16px}
-:is(#bonusDesignEditor,#bonusLevelPhotoEditor) :is(.promo-editor-photo,.promo-photo-empty){aspect-ratio:1;min-height:0}
+:is(#bonusDesignEditor,#bonusLevelPhotoEditor,#bonusReferralPhotoEditor) :is(.promo-editor-photo,.promo-photo-empty){aspect-ratio:1;min-height:0}
 #bonusDesignEditor label{display:flex;align-items:center;gap:8px}
 #bonusDesignEditor input{margin-left:auto;max-width:36%}
+#bonusDesignEditor select[data-design="chip_mode"]{margin-left:auto;width:auto}
 #bonusDesignEditor input[type=color]{width:42px;height:32px;border:0;padding:0;background:none;cursor:pointer}
 .bonus-design-preview{background-image:var(--bonus-cover);background-color:var(--bonus-bg);color:var(--bonus-heading);padding:24px 16px;border-radius:24px;background-size:100% auto;background-position:center top;background-repeat:no-repeat;display:grid;gap:28px}
 .bonus-design-preview strong{font-size:26px;line-height:1.1;max-width:70%;overflow-wrap:anywhere}

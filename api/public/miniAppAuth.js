@@ -11,8 +11,19 @@ const customerAuth = require('../helpers/customerAuth');
 const mini = require('../helpers/miniAppAuth');
 const { syncCustomerMessengerPhoto } = require('../helpers/customerMessengerPhoto');
 
-module.exports = function miniAppAuthRouter({db, helpers, tenantFromRequest, sendError, telegramPollingReady}) {
+module.exports = function miniAppAuthRouter({db, helpers, tenantFromRequest, sendError, telegramPollingReady, bindCustomerReferral}) {
   const router = express.Router();
+  async function authorizeCustomer(conn, request, req, afterCommit) {
+    const value = await customerBrowserSession(conn,request,req,afterCommit);
+    const {tenantId,storeId,startParam} = req.miniApp;
+    if (startParam?.startsWith('ref_') && value.customer?.id) {
+      await bindCustomerReferral(conn,{
+        tenantId, storeId, customerId:value.customer.id, referralCode:startParam.slice(4), afterCommit,
+      });
+    }
+    return value;
+  }
+
   async function importLaunchPhoto(req, value, queryable = db) {
     if (!value?.customer || value.customer.photo) return value;
     const m = req.miniApp;
@@ -81,7 +92,7 @@ module.exports = function miniAppAuthRouter({db, helpers, tenantFromRequest, sen
         r.contact_phone = owner.phone;
         r.contact_verified_at = true;
         r.state = 'confirmed';
-        value = await customerBrowserSession(conn,r,req,afterCommit);
+        value = await authorizeCustomer(conn,r,req,afterCommit);
         const [[session]] = await conn.query('SELECT id FROM cust_customer_sessions WHERE tenant_id=? AND token=?',[m.tenantId,value.token]);
         await conn.query("UPDATE auth_browser_requests SET account_id=?,state='consumed',result_session_id=? WHERE public_id=?",[owner.id,session.id,r.public_id]);
       } else if (r.result_session_id) throw new MessengerAuthError('MESSENGER_NOT_LINKED',403);
@@ -172,14 +183,16 @@ module.exports = function miniAppAuthRouter({db, helpers, tenantFromRequest, sen
         if (!result.ok) throw new MessengerAuthError(result.error,409);
       }
       await require('../chatTemp').prepareVisitorThreadClaim();
+      const afterCommit = [];
       const value = await consumeBrowserRequest(db,{tenantId:m.tenantId,accountType:'customer',requestId:r.public_id,binding,
         miniAppContext:{launchId:launch.public_id,uid:m.uid,provider:m.provider},
         guestToken:String(req.headers['x-customer-token'] || ''),storeId:m.storeId,cancel:req.body.cancel===true,
         onVerified:async(conn,current) => {
           const owner = await mini.linkedCustomer(conn,m.tenantId,m.provider,m.uid);
           if (!owner || Number(owner.id)!==Number(current.account_id)) throw new MessengerAuthError('MESSENGER_NOT_LINKED',403);
-          return customerBrowserSession(conn,current,req);
+          return authorizeCustomer(conn,current,req,afterCommit);
         }});
+      for (const publish of afterCommit) publish();
       res.json(await importLaunchPhoto(req, value));
     } catch (error) { sendError(res,error); }
   });

@@ -4688,7 +4688,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     return;
   }
 
-  if (isAnySheetOpen && currentSheetType && currentSheetType !== "favorites") {
+  if (isAnySheetOpen && currentSheetType && currentSheetType !== "favorites" && !(returnToProfile && currentSheetType === "profile")) {
     closeShopSheetIfOpen();
   }
 
@@ -4711,6 +4711,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
   setActiveNav(favoritesSourceScreen === "home-site-menu" || favoritesSourceScreen === "home" ? "home" : "fav");
   window.AppModal.open({
     title: "Избранное",
+    subpage: returnToProfile,
     content: wrap,
     onClose: () => {
       closeCurrentSwiped(false);
@@ -17223,7 +17224,7 @@ function clearCheckoutRouteHistoryState() {
     modal?.classList.add('shop-kso-bonus-phone-modal');
     window.AppModal.open({title:'Бонусы',content,showSave:false,showCancel:false,onClose:()=>modal?.classList.remove('shop-kso-bonus-phone-modal')});
   }
-function openCartSheet() {
+function openCartSheet({ fromProfile = false } = {}) {
   if (!window.AppModal) return;
   if(document.body.classList.contains('page-kso')&&state.cartBonusRedeemEnabled){state.cartBonusRedeemEnabled=false;invalidateCartPricingSnapshotCache();}
   const cartPage = document.getElementById("shopCartPage");
@@ -17507,6 +17508,7 @@ function openCartSheet() {
     window.AppModal.open({
       title: "Корзина",
       content: openCartSheetCtx.wrapEl,
+      subpage: fromProfile,
       hideFooter: desktopCart,
       onClose: () => {
         invalidateAddressSheetUiState();
@@ -18518,6 +18520,7 @@ function applySheetAddressTitle(backMode = "cart") {
     title: "Корзина",
     content: wrap,
     hideFooter: desktopCart,
+    subpage: fromProfile,
     onClose: () => {
       if (desktopCart) {
         clearBtn.remove();
@@ -19492,7 +19495,10 @@ function applySheetAddressTitle(backMode = "cart") {
     return shell;
   };
 
+  function removeCartAction() { clearBtn.remove(); }
+
   function showSheetCart({ immediate = false } = {}) {
+    if (desktopCart && (!window.AppModal.isOpen() || !window.AppModal.body.contains(wrap))) return;
     cancelPendingCheckoutFlow();
     if (!immediate && checkoutOverlayHost.classList.contains("is-active") && window.AppModal?.animateClose(checkoutOverlayPanel, {
       onFinish: () => {
@@ -19554,7 +19560,10 @@ function applySheetAddressTitle(backMode = "cart") {
     hideInlineAddressToggle();
     if (desktopCart) {
       const actions = document.getElementById("appModalActions");
-      if (!actions.contains(clearBtn)) actions.prepend(clearBtn);
+      if (!actions.contains(clearBtn)) {
+        actions.prepend(clearBtn);
+        actions.closest('#appModal').addEventListener('app-modal-content-clear', removeCartAction, {once:true});
+      }
       clearBtn.disabled = !hasItems;
       bindCartItemsSectionControls(actions);
     } else {
@@ -25147,7 +25156,7 @@ function renderSheetAddressList() {
     return { is_guest: true, privacy_restricted: true, name: "", phone: "", birthday: null, photo: null };
   }
 
-  function buildProfileContent({ host, me, onLogout, onLoginSuccess, initialTab, ordersOnly = false, sourceScreen = "", settingsPage = false, returnToProfile = false } = {}) {
+  function buildProfileContent({ host, me, onLogout, onLoginSuccess, initialTab, ordersOnly = false, sourceScreen = "", settingsPage = false, returnToProfile = false, onOrdersBack } = {}) {
     const profileHome = !ordersOnly && (host === elProfilePageContent || host === elProfileContent || host.classList.contains("shop-profile-page-in-modal"));
     if (profileHome) settingsPage = true;
     if (me?.is_guest) me = { ...me, name: '', photo: null, birthday: null, privacy_restricted: true };
@@ -28131,8 +28140,8 @@ function renderSheetAddressList() {
         if (profileActions) profileActions.classList.toggle("hidden", !!ordersOnly);
         
         setSheetHeaderMode("", {});
-        if (ordersOnly && returnToProfile && typeof setProfileModalSubpageHeader === "function") {
-          setProfileModalSubpageHeader();
+        if (ordersOnly && onOrdersBack) {
+          setProfileModalSubpageHeader(onOrdersBack);
         }
       } else {
         // Десктоп: восстанавливаем заголовок
@@ -29242,7 +29251,9 @@ function renderSheetAddressList() {
       return;
     }
 
-    if (window.AppModal?.isOpen?.()) await window.AppModal.close("sheet");
+    const profileOrders = ordersOnly && returnToProfile && !isMobile;
+    if (profileOrders && !window.AppModal?.body?.classList.contains("shop-profile-sheet-body")) return;
+    if (!profileOrders && window.AppModal?.isOpen?.()) await window.AppModal.close("sheet");
     resetShopModalHeaderUi();
     document.getElementById("shopCartPage")?.classList.add("hidden");
     document.body.classList.remove("shop-cart-page-active");
@@ -29485,6 +29496,7 @@ function renderSheetAddressList() {
     const ctx = buildProfileContent({
       host: page ? document.getElementById("shopProfilePageContent") : wrap,
       me,
+      onOrdersBack: ordersOnly ? requestOrdersPageBack : undefined,
       onLoginSuccess,
       onLogout: () => handleProfileLogout({ closeModal: true }),
       initialTab,
@@ -29509,6 +29521,23 @@ function renderSheetAddressList() {
     window.AppModal.open({
       title: ordersOnly ? "Мои заказы" : "Профиль",
       content: wrap,
+      subpage: ordersOnly && returnToProfile,
+      onSuspend: () => {
+        window.AppModal.body.classList.remove("shop-profile-sheet-body");
+        if (pageParent) {
+          page.classList.add("hidden");
+          pageParent.insertBefore(page, pageNextSibling?.parentNode === pageParent ? pageNextSibling : null);
+        }
+      },
+      onResume: ordersOnly ? null : () => {
+        resetShopModalHeaderUi();
+        wrap.classList.remove("hidden");
+        window.AppModal.body.classList.add("shop-profile-sheet-body");
+        activeProfileModalPage = page;
+        window._profileContext = ctx;
+        sheetNavigationState.type = "profile";
+        setActiveNav("profile");
+      },
       onClose: ({reason}) => {
         ctx.cancelPhotoCrop();
         if (reason !== 'payment-choice-transition') showShopPaymentReturn.sequence = (showShopPaymentReturn.sequence || 0) + 1;
@@ -29541,9 +29570,9 @@ function renderSheetAddressList() {
         if (!ordersOnly && window.matchMedia?.("(min-width: 769px)").matches === true) {
           showCartView();
         }
-        if (ordersOnly && (returnToProfile || sourceScreen === "profile")) {
+        if (ordersOnly && reason === "back" && (returnToProfile || sourceScreen === "profile")) {
           returnToProfileModalFromSubpage();
-        } else {
+        } else if (reason !== "subpage-back") {
           setActiveNav(ordersOnly && sourceScreen === "home" ? "home" : "menu");
         }
         // Сбрасываем состояние навигации
@@ -36751,6 +36780,7 @@ async function initShopLate() {
           window.history.replaceState(buildShopRootHistoryState("home", { shopRootGuard: true }), "", window.location.href);
         }, { capture: true });
         window.addEventListener("popstate", (event) => {
+          if (document.body.classList.contains("shop-orders-page-active")) return;
           if(event.state?.shopRootPage && !window.AppModal?.isOpen?.() &&
              !document.body.matches(".shop-details-page-active,.shop-bonus-program-page-active,.shop-orders-page-active,.shop-address-page-active,.shop-company-chat-open,.shop-benefits-page-active,.shop-favorites-page-active")){
             if(event.state.shopRootScreen==="profile" && document.body.classList.contains("shop-cart-page-active")){
@@ -36996,7 +37026,8 @@ async function initShopLate() {
           e.stopPropagation();
           // Добавляем запись обратно в историю, чтобы можно было снова нажать "назад"
           isHandlingBackButton = true;
-          const keepSheet=window.AppModal?.isOpen?.() && sheetNavigationState.screen;
+          const keepSheet=window.AppModal?.isOpen?.() && (sheetNavigationState.screen ||
+            window.AppModal.body.classList.contains("shop-profile-sheet-body"));
           if(keepSheet && e.state?.sheet!==true){
             window.history.pushState({ ...(window.history.state || {}), sheet:true,shopBack:true },'',window.location.href);
           }
@@ -37132,6 +37163,9 @@ async function initShopLate() {
         if (!summaryOnly) orderStateVersions.set(id, (orderStateVersions.get(id) || 0) + 1);
         const previous = shopOrderSnapshots.get(id) || (window._activeOrders || []).find((entry) => Number(entry.id) === id);
         const view = deriveCustomerOrderView(order);
+        if (!summaryOnly && view.isFinal && (!previous || !deriveCustomerOrderView(previous).isFinal)) {
+          void window.refreshShopHomeBonusConfigUi({force:true}).catch(error => console.error('Order bonus refresh failed:',error));
+        }
         const scope = shopOrderScopeKey();
         const activeCache = shopOrdersListCache.get(`${scope}:active`);
         const completedCache = shopOrdersListCache.get(`${scope}:completed`);

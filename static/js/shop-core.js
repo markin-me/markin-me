@@ -1951,10 +1951,15 @@
   function buildHomeReferralCardHtml(config = state.homeBonusConfig) {
     const design = getHomeReferralCardSettings(config);
     if (!design) return "";
+    const referral = config?.settings?.storefront_design?.referrals;
+    if (referral?.image_url) {
+      return `<button type="button" class="shop-home-referral-card__preview referral-photo-link" data-open-referrals-sheet aria-label="Пригласи друга"><img src="${escapeHtml(referral.image_url)}" alt=""></button>`;
+    }
     const titleStyle = design.titleBackgroundEnabled
       ? `color:${escapeHtml(design.contentColor)};background:${escapeHtml(buildShopRgbaColor(design.titleBackgroundColor, design.titleBackgroundOpacity))};padding:2px 10px;border-radius:999px;`
       : `color:${escapeHtml(design.contentColor)};background:transparent;padding:0;border-radius:0;`;
-    const qrStyle = design.qrEnabled ? "" : "display:none;";
+    const canInvite = !referral || referral.website_enabled || referral.max_enabled || referral.telegram_enabled;
+    const qrStyle = canInvite && design.qrEnabled ? "" : "display:none;";
     return `
       <div class="bonus-level-preview-card shop-home-referral-card__preview" data-open-referrals-sheet style="background:${escapeHtml(design.baseColor)};">
         <div class="bonus-level-preview-main" style="background:${escapeHtml(design.mainColor)};color:${escapeHtml(design.contentColor)};">
@@ -1969,7 +1974,7 @@
             <div class="bonus-level-preview-cashback-value" style="color:${escapeHtml(design.contentColor)};">${escapeHtml(`${design.percent}%`)}</div>
           </div>
           <div class="shop-home-referral-invite-side">
-            <button class="shop-home-referral-invite-pill" type="button" data-home-referral-share style="background:${escapeHtml(design.buttonColor)};">Пригласить друга</button>
+            <button class="shop-home-referral-invite-pill" type="button" data-home-referral-share ${canInvite ? "" : "hidden"} style="background:${escapeHtml(design.buttonColor)};">Пригласить друга</button>
           </div>
         </div>
       </div>
@@ -2095,9 +2100,9 @@
     const countNode = elHomeBonusCard.querySelector("[data-home-referral-invite-count]");
     if (countNode) countNode.textContent = String(Math.max(0, Math.floor(Number(data?.stats?.referrals_total || 0))));
     elHomeBonusCard.querySelectorAll("[data-home-referral-share]").forEach((button) => {
-      button.dataset.referralInviteUrl = str(data?.invite_url || "");
+      button.dataset.referralInviteUrl = (referralChannels(data)[0]?.url || "");
     });
-    renderHomeReferralQr(elHomeBonusCard.querySelector("[data-home-referral-qr]"), data?.invite_url || "");
+    renderHomeReferralQr(elHomeBonusCard.querySelector("[data-home-referral-qr]"), (referralChannels(data)[0]?.url || ""));
   }
 
   function resetHomeReferralStatsCache() {
@@ -2500,6 +2505,46 @@
     }
   }
 
+  function showBonusModalSubpage(wrap, options, title, onBack) {
+    const main = options.parentSheet;
+    if (!main || !window.AppModal.body.contains(main)) return false;
+    const header = main.closest('#appModal').querySelector('.app-modal-header');
+    const heading = header.querySelector('#appModalTitle');
+    const oldTitle = heading.textContent;
+    const scrollTop = main.scrollTop;
+    header.querySelector('.bonus-header-balance')?.remove();
+    main.replaceWith(wrap);
+    if (title) heading.textContent = title;
+    wrap.restoreBonusParent = () => {
+      if (!wrap.isConnected) return;
+      header.querySelector('.bonus-history-toggle')?.remove();
+      wrap.replaceWith(main);
+      heading.textContent = oldTitle;
+      if (main.restoreBonusParent) setProfileModalSubpageHeader(main.restoreBonusParent);
+      else if (options.returnToProfile || options.full) setProfileModalSubpageHeader();
+      else {
+        document.getElementById('shopProfileModalBackBtn')?.remove();
+        window.AppModal.body.classList.remove('shop-profile-return-sheet');
+        document.getElementById('appModalCloseBtn').classList.remove('hidden');
+      }
+      if (main.syncBonusLevel) {
+        const current = getHomeBonusFirstLevel(state.homeBonusConfig);
+        if (current) {
+          main.syncBonusLevel(current);
+          if (isHomeBonusFavoriteCategoriesEnabled(current)) updateHomeBonusFavoriteCategoriesSlot(main,current);
+        }
+      }
+      if (wrap.querySelector('.shop-bonus-accruals-host')) {
+        const recent = main.querySelector('[data-bonus-recent-list]');
+        if (recent) showBonusHistory(recent);
+      }
+      main.scrollTop = scrollTop;
+      main.onscroll?.();
+    };
+    setProfileModalSubpageHeader(onBack || wrap.restoreBonusParent);
+    return true;
+  }
+
   function openHomeBonusCardsSheet(options = {}) {
     if (!window.AppModal || typeof window.AppModal.open !== "function") return;
     const wrap = document.createElement("div");
@@ -2527,6 +2572,10 @@
         screen: "levels",
         level: sourceLevel,
       });
+      renderLevels();
+      return;
+    }
+    if (showBonusModalSubpage(wrap, options)) {
       renderLevels();
       return;
     }
@@ -2951,7 +3000,12 @@
     }
   }
 
-  function bindBonusHistoryFilter(host, selected, paint) {
+  function bonusFilterHtml(label) {
+    return `<button type="button" aria-label="${escapeHtml(label)}" class="bonus-history-toggle"><i class="fas fa-filter"></i><span></span></button>
+      <div class="bonus-history-menu" popover="auto"></div>`;
+  }
+
+  function bindBonusHistoryFilter(host, selected, paint, filterChoices) {
     const wrap = host.parentElement;
     const header = wrap.closest('#appModal,#shopBonusProgramPage').querySelector('.app-modal-header,.shop-bonus-program-page-header');
     const marker = host.querySelector('.bonus-history-marker');
@@ -2960,7 +3014,7 @@
     header.querySelector('.bonus-history-toggle')?.remove();
     header.append(button);
     button.popoverTargetElement = menu;
-    const choices = [
+    const choices = filterChoices || [
       ['all','Все операции','layer-group'],['accrual','Начисления','plus'],
       ['redeem','Списания','minus'],['referral_accrual','Рефералы','user-friends'],['expire','Сгорания','clock']
     ];
@@ -3000,8 +3054,7 @@
     const wrap = document.createElement("div");
     wrap.className = "shop-cart-sheet shop-bonus-cards-sheet shop-bonus-accruals-sheet";
     wrap.innerHTML = `
-      <button type="button" aria-label="Фильтр операций" class="bonus-history-toggle"><i class="fas fa-filter"></i><span></span></button>
-      <div class="bonus-history-menu" popover="auto"></div>
+      ${bonusFilterHtml('Фильтр операций')}
       <div class="shop-bonus-accruals-host no-scrollbar"></div>`;
     const host = wrap.querySelector('.shop-bonus-accruals-host');
     if (isMobileBonusProgramPageAvailable()) {
@@ -3012,6 +3065,10 @@
         screen: "accruals",
         level: sourceLevel,
       });
+      showBonusHistory(host,true);
+      return;
+    }
+    if (showBonusModalSubpage(wrap, options, "Начисления")) {
       showBonusHistory(host,true);
       return;
     }
@@ -3247,7 +3304,7 @@
   }
 
   function formatReferralBonusValue(value, signed = false) {
-    const amount = Math.round(Number(value || 0));
+    const amount = Math.floor(Number(value || 0));
     if (signed && amount > 0) return `+${moneyFmt.format(amount)}`;
     return moneyFmt.format(amount);
   }
@@ -3270,42 +3327,29 @@
     return `<i class="${icon}" aria-hidden="true"></i>`;
   }
 
-  function buildHomeReferralsSheetHtml(data = null, loading = false, error = "") {
+  function referralChannels(data) {
+    if (!data?.code) return [];
+    const design = state.homeBonusConfig?.settings?.storefront_design?.referrals || {};
+    const links = [];
+    for (const [key,label] of [['website','Сайт'],['max','MAX'],['telegram','Telegram']]) {
+      if (!(design[key+'_enabled'] ?? (key === 'website'))) continue;
+      const base = key === 'website' ? data.invite_url : data.referral_bots?.[key];
+      if (!base) continue;
+      const url = new URL(base,location.origin);
+      if (key === 'website') url.searchParams.set('ref',data.code);
+      else {
+        url.searchParams.set('startapp','ref_'+data.code);
+      }
+      links.push({key,label,url:url.href});
+    }
+    return links;
+  }
+
+  function buildHomeReferralsSheetHtml(data, loading, error, full) {
     const stats = data?.stats || {};
-    const inviteUrl = str(data?.invite_url || "");
-    const levels = Array.isArray(data?.levels) ? data.levels : [];
     const referrals = Array.isArray(data?.referrals) ? data.referrals : [];
-    const referralExtraPercent = getHomeReferralBonusExtraPercent();
-    const levelBonusBlocksHtml = levels.length
-      ? `
-        <div class="shop-referrals-level-bonus-row" style="grid-template-columns:repeat(${escapeHtml(String(Math.max(1, levels.length)))},minmax(0,1fr));">
-          ${levels.map((level) => {
-            const depth = Math.max(1, Math.floor(Number(level?.depth || level?.invited_count || 0)));
-            const title = str(level?.title || `${depth}-й уровень`);
-            const basePercentText = formatShopBonusPercent(level?.percent, 0);
-            const extraPercentText = referralExtraPercent > 0
-              ? `<span class="shop-referrals-level-bonus-extra">+${escapeHtml(formatShopBonusPercent(referralExtraPercent, 0))}</span>`
-              : "";
-            return `
-              <div class="shop-referrals-level-bonus-card">
-                <span class="shop-referrals-level-bonus-title">${escapeHtml(title)}</span>
-                <strong>${escapeHtml(basePercentText)}${extraPercentText}</strong>
-              </div>
-            `;
-          }).join("")}
-        </div>
-      `
-      : "";
-    const chips = [
-      `<button class="shop-referrals-filter-chip is-active" type="button" data-referrals-filter="all">Все</button>`,
-      ...levels.map((level) => {
-        const depth = Math.max(1, Math.floor(Number(level?.depth || level?.invited_count || 0)));
-        const title = str(level?.title || `${depth}-го уровня`);
-        return `<button class="shop-referrals-filter-chip" type="button" data-referrals-filter="${escapeHtml(depth)}">${escapeHtml(title)}</button>`;
-      }),
-    ].join("");
     const rowsHtml = referrals.length
-      ? referrals.map((referral) => {
+      ? (full ? referrals : referrals.slice(0,3)).map((referral) => {
         const depth = Math.max(1, Math.floor(Number(referral?.level_depth || 1)));
         const name = str(referral?.name || "Клиент");
         const levelTitle = str(referral?.level_title || `${depth}-й ур.`);
@@ -3315,7 +3359,7 @@
             <div class="shop-referrals-avatar" aria-hidden="true">${buildReferralAvatarHtml(referral)}</div>
             <div class="shop-referrals-row-main">
               <strong>${escapeHtml(name)}</strong>
-              <span>${escapeHtml(formatReferralOrdersText(referral?.orders_count))}</span>
+              <span>${referral.orders_count ? escapeHtml(formatReferralOrdersText(referral.orders_count)) : "Ожидает первого заказа"}</span>
             </div>
             <div class="shop-referrals-row-side">
               <span>${escapeHtml(levelTitle)}</span>
@@ -3325,57 +3369,54 @@
         `;
       }).join("")
       : `<div class="shop-referrals-empty">${escapeHtml(loading ? "Загрузка..." : (error || "Рефералов пока нет"))}</div>`;
+    if (full) return `
+      ${bonusFilterHtml('Фильтр по уровням')}
+      <div class="shop-bonus-accruals-host no-scrollbar">
+        <div class="bonus-history-marker"></div>
+        <div class="shop-referrals-list">${rowsHtml}</div>
+        <div class="shop-referrals-empty" data-filter-empty hidden>Нет друзей выбранных уровней</div>
+      </div>`;
+    const settings = state.homeBonusConfig?.settings;
+    const channels = referralChannels(data);
+    const orders = referrals.reduce((total,row) => total + Number(row.orders_count || 0),0);
+    const reward = (icon,title,value,detail) => `<div><i class="fas fa-${icon}"></i>
+      <span>${title}</span><strong>${formatReferralBonusValue(value)} Б</strong><small>${detail}</small></div>`;
     return `
-      <div class="shop-referrals-stats-row">
-        <div class="shop-referrals-stat-card">
-          <div class="shop-referrals-stat-title">Бонусы</div>
-          <div class="shop-referrals-stat-line">
-            <span>Всего</span>
-            <strong>${formatReferralBonusValue(stats.bonuses_total)} ${getShopBonusCoinIconHtml('1em', '2px')}</strong>
+      <div class="bonus-program-cover"></div>
+      <div class="bonus-program-content">
+        <div class="bonus-program-grip" aria-hidden="true"></div>
+        ${settings ? `<div class="referral-rewards">
+          ${reward('coins','Вы получите',settings.referral_first_purchase_reward,'За первый оплаченный заказ друга')}
+          ${reward('gift','Друг получит',settings.referral_registration_reward,'За регистрацию')}
+        </div>` : ''}
+        ${channels.length ? `<div class="shop-referrals-invite-card">
+          <strong>Ваша реферальная ссылка</strong>
+          <div class="shop-referrals-link-row">
+            <div class="shop-referrals-link-text">${escapeHtml(channels[0].url)}</div>
+            <button type="button" class="shop-referrals-copy-btn" data-referrals-copy-link aria-label="Скопировать ссылку"><i class="far fa-copy"></i></button>
           </div>
-          <div class="shop-referrals-stat-line">
-            <span>В этом месяце</span>
-            <strong>${formatReferralBonusValue(stats.bonuses_month)} ${getShopBonusCoinIconHtml('1em', '2px')}</strong>
-          </div>
-        </div>
-        <div class="shop-referrals-stat-card">
-          <div class="shop-referrals-stat-title">Рефералы</div>
-          <div class="shop-referrals-stat-line">
-            <span>Всего</span>
-            <strong>${moneyFmt.format(Number(stats.referrals_total || 0))}</strong>
-          </div>
-          <div class="shop-referrals-stat-line">
-            <span>В этом месяце</span>
-            <strong>${moneyFmt.format(Number(stats.referrals_month || 0))}</strong>
-          </div>
-        </div>
-      </div>
-      ${levelBonusBlocksHtml}
-      <div class="shop-referrals-invite-card">
-        <div class="shop-referrals-link-row">
-          <div class="shop-referrals-link-text">${escapeHtml(inviteUrl || "Ссылка появится после загрузки")}</div>
-          <button class="shop-referrals-copy-btn" type="button" data-referrals-copy-link aria-label="Скопировать ссылку">
-            <i class="fas fa-copy" aria-hidden="true"></i>
-          </button>
-        </div>
-        <button class="shop-referrals-invite-btn" type="button" data-referrals-share-link>Пригласить друга</button>
-      </div>
-      <div class="shop-referrals-filter-sticky">
-        <div class="shop-referrals-filter-chips no-scrollbar" role="tablist" aria-label="Фильтр рефералов">
-          ${chips}
-        </div>
-      </div>
-      <div class="shop-referrals-list" aria-label="Список рефералов">
-        ${rowsHtml}
-      </div>
-    `;
+          <button type="button" class="shop-referrals-invite-btn" data-referrals-share-link><i class="fas fa-share-alt"></i> Поделиться ссылкой</button>
+          ${channels.length > 1 || channels[0].key !== 'website' ? `<div class="referral-channels">
+            ${channels.map(({key,label},index)=>`<button type="button" data-channel="${index}" aria-pressed="${index===0}">${window.SharedMarketingBanner.referralIcon(key)} ${label}</button>`).join('')}
+          </div>` : ''}
+        </div>` : ''}
+        ${data ? `<h3>Статистика</h3>
+        <div class="referral-totals">
+          <div><i class="fas fa-users"></i><span>Всего друзей</span><strong>${moneyFmt.format(stats.referrals_total)}</strong></div>
+          <div><i class="fas fa-shopping-cart"></i><span>Заказов друзей</span><strong>${moneyFmt.format(orders)}</strong></div>
+          <div><i class="fas fa-coins"></i><span>Начислено</span><strong>${formatReferralBonusValue(stats.bonuses_total)} Б</strong></div>
+        </div>` : ''}
+        <h3>Друзья</h3>
+        <div class="shop-referrals-list">${rowsHtml}</div>
+        ${referrals.length ? '<button type="button" data-all-friends>Все друзья <i class="fas fa-chevron-right" aria-hidden="true"></i></button>' : ''}
+      </div>`;
   }
 
   async function getHomeReferralInviteUrl() {
     const token = getCustomerToken();
     if (!token) return "";
     const data = await loadHomeReferralStats();
-    return str(data?.invite_url || "");
+    return (referralChannels(data)[0]?.url || "");
   }
 
   async function copyHomeReferralInviteUrl(inviteUrl) {
@@ -3404,32 +3445,45 @@
     return copyHomeReferralInviteUrl(url);
   }
 
-  function bindHomeReferralsSheetActions(wrap, data = null) {
-    if (!wrap) return;
-    const inviteUrl = str(data?.invite_url || "");
-    const copyInviteUrl = async () => {
-      await copyHomeReferralInviteUrl(inviteUrl);
+  function bindHomeReferralsSheetActions(wrap, data, options) {
+    const header = wrap.closest('#appModal,#shopBonusProgramPage')?.querySelector('.app-modal-header,.shop-bonus-program-page-header');
+    if (!header) return;
+    if (options.full) {
+      const host = wrap.querySelector('.shop-bonus-accruals-host');
+      const selected = new Set();
+      const rows = host.querySelectorAll('[data-referral-level]');
+      const paint = () => {
+        let count = 0;
+        for (const row of rows) {
+          const show = !selected.size || selected.has(row.dataset.referralLevel);
+          row.classList.toggle('hidden',!show);
+          if (show) count++;
+        }
+        host.querySelector('[data-filter-empty]').hidden = !rows.length || count > 0;
+      };
+      const levels = (data?.levels || []).map(({depth,title,percent}) => [
+        String(Number(depth)),
+        escapeHtml(title || `${depth}-й уровень`) + ' · ' + formatShopBonusPercent(percent),
+        'user-friends'
+      ]);
+      bindBonusHistoryFilter(host,selected,paint,[['all','Все','users'],...levels]);
+      return;
+    }
+    header.querySelector('.bonus-header-balance')?.remove();
+    const marker = wrap.querySelector('.bonus-program-grip');
+    wrap.onscroll = () => window.SharedMarketingBanner.syncPromoHeader(header,null,marker);
+    wrap.onscroll();
+    const channels = referralChannels(data);
+    let inviteUrl = channels[0]?.url;
+    const buttons = wrap.querySelectorAll('[data-channel]');
+    for (const button of buttons) button.onclick = () => {
+      inviteUrl = channels[Number(button.dataset.channel)].url;
+      wrap.querySelector('.shop-referrals-link-text').textContent = inviteUrl;
+      for (const item of buttons) item.setAttribute('aria-pressed',String(item===button));
     };
-    wrap.querySelectorAll("[data-referrals-copy-link]").forEach((button) => {
-      button.addEventListener("click", copyInviteUrl);
-    });
-    wrap.querySelectorAll("[data-referrals-share-link]").forEach((button) => {
-      button.addEventListener("click", async () => {
-        if (!inviteUrl) return;
-        await shareHomeReferralInviteUrl(inviteUrl);
-      });
-    });
-    wrap.querySelectorAll("[data-referrals-filter]").forEach((button) => {
-      button.addEventListener("click", () => {
-        const filter = button.dataset.referralsFilter || "all";
-        wrap.querySelectorAll("[data-referrals-filter]").forEach((item) => {
-          item.classList.toggle("is-active", item === button);
-        });
-        wrap.querySelectorAll("[data-referral-level]").forEach((row) => {
-          row.classList.toggle("hidden", filter !== "all" && row.dataset.referralLevel !== filter);
-        });
-      });
-    });
+    wrap.querySelector('[data-referrals-copy-link]')?.addEventListener('click',()=>copyHomeReferralInviteUrl(inviteUrl));
+    wrap.querySelector('[data-referrals-share-link]')?.addEventListener('click',()=>shareHomeReferralInviteUrl(inviteUrl));
+    wrap.querySelector('[data-all-friends]')?.addEventListener('click',()=>openHomeReferralsSheet({...options,parentSheet:wrap,full:true}));
   }
 
   function syncBonusInvite(wrap,level) {
@@ -3441,130 +3495,51 @@
     const reward=Number(config.settings.referral_first_purchase_reward);
     const percent=Number(design.percent.replace(',','.'));
     button.querySelector('small').textContent=reward>0
-      ? '+'+formatShopBonusNumber(reward)+' Б за первый оплаченный заказ друга'
+      ? '+'+formatReferralBonusValue(reward)+' Б за первый оплаченный заказ друга'
       : percent>0 ? '+'+design.percent+'% бонусами за заказы друга' : 'Поделиться приглашением';
-    button.onclick=()=>openHomeReferralsSheet({sourceLevel:level,returnToProfile:wrap.returnToProfile});
+    button.onclick=()=>openHomeReferralsSheet({parentSheet:wrap,sourceLevel:level,returnToProfile:wrap.returnToProfile});
   }
 
   function openHomeReferralsSheet(options = {}) {
     if (!window.AppModal || typeof window.AppModal.open !== "function") return;
     const returnToProfile = options?.returnToProfile === true;
-    if (returnToProfile) closeActiveProfileModalForSubpage();
+    const full = !!options.full;
+    if (returnToProfile && !full && !options.parentSheet) closeActiveProfileModalForSubpage();
     const wrap = document.createElement("div");
-    wrap.className = "shop-cart-sheet shop-bonus-cards-sheet shop-referrals-sheet";
-    wrap.innerHTML = `
-      <div class="shop-referrals-stats-row">
-        <div class="shop-referrals-stat-card">
-          <div class="shop-referrals-stat-title">Бонусы</div>
-          <div class="shop-referrals-stat-line">
-            <span>Всего</span>
-            <strong>0 ${getShopBonusCoinIconHtml('1em', '2px')}</strong>
-          </div>
-          <div class="shop-referrals-stat-line">
-            <span>В этом месяце</span>
-            <strong>0 ${getShopBonusCoinIconHtml('1em', '2px')}</strong>
-          </div>
-        </div>
-        <div class="shop-referrals-stat-card">
-          <div class="shop-referrals-stat-title">Рефералы</div>
-          <div class="shop-referrals-stat-line">
-            <span>Всего</span>
-            <strong>0</strong>
-          </div>
-          <div class="shop-referrals-stat-line">
-            <span>В этом месяце</span>
-            <strong>0</strong>
-          </div>
-        </div>
-      </div>
-      <div class="shop-referrals-invite-card">
-        <div class="shop-referrals-link-row">
-          <div class="shop-referrals-link-text">https://example.com/ref</div>
-          <button class="shop-referrals-copy-btn" type="button" aria-label="Скопировать ссылку">
-            <i class="fas fa-copy" aria-hidden="true"></i>
-          </button>
-        </div>
-        <button class="shop-referrals-invite-btn" type="button">Пригласить друга</button>
-      </div>
-      <div class="shop-referrals-filter-sticky">
-        <div class="shop-referrals-filter-chips no-scrollbar" role="tablist" aria-label="Фильтр рефералов">
-          <button class="shop-referrals-filter-chip is-active" type="button" data-referrals-filter="all">Все</button>
-          <button class="shop-referrals-filter-chip" type="button" data-referrals-filter="1">1-го уровня</button>
-          <button class="shop-referrals-filter-chip" type="button" data-referrals-filter="2">2-го уровня</button>
-          <button class="shop-referrals-filter-chip" type="button" data-referrals-filter="3">3-го уровня</button>
-        </div>
-      </div>
-      <div class="shop-referrals-list" aria-label="Список рефералов">
-        <div class="shop-referrals-row" data-referral-level="1">
-          <div class="shop-referrals-avatar" aria-hidden="true">
-            <i class="fas fa-user"></i>
-          </div>
-          <div class="shop-referrals-row-main">
-            <strong>Анна</strong>
-            <span>0 заказов</span>
-          </div>
-          <div class="shop-referrals-row-side">
-            <span>1-й ур.</span>
-            <strong>0 ${getShopBonusCoinIconHtml('1em', '2px')}</strong>
-          </div>
-        </div>
-        <div class="shop-referrals-row" data-referral-level="1">
-          <div class="shop-referrals-avatar" aria-hidden="true">
-            <i class="fas fa-user-check"></i>
-          </div>
-          <div class="shop-referrals-row-main">
-            <strong>Иван</strong>
-            <span>1 заказ</span>
-          </div>
-          <div class="shop-referrals-row-side">
-            <span>1-й ур.</span>
-            <strong>+35 ${getShopBonusCoinIconHtml('1em', '2px')}</strong>
-          </div>
-        </div>
-        <div class="shop-referrals-row" data-referral-level="2">
-          <div class="shop-referrals-avatar" aria-hidden="true">
-            <i class="fas fa-users"></i>
-          </div>
-          <div class="shop-referrals-row-main">
-            <strong>Мария</strong>
-            <span>2 заказа</span>
-          </div>
-          <div class="shop-referrals-row-side">
-            <span>2-й ур.</span>
-            <strong>+12 ${getShopBonusCoinIconHtml('1em', '2px')}</strong>
-          </div>
-        </div>
-      </div>
-    `;
-    const cachedReferralsData = getCachedHomeReferralStats(0);
-    wrap.innerHTML = buildHomeReferralsSheetHtml(cachedReferralsData, !cachedReferralsData);
-    bindHomeReferralsSheetActions(wrap, cachedReferralsData);
-    loadHomeReferralStats()
-      .then((json) => {
-        const data = json || {};
-        wrap.innerHTML = buildHomeReferralsSheetHtml(data, false);
-        bindHomeReferralsSheetActions(wrap, data);
-      })
-      .catch(() => {
-        if (cachedReferralsData) return;
-        wrap.innerHTML = buildHomeReferralsSheetHtml(null, false, "Не удалось загрузить рефералов");
-        bindHomeReferralsSheetActions(wrap, null);
-      });
+    const title = full ? 'Друзья' : 'Пригласи друга';
+    wrap.className = 'shop-cart-sheet shop-bonus-cards-sheet ' + (full ? 'shop-bonus-accruals-sheet' : 'shop-referrals-sheet bonus-program-main');
+    const render = (data,loading=false,error='') => {
+      if (!full) window.SharedMarketingBanner.applyBonusDesign(wrap,state.homeBonusConfig?.settings?.storefront_design?.referrals);
+      wrap.innerHTML = buildHomeReferralsSheetHtml(data,loading,error,full);
+      if (wrap.isConnected) bindHomeReferralsSheetActions(wrap,data,options);
+    };
+    const cached = getCachedHomeReferralStats(0);
+    render(cached,!cached);
+    loadHomeReferralStats().then(data => {
+      if (wrap.isConnected && data !== cached) render(data);
+    }).catch(() => {
+      if (wrap.isConnected && !cached) render(null,false,'Не удалось загрузить рефералов');
+    });
     if (isMobileBonusProgramPageAvailable()) {
       showBonusProgramPage({
-        title: "Рефералы",
+        title,
         content: wrap,
-        onBack: options.sourceLevel ? requestBonusProgramHistoryBack : closeBonusProgramPageToProfile,
-        screen: options.sourceLevel ? "bonus-referrals" : "referrals",
+        onBack: full ? () => openHomeReferralsSheet({...options,full:false}) : options.sourceLevel ? requestBonusProgramHistoryBack : closeBonusProgramPageToProfile,
+        screen: full ? (options.sourceLevel ? 'bonus-friends' : 'friends') : (options.sourceLevel ? 'bonus-referrals' : 'referrals'),
         level: options.sourceLevel,
       });
+      bindHomeReferralsSheetActions(wrap,cached,options);
+      return;
+    }
+    if (showBonusModalSubpage(wrap, options, title)) {
+      bindHomeReferralsSheetActions(wrap,cached,options);
       return;
     }
     sheetNavigationState.type = "referrals";
     sheetNavigationState.screen = "main";
     sheetNavigationState.data = null;
     window.AppModal.open({
-      title: "Рефералы",
+      title,
       content: wrap,
       showCancel: false,
       showSave: false,
@@ -3602,8 +3577,10 @@
       );
     }
     setBonusCardsSheetHeader(true);
-    if(options.sourceLevel)setProfileModalSubpageHeader(()=>returnFromBonusNestedSheet(options.sourceLevel,options));
+    if(full)setProfileModalSubpageHeader(()=>openHomeReferralsSheet({...options,full:false}));
+    else if(options.sourceLevel)setProfileModalSubpageHeader(()=>returnFromBonusNestedSheet(options.sourceLevel,options));
     else if (returnToProfile) setProfileModalSubpageHeader();
+    bindHomeReferralsSheetActions(wrap,cached,options);
     syncMobileUiState("referrals-sheet-open");
   }
 
@@ -3735,7 +3712,7 @@
     void loadHomeReferralStats().then((data) => {
       const count = host.querySelector("[data-home-referral-invite-count]");
       if (count) count.textContent = String(Math.max(0, Math.floor(Number(data?.stats?.referrals_total || 0))));
-      renderHomeReferralQr(host.querySelector("[data-home-referral-qr]"), data?.invite_url || "");
+      renderHomeReferralQr(host.querySelector("[data-home-referral-qr]"), (referralChannels(data)[0]?.url || ""));
     }).catch(() => {});
   };
 
@@ -4671,6 +4648,7 @@
 
   let profileReturnInProgress=false;
   async function returnToProfileModalFromSubpage() {
+    if (window.AppModal?.hasParent?.()) return window.AppModal.close("back");
     if(profileReturnInProgress)return;
     profileReturnInProgress=true;
     const shell=document.querySelector("#appModal");
@@ -4744,7 +4722,7 @@
         window.openShopImportantMessage({ list: true, onClose: returnToProfile && !isMobileViewport() ? returnToProfileModalFromSubpage : null });
         return;
       }
-      if (returnToProfile) closeActiveProfileModalForSubpage();
+      if (returnToProfile && !["support","addresses","my-orders","favorites"].includes(normalizedKey)) closeActiveProfileModalForSubpage();
       if (normalizedKey === "my-subscription") {
         openSubscriptionPage({ personal: true, returnToProfile });
         return;
@@ -4762,7 +4740,7 @@
       if (normalizedKey === "support") {
         await ensureShopChatLoaded();
         await window.__shopChatReady;
-        window.openShopSupportChat({ onClose: returnToProfile && !isMobileViewport() ? returnToProfileModalFromSubpage : null });
+        window.openShopSupportChat({ inProfile: returnToProfile && !isMobileViewport() });
         return;
       }
       if (normalizedKey === "my-orders" && typeof window.openProfileOrdersSheet === "function") {
@@ -4784,7 +4762,7 @@
         return;
       }
       if (normalizedKey === "addresses" && typeof openCartSheet === "function") {
-        openCartSheet();
+        openCartSheet({ fromProfile: returnToProfile });
         if (openCartSheetCtx && typeof openCartSheetCtx === "object") {
           openCartSheetCtx.sourceScreen = returnToProfile ? "profile" : "home";
           openCartSheetCtx.benefitsSourceScreen = "";
@@ -4958,6 +4936,7 @@
     let data,slot=Number(options.favoriteSlot)||0,busy=false;
     const back=()=>{
       if(slot){slot=0;render(data);return;}
+      if(wrap.restoreBonusParent)return wrap.restoreBonusParent();
       if(isMobileBonusProgramPageAvailable())returnToBonusProgramMainPage(level);
       else window.AppModal?.close?.('close');
     };
@@ -4968,6 +4947,7 @@
     wrap.syncChoice=active=>{
       if(!active||Number(active.id)!==levelId || !isHomeBonusFavoriteCategoriesEnabled(active)){
         slot=0;
+        if(wrap.restoreBonusParent)return wrap.restoreBonusParent();
         if(isMobileBonusProgramPageAvailable())returnToBonusProgramMainPage(active);
         else window.AppModal?.close?.('close');
         return;
@@ -5058,6 +5038,10 @@
         screen: slot?'category-'+slot:'categories',
         level,
       });
+      void reload().catch(showError);
+      return;
+    }
+    if (showBonusModalSubpage(wrap, options, 'Любимые категории', back)) {
       void reload().catch(showError);
       return;
     }
@@ -5254,7 +5238,6 @@
           <div data-bonus-favorite-categories-slot></div>
         </div>
       </div>
-      ${buildHomeBonusSiteMenuRowHtml()}
       <button type="button" class="bonus-invite" data-bonus-invite hidden>
         <span><strong>Пригласи друга и получи бонусы</strong><small></small></span>
         <i class="fas fa-gift" aria-hidden="true"></i><i class="fas fa-chevron-right" aria-hidden="true"></i>
@@ -5320,32 +5303,29 @@
     if (!useBonusProgramPage) setBonusCardsSheetHeader(true);
     if (!useBonusProgramPage && returnToProfile) setProfileModalSubpageHeader();
     syncBonusProgramCover(wrap, level);
+    maybeShowPendingBonusModalEvent();
     syncMobileUiState("bonus-level-sheet-open");
     wrap.querySelector("[data-open-bonus-cards-current]")?.addEventListener("click", () => {
       const accountLevelId = Number(state.homeBonusConfig?.account?.level_id || 0);
       openHomeBonusCardsSheet({
+        parentSheet: wrap,
         initialLevelId: accountLevelId || Number(level?.id || 0) || 0,
         returnTo: "bonus-level",
         sourceLevel: level,
         returnToProfile,
       });
     });
-    const openHistory = () => void openHomeBonusAccrualsSheet({ sourceLevel: level, returnToProfile });
+    const openHistory = () => void openHomeBonusAccrualsSheet({ parentSheet: wrap, sourceLevel: level, returnToProfile });
     wrap.querySelector("[data-all-bonus-history]")?.addEventListener("click", openHistory);
     const recent = wrap.querySelector("[data-bonus-recent-list]");
     if (recent) showBonusHistory(recent);
     wrap.querySelector("[data-open-bonus-cashback]")?.addEventListener("click", () => {
       openHomeBonusCashbackSheet(level, { returnToProfile });
     });
-    bindHomeBonusSiteMenuRow(wrap, level, { returnToProfile });
-    void updateHomeBonusSiteMenuBadges(wrap);
-    const menu=wrap.querySelector('[data-favorite-menu]');
-    if(menu)menu.onclick=()=>openHomeBonusFavoriteCategoriesSheet(level,{returnToProfile});
     wrap.syncFavoriteLevel = (next,force=false) => {
       level = next;
       const row = wrap.querySelector('[data-favorite-row]');
       const enabled = isHomeBonusFavoriteCategoriesEnabled(level);
-      menu?.classList.toggle('hidden',!enabled);
       row.classList.toggle('hidden',!enabled);
       if (!enabled) return;
       row.querySelector('.shop-bonus-level-metric-label').textContent =
@@ -5355,12 +5335,25 @@
         if(wrap.isConnected && level===next)updateHomeBonusFavoriteCategoriesSlot(wrap,level,{returnToProfile});
       }).catch(error=>console.error('Загрузка любимых категорий',error));
     };
+    wrap.syncBonusLevel = active => {
+      if (active && active !== level) {
+        wrap.dataset.coverLevel = active.id;
+        wrap.syncFavoriteLevel(active);
+      }
+      if (active) {
+        wrap.querySelector('[data-bonus-retention]').textContent=retentionMessage(active);
+        const {message,progressPercent} = getBonusProgressSummary(active);
+        wrap.querySelector('.shop-bonus-level-progress-name').textContent = message;
+        wrap.querySelector('.shop-bonus-level-progress-fill').style.width = progressPercent+'%';
+      }
+      syncBonusProgramCover(wrap,active);
+    };
     wrap.syncFavoriteLevel(level);
     {
       const favoriteCategoriesCard = wrap.querySelector("[data-open-bonus-favorite-categories-card]");
       const openFavoriteCategories = (event) => {
         if (event?.target?.closest?.("[data-open-bonus-favorite-categories]")) return;
-        void openHomeBonusFavoriteCategoriesSheet(level, { returnToProfile });
+        void openHomeBonusFavoriteCategoriesSheet(level, { parentSheet: wrap, returnToProfile });
       };
       favoriteCategoriesCard?.addEventListener("click", openFavoriteCategories);
       favoriteCategoriesCard?.addEventListener("keydown", (event) => {
@@ -5458,17 +5451,7 @@
     }
     if (config) {
       const active = getHomeBonusFirstLevel(config);
-      document.querySelectorAll(".bonus-program-main").forEach(wrap => {
-        if (active) {
-          wrap.dataset.coverLevel = active.id;
-          wrap.syncFavoriteLevel(active);
-          wrap.querySelector('[data-bonus-retention]').textContent=retentionMessage(active);
-          const {message,progressPercent} = getBonusProgressSummary(active);
-          wrap.querySelector('.shop-bonus-level-progress-name').textContent = message;
-          wrap.querySelector('.shop-bonus-level-progress-fill').style.width = progressPercent+'%';
-        }
-        syncBonusProgramCover(wrap,active);
-      });
+      document.querySelectorAll(".bonus-program-main.shop-bonus-level-sheet").forEach(wrap => wrap.syncBonusLevel(active));
       document.querySelectorAll(".shop-bonus-level-list").forEach(sheet => renderBonusCardsSheetContent(sheet));
     }
     syncMobileUiState("bonus-config-refresh");
@@ -5890,6 +5873,7 @@
   function captureReferralCodeFromUrl() {
     try {
       const params = new URLSearchParams(window.location.search || "");
+      if (window.ShopMiniApp?.active) return;
       const code = normalizeReferralCode(
         params.get("ref")
         || params.get("referral")
@@ -5900,6 +5884,7 @@
     } catch {}
   }
   function getStoredReferralCode() {
+    if (window.ShopMiniApp?.active) return "";
     try { return normalizeReferralCode(localStorage.getItem(REFERRAL_CODE_KEY) || ""); } catch { return ""; }
   }
   function clearCustomer(options = {}) {
@@ -7194,7 +7179,7 @@
         }
         if (payload.type === 'bonus.transactions.changed' && bonusHistory) void syncBonusHistory(bonusHistory,false,true);
         if (payload.type === 'marketing.bonus.changed' || payload.type === 'bonus.transactions.changed') {
-          void refreshHomeBonusConfigUi({ force: true, skipPendingModal: true })
+          void refreshHomeBonusConfigUi({ force: true })
             .catch(error => console.error('Bonus realtime update failed:', error));
         }
         if (payload.type === 'marketing.banners.changed') {
@@ -8130,6 +8115,15 @@
                  sheetNavigationState.screen === 'orderDetails' &&
                  typeof window._showOrdersListCallback === 'function') {
         window._showOrdersListCallback();
+        return true;
+      } else if (sheetNavigationState.type === 'profile' && window.AppModal.body.classList.contains("shop-profile-orders-sheet-body")) {
+        window.AppModal.close("back");
+        return true;
+      } else if (sheetNavigationState.type === 'favorites' && window.AppModal.hasParent?.()) {
+        window.AppModal.close("back");
+        return true;
+      } else if (sheetNavigationState.type === 'profile' && window.AppModal.body.classList.contains("shop-profile-sheet-body")
+                 && window._profileContext?.backSettingsScreen?.()) {
         return true;
       } else if (sheetNavigationState.type === 'categories' || 
                  sheetNavigationState.type === 'profile' ||
@@ -12287,7 +12281,17 @@
     const visible = level && account?.balance != null
       && !account.privacy_restricted && (account.is_guest ? account.is_joined === true : isHomeBonusJoined());
     button.classList.toggle("hidden", !visible);
-    const photo = visible && !level.privacy_restricted ? level.image_url || "" : "";
+    const design = state.homeBonusConfig?.settings?.storefront_design;
+    const mode = design?.chip_mode || "photo";
+    const color = mode === "custom" ? design.chip_color || "#ffffff" : "#ffffff";
+    if (button._chipColor !== color) {
+      button._chipColor = color;
+      const rgb = parseInt(color.slice(1), 16);
+      const brightness = (rgb >> 16) * 299 + ((rgb >> 8) & 255) * 587 + (rgb & 255) * 114;
+      button.style.backgroundColor = color;
+      button.style.color = brightness < 128000 ? "#ffffff" : "#1f2937";
+    }
+    const photo = mode === "photo" && visible && !level.privacy_restricted ? level.image_url || "" : "";
     if (button._bonusPhoto !== photo) {
       button._bonusPhoto = photo;
       button.classList.toggle("has-level-tint", Boolean(photo));
@@ -21303,7 +21307,7 @@ function updateCartBadge() {
   function requestBonusProgramHistoryBack() {
     const page = document.getElementById("shopBonusProgramPage");
     const screen = page?.dataset.bonusProgramScreen;
-    if (page?.dataset.fromCatalog !== "1" && (screen === "subscription" || screen === "main" || screen === "referrals")) {
+    if (screen === "main" || (page?.dataset.fromCatalog !== "1" && (screen === "subscription" || screen === "referrals"))) {
       const currentHistoryState = window.history.state;
       if (currentHistoryState?.shopBonusProgramPage === true) {
         const { shopBonusProgramPage, shopBonusProgramScreen, shopBonusProgramLevelId, shopBonusFromCatalog, ...restHistoryState } = currentHistoryState;
@@ -21321,11 +21325,13 @@ function updateCartBadge() {
 
   function renderBonusProgramHistoryState(historyState) {
     const screen = String(historyState?.shopBonusProgramScreen || "main");
-    const level = getBonusProgramLevelById(historyState?.shopBonusProgramLevelId);
+    const level = (screen === 'main' && getHomeBonusFirstLevel(state.homeBonusConfig))
+      || getBonusProgramLevelById(historyState?.shopBonusProgramLevelId);
     bonusProgramHistoryRestoring = true;
     try {
       if (screen === "my-subscription") openSubscriptionPage({ personal: true, returnToProfile: !historyState.shopBonusFromCatalog });
       else if (screen === "subscription") openSubscriptionPage();
+      else if (screen === "friends" || screen === "bonus-friends") openHomeReferralsSheet({full:true,sourceLevel:screen==='bonus-friends'?level:null,returnToProfile:true});
       else if (screen === "bonus-referrals") openHomeReferralsSheet({sourceLevel:level,returnToProfile:true});
       else if (screen === "referrals") openHomeReferralsSheet({ returnToProfile: true });
       else if (screen === "levels") openHomeBonusCardsSheet({ sourceLevel: level });
@@ -21388,7 +21394,7 @@ function updateCartBadge() {
   function showBonusProgramPage({ title, content, footer = null, onBack, screen, level = null, fromCatalog }) {
     if (!isMobileBonusProgramPageAvailable()) return false;
     const page = ensureBonusProgramPage();
-    if (page.classList.contains("hidden")) page.dataset.fromCatalog = fromCatalog ? "1" : "0";
+    if (fromCatalog != null || page.classList.contains("hidden")) page.dataset.fromCatalog = fromCatalog ? "1" : "0";
     const contentHost = page.querySelector("[data-bonus-program-page-content]");
     const footerHost = page.querySelector("[data-bonus-program-page-footer]");
     page.querySelector("[data-bonus-program-page-title]").textContent = String(title || "");
@@ -21463,7 +21469,8 @@ function updateCartBadge() {
 
   function returnToBonusProgramMainPage(level = bonusProgramPageLevel) {
     const targetLevel = level || getHomeBonusFirstLevel(state.homeBonusConfig);
-    if (targetLevel) openHomeBonusLevelSheet(targetLevel, { returnToProfile: true });
+    const fromCatalog = document.getElementById('shopBonusProgramPage')?.dataset.fromCatalog === '1';
+    if (targetLevel) openHomeBonusLevelSheet(targetLevel, { returnToProfile: !fromCatalog, fromCatalog });
   }
 
   function enableCheckoutUpsellAutoScroll(scrollEl) {

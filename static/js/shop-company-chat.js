@@ -7729,12 +7729,44 @@
   }
 
   let messageCenterOnClose = null;
-  window.openShopSupportChat = ({ onClose = null } = {}) => {
+  let profileChatHost = null;
+  window.openShopSupportChat = ({ onClose = null, inProfile = false } = {}) => {
+    const profile = window.AppModal?.body;
+    if (inProfile && !profileChatHost && window.AppModal.isOpen() && profile.classList.contains('shop-profile-sheet-body')) {
+      const shell = profile.closest('#appModal');
+      const parent = overlay.parentNode, next = overlay.nextSibling;
+      const backdrop = document.getElementById('appModalBackdrop');
+      const closeNested = () => closeCompanyChat({afterAnimation:true,fromHistory:true});
+      const onBackdrop = event => {
+        event.stopImmediatePropagation();
+        navigateMessageCenterBack();
+      };
+      const onEscape = event => {
+        if (event.key !== 'Escape' || modal.querySelector('.app-modal-confirmation')) return;
+        if (isMessageImageViewerOpen() || pendingDeleteConfirm || selectedMessageIds.size || editingMessageId || replyDraft) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        navigateMessageCenterBack();
+      };
+      shell.appendChild(overlay);
+      shell.addEventListener('app-modal-content-clear',closeNested);
+      backdrop.addEventListener('click',onBackdrop,true);
+      window.addEventListener('keydown',onEscape,true);
+      profileChatHost = () => {
+        shell.removeEventListener('app-modal-content-clear',closeNested);
+        backdrop.removeEventListener('click',onBackdrop,true);
+        window.removeEventListener('keydown',onEscape,true);
+        overlay.hidden = true;
+        parent.insertBefore(overlay,next?.parentNode === parent ? next : null);
+      };
+    }
     messageCenterOnClose = onClose;
     openCompanyChat();
   };
 
   function finishMessageCenterNavigation() {
+    profileChatHost?.();
+    profileChatHost = null;
     const onClose = messageCenterOnClose;
     messageCenterOnClose = null;
     onClose?.();
@@ -8582,7 +8614,7 @@
 
   function showMessageCenterOverlay(screen, options) {
     const opts = options || {};
-    closeOpenAppModalBeforeChat();
+    if (!profileChatHost) closeOpenAppModalBeforeChat();
     syncCompanyChatPageHeader();
     if (isCompanyChatPageMode()) {
       ensureCompanyChatHistoryBinding();
@@ -8599,7 +8631,7 @@
     }
     void overlay.offsetWidth;
     overlay.classList.add("is-open");
-    if (!isCompanyChatPageMode()) window.AppModal?.animateOpen(modal, { backdrop: overlay });
+    if (!profileChatHost && !isCompanyChatPageMode()) window.AppModal?.animateOpen(modal, { backdrop: overlay });
     overlay.setAttribute("aria-hidden", "false");
     document.body.classList.add("shop-company-chat-open");
     lockBackgroundPageScrollForChat();
@@ -8863,7 +8895,7 @@
     }
     void overlay.offsetWidth;
     overlay.classList.add("is-open");
-    if (!isCompanyChatPageMode()) window.AppModal?.animateOpen(modal, { backdrop: overlay });
+    if (!profileChatHost && !isCompanyChatPageMode()) window.AppModal?.animateOpen(modal, { backdrop: overlay });
     overlay.setAttribute("aria-hidden", "false");
     syncOpenButtonActiveState();
     document.body.classList.add("shop-company-chat-open");
@@ -8969,7 +9001,7 @@
       window.history.back();
       return;
     }
-    if (!isCompanyChatPageMode() && !closeOptions.afterAnimation && window.AppModal?.animateClose(modal, {
+    if (!profileChatHost && !isCompanyChatPageMode() && !closeOptions.afterAnimation && window.AppModal?.animateClose(modal, {
       backdrop: overlay,
       onFinish: () => closeCompanyChat({ ...closeOptions, afterAnimation: true }),
     })) return;

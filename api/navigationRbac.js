@@ -250,6 +250,7 @@ function resolveAdminPermission({ path, method, headers = {}, query = {}, body =
   if (route.startsWith('/tenant/upload')) {
     const uploadNode = String(headers['x-rbac-node'] || '').trim();
     if (uploadNode === 'marketing.banners') return 'marketing.banners.update';
+    if (uploadNode === 'marketing.referrals') return 'marketing.referrals.update';
     if (uploadNode === 'marketing.bonus_settings') return 'marketing.bonus_settings.update';
     if (uploadNode === 'marketing.broadcasts') return 'marketing.broadcasts.update';
     if (uploadNode === 'marketing.subscription_info') return 'marketing.subscription_info.update';
