@@ -400,6 +400,38 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
     requireSchedule(!active || day.items.length, 'Заполните все дни перед активацией');
   }
 
+  router.get('/plans/visibility', async (req, res) => {
+    try {
+      const [[row]] = await db.query(
+        'SELECT storefront_enabled FROM mkt_subscription_storefront_settings WHERE tenant_id=? AND store_id=?',
+        [helpers.getTenantId(req), helpers.getStoreId(req)]
+      );
+      res.json({ ok: true, data: { enabled: Number(row?.storefront_enabled ?? 1) === 1 } });
+    } catch (error) {
+      console.error('Read subscription visibility failed', error);
+      res.status(500).json({ ok: false, error: 'SUBSCRIPTION_VISIBILITY_ERROR' });
+    }
+  });
+
+  router.put('/plans/visibility', async (req, res) => {
+    const enabled = req.body?.enabled;
+    if (typeof enabled !== 'boolean') return res.status(400).json({ ok: false, error: 'INVALID_VISIBILITY' });
+    try {
+      const tenantId = helpers.getTenantId(req);
+      const storeId = helpers.getStoreId(req);
+      const defaults = normalizeStorefrontSettingsPayload(STOREFRONT_SETTINGS_DEFAULTS);
+      await db.query(
+        'INSERT INTO mkt_subscription_storefront_settings SET ? ON DUPLICATE KEY UPDATE storefront_enabled=?',
+        [{ tenant_id: tenantId, store_id: storeId, ...defaults, storefront_enabled: Number(enabled) }, Number(enabled)]
+      );
+      ordersEvents?.publish(tenantId, 0, 'reference.changed', { names: ['marketing-banners'], store_id: storeId, subscription_visibility: true });
+      res.json({ ok: true, data: { enabled } });
+    } catch (error) {
+      console.error('Save subscription visibility failed', error);
+      res.status(500).json({ ok: false, error: 'SUBSCRIPTION_VISIBILITY_ERROR' });
+    }
+  });
+
   router.get('/plans/schedule', async (req, res) => {
     try {
       const revision = Number(req.query.revision);

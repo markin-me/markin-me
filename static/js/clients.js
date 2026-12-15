@@ -27718,6 +27718,36 @@
   }
 
 
+  const visibilitySwitch = document.getElementById('subscriptionVisibilitySwitch');
+  const visibilityUrl = '/api/admin/subscriptions/plans/visibility';
+  let visibilityRequest = 0;
+  let savingVisibility = false;
+
+  async function syncSubscriptionVisibility(save = false) {
+    if (!visibilitySwitch || savingVisibility) return;
+    const request = ++visibilityRequest;
+    savingVisibility = save;
+    visibilitySwitch.disabled = true;
+    try {
+      const { data } = await apiJson(visibilityUrl, save
+        ? { method: 'PUT', body: { enabled: visibilitySwitch.checked } } : {});
+      if (request !== visibilityRequest) return;
+      visibilitySwitch.checked = data.enabled;
+      visibilitySwitch.disabled = false;
+    } catch (error) {
+      if (request !== visibilityRequest) return;
+      if (save) {
+        visibilitySwitch.checked = !visibilitySwitch.checked;
+        visibilitySwitch.disabled = false;
+      }
+      console.error('Subscription visibility failed', error);
+      alert(save ? 'Не удалось сохранить видимость подписки' : 'Не удалось загрузить видимость подписки');
+    } finally {
+      if (request === visibilityRequest) savingVisibility = false;
+    }
+  }
+  visibilitySwitch?.addEventListener('change', () => syncSubscriptionVisibility(true));
+
   function switchView(viewName, fromTab = false) {
     $('#mealMonthNav')?.classList.toggle('hidden',viewName!=='subscription-menus');
     if (mealPeriodContext) closeDiscountPeriodPopover();
@@ -27738,6 +27768,8 @@
       closeBonusModalPhotoPopover();
     }
     if(state.currentView!==viewName && state.discountPickerLevel)closeDiscountPicker();
+    document.getElementById('subscriptionVisibilityControl')?.classList.toggle('hidden', viewName !== 'subscription-settings');
+    if (viewName === 'subscription-settings' && state.currentView !== viewName) void syncSubscriptionVisibility();
     state.currentView = viewName;
     if (!fromTab && (leavingMeals || viewName.startsWith('bonus-') || tabsState.tabs.some(tab => tab.type.startsWith('bonus-')))) renderTabs();
     syncImportantMessagesProgressStream();

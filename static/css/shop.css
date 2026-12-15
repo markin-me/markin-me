@@ -11538,6 +11538,15 @@ body.page-shop .shop-toolbar-cart{
   font-weight: 600;
   box-shadow: 0 4px 18px #00000018;
 }
+body.page-shop:not(:is(
+  .page-kso,.shop-details-page-active,.shop-cart-page-active,.shop-orders-page-active,
+  .shop-profile-page-active,.shop-profile-settings-page-active,.shop-company-chat-open,
+  .shop-company-chat-page-active,.shop-categories-page-active,.shop-favorites-page-active,
+  .shop-bonus-program-page-active,.shop-benefits-page-active,.shop-address-page-active,
+  .shop-address-form-page-active,.shop-checkout-auth-page-active,.modal-open,.sheet-open
+)) #shopConnectionBanner{
+  display:none;
+}
 .shop-connection-banner__spinner{
   width: 16px;
   height: 16px;
@@ -18186,6 +18195,11 @@ body.page-shop:not(.page-kso) .shop-bonus-site-menu-icon{
   background:var(--color-surface);
   box-shadow:0 3px 12px rgba(20,29,48,.11);
   overflow:visible;
+}
+body.page-shop:not(.page-kso) [data-shop-home-site-menu-key="my-subscription"] .shop-bonus-site-menu-icon[data-shine]{
+  overflow:hidden;
+  background:#ecfaef;
+  --shine-opacity:.65;
 }
 body.page-shop:not(.page-kso) .shop-bonus-site-menu-icon img{ border-radius:50%; }
 body.page-shop:not(.page-kso) .shop-bonus-site-menu-item:active .shop-bonus-site-menu-icon{ transform:scale(.96); }

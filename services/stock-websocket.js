@@ -68,7 +68,7 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
       }
       if (event?.event === 'reference.changed' && event.data?.names?.includes('marketing-banners')
           && Number(event.data.store_id) === Number(storeId)) {
-        broadcast(room, { type: 'marketing.banners.changed' });
+        broadcast(room, { type: 'marketing.banners.changed', subscription_visibility: event.data.subscription_visibility === true });
         return;
       }
       if (!['customer.messengers.changed', 'customer.profile.changed'].includes(event?.event)) return;

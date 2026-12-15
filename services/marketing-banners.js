@@ -268,10 +268,14 @@ async function changeBannerArchive(db,tenantId,storeId,bannerId,revision,permane
 }
 
 async function readPreparedBanners(db, tenantId, storeId, customerId = 0, viewerKey = '') {
-  const [[row]] = await db.query('SELECT prepared_json FROM mkt_banner_settings WHERE tenant_id=? AND store_id=?',[tenantId,storeId]);
+  const [[row]] = await db.query(`SELECT b.prepared_json, s.storefront_enabled FROM mkt_banner_settings b
+    LEFT JOIN mkt_subscription_storefront_settings s USING (tenant_id,store_id) WHERE b.tenant_id=? AND b.store_id=?`,[tenantId,storeId]);
   if (!row?.prepared_json) fail('BANNERS_NOT_PREPARED',503);
   const prepared = decode(row.prepared_json);
   let banners = prepared.enabled ? prepared.banners : [];
+  if (Number(row.storefront_enabled ?? 1) === 0) {
+    banners = banners.filter(item => !['subscription','subscription_stories'].includes(item.source?.type) && item.button?.action?.type !== 'subscription');
+  }
   const restricted = banners.filter(item => item.audience && item.audience.mode !== 'all').map(item => item.audience.messageId);
   let allowed = new Set();
   if (customerId > 0 && restricted.length) {

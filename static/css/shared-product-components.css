@@ -102,6 +102,45 @@
 }
 /* ================= Buttons ================= */
 
+/* Soft Shine. Duration and interval are numbers in seconds. */
+[data-shine] {
+  position: relative;
+  overflow: hidden;
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-shine]::after {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    inset: 0 auto 0 0;
+    width: 100%;
+    opacity: var(--shine-opacity, .25);
+    background: linear-gradient(calc(90deg + var(--shine-angle, 24deg)),
+      transparent calc(50% - var(--shine-width, 60%) / 2),
+      var(--shine-color, white) 50%,
+      transparent calc(50% + var(--shine-width, 60%) / 2));
+    animation: soft-shine calc(var(--shine-interval, 5) * 1s) linear infinite;
+  }
+  @keyframes soft-shine {
+    0% { transform: translateX(-100%); }
+    24%, 100% { transform: translateX(100%); }
+  }
+  @supports (animation-timing-function: linear(0, 1)) {
+    [data-shine]::after {
+      animation-name: soft-shine-pass;
+      animation-timing-function: linear(0, 1 calc(100% * var(--shine-duration, 1.2) / var(--shine-interval, 5)), 1);
+    }
+    @keyframes soft-shine-pass {
+      from { transform: translateX(-100%); }
+      to { transform: translateX(100%); }
+    }
+  }
+  [data-shine]:is(:disabled, [aria-disabled="true"], [aria-busy="true"], [data-loading="true"], .loading, .is-loading)::after,
+  button:is(:disabled, [aria-disabled="true"], [aria-busy="true"], [data-loading="true"], .loading, .is-loading) [data-shine]::after {
+    content: none;
+  }
+}
+
 .btn{
   height:40px;
   padding:0 12px;

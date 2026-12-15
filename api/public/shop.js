@@ -3852,7 +3852,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         [tenantId]
       );
       const [[subscriptionStorefrontRow]] = await db.query(
-        `SELECT is_active, aspect_ratio, background_color, title, title_font_size,
+        `SELECT storefront_enabled, is_active, aspect_ratio, background_color, title, title_font_size,
                 title_color, description, description_font_size, description_color,
                 image_url, button_text, button_color, button_icon_url,
                 faq_title, faq_items_json, info_slides_json
@@ -3983,7 +3983,9 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       return res.json({
         ok: true,
         data: {
-          site_menu_items: normalizePublicSiteMenuItems(tenantRow?.site_menu_items_json),
+          subscription_enabled: Number(subscriptionStorefrontRow?.storefront_enabled ?? 1) === 1,
+          site_menu_items: normalizePublicSiteMenuItems(tenantRow?.site_menu_items_json)
+            .filter(item => item.key !== 'my-subscription' || Number(subscriptionStorefrontRow?.storefront_enabled ?? 1) === 1),
           modal_settings: mapPublicBonusModalSettingsRows(modalRows),
           pending_modal_event: pendingModalEvent,
           settings: {
@@ -4014,7 +4016,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
             referral_card_title_background_color: settingsRow?.referral_card_title_background_color || '#ffffff',
             referral_card_title_background_opacity: Number(settingsRow?.referral_card_title_background_opacity || 90),
           },
-          subscription_storefront: subscriptionStorefrontRow ? {
+          subscription_storefront: subscriptionStorefrontRow && Number(subscriptionStorefrontRow.storefront_enabled) === 1 ? {
             is_active: Number(subscriptionStorefrontRow.is_active || 0) === 1,
             aspect_ratio: '16:9',
             background_color: subscriptionStorefrontRow.background_color || '#f1e8ff',

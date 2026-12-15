@@ -3540,6 +3540,7 @@
       : "";
     const referralHtml = isHomeBonusJoined() ? buildHomeReferralCardHtml(state.homeBonusConfig) : "";
     const storefront = state.homeBonusConfig?.subscription_storefront;
+    host.dataset.profileBonusCards = "";
     const storefrontHtml = storefront?.is_active === true ? buildSubscriptionStorefrontHtml(storefront) : "";
     host.innerHTML = `<div class="shop-home-cards-scroll no-scrollbar"><div class="shop-home-cards-track">${bonusHtml ? `<div class="shop-home-cards-slide">${bonusHtml}</div>` : ""}${referralHtml ? `<div class="shop-home-cards-slide">${referralHtml}</div>` : ""}</div></div>${storefrontHtml}`;
     const subscriptionStorefront = host.querySelector(".shop-profile-subscription-storefront");
@@ -3693,7 +3694,7 @@
           const benefitsCountKey = benefitsSection || (key === "benefits" ? "benefits" : "");
           return `
             <button class="shop-bonus-site-menu-item" type="button" data-shop-home-site-menu-key="${escapeHtml(key)}"${benefitsCountKey ? ` data-shop-benefits-count-key="${escapeHtml(benefitsCountKey)}"` : ""}>
-              <span class="shop-bonus-site-menu-icon" aria-hidden="true">
+              <span class="shop-bonus-site-menu-icon" aria-hidden="true"${key === "my-subscription" && !isKsoCatalogCache ? " data-shine" : ""}>
                 ${buildSiteMenuIconHtml(item)}
                 ${benefitsCountKey ? '<span class="shop-bonus-site-menu-badge hidden" data-shop-benefits-count-badge>0</span>' : ""}
               </span>
@@ -4121,12 +4122,17 @@
     new MutationObserver(()=>{observeOverlays();resetAuto();}).observe(document.body,{attributes:true,attributeFilter:['class'],childList:true});
   }
 
+  function isSubscriptionBanner(banner) {
+    return ['subscription', 'subscription_stories'].includes(banner.source?.type) || banner.button?.action?.type === 'subscription';
+  }
+
   function renderShopBanners() {
     const host = document.getElementById('shopBanners');
     if (!host) return;
     bindShopBannerNavigation(host);
     shopBannersObserver?.disconnect();
-    const banners = shopBannersSnapshot?.banners || [];
+    const banners = (shopBannersSnapshot?.banners || []).filter(banner =>
+      subscriptionVisible || !isSubscriptionBanner(banner));
     host.classList.toggle('hidden', !banners.length);
     host.innerHTML = banners.map(banner => {
       if (banner.source?.type === 'subscription' && banner.previewMode === 'source') return `<div class="shop-banner shop-banner--subscription" data-banner-id="${escapeHtml(banner.id)}">${buildSubscriptionStorefrontHtml(banner.sourceData)}</div>`;
@@ -4147,6 +4153,7 @@
       host.__setBannerOpening(true);
       try {
       await ensureShopLateLoaded();
+      if (isSubscriptionBanner(banner) && !subscriptionVisible) return;
       if(banner.source?.type==='campaign')return await executeMarketingBannerAction({type:'campaign',id:banner.source.id});
       if(banner.source?.type==='subscription')return await openSubscriptionPage({fromBanner:true});
       if(banner.contentType==='catalog')return await executeMarketingBannerAction(banner.button?.action,{banner});
@@ -4164,6 +4171,7 @@
         onAction:action=>executeMarketingBannerAction(action,{navigate,banner,content}),
         onTrack:(slide,eventType)=>{if(banner.source?.type==='subscription_stories' || banner.source?.type==='subscription')void apiJson('/api/public/bonus/subscription-info-events',{method:'POST',body:{slide_id:slide.id,event_type:eventType}}).catch(console.error);},
       });
+      if (isSubscriptionBanner(banner)) content.dataset.subscriptionView = '';
       return await window.openProductDetails(null,{presentationContent:content,presentationTitle:banner.title,
         onBack:()=>{if(pendingNavigation)void pendingNavigation().catch(error=>{console.error(error);showToast('Не удалось открыть выбранный раздел');});}});
       }finally{host.__setBannerOpening(false);}
@@ -7121,6 +7129,10 @@
             .catch(error => console.error('Bonus realtime update failed:', error));
         }
         if (payload.type === 'marketing.banners.changed') {
+          if (payload.subscription_visibility) {
+            void loadHomeBonusConfig({ force: true, skipPendingModal: true, visibilityOnly: true })
+              .catch(error => console.error('Subscription visibility refresh failed', error));
+          }
           void ensureShopBanners({ refresh: true }).catch(error => console.error('Banner realtime update failed:', error));
         }
         stockEventsLastReplyAt = Date.now();
@@ -12403,6 +12415,16 @@
       .then((json) => {
         if (getCustomerToken() !== token || state._homeBonusLoading !== request) return null;
         state.homeBonusConfig = json?.data && typeof json.data === "object" ? json.data : null;
+        if (state.homeBonusConfig) {
+          const enabled = state.homeBonusConfig.subscription_enabled !== false;
+          const visibilityChanged = enabled !== subscriptionVisible;
+          subscriptionVisible = enabled;
+          if (!enabled) closeHiddenSubscription();
+          if (visibilityChanged) {
+            document.querySelectorAll('[data-profile-bonus-cards]').forEach(window.renderProfileBonusCards);
+            if (shopBannersSnapshot?.banners.some(isSubscriptionBanner)) renderShopBanners();
+          }
+        }
         if (levelsKey && levelsKey === bonusLevelsCacheKey() && state.homeBonusConfig) {
           const {settings,levels,account} = state.homeBonusConfig;
           const snapshot = {
@@ -12415,6 +12437,7 @@
         }
         renderCatalogMenu();
         renderHomeBonusCard();
+        if (loadOptions.visibilityOnly) return state.homeBonusConfig;
         if (openCartSheetCtx?.listEl && openCartSheetCtx?.totalEl) {
           const rendered = renderCartInto(openCartSheetCtx.listEl, openCartSheetCtx.totalEl, null);
           if (openCartSheetCtx.footerEl) openCartSheetCtx.footerEl.classList.toggle("hidden", rendered.items.length === 0);
@@ -20976,6 +20999,7 @@ function updateCartBadge() {
       : null;
     const initiallyEnabled = notificationsApi?.isEnabled?.() === true
       && preferencesPayload?.preferences?.important === true;
+    if (!subscriptionVisible) return;
     const modal = openShopBonusProgramModal({
       modalKey: "subscription-interest",
       useSetting: false,
@@ -21041,7 +21065,27 @@ function updateCartBadge() {
     return window.openProductDetails(null,{presentationContent:content,presentationTitle:story.title,onBack});
   };
 
+  let subscriptionVisible = true;
+  function closeHiddenSubscription() {
+    document.querySelector('[data-subscription-interest-notifications]')?.closest('.shop-bonus-program-modal')
+      ?.querySelector('.shop-bonus-program-modal-cancel')?.click();
+    subscriptionStoryCloseFromHistory?.();
+    const page = document.getElementById('shopBonusProgramPage');
+    if (page && !page.classList.contains('hidden') && ['subscription', 'my-subscription'].includes(page.dataset.bonusProgramScreen)) {
+      closeBonusProgramPageToProfile();
+    }
+    if (document.querySelector('#shopDetailsPage.is-banner-page:not(.hidden) [data-subscription-view]')) {
+      closeStandaloneDetailsPage({ immediate: true });
+    }
+    if (window.AppModal?.isOpen?.() && window.AppModal.body?.querySelector('[data-subscription-view]')) {
+      window.AppModal.body.querySelector('[data-subscription-view]')?.closeSubscriptionStory?.();
+      document.querySelector('.shop-subscription-page-back')?.click();
+      window.AppModal.close('back');
+    }
+  }
+
   function openSubscriptionStory({detailsPage=false}={}) {
+    if (!subscriptionVisible) return;
     const slides=(state.homeBonusConfig?.subscription_storefront?.info_slides || []).filter(item=>item?.image_url);
     if(!slides.length || document.querySelector('.marketing-banner-story-session'))return;
     const desktop=window.matchMedia('(min-width:769px)').matches && window.AppModal?.isOpen();
@@ -21090,7 +21134,9 @@ function updateCartBadge() {
       },
     });
     content.classList.add('marketing-banner-story-session');
+    content.dataset.subscriptionView = '';
     if(desktop){
+      content.closeSubscriptionStory = close;
       saved=window.AppModal.body.firstElementChild;
       previousCleanup=saved?.__shopProductPresentationCleanup;
       if(saved)saved.__shopProductPresentationCleanup=()=>{cleanup();previousCleanup?.();};
@@ -21104,9 +21150,11 @@ function updateCartBadge() {
   }
 
   function openSubscriptionPage({ fromBanner = false, onBack, parentContent, personal = false, returnToProfile = false } = {}) {
+    if (!subscriptionVisible) return;
     if (personal) {
       const title = "Моя подписка";
       const content = document.createElement("div");
+      content.dataset.subscriptionView = '';
       if (!showBonusProgramPage({ title, content, screen: "my-subscription", fromCatalog: !returnToProfile })) {
         window.AppModal.open({ title, content, showCancel: false, showSave: false,
           onClose: returnToProfile ? () => {
@@ -21122,6 +21170,7 @@ function updateCartBadge() {
       const { content, notificationSlide } = window.SharedMarketingBanner.createSubscriptionContent(storefront, {
         onOpenStory: () => openSubscriptionStory({ detailsPage: fromBanner }),
       });
+      content.dataset.subscriptionView = '';
       const interestCard = content.querySelector("[data-subscription-interest-card]");
       if (interestCard && notificationSlide) {
         const copy = interestCard.querySelector("[data-subscription-interest-copy]");
@@ -21192,6 +21241,7 @@ function updateCartBadge() {
     };
     if (fromBanner) {
       return ensureShopLateLoaded().then(() => {
+        if (!subscriptionVisible) return;
         const content = buildFaqContent();
         content.classList.add('shop-banner-details', 'shop-banner-details--subscription');
         if(parentContent?.closest('#shopDetailsPage.is-banner-page'))return parentContent.openContent(content);
