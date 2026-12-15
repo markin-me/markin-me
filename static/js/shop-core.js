@@ -21149,20 +21149,62 @@ function updateCartBadge() {
     else{subscriptionStoryCloseFromHistory=cleanup;window.history.pushState({...window.history.state,shopBonusProgramPage:true,shopBonusProgramScreen:'subscription',shopSubscriptionStory:true},'',window.location.href);}
   }
 
+  async function loadSubscriptionCalendar(content) {
+    const panel = content.querySelector(".subscription-calendar-panel");
+    try {
+      const { data } = await apiJson("/api/public/shop/subscription-calendar");
+      if (!content.isConnected) return;
+      const { menu, dates } = data;
+      const cover = content.querySelector("picture");
+      if (menu?.photo_square || menu?.photo_wide) {
+        const source = document.createElement("source");
+        source.media = "(max-width: 768px)";
+        source.srcset = menu.photo_square || menu.photo_wide;
+        const image = new Image();
+        image.alt = menu.title;
+        cover.append(source, image);
+        image.src = menu.photo_wide || menu.photo_square;
+        cover.hidden = false;
+      }
+      const strip = document.createElement("div");
+      strip.className = "subscription-calendar";
+      const label = new Intl.DateTimeFormat("ru-RU", { dateStyle:"full", timeZone:"UTC" });
+      for (const { date, available } of dates) {
+        const day = new Date(date);
+        const button = document.createElement("button");
+        button.type = "button";
+        button.disabled = !available;
+        button.dataset.date = date;
+        button.setAttribute("aria-label", label.format(day));
+        button.setAttribute("aria-pressed", String(date === dates[0].date && available));
+        if (date === dates[0].date) button.setAttribute("aria-current", "date");
+        button.textContent = ["Вс","Пн","Вт","Ср","Чт","Пт","Сб"][day.getUTCDay()];
+        const number = document.createElement("strong");
+        number.textContent = day.getUTCDate();
+        button.append(number);
+        button.onclick = () => {
+          strip.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+          button.setAttribute("aria-pressed", "true");
+        };
+        strip.append(button);
+      }
+      panel.replaceChildren(strip);
+      if (!menu) panel.append("На сегодня нет действующего меню");
+    } catch (error) {
+      console.error("Subscription calendar", error);
+      panel.textContent = "Не удалось загрузить календарь";
+    }
+  }
+
   function openSubscriptionPage({ fromBanner = false, onBack, parentContent, personal = false, returnToProfile = false } = {}) {
     if (!subscriptionVisible) return;
     if (personal) {
       const title = "Моя подписка";
       const content = document.createElement("div");
       content.dataset.subscriptionView = '';
-      if (!showBonusProgramPage({ title, content, screen: "my-subscription", fromCatalog: !returnToProfile })) {
-        window.AppModal.open({ title, content, showCancel: false, showSave: false,
-          onClose: returnToProfile ? () => {
-            setSheetHeaderMode("");
-            returnToProfileModalFromSubpage();
-          } : undefined });
-        if (returnToProfile) setSheetHeaderMode("subscreen", { onBack: () => window.AppModal.close("back") });
-      }
+      content.innerHTML = '<picture hidden></picture><div class="subscription-calendar-panel">Загрузка календаря…</div>';
+      showBonusProgramPage({ title, content, screen: "my-subscription", fromCatalog: !returnToProfile });
+      void loadSubscriptionCalendar(content);
       return;
     }
     const storefront = state.homeBonusConfig?.subscription_storefront || {};
@@ -21409,7 +21451,7 @@ function updateCartBadge() {
   }
 
   function showBonusProgramPage({ title, content, footer = null, onBack, screen, level = null, fromCatalog }) {
-    if (!isMobileBonusProgramPageAvailable()) return false;
+    if (screen !== "my-subscription" && !isMobileBonusProgramPageAvailable()) return false;
     const page = ensureBonusProgramPage();
     if (fromCatalog != null || page.classList.contains("hidden")) page.dataset.fromCatalog = fromCatalog ? "1" : "0";
     const contentHost = page.querySelector("[data-bonus-program-page-content]");
@@ -21465,6 +21507,10 @@ function updateCartBadge() {
     if (page?.dataset.fromCatalog === "1") {
       setActiveNav("menu");
       queueMobileUiStateSync("close-catalog-bonus");
+      return;
+    }
+    if (page?.dataset.bonusProgramScreen === "my-subscription" && !isMobileBonusProgramPageAvailable()) {
+      void returnToProfileModalFromSubpage();
       return;
     }
     if (elProfilePageContent?.childElementCount) showProfileView();

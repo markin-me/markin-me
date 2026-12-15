@@ -24980,7 +24980,7 @@
 
   function renderMealCover(node,menu) {
     const key = node.dataset.cover;
-    const label = key==='photo_square'?'1:1':'16:9';
+    const label = key==='photo_square'?'1:1':'21:9';
     node.innerHTML = `<span class="field-label">Фото ${label}</span>` + buildPromoPhoto({image_url:menu[key]},'Фото меню '+label);
   }
 
@@ -25163,7 +25163,7 @@
         if (!response.ok) throw new Error('Не удалось прочитать фото');
         file = new File([await response.blob()],'menu-photo',{type:response.headers.get('Content-Type')});
       }
-      const cropped = await cropBannerCover(file,{aspectRatio:square?1:16/9,outputWidth:square?1200:1600,title:'Фото меню',cornerRadius:0});
+      const cropped = await cropBannerCover(file,{aspectRatio:square?1:21/9,outputWidth:square?1200:1680,title:'Фото меню',cornerRadius:0});
       if (!cropped || !tabsState.tabs.includes(tab)) return;
       tab.draft[key] = (await uploadTenantAsset('subscription_menu_photo',cropped)).url;
     } catch (error) { alert(error.message); }

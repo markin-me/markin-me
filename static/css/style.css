@@ -34678,10 +34678,10 @@ body.page-products #productInfoPanel > .product-tab-saving-overlay{
 #mealForm .weekdays-selector{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}
 #mealForm .weekday-checkbox{width:100%;min-width:0;border-radius:14px}
 #mealForm .weekday-checkbox:has(input:checked){color:var(--color-primary);background:var(--primary-10);border-color:var(--color-primary)}
-#mealCovers{display:grid;grid-template-columns:minmax(0,9fr) minmax(0,16fr);gap:12px}
+#mealCovers{display:grid;grid-template-columns:minmax(0,9fr) minmax(0,21fr);gap:12px}
 #mealCovers .promo-inline-photo{display:grid;gap:8px;margin-top:6px}
 #mealCovers :is(.promo-editor-photo,.promo-photo-empty){width:100%;min-height:0;aspect-ratio:1;border-radius:22px}
-#mealCovers [data-cover=photo_wide] :is(.promo-editor-photo,.promo-photo-empty){aspect-ratio:16/9}
+#mealCovers [data-cover=photo_wide] :is(.promo-editor-photo,.promo-photo-empty){aspect-ratio:21/9}
 #mealCovers .promo-photo-actions{flex-direction:row;gap:4px;justify-content:center}
 #mealCovers .icon-btn{width:32px;height:32px}
 #mealDays>div{padding:8px 0;border-top:1px solid var(--color-border)}

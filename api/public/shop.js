@@ -13859,6 +13859,39 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     }
   });
 
+  router.get('/shop/subscription-calendar', async (req, res) => {
+    try {
+      const [[row]] = await db.query(`
+        SELECT m.menus_json, COALESCE(NULLIF(s.timezone,''), NULLIF(t.timezone,''), 'UTC') timezone
+        FROM ten_tenants t JOIN ten_stores s ON s.tenant_id=t.id AND s.id=?
+        LEFT JOIN mkt_subscription_menus m ON m.tenant_id=t.id AND m.store_id=s.id
+        LEFT JOIN mkt_subscription_storefront_settings cfg ON cfg.tenant_id=t.id AND cfg.store_id=s.id
+        WHERE t.id=? AND COALESCE(cfg.storefront_enabled,1)=1`,
+        [helpers.getStoreId(req), helpers.getTenantId(req)]);
+      if (!row) return res.status(404).json({ ok:false, error:'SUBSCRIPTION_UNAVAILABLE' });
+      const menus = Array.isArray(row.menus_json) ? row.menus_json : JSON.parse(row.menus_json ?? '[]');
+      const today = row.timezone.includes('/')
+        ? new Intl.DateTimeFormat('sv-SE', { timeZone:row.timezone }).format(new Date())
+        : helpers.utcToStoreDateTime(new Date(), row.timezone).slice(0,10);
+      const activeOn = key => menus.find(menu => menu.active && menu.start <= key && (!menu.end || menu.end >= key));
+      const current = activeOn(today);
+      const date = new Date(today);
+      const dates = Array.from({ length:31 }, () => {
+        const key = date.toISOString().slice(0,10);
+        const available = !!activeOn(key)?.weekdays.includes((date.getUTCDay()+6)%7);
+        date.setUTCDate(date.getUTCDate()+1);
+        return { date:key, available };
+      });
+      res.set('Cache-Control','no-store').json({ ok:true, data:{
+        menu: current ? { title:current.title, photo_square:current.photo_square, photo_wide:current.photo_wide } : null,
+        dates
+      } });
+    } catch (error) {
+      console.error('Read subscription calendar failed', error);
+      res.status(500).json({ ok:false, error:'SUBSCRIPTION_CALENDAR_ERROR' });
+    }
+  });
+
   router.get('/shop/bootstrap', async (req, res) => {
     try {
       const [categoriesResult, orderConfig, unitConversions, autoAdd] = await Promise.all([
