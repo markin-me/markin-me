@@ -2573,9 +2573,9 @@ async function mountProductDetails(options = {}) {
         };
         standaloneDetailsPage.style.setProperty('--product-header-progress', '0');
         presentationContent.addEventListener('scroll', () => {
-          standaloneDetailsPage.style.setProperty('--product-header-progress', String(Math.min(1, presentationContent.scrollTop / 80)));
+          standaloneDetailsPage.style.setProperty('--product-header-progress', String(presentationContent.headerProgress?.() ?? Math.min(1, presentationContent.scrollTop / 80)));
         }, { passive: true });
-        const cleanupCollection = (presentationContent.classList.contains('marketing-banner-collection') || presentationContent.classList.contains('marketing-banner-photo')
+        const cleanupCollection = (presentationContent.classList.contains('subscription-plan-detail') || presentationContent.classList.contains('marketing-banner-collection') || presentationContent.classList.contains('marketing-banner-photo')
           || (mobileBanner && presentationContent.classList.contains('marketing-banner-content--stories')))
           ? window.SharedProductDetails.bindCollectionNavigation({collection:presentationContent,container:standaloneDetailsContent,
             shell:standaloneDetailsPage,title:presentationTitle,enterStep:mobileBanner?enterBannerStep:null,loadCombo:resolveComboDetails,renderCombo:renderComboDetailsInto,isCurrent:()=>loadSeq===standaloneComboLoadSeq && standaloneDetailsContent.isConnected}) : null;
@@ -2635,6 +2635,13 @@ async function mountProductDetails(options = {}) {
       content.className = 'shop-product-immersive-content';
       window.AppModal.open({
         title: presentationContent ? presentationTitle : p.name, content, presentationClass: 'shop-product-immersive', showCancel: false, showSave: false,
+        // Keep the plan's bound navigation alive while AppModal clears its body.
+        onSuspend: ()=>content.remove(),
+        onResume: presentationContent?.matches(".subscription-plan-detail") ? ()=>{
+          setSheetHeaderMode("");
+          presentationContent.returnFromAddresses?.();
+          modal.style.setProperty("--product-header-progress",String(presentationContent.headerProgress?.() || 0));
+        } : undefined,
         closeOnBackdrop: true, closeOnEsc: true,
         onClose: () => {
           content.__shopProductPresentationCleanup?.();
@@ -2650,9 +2657,9 @@ async function mountProductDetails(options = {}) {
         content.replaceChildren(presentationContent);
         modal.style.setProperty('--product-header-progress', '0');
         presentationContent.addEventListener('scroll', () => {
-          modal.style.setProperty('--product-header-progress', String(Math.min(1, presentationContent.scrollTop / 80)));
+          modal.style.setProperty('--product-header-progress', String(presentationContent.headerProgress?.() ?? Math.min(1, presentationContent.scrollTop / 80)));
         }, { passive: true });
-        const cleanupCollection = (presentationContent.classList.contains('marketing-banner-collection') || presentationContent.classList.contains('marketing-banner-photo'))
+        const cleanupCollection = (presentationContent.classList.contains('subscription-plan-detail') || presentationContent.classList.contains('marketing-banner-collection') || presentationContent.classList.contains('marketing-banner-photo'))
           ? window.SharedProductDetails.bindCollectionNavigation({collection:presentationContent,container:content,
             shell:modal,title:presentationTitle,loadCombo:resolveComboDetails,renderCombo:renderComboDetailsInto,isCurrent:()=>loadSeq===standaloneComboLoadSeq && content.isConnected}) : null;
         content.__shopProductPresentationCleanup = () => { cleanupCollection?.(); presentationContent.dispose?.(); modal.style.removeProperty('--product-header-progress'); };
@@ -3211,13 +3218,11 @@ async function mountProductDetails(options = {}) {
       row.appendChild(t);
 
       row.addEventListener("click", () => {
+        categoriesPagePendingSelection = { id: c.id, title: c.title };
         if (typeof categoriesPageClose === "function") {
-          categoriesPagePendingSelection = { id: c.id, title: c.title };
           categoriesPageClose();
           return;
         }
-        list.dataset.categorySelected = "1";
-        selectCategory(c.id, c.title, { alignFirstCard: true });
         closeShopSheetIfOpen();
       });
 
@@ -3335,7 +3340,7 @@ function openCategoriesSheet({ returnToProfile = false } = {}) {
   sheetNavigationState.screen = null;
   sheetNavigationState.data = null;
 
-  delete list.dataset.categorySelected;
+  categoriesPagePendingSelection = null;
   setAppModalMode("shop");
   setSheetHeaderMode("");
   window.AppModal.open({
@@ -3348,10 +3353,12 @@ function openCategoriesSheet({ returnToProfile = false } = {}) {
       sheetNavigationState.type = null;
       sheetNavigationState.screen = null;
       sheetNavigationState.data = null;
-      if (returnToProfile) {
-        setSheetHeaderMode("");
-        if (!list.dataset.categorySelected) void returnToProfileModalFromSubpage();
-      }
+      const pendingSelection = categoriesPagePendingSelection;
+      categoriesPagePendingSelection = null;
+      if (returnToProfile) setSheetHeaderMode("");
+      if (pendingSelection) {
+        void selectCategory(pendingSelection.id, pendingSelection.title, { alignFirstCard: true });
+      } else if (returnToProfile) void returnToProfileModalFromSubpage();
       // Обновляем бейдж после закрытия модального окна
       if (typeof window.updateActiveOrdersBadge === "function") {
         window.updateActiveOrdersBadge();
@@ -17224,7 +17231,103 @@ function clearCheckoutRouteHistoryState() {
     modal?.classList.add('shop-kso-bonus-phone-modal');
     window.AppModal.open({title:'Бонусы',content,showSave:false,showCancel:false,onClose:()=>modal?.classList.remove('shop-kso-bonus-phone-modal')});
   }
-function openCartSheet({ fromProfile = false } = {}) {
+function createAddressListView(addressWrap) {
+  const addressListView = document.createElement("div");
+  addressListView.className = "shop-address-list-view hidden";
+
+  // Delivery / Pickup toggle
+  const deliveryToggleWrap = document.createElement("div");
+  deliveryToggleWrap.className = "shop-delivery-toggle-wrap";
+  const deliveryToggle = document.createElement("div");
+  deliveryToggle.className = "shop-delivery-toggle";
+  const toggleDeliveryBtn = document.createElement("button");
+  toggleDeliveryBtn.type = "button";
+  toggleDeliveryBtn.className = "shop-delivery-toggle-btn is-active";
+  toggleDeliveryBtn.textContent = "Доставка";
+  toggleDeliveryBtn.dataset.mode = "delivery";
+  const togglePickupBtn = document.createElement("button");
+  togglePickupBtn.type = "button";
+  togglePickupBtn.className = "shop-delivery-toggle-btn";
+  togglePickupBtn.textContent = "Самовывоз";
+  togglePickupBtn.dataset.mode = "pickup";
+  deliveryToggle.appendChild(toggleDeliveryBtn);
+  deliveryToggle.appendChild(togglePickupBtn);
+  deliveryToggleWrap.appendChild(deliveryToggle);
+
+  const addressPageHeader = document.createElement("header");
+  addressPageHeader.className = "shop-page-header shop-address-page-header";
+  const addressPageBackBtn = document.createElement("button");
+  addressPageBackBtn.type = "button";
+  addressPageBackBtn.className = "shop-page-header-btn";
+  addressPageBackBtn.setAttribute("aria-label", "Назад");
+  addressPageBackBtn.innerHTML = '<i class="fas fa-arrow-left" aria-hidden="true"></i>';
+  const addressPageToggleHost = document.createElement("div");
+  addressPageToggleHost.className = "shop-address-page-toggle-host";
+  const addressFormPageTitle = document.createElement("div");
+  addressFormPageTitle.className = "shop-address-form-page-title hidden";
+  addressFormPageTitle.textContent = "Новый адрес";
+  const addressPageHeaderSpacer = document.createElement("div");
+  addressPageHeaderSpacer.className = "shop-address-page-header-spacer";
+  addressPageHeader.appendChild(addressPageBackBtn);
+  addressPageHeader.appendChild(addressPageToggleHost);
+  addressPageHeader.appendChild(addressFormPageTitle);
+  addressPageHeader.appendChild(addressPageHeaderSpacer);
+  addressWrap.appendChild(addressPageHeader);
+
+  const addressListTop = document.createElement("div");
+  addressListTop.className = "shop-address-list-top";
+
+  const addressListTitle = document.createElement("span");
+  addressListTitle.className = "shop-address-list-title";
+  addressListTitle.textContent = "Мои адреса";
+  addressListTop.appendChild(addressListTitle);
+
+  const addressNewBtn = document.createElement("button");
+  addressNewBtn.type = "button";
+  addressNewBtn.className = "shop-address-new-btn";
+  addressNewBtn.textContent = "+ Новый адрес";
+  addressListTop.appendChild(addressNewBtn);
+
+  const addressList = document.createElement("div");
+  addressList.className = "shop-address-list";
+
+  // Pickup list header (title + city selector)
+  const pickupListTop = document.createElement("div");
+  pickupListTop.className = "shop-pickup-list-top hidden";
+  pickupListTop.innerHTML = `
+    <div class="shop-pickup-list-title">Филиалы</div>
+    <div class="shop-pickup-city-selector">
+      <button class="chip chip-city" type="button">
+        <span class="chip-city-text">Все города</span>
+        <i class="fas fa-chevron-down chip-city-arrow"></i>
+      </button>
+      <div class="chip-city-dropdown hidden"></div>
+    </div>
+  `;
+
+  // Pickup list container (inside same view)
+  const pickupInlineList = document.createElement("div");
+  pickupInlineList.className = "shop-pickup-inline-list hidden";
+
+  const addressListActions = document.createElement("div");
+  addressListActions.className = "shop-address-list-actions hidden";
+  const addressListConfirmBtn = document.createElement("button");
+  addressListConfirmBtn.type = "button";
+  addressListConfirmBtn.className = "btn btn-primary";
+  addressListConfirmBtn.disabled = true;
+  addressListActions.appendChild(addressListConfirmBtn);
+
+  addressListView.appendChild(addressListTop);
+  addressListView.appendChild(addressList);
+  addressListView.appendChild(pickupListTop);
+  addressListView.appendChild(pickupInlineList);
+  addressListView.appendChild(addressListActions);
+  addressWrap.appendChild(addressListView);
+
+  return { addressListView, deliveryToggleWrap, deliveryToggle, toggleDeliveryBtn, togglePickupBtn, addressPageHeader, addressPageBackBtn, addressPageToggleHost, addressFormPageTitle, addressPageHeaderSpacer, addressListTop, addressListTitle, addressNewBtn, addressList, pickupListTop, pickupInlineList, addressListActions, addressListConfirmBtn };
+}
+
+function openCartSheet({ fromProfile = false, subscriptionPlan = null } = {}) {
   if (!window.AppModal) return;
   if(document.body.classList.contains('page-kso')&&state.cartBonusRedeemEnabled){state.cartBonusRedeemEnabled=false;invalidateCartPricingSnapshotCache();}
   const cartPage = document.getElementById("shopCartPage");
@@ -17232,6 +17335,16 @@ function openCartSheet({ fromProfile = false } = {}) {
   const cartPageHeaderContent = document.getElementById("shopCartPageHeaderContent");
   const useCartPage = (window.matchMedia("(max-width: 768px)").matches || document.body?.classList.contains("page-kso")) && !!cartPage && !!cartPageContent;
   const desktopCart = !useCartPage && document.body.matches(".page-shop:not(.page-kso)");
+  function showSubscriptionAddresses() {
+    if (useCartPage) {
+      openCartSheetCtx.subscriptionPlan=subscriptionPlan;
+      standaloneDetailsPage.classList.add("hidden");
+      document.body.classList.remove("shop-details-page-active");
+      document.body.classList.add("shop-plan-address-active");
+    }
+    subscriptionPlan=null;
+    openCartSheetCtx.showSheetAddressList("subscription");
+  }
   const buildCartSheetRenderSignature = () => {
     const rows = cartItemsResolved().map((item) => {
       const key = str(item?.key || "");
@@ -17492,8 +17605,9 @@ function openCartSheet({ fromProfile = false } = {}) {
   }
 
   if (openCartSheetCtx && openCartSheetCtx.wrapEl) {
-    if (typeof setActiveNav === "function") setActiveNav("cart");
+    if (!subscriptionPlan && typeof setActiveNav === "function") setActiveNav("cart");
     if (showCartPage(openCartSheetCtx.wrapEl)) {
+      if (subscriptionPlan) return showSubscriptionAddresses();
       refreshExistingCartSheet();
       if (typeof openCartSheetCtx.showSheetCart === "function") openCartSheetCtx.showSheetCart();
       return;
@@ -17508,7 +17622,7 @@ function openCartSheet({ fromProfile = false } = {}) {
     window.AppModal.open({
       title: "Корзина",
       content: openCartSheetCtx.wrapEl,
-      subpage: fromProfile,
+      subpage: fromProfile || !!subscriptionPlan, returnOnDismiss: !!subscriptionPlan,
       hideFooter: desktopCart,
       onClose: () => {
         invalidateAddressSheetUiState();
@@ -17544,6 +17658,7 @@ function openCartSheet({ fromProfile = false } = {}) {
     if (typeof window.syncKsoFloatingCartButton === "function") {
       window.syncKsoFloatingCartButton();
     }
+    if (subscriptionPlan) return showSubscriptionAddresses();
     setCartSheetScreenMode("cart");
     refreshExistingCartSheet();
     if (typeof openCartSheetCtx.showSheetCart === "function") openCartSheetCtx.showSheetCart();
@@ -17554,7 +17669,7 @@ function openCartSheet({ fromProfile = false } = {}) {
   }
 
   // bottom nav: подсветить "Корзина" только пока открыт sheet
-  if (typeof setActiveNav === "function") setActiveNav("cart");
+  if (!subscriptionPlan && typeof setActiveNav === "function") setActiveNav("cart");
 
   const wrap = document.createElement("div");
   wrap.className = "shop-cart-sheet";
@@ -17697,97 +17812,7 @@ function openCartSheet({ fromProfile = false } = {}) {
   pickupSheetListView.appendChild(pickupSheetList);
   pickupSheetWrap.appendChild(pickupSheetListView);
 
-  const addressListView = document.createElement("div");
-  addressListView.className = "shop-address-list-view hidden";
-
-  // Delivery / Pickup toggle
-  const deliveryToggleWrap = document.createElement("div");
-  deliveryToggleWrap.className = "shop-delivery-toggle-wrap";
-  const deliveryToggle = document.createElement("div");
-  deliveryToggle.className = "shop-delivery-toggle";
-  const toggleDeliveryBtn = document.createElement("button");
-  toggleDeliveryBtn.type = "button";
-  toggleDeliveryBtn.className = "shop-delivery-toggle-btn is-active";
-  toggleDeliveryBtn.textContent = "Доставка";
-  toggleDeliveryBtn.dataset.mode = "delivery";
-  const togglePickupBtn = document.createElement("button");
-  togglePickupBtn.type = "button";
-  togglePickupBtn.className = "shop-delivery-toggle-btn";
-  togglePickupBtn.textContent = "Самовывоз";
-  togglePickupBtn.dataset.mode = "pickup";
-  deliveryToggle.appendChild(toggleDeliveryBtn);
-  deliveryToggle.appendChild(togglePickupBtn);
-  deliveryToggleWrap.appendChild(deliveryToggle);
-
-  const addressPageHeader = document.createElement("header");
-  addressPageHeader.className = "shop-page-header shop-address-page-header";
-  const addressPageBackBtn = document.createElement("button");
-  addressPageBackBtn.type = "button";
-  addressPageBackBtn.className = "shop-page-header-btn";
-  addressPageBackBtn.setAttribute("aria-label", "Назад");
-  addressPageBackBtn.innerHTML = '<i class="fas fa-arrow-left" aria-hidden="true"></i>';
-  const addressPageToggleHost = document.createElement("div");
-  addressPageToggleHost.className = "shop-address-page-toggle-host";
-  const addressFormPageTitle = document.createElement("div");
-  addressFormPageTitle.className = "shop-address-form-page-title hidden";
-  addressFormPageTitle.textContent = "Новый адрес";
-  const addressPageHeaderSpacer = document.createElement("div");
-  addressPageHeaderSpacer.className = "shop-address-page-header-spacer";
-  addressPageHeader.appendChild(addressPageBackBtn);
-  addressPageHeader.appendChild(addressPageToggleHost);
-  addressPageHeader.appendChild(addressFormPageTitle);
-  addressPageHeader.appendChild(addressPageHeaderSpacer);
-  addressWrap.appendChild(addressPageHeader);
-
-  const addressListTop = document.createElement("div");
-  addressListTop.className = "shop-address-list-top";
-
-  const addressListTitle = document.createElement("span");
-  addressListTitle.className = "shop-address-list-title";
-  addressListTitle.textContent = "Мои адреса";
-  addressListTop.appendChild(addressListTitle);
-
-  const addressNewBtn = document.createElement("button");
-  addressNewBtn.type = "button";
-  addressNewBtn.className = "shop-address-new-btn";
-  addressNewBtn.textContent = "+ Новый адрес";
-  addressListTop.appendChild(addressNewBtn);
-
-  const addressList = document.createElement("div");
-  addressList.className = "shop-address-list";
-
-  // Pickup list header (title + city selector)
-  const pickupListTop = document.createElement("div");
-  pickupListTop.className = "shop-pickup-list-top hidden";
-  pickupListTop.innerHTML = `
-    <div class="shop-pickup-list-title">Филиалы</div>
-    <div class="shop-pickup-city-selector">
-      <button class="chip chip-city" type="button">
-        <span class="chip-city-text">Все города</span>
-        <i class="fas fa-chevron-down chip-city-arrow"></i>
-      </button>
-      <div class="chip-city-dropdown hidden"></div>
-    </div>
-  `;
-
-  // Pickup list container (inside same view)
-  const pickupInlineList = document.createElement("div");
-  pickupInlineList.className = "shop-pickup-inline-list hidden";
-
-  const addressListActions = document.createElement("div");
-  addressListActions.className = "shop-address-list-actions hidden";
-  const addressListConfirmBtn = document.createElement("button");
-  addressListConfirmBtn.type = "button";
-  addressListConfirmBtn.className = "btn btn-primary";
-  addressListConfirmBtn.disabled = true;
-  addressListActions.appendChild(addressListConfirmBtn);
-
-  addressListView.appendChild(addressListTop);
-  addressListView.appendChild(addressList);
-  addressListView.appendChild(pickupListTop);
-  addressListView.appendChild(pickupInlineList);
-  addressListView.appendChild(addressListActions);
-  addressWrap.appendChild(addressListView);
+  const { addressListView, deliveryToggleWrap, deliveryToggle, toggleDeliveryBtn, togglePickupBtn, addressPageHeader, addressPageBackBtn, addressPageToggleHost, addressFormPageTitle, addressPageHeaderSpacer, addressListTop, addressListTitle, addressNewBtn, addressList, pickupListTop, pickupInlineList, addressListActions, addressListConfirmBtn } = createAddressListView(addressWrap);
 
   const addressFormView = document.createElement("div");
   addressFormView.className = "shop-address-form-view hidden";
@@ -18520,7 +18545,7 @@ function applySheetAddressTitle(backMode = "cart") {
     title: "Корзина",
     content: wrap,
     hideFooter: desktopCart,
-    subpage: fromProfile,
+    subpage: fromProfile || !!subscriptionPlan, returnOnDismiss: !!subscriptionPlan,
     onClose: () => {
       if (desktopCart) {
         clearBtn.remove();
@@ -19688,6 +19713,20 @@ function applySheetAddressTitle(backMode = "cart") {
     const mobileAddressConfirmBtn = document.getElementById("shopMobileAddressConfirmBtn");
     if (mobileAddressConfirmBtn) mobileAddressConfirmBtn.onclick = null;
     const returnMode = openCartSheetCtx?.addressBackMode || "cart";
+    if (returnMode === "subscription") {
+      const plan=openCartSheetCtx.subscriptionPlan;
+      delete openCartSheetCtx.subscriptionPlan;
+      cartPage.classList.add("hidden");
+      document.body.classList.remove("shop-cart-page-active","shop-plan-address-active");
+      sheetNavigationState.type=null;
+      sheetNavigationState.screen=null;
+      if (plan?.isConnected) {
+        standaloneDetailsPage.classList.remove("hidden");
+        document.body.classList.add("shop-details-page-active");
+        plan.returnFromAddresses?.();
+      }
+      return;
+    }
     if (returnMode === "profile") {
       cartPage.classList.add("hidden");
       document.body.classList.remove("shop-cart-page-active");
@@ -19841,7 +19880,7 @@ function applySheetAddressTitle(backMode = "cart") {
     }
     setAddressSheetBodyState(true);
 
-    const initMode = window._deliveryMode === "pickup" ? "pickup" : "delivery";
+    const initMode = resolvedBackMode!=="subscription" && window._deliveryMode === "pickup" ? "pickup" : "delivery";
     void setToggleMode(initMode);
     if (isDesktopAddressPanel) {
       animateAddressModalEnter(previousSheetScreen);
@@ -20430,7 +20469,7 @@ function applySheetAddressTitle(backMode = "cart") {
   let pendingPickupStoreSelection = null;
 
   function isHeaderPickupSelection() {
-    return (useCartPage || desktopCart) && openCartSheetCtx?.addressBackMode === "header" && activeToggleMode === "pickup";
+    return (useCartPage || desktopCart) && ["header","subscription"].includes(openCartSheetCtx?.addressBackMode) && activeToggleMode === "pickup";
   }
 
   function isDesktopAddressListFooterEnabled() {
@@ -20444,10 +20483,10 @@ function applySheetAddressTitle(backMode = "cart") {
   } = {}) {
     if (!addressListActions || !addressListConfirmBtn) return;
     const usePickupMode = mode === "pickup";
-    const headerSelection = (useCartPage || desktopCart) && openCartSheetCtx?.addressBackMode === "header";
+    const headerSelection = (useCartPage || desktopCart) && ["header","subscription"].includes(openCartSheetCtx?.addressBackMode);
     const showFooter = headerSelection || isDesktopAddressListFooterEnabled();
     addressListActions.classList.toggle("hidden", !showFooter);
-    addressListConfirmBtn.textContent = headerSelection ? "Сохранить" : usePickupMode ? "Заказать здесь" : "Доставить сюда";
+    addressListConfirmBtn.textContent = headerSelection ? "Сохранить" : usePickupMode ? "Заказать здесь" : "Сохранить";
     addressListConfirmBtn.disabled = !enabled;
     if (headerSelection && !usePickupMode && handler) {
       addressListConfirmBtn.onclick = async () => {
@@ -20455,7 +20494,8 @@ function applySheetAddressTitle(backMode = "cart") {
         try {
           await confirmSelectedDeliveryAddress();
         } finally {
-          if (isAddressSheetListActive("delivery")) addressListConfirmBtn.disabled = !pendingAddressSelection;
+          if (isAddressSheetListActive("delivery")) addressListConfirmBtn.disabled = !pendingAddressSelection &&
+            !addressListView.querySelector("[data-delivery-places]")?.hasChanges?.();
         }
       };
     } else {
@@ -20466,6 +20506,7 @@ function applySheetAddressTitle(backMode = "cart") {
   function finishAddressSelectionNavigation() {
     const mode = openCartSheetCtx?.addressBackMode;
     if (mode === "header") return closeShopSheetIfOpen();
+    if (mode === "subscription") return useCartPage ? requestMobileAddressPageBack() : window.AppModal.close("back");
     if (mode === "profile") return returnToProfileFromSheet();
     if (mode === "desktop-panel") return closeAddressDesktopPanelModal();
     if (mode === "checkout") return showSheetCheckout();
@@ -20474,11 +20515,19 @@ function applySheetAddressTitle(backMode = "cart") {
 
   async function confirmSelectedDeliveryAddress({ navigate = true } = {}) {
     const pendingAddress = pendingAddressSelection;
+    const places=addressListView.querySelector("[data-delivery-places]");
+    if (places?.saving) return;
+    const combined=navigate && places?.hasChanges?.();
+    if (combined) {
+      if (!await places.savePlaces(pendingAddress?.id ? Number(pendingAddress.id) : undefined)) return;
+      if (!places.isConnected || !isAddressSheetListActive("delivery")) return;
+      if (!pendingAddress) return finishAddressSelectionNavigation();
+    }
     if (!pendingAddress) return;
-    const fromHeader = (useCartPage || desktopCart) && openCartSheetCtx?.addressBackMode === "header";
+    const fromHeader = (useCartPage || desktopCart) && ["header","subscription"].includes(openCartSheetCtx?.addressBackMode);
     const token = getCustomerToken();
     const saveDefault = () => apiJson(`/api/public/me/addresses/${pendingAddress.id}/default`, { method: "PUT" });
-    if (fromHeader && token && pendingAddress.id) {
+    if (!combined && fromHeader && token && pendingAddress.id) {
       try {
         await saveDefault();
       } catch (error) {
@@ -20522,7 +20571,7 @@ function applySheetAddressTitle(backMode = "cart") {
     void syncCartDeliveryUi();
     if (token && pendingAddress.id) {
       try {
-        if (!fromHeader) await saveDefault();
+        if (!fromHeader && !combined) await saveDefault();
         await refreshAddressState({ force: true });
         updateAddressChip();
         if (typeof window.invalidateShopCartPricingSnapshotCache === "function") {
@@ -20573,6 +20622,14 @@ function applySheetAddressTitle(backMode = "cart") {
 
 function renderSheetAddressList() {
   addressList.innerHTML = "";
+  const places=document.createElement("div");
+  addressListView.querySelector("[data-delivery-places]")?.remove();
+  places.dataset.deliveryPlaces="";
+  places.onchange=()=>{
+    addressListConfirmBtn.disabled=!pendingAddressSelection && !places.hasChanges?.();
+  };
+  addressListTop.before(places);
+  void renderDeliveryPlaces(places,state.addresses || []);
   const token = getCustomerToken();
   const listData = (token ? state.addresses : []) || [];
   const local = !token && loadAddressDraft() ? [{ ...loadAddressDraft(), id: null, _local: true }] : [];
@@ -20697,12 +20754,10 @@ function renderSheetAddressList() {
 
     // select radio on click
     row.addEventListener("click", () => {
-      if ((useCartPage || desktopCart) && openCartSheetCtx?.addressBackMode === "header" && pendingAddressSelection && addressListConfirmBtn.disabled) return;
+      if ((useCartPage || desktopCart) && ["header","subscription"].includes(openCartSheetCtx?.addressBackMode) && pendingAddressSelection && addressListConfirmBtn.disabled) return;
+      if (places.saving) return;
       pendingAddressSelection = a;
       updateRadios();
-      if (useCartPage && openCartSheetCtx?.addressBackMode !== "header") {
-        void confirmSelectedDeliveryAddress({ navigate: false });
-      }
       setAddressListConfirmFooter({
         mode: "delivery",
         enabled: true,
@@ -20724,7 +20779,7 @@ function renderSheetAddressList() {
     elConfirmBar.classList.remove("hidden");
   }
   if (elConfirmBtn) {
-    elConfirmBtn.textContent = "Доставить сюда";
+    elConfirmBtn.textContent = "Сохранить";
     elConfirmBtn.onclick = async () => {
       await confirmSelectedDeliveryAddress();
     };
@@ -20809,6 +20864,7 @@ function renderSheetAddressList() {
   function resolveSheetBackHandler(backMode) {
     const resolvedMode = str(backMode || "").trim() || "cart";
     if (resolvedMode === "checkout") return showSheetCheckout;
+    if (resolvedMode === "subscription") return finishAddressSelectionNavigation;
     if (resolvedMode === "profile") return returnToProfileFromSheet;
     if (resolvedMode === "header") return closeShopSheetIfOpen;
     if (resolvedMode === "desktop-panel") return closeAddressDesktopPanelModal;
@@ -20866,12 +20922,13 @@ function renderSheetAddressList() {
       }
     }
     const elConfirmBtn = document.getElementById("shopMobileAddressConfirmBtn");
+    if (nextMode==="pickup") addressListView.querySelector("[data-delivery-places]")?.remove();
     if (nextMode === "delivery") {
       addressListTop.classList.remove("hidden");
       addressList.classList.remove("hidden");
       pickupListTop.classList.add("hidden");
       pickupInlineList.classList.add("hidden");
-      if (elConfirmBtn) elConfirmBtn.textContent = "Доставить сюда";
+      if (elConfirmBtn) elConfirmBtn.textContent = "Сохранить";
       renderSheetAddressList();
     } else {
       addressListTop.classList.add("hidden");
@@ -21328,6 +21385,8 @@ function renderSheetAddressList() {
         returnToProfileFromSheet();
       } else if (backMode === "desktop-panel") {
         closeAddressDesktopPanelModal();
+      } else if (backMode === "subscription") {
+        showSheetAddressList(backMode);
       } else if (backMode === "header") {
         if (desktopCart && headerAddressFormReady) closeShopSheetIfOpen();
         else showSheetAddressList("header");
@@ -21344,6 +21403,7 @@ function renderSheetAddressList() {
   });
 
   // стартовое состояние шита
+  if (subscriptionPlan) return showSubscriptionAddresses();
   showSheetCart();
 }
 

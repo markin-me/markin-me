@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>UI Playground</title>
+<style>
+  body{margin:0;font:16px/1.45 system-ui;background:var(--wa-color-surface-lowered);min-height:100dvh}
+  main{max-width:1080px;margin:auto;padding:32px 16px 90px}
+  header,nav{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  header{justify-content:space-between;margin-bottom:24px}
+  h1{letter-spacing:-1px;margin:0}
+  section{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr))}
+  article{min-width:0;background:var(--wa-color-surface-raised);border-radius:30px;padding:24px}
+  h2{font-size:15px;margin:0 0 16px}
+  button,input{box-sizing:border-box;font:inherit;color:inherit;background:var(--wa-color-surface-lowered);border:0;border-radius:16px;min-height:44px;padding:8px 14px}
+  button{cursor:pointer} button:hover,button[aria-pressed=true]{color:white;background:var(--choice-accent)}
+  img{width:44px;height:44px;object-fit:cover;border-radius:14px}
+  small{display:block;opacity:.75}
+  output{display:block;padding:16px}
+  wa-dropdown{display:block}
+  wa-popover{--max-width:min(320px,90vw)}
+  wa-popover input{width:100%}
+</style>
+<body class="ui-lab wa-theme-default wa-light">
+<main>
+<header><h1>UI Playground</h1><nav><button id="theme" aria-pressed="false">Тёмная тема</button><button id="green" aria-pressed="false">Подписка</button></nav></header>
+<section>
+<article><h2>01 · Интервал</h2><select aria-label="Интервал"><option>09:00 – 12:00</option><option>12:00 – 15:00</option><option disabled>15:00 – 18:00</option></select></article>
+<article><h2>02 · Адрес с иконкой</h2><wa-select class="shared-choice" value="home" aria-label="Место">
+<wa-option value="home"><span slot="start">⌂</span>Дом</wa-option><wa-option value="work"><span slot="start">▤</span>Работа</wa-option></wa-select></article>
+<article><h2>03 · Фото и описание</h2><wa-select class="shared-choice" value="a" aria-label="Товары">
+<wa-option value="a" label="Первый набор"><img slot="start" src="/static/uploads/tenants/1/008b64d45900ae2e631bff2089da141e.webp" alt="">Первый набор<small>Для одного</small></wa-option>
+<wa-option value="b" label="Второй набор"><img slot="start" src="/static/uploads/tenants/1/023858f4f5eaa98ba91ecc7bb443b3e8.webp" alt="">Второй набор<small>Для двоих</small></wa-option></wa-select></article>
+<article><h2>04 · Стоимость плана</h2><wa-select class="shared-choice" value="3" aria-label="Стоимость">
+<wa-option value="3">3 дня <span slot="end"><s>2 488</s> 1 741 ₽</span></wa-option><wa-option value="5">5 дней <span slot="end">3 590 ₽</span></wa-option></wa-select></article>
+<article><h2>05 · Несколько дней</h2><select multiple aria-label="Дни"><option selected>Пн</option><option>Вт</option><option selected>Ср</option><option>Чт</option><option>Пт</option></select></article>
+<article><h2>06 · Поиск блюд</h2><select data-search aria-label="Выбрать блюдо"><option>Минтай в кляре</option><option>Солянка</option><option>Борщ</option><option>Пюре</option><option>Курица с гречкой</option></select></article>
+<article><h2>07 · Действия</h2><wa-dropdown><button slot="trigger">Мой план ⌄</button><wa-dropdown-item>Изменить</wa-dropdown-item><wa-dropdown-item>Повторить</wa-dropdown-item><hr><wa-dropdown-item disabled>Удалить</wa-dropdown-item></wa-dropdown></article>
+<article><h2>08 · Вложенные пункты</h2><wa-dropdown><button slot="trigger">Получение ⌄</button><wa-dropdown-item>Доставка<wa-dropdown-item slot="submenu">Дом</wa-dropdown-item><wa-dropdown-item slot="submenu">Работа</wa-dropdown-item></wa-dropdown-item><wa-dropdown-item>Самовывоз</wa-dropdown-item></wa-dropdown></article>
+<article><h2>09 · Всплывающее окно</h2><button id="note">Добавить комментарий</button><wa-popover for="note"><label>Комментарий курьеру<input placeholder="Например, этаж"></label></wa-popover></article>
+<article><h2>10 · Контекстное меню</h2><wa-dropdown id="context"><button slot="trigger">Правая кнопка или касание</button><wa-dropdown-item>Копировать адрес</wa-dropdown-item><wa-dropdown-item>Изменить адрес</wa-dropdown-item></wa-dropdown></article>
+<article><h2>11 · Карточка при наведении</h2><button id="preview">Обед дня</button><wa-tooltip for="preview"><strong>Меню на среду</strong><br>Суп, горячее и салат<br>866 ₽</wa-tooltip></article>
+<article><h2>12 · Подсказка</h2><button id="bonus">+100 Б</button><wa-tooltip for="bonus">Бонусы после получения заказа</wa-tooltip></article>
+<article><h2>13 · Адаптивный выбор</h2><select aria-label="Адрес доставки" data-responsive><option>Дом</option><option>Работа</option><option>Пункт самовывоза</option></select></article>
+</section>
+<output aria-live="polite"></output>
+</main>
+<script type="module">
+import {enhanceSelect} from "/static/js/shared-select.js?v=1";
+<% for (const part of ['dropdown-item','dropdown','popover','tooltip','drawer']) { %>
+import "/static/vendor/wa/components/<%= part %>/<%= part %>.js";
+<% } %>
+const get=id=>document.getElementById(id);
+document.querySelectorAll("select").forEach(enhanceSelect);
+get("theme").onclick=e=>{
+  document.body.classList.toggle("wa-light");
+  e.currentTarget.setAttribute("aria-pressed",document.body.classList.toggle("wa-dark"));
+};
+get("green").onclick=e=>e.currentTarget.setAttribute("aria-pressed",document.body.toggleAttribute("data-green"));
+get("context").oncontextmenu=e=>{e.preventDefault();get("context").open=true;};
+get("context").onkeydown=e=>{
+  if (e.key==="ContextMenu" || (e.shiftKey && e.key==="F10")) {
+    e.preventDefault();
+    get("context").open=true;
+  }
+};
+document.addEventListener("wa-select",e=>document.querySelector("output").textContent=e.detail.item.textContent);
+</script>
+</body>
+</html>

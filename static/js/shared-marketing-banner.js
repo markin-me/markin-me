@@ -342,6 +342,32 @@
     if(title && heading && title.textContent!==heading.textContent)title.textContent=heading.textContent;
     header.style.setProperty('--promo-header-progress',String(progress));
   }
+  function bindPromoSheetEntrance(body,modal,sheet,onFinish) {
+    let animation=0,timer=0,interrupted=false;
+    const stop=()=>{if(interrupted)return;interrupted=true;onFinish?.(false);clearTimeout(timer);if(animation)cancelAnimationFrame(animation);animation=0;};
+    const onKey=event=>{if(['ArrowDown','ArrowUp','PageDown','PageUp','Home','End',' '].includes(event.key))stop();};
+
+    for(const type of ['pointerdown','touchstart','wheel'])body.addEventListener(type,stop,{passive:true});
+    body.addEventListener('keydown',onKey);
+    timer=setTimeout(()=>{
+      if(interrupted || !body.isConnected)return stop();
+      const header=modal?.querySelector('.app-modal-header,.shop-company-chat-modal__header,.shop-details-page-header');
+      const inset=header?Math.max(0,header.getBoundingClientRect().bottom-body.getBoundingClientRect().top):0;
+      const start=body.scrollTop;
+      const target=Math.max(0,Math.min(body.scrollHeight-body.clientHeight,start+sheet.getBoundingClientRect().top-body.getBoundingClientRect().top-inset));
+      if(window.matchMedia('(prefers-reduced-motion:reduce)').matches){onFinish?.(true);return;}
+      const started=performance.now();
+      const step=now=>{
+        if(interrupted || !body.isConnected)return stop();
+        const progress=Math.min(1,(now-started)/850);
+        body.scrollTop=start+(target-start)*(1-Math.pow(1-progress,3));
+        animation=progress<1?requestAnimationFrame(step):0;
+        if(progress===1)onFinish?.(true);
+      };
+      animation=requestAnimationFrame(step);
+    },700);
+    return ()=>{stop();body.removeEventListener('keydown',onKey);for(const type of ['pointerdown','touchstart','wheel'])body.removeEventListener(type,stop);};
+  }
   function bindPromoScroll(body,modal,{autoSheet=true,initialScrollTop}={}) {
     const image=body.querySelector('.important-message-modal-media img');
     const sheet=body.querySelector('[data-promo-sheet]');
@@ -356,9 +382,7 @@
       wrapper.classList.add('has-photo-action');
       actions=el('div','marketing-banner-photo-actions');actions.append(action);wrapper.append(actions);
     }
-    let frame=0,animation=0,timer=0,interrupted=false;
-    const stop=()=>{interrupted=true;clearTimeout(timer);if(animation)cancelAnimationFrame(animation);animation=0;};
-    const onKey=event=>{if(['ArrowDown','ArrowUp','PageDown','PageUp','Home','End',' '].includes(event.key))stop();};
+    let frame=0;
     const updateHeight=()=>{
       if(autoSheet)body.style.setProperty('--banner-photo-height',body.clientHeight+'px');
     };
@@ -374,27 +398,8 @@
     updateHeight();
     if(initialScrollTop!=null)body.scrollTop=initialScrollTop;
     update();
-    if(autoSheet && image && initialScrollTop==null){
-      for(const type of ['pointerdown','touchstart','wheel'])body.addEventListener(type,stop,{passive:true});
-      body.addEventListener('keydown',onKey);
-      timer=setTimeout(()=>{
-        if(interrupted || !body.isConnected)return;
-        const header=modal?.querySelector('.app-modal-header,.shop-company-chat-modal__header,.shop-details-page-header');
-        const inset=header?Math.max(0,header.getBoundingClientRect().bottom-body.getBoundingClientRect().top):0;
-        const start=body.scrollTop;
-        const target=Math.max(0,Math.min(body.scrollHeight-body.clientHeight,start+sheet.getBoundingClientRect().top-body.getBoundingClientRect().top-inset));
-        if(window.matchMedia('(prefers-reduced-motion:reduce)').matches)return;
-        const started=performance.now();
-        const step=now=>{
-          if(interrupted || !body.isConnected)return;
-          const progress=Math.min(1,(now-started)/850);
-          body.scrollTop=start+(target-start)*(1-Math.pow(1-progress,3));
-          animation=progress<1?requestAnimationFrame(step):0;
-        };
-        animation=requestAnimationFrame(step);
-      },700);
-    }
-    return ()=>{stop();observer.disconnect();body.removeEventListener('scroll',schedule);body.removeEventListener('keydown',onKey);for(const type of ['pointerdown','touchstart','wheel'])body.removeEventListener(type,stop);if(frame)cancelAnimationFrame(frame);if(image)image.style.transform='';if(title){title.classList.remove('marketing-promo-header-title');title.textContent=previousTitle;}if(actions){actions.remove();wrapper.classList.remove('has-photo-action');}};
+    const stop=autoSheet && image && initialScrollTop==null ? bindPromoSheetEntrance(body,modal,sheet) : null;
+    return ()=>{stop?.();observer.disconnect();body.removeEventListener('scroll',schedule);if(frame)cancelAnimationFrame(frame);if(image)image.style.transform='';if(title){title.classList.remove('marketing-promo-header-title');title.textContent=previousTitle;}if(actions){actions.remove();wrapper.classList.remove('has-photo-action');}};
   }
   function actionFor(banner) {
     if (!banner.source) return banner.button?.action || {type:'none'};
@@ -967,5 +972,5 @@
     return page;
   }
 
-  window.SharedMarketingBanner=Object.freeze({openBonusModal,renderBonusCarousel,showBonusLevel,joinDefaults,createBonusJoinPage,referralIcon,applyBonusDesign,promoScratchHtml,ScratchPromoCode,createActionButton,createSubscriptionContent,createContent,actionFor,buildPromoContent,syncPromoHeader,bindPromoScroll,openStoryReply,createCollectionContent,resolveCategoryGroups,formatCount,syncEngagement,createEngagement});
+  window.SharedMarketingBanner=Object.freeze({openBonusModal,renderBonusCarousel,showBonusLevel,joinDefaults,createBonusJoinPage,referralIcon,applyBonusDesign,promoScratchHtml,ScratchPromoCode,createActionButton,createSubscriptionContent,createContent,actionFor,buildPromoContent,syncPromoHeader,bindPromoSheetEntrance,bindPromoScroll,openStoryReply,createCollectionContent,resolveCategoryGroups,formatCount,syncEngagement,createEngagement});
 })(window);

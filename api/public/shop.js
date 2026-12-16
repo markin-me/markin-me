@@ -3821,6 +3821,34 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     }catch(error){sendCustomerMessengerError(res,error);}
   });
 
+  const subscriptionInfoSql = `SELECT storefront_revision, storefront_enabled, is_active, aspect_ratio, background_color, title, title_font_size,
+                title_color, description, description_font_size, description_color,
+                image_url, button_text, button_color, button_icon_url,
+                faq_title, faq_items_json, info_slides_json
+          FROM mkt_subscription_storefront_settings
+          WHERE tenant_id=? AND store_id=?
+          LIMIT 1`;
+  function publicSubscriptionInfo(subscriptionStorefrontRow) {
+    return subscriptionStorefrontRow && Number(subscriptionStorefrontRow.storefront_enabled) === 1 ? {
+            is_active: Number(subscriptionStorefrontRow.is_active || 0) === 1,
+            aspect_ratio: '16:9',
+            background_color: subscriptionStorefrontRow.background_color || '#f1e8ff',
+            title: subscriptionStorefrontRow.title || '',
+            title_font_size: Number(subscriptionStorefrontRow.title_font_size || 18),
+            title_color: subscriptionStorefrontRow.title_color || '#7651c9',
+            description: subscriptionStorefrontRow.description || '',
+            description_font_size: Number(subscriptionStorefrontRow.description_font_size || 12),
+            description_color: subscriptionStorefrontRow.description_color || '#7651c9',
+            image_url: subscriptionStorefrontRow.image_url || null,
+            button_text: subscriptionStorefrontRow.button_text || '',
+            button_color: subscriptionStorefrontRow.button_color || '#ffffff',
+            button_icon_url: subscriptionStorefrontRow.button_icon_url || null,
+            faq_title: subscriptionStorefrontRow.faq_title || 'Часто задаваемые вопросы',
+            faq_items: safeJsonArray(subscriptionStorefrontRow.faq_items_json),
+            info_slides: safeJsonArray(subscriptionStorefrontRow.info_slides_json),
+          } : null;
+  }
+
   router.get('/bonus/config', async (req, res) => {
     try {
       res.set('Cache-Control','no-store');
@@ -3852,13 +3880,10 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         [tenantId]
       );
       const [[subscriptionStorefrontRow]] = await db.query(
-        `SELECT storefront_enabled, is_active, aspect_ratio, background_color, title, title_font_size,
-                title_color, description, description_font_size, description_color,
-                image_url, button_text, button_color, button_icon_url,
-                faq_title, faq_items_json, info_slides_json
+        req.query.subscription === "lazy" ? `SELECT storefront_enabled
           FROM mkt_subscription_storefront_settings
           WHERE tenant_id=? AND store_id=?
-          LIMIT 1`,
+          LIMIT 1` : subscriptionInfoSql,
         [tenantId, storeId]
       );
       const [levelRows] = await db.query(
@@ -3983,6 +4008,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       return res.json({
         ok: true,
         data: {
+          ...(req.query.subscription === "lazy" ? {} : {subscription_storefront:publicSubscriptionInfo(subscriptionStorefrontRow)}),
           subscription_enabled: Number(subscriptionStorefrontRow?.storefront_enabled ?? 1) === 1,
           site_menu_items: normalizePublicSiteMenuItems(tenantRow?.site_menu_items_json)
             .filter(item => item.key !== 'my-subscription' || Number(subscriptionStorefrontRow?.storefront_enabled ?? 1) === 1),
@@ -4016,24 +4042,6 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
             referral_card_title_background_color: settingsRow?.referral_card_title_background_color || '#ffffff',
             referral_card_title_background_opacity: Number(settingsRow?.referral_card_title_background_opacity || 90),
           },
-          subscription_storefront: subscriptionStorefrontRow && Number(subscriptionStorefrontRow.storefront_enabled) === 1 ? {
-            is_active: Number(subscriptionStorefrontRow.is_active || 0) === 1,
-            aspect_ratio: '16:9',
-            background_color: subscriptionStorefrontRow.background_color || '#f1e8ff',
-            title: subscriptionStorefrontRow.title || '',
-            title_font_size: Number(subscriptionStorefrontRow.title_font_size || 18),
-            title_color: subscriptionStorefrontRow.title_color || '#7651c9',
-            description: subscriptionStorefrontRow.description || '',
-            description_font_size: Number(subscriptionStorefrontRow.description_font_size || 12),
-            description_color: subscriptionStorefrontRow.description_color || '#7651c9',
-            image_url: subscriptionStorefrontRow.image_url || null,
-            button_text: subscriptionStorefrontRow.button_text || '',
-            button_color: subscriptionStorefrontRow.button_color || '#ffffff',
-            button_icon_url: subscriptionStorefrontRow.button_icon_url || null,
-            faq_title: subscriptionStorefrontRow.faq_title || 'Часто задаваемые вопросы',
-            faq_items: safeJsonArray(subscriptionStorefrontRow.faq_items_json),
-            info_slides: safeJsonArray(subscriptionStorefrontRow.info_slides_json),
-          } : null,
           account,
           levels: (Array.isArray(levelRows) ? levelRows : []).map((row) => mapPublicBonusLevelRow(row, { rangesByLevel, progressByLevel, activeFavoriteGroup })),
           referral_levels: (Array.isArray(referralRows) ? referralRows : []).map((row) => ({
@@ -8960,6 +8968,89 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     }
   });
 
+  async function setDefaultCustomerAddress(conn,tenantId,customer,addressId) {
+    const [active] = await conn.query(
+      `SELECT id
+       FROM cust_customer_addresses
+       WHERE tenant_id=? AND customer_id=? AND id=? AND is_active=1
+       LIMIT 1 FOR UPDATE`,
+      [tenantId, customer.id, addressId]
+    );
+    if (!active.length) return false;
+    await conn.query(
+      `UPDATE cust_customer_addresses
+       SET is_default=0
+       WHERE tenant_id=? AND customer_id=?`,
+      [tenantId, customer.id]
+    );
+
+    await conn.query(
+      `UPDATE cust_customer_addresses
+       SET is_default=1
+       WHERE tenant_id=? AND customer_id=? AND id=?`,
+      [tenantId, customer.id, addressId]
+    );
+    return true;
+  }
+
+  router.route('/me/subscription-delivery')
+    .get(subscriptionDelivery)
+    .put(subscriptionDelivery);
+
+  async function subscriptionDelivery(req,res) {
+    try {
+      const tenant=helpers.getTenantId(req), store=helpers.getStoreId(req);
+      const customer=await getCustomerByToken(tenant,str(req.headers['x-customer-token']));
+      if (!customer) return res.status(401).json({ok:false,error:'UNAUTHORIZED'});
+      const [[schedule]]=await db.query('SELECT intervals_json,revision FROM mkt_subscription_menus WHERE tenant_id=? AND store_id=?',[tenant,store]);
+      const intervals=safeJsonArray(schedule?.intervals_json);
+      const scope=[tenant,store,customer.id];
+      if (req.method==='PUT') {
+        const changes=Array.isArray(req.body?.places) ? req.body.places : [req.body];
+        if (!changes.length || changes.length>2 || new Set(changes.map(p=>p?.place)).size!==changes.length ||
+            changes.some(p=>!['home','work'].includes(p?.place) || !(p.addressId===null ||
+              (Number.isSafeInteger(p.addressId) && p.addressId>0 && intervals.some(s=>s.from===p.from && s.to===p.to)))))
+          return res.status(400).json({ok:false,error:'INVALID_DELIVERY_PREFERENCE'});
+        const conn=await db.getConnection();
+        try {
+          await conn.beginTransaction();
+          const primary=req.body?.defaultAddressId;
+          if (primary!=null && (!Number.isSafeInteger(primary) || primary<=0 ||
+              !await setDefaultCustomerAddress(conn,tenant,customer,primary))) {
+            await conn.rollback();
+            return res.status(404).json({ok:false,error:'ADDRESS_NOT_FOUND'});
+          }
+          for (const {place,addressId,from,to} of changes) {
+            if (addressId===null) {
+              await conn.query('DELETE FROM cust_subscription_delivery WHERE tenant_id=? AND store_id=? AND customer_id=? AND place=?',[...scope,place]);
+              continue;
+            }
+            const [[address]]=await conn.query('SELECT id FROM cust_customer_addresses WHERE tenant_id=? AND customer_id=? AND id=? AND is_active=1 FOR UPDATE',[tenant,customer.id,addressId]);
+            if (!address) {
+              await conn.rollback();
+              return res.status(404).json({ok:false,error:'ADDRESS_NOT_FOUND'});
+            }
+            await conn.query(`INSERT INTO cust_subscription_delivery
+              (tenant_id,store_id,customer_id,place,address_id,slot_from,slot_to) VALUES (?,?,?,?,?,?,?)
+              ON DUPLICATE KEY UPDATE address_id=VALUES(address_id),slot_from=VALUES(slot_from),slot_to=VALUES(slot_to)`,
+              [...scope,place,addressId,from,to]);
+          }
+          await conn.commit();
+        } catch(error) {await conn.rollback();throw error;}
+        finally {conn.release();}
+      }
+      const [places]=await db.query(`SELECT d.place,d.address_id,d.slot_from,d.slot_to FROM cust_subscription_delivery d
+        JOIN cust_customer_addresses a ON a.id=d.address_id AND a.tenant_id=d.tenant_id AND a.customer_id=d.customer_id AND a.is_active=1
+        WHERE d.tenant_id=? AND d.store_id=? AND d.customer_id=?`,scope);
+      const data={places,intervals,schedule:Number(schedule?.revision || 0)};
+      if (req.method==='PUT') ordersEvents?.publish(tenant,0,'customer.delivery.changed',{customer_id:Number(customer.id),store_id:Number(store)});
+      res.set('Cache-Control','no-store').json({ok:true,data});
+    } catch(error) {
+      console.error('Subscription delivery',error);
+      res.status(500).json({ok:false,error:'SUBSCRIPTION_DELIVERY_ERROR'});
+    }
+  }
+
   // GET /api/public/me/addresses
   router.get('/me/addresses', async (req, res) => {
     try {
@@ -9249,32 +9340,10 @@ window.location.replace(${JSON.stringify(redirectUrl)});
 
       await conn.beginTransaction();
 
-      const [a] = await conn.query(
-        `SELECT id
-         FROM cust_customer_addresses
-         WHERE tenant_id=? AND customer_id=? AND id=? AND is_active=1
-         LIMIT 1`,
-        [tenantId, customer.id, addressId]
-      );
-      if (!a.length) {
+      if (!await setDefaultCustomerAddress(conn,tenantId,customer.id,addressId)) {
         await conn.rollback();
         return res.status(404).json({ ok: false, error: 'ADDRESS_NOT_FOUND' });
       }
-
-      await conn.query(
-        `UPDATE cust_customer_addresses
-         SET is_default=0
-         WHERE tenant_id=? AND customer_id=?`,
-        [tenantId, customer.id]
-      );
-
-      await conn.query(
-        `UPDATE cust_customer_addresses
-         SET is_default=1
-         WHERE tenant_id=? AND customer_id=? AND id=?`,
-        [tenantId, customer.id, addressId]
-      );
-
       await conn.commit();
       res.json({ ok: true });
     } catch (e) {
@@ -13859,10 +13928,42 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     }
   });
 
+  function subscriptionDay(menu, key) {
+    if (!menu) return null;
+    const date = new Date(key);
+    const weekday = d => (d.getUTCDay()+6)%7;
+    if (!menu.weekdays.includes(weekday(date))) return null;
+    if (menu.dayOverrides?.[key]) return menu.dayOverrides[key];
+    let index = date.getUTCDate()-1;
+    if (menu.mode === 'cycle') {
+      const start = new Date(menu.start);
+      const elapsed = (date-start)/86400000;
+      index = Math.floor(elapsed/7)*menu.weekdays.length
+        + menu.weekdays.filter(day => (day-weekday(start)+7)%7 < elapsed%7).length;
+    }
+    return menu.days[index % menu.days.length];
+  }
+
+  router.get('/shop/subscription-info', async (req,res) => {
+    try {
+      const tenantId=helpers.getTenantId(req), storeId=helpers.getStoreId(req);
+      const [[subscriptionStorefrontRow]]=await db.query(
+        subscriptionInfoSql, [tenantId,storeId]
+      );
+      res.set('Cache-Control','no-store').json({ok:true,data:{
+          versions:{info:Number(subscriptionStorefrontRow?.storefront_revision || 0)},
+          subscription_storefront: publicSubscriptionInfo(subscriptionStorefrontRow),
+      }});
+    } catch(error) {
+      console.error('Subscription info',error);
+      res.status(500).json({ok:false,error:'SUBSCRIPTION_INFO_ERROR'});
+    }
+  });
+
   router.get('/shop/subscription-calendar', async (req, res) => {
     try {
       const [[row]] = await db.query(`
-        SELECT m.menus_json, COALESCE(NULLIF(s.timezone,''), NULLIF(t.timezone,''), 'UTC') timezone
+        SELECT m.revision, m.menus_json, m.intervals_json, COALESCE(NULLIF(s.timezone,''), NULLIF(t.timezone,''), 'UTC') timezone
         FROM ten_tenants t JOIN ten_stores s ON s.tenant_id=t.id AND s.id=?
         LEFT JOIN mkt_subscription_menus m ON m.tenant_id=t.id AND m.store_id=s.id
         LEFT JOIN mkt_subscription_storefront_settings cfg ON cfg.tenant_id=t.id AND cfg.store_id=s.id
@@ -13870,21 +13971,132 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         [helpers.getStoreId(req), helpers.getTenantId(req)]);
       if (!row) return res.status(404).json({ ok:false, error:'SUBSCRIPTION_UNAVAILABLE' });
       const menus = Array.isArray(row.menus_json) ? row.menus_json : JSON.parse(row.menus_json ?? '[]');
-      const today = row.timezone.includes('/')
-        ? new Intl.DateTimeFormat('sv-SE', { timeZone:row.timezone }).format(new Date())
-        : helpers.utcToStoreDateTime(new Date(), row.timezone).slice(0,10);
+      const now = new Date();
+      const local = row.timezone.includes('/')
+        ? new Intl.DateTimeFormat('sv-SE', {timeZone:row.timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(now)
+          + ' ' + new Intl.DateTimeFormat('en-GB',{timeZone:row.timezone,hourCycle:'h23',timeStyle:'medium'}).format(now)
+        : helpers.utcToStoreDateTime(now, row.timezone);
+      const today = local.slice(0,10);
+      const detail = req.query.plan_id != null;
       const activeOn = key => menus.find(menu => menu.active && menu.start <= key && (!menu.end || menu.end >= key));
       const current = activeOn(today);
-      const date = new Date(today);
-      const dates = Array.from({ length:31 }, () => {
-        const key = date.toISOString().slice(0,10);
-        const available = !!activeOn(key)?.weekdays.includes((date.getUTCDay()+6)%7);
-        date.setUTCDate(date.getUTCDate()+1);
-        return { date:key, available };
+      const [rows] = await db.query(`SELECT id,storefront_revision,title,description,icon_url,delivery_count,delivery_interval_days,settings_json,
+        price_total,bonus_reward_type,bonus_reward_value,items_per_order,item_selection_mode ${detail?',items_json':''}
+        FROM mkt_subscription_plans WHERE tenant_id=? AND store_id=? AND is_active=1 ${detail?'AND id=?':''} ORDER BY sort_order,id`,
+        [helpers.getTenantId(req), helpers.getStoreId(req), ...(detail?[Number(req.query.plan_id)||0]:[])]);
+      const versions={schedule:Number(row.revision || 0)};
+      for (const plan of rows) versions['plan:'+plan.id]=Number(plan.storefront_revision);
+      const delta=!detail && req.query.day===today && Number(req.query.schedule)===versions.schedule;
+      const dayRevisions=new Set(String(req.query.days || '').split(','));
+      const known=delta ? new Set(String(req.query.known || '').split(',')) : null;
+      const plans = rows.flatMap(plan => {
+        if (known?.has(plan.id+':'+plan.storefront_revision)) return [];
+        const settings = typeof plan.settings_json === 'string' ? JSON.parse(plan.settings_json) : plan.settings_json;
+        const mode = settings?.subscription_mode;
+        if (!['lunch','ready','custom'].includes(mode)) return [];
+        return [{ id:plan.id, title:plan.title, description:plan.description, mode,
+          photo:settings.photos?.[0] || plan.icon_url, menuId:settings.menu_id,
+          flexible:settings.day_count_mode==='customer_select' && mode==='custom',
+          items:Number(plan.items_per_order), exact:plan.item_selection_mode==='exact',
+          special:!!settings.special_price, price:Number(plan.price_total), original:Number(settings.old_price_total || 0),
+          discountType:settings.discount_reward_type, discount:Number(settings.discount_reward_value || 0),
+          bonusType:plan.bonus_reward_type, bonus:Number(plan.bonus_reward_value || 0),
+          count:Number(plan.delivery_count), interval:Number(plan.delivery_interval_days) || 1 }];
+      });
+      const schedule = new Map();
+      const start = Date.parse(today);
+      const end = new Date(start);
+      const dayOfMonth = end.getUTCDate();
+      end.setUTCMonth(end.getUTCMonth()+3,0);
+      end.setUTCDate(Math.min(dayOfMonth,end.getUTCDate()));
+      const horizon = (end.getTime()-start)/86400000+1;
+      function mealContents(source) {
+        const items = source.map(item => ({
+          id:Number(item.product_id || item.id), title:item.title || item.name, variant:item.variant_label,
+          variant_group_id:item.variant_group_id, variant_value_index:item.variant_value_index,
+          option_item_ids:item.option_item_ids,
+          option_items:safeJsonArray(item.option_items || item.options).map(o=>({
+            id:o.id,title:o.title || o.name,variant_label:o.variant_label,
+            qty:o.qty ?? o.quantity,target_product_id:o.target_product_id || o.product_id,
+            is_packaging:o.is_packaging,variant_group_id:o.variant_group_id,variant_value_index:o.variant_value_index
+          })),
+          ingredients:safeJsonArray(item.ingredients).map(i=>({ingredient_id:i.ingredient_id || i.product_id,qty:i.qty ?? i.quantity,quantity:i.quantity ?? i.qty})),
+          photo:item.photo || item.photos?.[0], qty:Math.max(1,Number(item.qty || 1)),
+          price:item.price != null && Number.isFinite(Number(item.price)) ? Number(item.price) : null
+        }));
+        const total = items.length && items.every(item => item.price !== null)
+          ? Math.round(items.reduce((sum,item) => sum + item.price*item.qty,0)*100)/100 : null;
+        return {items,total,available:items.length>0};
+      }
+      const dateAt = offset => new Date(start + offset*86400000).toISOString().slice(0,10);
+      function readDay(offset) {
+        if (schedule.has(offset)) return schedule.get(offset);
+        const date = dateAt(offset);
+        const menu = activeOn(date);
+        const day = subscriptionDay(menu,date);
+        const result = {date,menuId:menu?.id,...mealContents(day?.items || [])};
+        schedule.set(offset,result);
+        return result;
+      }
+      const matches = (plan,day) => plan.menuId === 'active' || plan.menuId === day.menuId;
+      function quote(plan,offset,deliveries) {
+        let total = 0, count = 0;
+        const first = offset;
+        while (count < plan.count) {
+          if (offset>=horizon) return null;
+          const day = readDay(offset);
+          if (!matches(plan,day) || !day.menuId) return null;
+          if (!day.available) { offset++; continue; }
+          if (day.total === null) return null;
+          if (deliveries) deliveries.push({...day,photo:activeOn(day.date)?.photo_square || plan.photo});
+          total += day.total;
+          count++;
+          if (count < plan.count) offset += plan.interval;
+        }
+        const original = Math.round(total*100)/100;
+        let price = original;
+        if (plan.special) price = plan.price;
+        else if (plan.discountType==='fixed') price = Math.max(0,original-plan.discount);
+        else if (plan.discountType==='percent') price = original*(100-Math.min(100,plan.discount))/100;
+        return { id:plan.id, days:offset-first+1, original, total:Math.round(price*100)/100 };
+      }
+      if (detail) {
+        const plan = plans[0];
+        const offset = (Date.parse(req.query.date)-start)/86400000;
+        if (!plan || !Number.isInteger(offset) || offset<0 || offset>=horizon) return res.status(404).json({ok:false,error:'PLAN_UNAVAILABLE'});
+        const deliveries = [];
+        let offer = {total:plan.price,original:plan.original};
+        if (plan.mode==='lunch') {
+          offer = readDay(offset).available && quote(plan,offset,deliveries);
+          if (!offer) return res.status(409).json({ok:false,error:'MENU_UNAVAILABLE'});
+        } else {
+          const byDay = new Map();
+          if (plan.mode==='ready') for (const item of safeJsonArray(rows[0].items_json)) {
+            const key = Number(item.day_index || item.day || 1);
+            if (!byDay.has(key)) byDay.set(key,[]);
+            byDay.get(key).push(item);
+          }
+          for (let i=0;i<plan.count;i++) deliveries.push({
+            date:dateAt(offset+i*plan.interval),photo:plan.photo,...mealContents(byDay.get(i+1)||[])
+          });
+        }
+        const intervals = Array.isArray(row.intervals_json) ? row.intervals_json : JSON.parse(row.intervals_json ?? '[]');
+        const choices = Array.from({length:horizon},(_,i)=>plan.mode==='lunch' ? readDay(i) : {date:dateAt(i)})
+          .filter(day=>plan.mode!=='lunch' || (day.available && day.total!==null && matches(plan,day)))
+          .map(day=>({...day,photo:plan.mode==='lunch' ? activeOn(day.date)?.photo_square || plan.photo : plan.photo}));
+        return res.set('Cache-Control','no-store').json({ok:true,data:{plan,offer,deliveries,intervals,local,choices,versions}});
+      }
+      const dates = Array.from({ length:horizon }, (_,offset) => {
+        const day = readDay(offset);
+        const offers = day.available ? plans.filter(plan => plan.mode==='lunch' && matches(plan,day)).map(plan => quote(plan,offset)).filter(Boolean) : [];
+        if (delta) return {offers};
+        const revision=buildMobileCatalogRevision(day);
+        return dayRevisions.has(revision) ? {revision,offers} : {...day,revision,offers};
       });
       res.set('Cache-Control','no-store').json({ ok:true, data:{
+        local,versions,delta,order:rows.map(plan=>plan.id),
         menu: current ? { title:current.title, photo_square:current.photo_square, photo_wide:current.photo_wide } : null,
-        dates
+        dates, plans:plans.filter(plan => plan.mode!=='lunch' || dates.some(day => day.offers.some(offer => offer.id === plan.id)))
       } });
     } catch (error) {
       console.error('Read subscription calendar failed', error);

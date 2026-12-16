@@ -186,6 +186,7 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
   let editingItem = cartKey ? runtime.getCartItemByKey(cartKey) : null;
   const giftItem = editingItem || prefillItem;
   const isAutoAddGift = Number(giftItem?.auto_add) === 1 && Number(giftItem?.auto_add_group_id) > 0;
+  const mealPreview = readOnly === true && prefillItem?.subscriptionPreview === true;
   const isReadOnlyView = readOnly === true || isAutoAddGift || Number(giftItem?.is_gift_reward) === 1;
   if (!giftQuantity && isAutoAddGift && typeof runtime.getAutoAddGiftQuantityContext === 'function') {
     giftQuantity = runtime.getAutoAddGiftQuantityContext(product.id, giftItem.auto_add_group_id, cartKey);
@@ -519,7 +520,7 @@ optionGroups.forEach((group) => {
     refreshPreorderUi();
     if (!actionBtnRef) return;
     if (isReadOnlyView) {
-      actionBtnRef.textContent = '\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c';
+      actionBtnRef.textContent = mealPreview ? 'Назад' : '\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c';
       actionBtnRef.disabled = false;
       return;
     }
@@ -1204,7 +1205,7 @@ optionGroups.forEach((group) => {
       },
       canSelectVariantIndex: canUseDraftQtyWithVariantLocal,
       canDraftMutationApply: canDraftMutationApplyPreview,
-      qtyPill: configurationOnly || isSelectionMode ? null : qtyPill,
+      qtyPill: configurationOnly || isSelectionMode || mealPreview ? null : qtyPill,
       onQtyMinus,
       onQtyPlus,
       setDefaultVariantForOptionItem,
@@ -1514,7 +1515,7 @@ optionGroups.forEach((group) => {
     const favoriteRestricted = favoriteControl?.disabled === true;
     const syncFavoriteVisibility = () => {
       const token = runtime.getCustomerToken();
-      favoriteControl?.classList.toggle('hidden', !token || token.startsWith('g_') || favoriteRestricted);
+      favoriteControl?.classList.toggle('hidden', mealPreview || !token || token.startsWith('g_') || favoriteRestricted);
     };
     syncFavoriteVisibility();
     window.addEventListener('shop:customer-profile-changed', syncFavoriteVisibility);
@@ -1548,7 +1549,7 @@ optionGroups.forEach((group) => {
     heroMedia.querySelectorAll('.sp-media-pill.is-preorder, .shop-product-hero-discount-badge, .shop-product-hero-bogo-badge').forEach(badge => heroBadges.appendChild(badge));
     heroTools.appendChild(heroBadges);
     const configurationLabel = runtime.getCatalogMediaPillLabel(product, true, 0, { configurationOnly: true, showIngredientControls });
-    if (configurationLabel) {
+    if (configurationLabel && !mealPreview) {
       const cloud = document.createElement('button');
       cloud.type = 'button';
       cloud.className = 'shop-product-hero-configure';

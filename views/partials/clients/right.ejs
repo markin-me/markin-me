@@ -132,6 +132,7 @@
 
     <div id="subscriptionPlanEditorWrap" class="banner-settings-panel settings-right-panel-fixed-footer hidden subscription-plan-editor">
       <form id="subscriptionPlanForm" class="subscription-plan-form settings-panel-scroll">
+        <div id="planGallery" data-cover="photo_square"></div>
         <div class="bonus-tariff-settings-grid">
           <div class="bonus-tariff-settings-card">
             <div class="bonus-tariff-settings-body">
@@ -237,6 +238,10 @@
                   </span>
                 </label>
               </div>
+              <label class="switch hidden" id="planSpecialField">
+                <input type="checkbox" id="planSpecial" class="switch-input">
+                <span class="switch-ui"></span><span class="switch-text">Спеццена за весь план</span>
+              </label>
               <div class="subscription-price-fields" id="subscriptionPlanPriceRow">
                 <label class="subscription-inline-reward-field subscription-price-field">
                   <span>Цена</span>
@@ -251,10 +256,9 @@
                   </span>
                 </label>
               </div>
-              <section class="subscription-plan-section" id="subscriptionItemsSection">
-                <div class="subscription-plan-section-title">Товары подписки</div>
-                <div class="subscription-ready-items-empty" id="subscriptionItemsHint">Товары будут выбраны администратором из каталога.</div>
+              <section id="subscriptionItemsSection">
                 <div class="subscription-items-grid" id="subscriptionItemsGrid"></div>
+                <button class="btn hidden" id="planAddDay" type="button">+ Добавить день</button>
                 <button class="subscription-items-total" type="button" id="subscriptionItemsTotalBtn">Сумма товаров: 0 ₽</button>
               </section>
             </div>

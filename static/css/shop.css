@@ -18663,14 +18663,14 @@ body.page-shop:not(.page-kso) .shop-bonus-site-menu-item:active .shop-bonus-site
   position:absolute;right:-2px;top:-2px;background:var(--shop-accent,#ff6b18);color:white;
   border-radius:50%;font-size:12px;font-weight:700;min-width:19px;line-height:19px;
 }
-.bonus-history-menu{
+.bonus-history-menu,.meal-offer-details{
   position:fixed;inset:auto;margin:0;width:min(264px,calc(100vw - 32px));max-height:70dvh;
   box-sizing:border-box;overflow:auto;border:1px solid #1720300a;border-radius:24px;
   padding:8px;background:var(--color-surface,#fff);color:var(--color-text);box-shadow:0 12px 44px #17203026,0 2px 6px #1720300c;
   transform-origin:top right;
 }
 @media(prefers-reduced-motion:no-preference){
-  .bonus-history-menu:popover-open{animation:bonus-filter-in .16s ease-out}
+  :is(.bonus-history-menu,.meal-offer-details):popover-open{animation:bonus-filter-in .16s ease-out}
 }
 @keyframes bonus-filter-in{from{opacity:0;transform:translateY(-5px) scale(.96)}}
 .bonus-history-menu button{
@@ -30711,6 +30711,7 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
 .shop-product-immersive > :is(.shop-details-page-header,.app-modal-header) button i{color:inherit}
 .shop-product-immersive :is(#shopDetailsPageBackBtn,#shopSheetBackBtn){grid-column:1;grid-row:1}
 .shop-product-immersive :is(#shopDetailsPageFavoriteBtn,#shopSheetFavBtn){grid-column:3;grid-row:1;justify-self:end}
+.shop-product-immersive:has(.subscription-plan-detail,.subscription-plan-step) :is(#shopDetailsPageFavoriteBtn,#shopSheetFavBtn){display:none}
 .shop-product-immersive .shop-pd-footer,
 body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) #shopDetailsPage.shop-product-immersive > .shop-mobile-product-actions{
   position:absolute;
@@ -31057,13 +31058,13 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   background: transparent;
   overscroll-behavior: contain;
 }
-.shop-combo-presentation-content .shop-combo-detail-title{
+:is(.shop-combo-presentation-content,.plan-heading) .shop-combo-detail-title{
   margin: 0;
   text-align: center;
   font-size: 28px;
   line-height: 1.15;
 }
-.shop-combo-presentation-content .shop-combo-detail-caption{text-align:center;margin:0}
+:is(.shop-combo-presentation-content,.plan-heading) .shop-combo-detail-caption{text-align:center;margin:0}
 .shop-combo-presentation-content .shop-combo-list{gap:12px}
 .shop-combo-presentation-content .shop-combo-row{
   display: grid;
@@ -31147,6 +31148,8 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   gap: 1px;
   overflow: visible;
 }
+.plan-dishes.meal-cards .shop-combo-picker-row,
+.subscription-calendar-panel .meal-cards .shop-combo-picker-row,
 .page-clients .meal-cards .shop-combo-picker-row,
 body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) :is(#appModal,#shopDetailsPage) .shop-combo-presentation-content .shop-combo-detail--picker .shop-combo-picker-row{
   --color-text: #fff;
@@ -31164,6 +31167,7 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   color: #fff;
   box-shadow: none;
 }
+.plan-dishes.meal-cards .shop-combo-picker-row.is-selected,
 .page-clients .meal-cards .shop-combo-picker-row.is-selected,
 body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) :is(#appModal,#shopDetailsPage) .shop-combo-presentation-content .shop-combo-detail--picker .shop-combo-picker-row.is-selected{
   --color-text: #1f2937;
@@ -31236,7 +31240,7 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   background: #a79883;
 }
 
-.shop-combo-presentation-content .shop-combo-main-discount{
+:is(.shop-combo-presentation-content,.plan-heading) .shop-combo-main-discount{
   position: static;
   justify-self: center;
   min-height: 44px;
@@ -31322,17 +31326,33 @@ html.shop-ios-standalone body.page-shop:has(> #shopBonusProgramPage[data-bonus-p
 }
 #shopBonusProgramPage[data-bonus-program-screen="my-subscription"] > .shop-bonus-program-page-header{
   position:absolute;
-  inset:calc(12px + env(safe-area-inset-top,0px)) auto auto calc(var(--shop-catalog-edge,0px) + 12px + env(safe-area-inset-left,0px));
+  inset:0 var(--shop-catalog-edge,0px) auto;
   z-index:1;
-  display:block;
-  min-height:0;
-  padding:0;
+  display:grid;
+  grid-template-columns:44px minmax(0,1fr) 44px;
+  align-items:center;
+  pointer-events:none;
+  box-sizing:border-box;
+  height:auto;
+  min-height:calc(68px + env(safe-area-inset-top,0px));
+  border-radius:0;
+  padding:calc(12px + env(safe-area-inset-top,0px)) calc(12px + env(safe-area-inset-right,0px)) 12px calc(12px + env(safe-area-inset-left,0px));
   border:none;
   background:none;
   box-shadow:none;
 }
-#shopBonusProgramPage[data-bonus-program-screen="my-subscription"] h1{display:none}
+#shopBonusProgramPage[data-bonus-program-screen="my-subscription"] h1{
+  opacity:0;font-size:18px;text-align:center;margin:0;
+}
+#shopBonusProgramPage[data-bonus-program-screen="my-subscription"].subscription-scrolled > .shop-bonus-program-page-header{
+  background:var(--color-surface);pointer-events:auto;
+}
+#shopBonusProgramPage[data-bonus-program-screen="my-subscription"].subscription-scrolled h1{opacity:1}
+@media(prefers-reduced-motion:no-preference){
+  #shopBonusProgramPage[data-bonus-program-screen="my-subscription"] :is(.shop-bonus-program-page-header,h1){transition:opacity .2s,background-color .2s}
+}
 #shopBonusProgramPage[data-bonus-program-screen="my-subscription"] [data-bonus-program-page-back]{
+  pointer-events:auto;
   width:44px;
   height:44px;
   border:0;
@@ -31352,6 +31372,9 @@ html.shop-ios-standalone body.page-shop:has(> #shopBonusProgramPage[data-bonus-p
   background:var(--color-surface);
 }
 #shopBonusProgramPage [data-subscription-view] > picture:not([hidden]){
+  position:sticky;
+  top:0;
+  pointer-events:none;
   display:block;
   aspect-ratio:21/9;
 }
@@ -31364,36 +31387,419 @@ html.shop-ios-standalone body.page-shop:has(> #shopBonusProgramPage[data-bonus-p
 @media(max-width:768px){
   #shopBonusProgramPage [data-subscription-view] > picture:not([hidden]){aspect-ratio:1}
 }
-.subscription-calendar-panel{
+.page-shop:has(#appModal.shop-product-immersive) #shopBonusProgramPage[data-bonus-program-screen="my-subscription"]:not(.hidden){z-index:70}
+body.page-shop:not(.page-kso) .shop-product-immersive:has(.subscription-plan-detail,.plan-check) > :is(.shop-details-page-header,.app-modal-header){
+  box-sizing:border-box;
+  height:calc(68px + var(--product-safe-top));
+  min-height:calc(68px + var(--product-safe-top));
+  padding:calc(12px + var(--product-safe-top)) 12px 12px;
+  background:rgba(255,255,255,var(--product-header-progress));
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+body.page-shop .shop-product-immersive:has(.plan-check) > :is(.shop-details-page-header,.app-modal-header){--product-header-progress:1}
+body.page-shop .shop-product-immersive:has(.subscription-plan-detail,.plan-check) > :is(.shop-details-page-header,.app-modal-header) :is(.shop-details-page-header-title,.app-modal-title){
+  display:block;
+  opacity:var(--product-header-progress);
+  color:#1f2937;
+}
+.subscription-plan-detail,.subscription-plan-step{
+  --color-surface:#fff;
+  --color-surface-2:#f2f3f5;
+  --color-text:#1f2937;
+  --color-text-muted:#626978;
+  --color-border:#e5e7eb;
+  color:var(--color-text);
+  background:var(--color-surface-2);
+  height:100%;
+  min-height:0;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  box-sizing:border-box;
+  display:flex;
+  flex-direction:column;
+}
+:is(.subscription-plan-detail,.subscription-plan-step)>*{flex:none}
+.subscription-plan-detail .plan-hero{position:sticky;top:0;width:100%;height:auto;aspect-ratio:1;object-fit:cover;display:block}
+.subscription-plan-detail .plan-body{
+  min-height:100%;box-sizing:border-box;z-index:1;
+  background:var(--color-surface-2);
   position:relative;
-  padding:24px 16px calc(24px + env(safe-area-inset-bottom,0px));
-  border-radius:28px 28px 0 0;
-  background:var(--color-surface);
+  border-radius:30px 30px 0 0;
+  margin-top:-28px;
+  padding:20px 12px 12px;
+}
+.subscription-plan-step h1{font-size:23px;line-height:1.2;text-align:center;margin:6px 0 14px;overflow-wrap:anywhere}
+.plan-heading{display:grid;gap:16px;justify-items:center;margin-bottom:16px;overflow-wrap:anywhere;text-align:center}
+.plan-heading .shop-combo-detail-caption{white-space:pre-line}
+.plan-heading .shop-combo-detail-caption:empty{display:none}
+.plan-draft-notice{padding:12px 14px;margin-bottom:12px;border-radius:var(--radius-lg,16px);background:#fff2df;color:#804310;font-size:14px;white-space:pre-line}
+.plan-place-row{
+  display:grid;align-items:center;gap:8px;
+  grid-template-columns:minmax(0,1fr) clamp(124px,34vw,154px);
+}
+.plan-month,.plan-summary,.plan-review{background:var(--color-surface,#fff);border-radius:26px;padding:14px}
+.plan-month{margin:0 -12px 12px;padding:12px 6px;container-type:inline-size}
+@media(min-width:769px){
+  .subscription-plan-detail .plan-month{padding-inline:12px}
+}
+.plan-month-nav{display:grid;grid-template-columns:36px 1fr 36px;align-items:center;text-align:center;padding:0 6px 10px;font-size:17px}
+.plan-month-nav strong:first-letter{text-transform:uppercase}
+.plan-month button{display:grid;place-items:center;padding:0;border:0;color:inherit;background:transparent;cursor:pointer;font:inherit}
+.plan-month button:disabled{opacity:.32;cursor:default}
+.plan-month .plan-month-nav button{width:36px;height:36px;border-radius:50%;font-size:24px;line-height:1}
+.plan-month-nav button:enabled:hover{background:var(--color-surface-2,#f2f3f5)}
+body.shop-plan-address-active #shopBonusProgramPage[data-bonus-program-screen="my-subscription"]{visibility:hidden}
+.plan-destination-title{display:flex;align-items:center;justify-content:center;font-weight:800;margin:0 0 8px}
+:is(.plan-month,.plan-check) .plan-help{width:36px;height:36px;display:grid;place-items:center;color:var(--color-text-muted);border:0;background:transparent;cursor:pointer;border-radius:50%}
+.plan-help svg{width:20px;height:20px}
+.plan-modes{display:grid;grid-template-columns:1fr 1.25fr 1.85fr;padding:4px;gap:2px;border-radius:999px;background:var(--color-surface-2)}
+.plan-modes button{display:flex;justify-content:center;gap:clamp(2px,1cqw,6px);min-height:42px;padding:0 2px;border-radius:999px;font-size:clamp(11px,3.35cqw,14px);white-space:nowrap;font-weight:700;line-height:1.1;transition:background-color .18s,color .18s}
+.plan-modes button[aria-pressed=true]{background:#388118;color:white}
+.plan-modes svg{width:clamp(14px,4.5cqw,19px);height:auto}
+.plan-modes small{display:grid;place-items:center;border-radius:999px;background:#ffffffcf;color:var(--color-text);font-size:.9em;font-weight:800;min-width:1.65em;height:1.65em;font-variant-numeric:tabular-nums}
+.plan-modes [aria-pressed=true] small{background:#ffffff38;color:inherit}
+.plan-guide{position:fixed;inset:0;overscroll-behavior:contain;padding-top:env(safe-area-inset-top,0px);color:#1f2937}
+.plan-guide section{position:absolute;transform:translateX(-50%);box-sizing:border-box;display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center;overflow:auto;overscroll-behavior:contain;background:#fff;border-radius:30px;padding:14px 18px 18px;box-shadow:0 10px 40px #0f172a26}
+.plan-guide strong,.plan-guide p{grid-column:1/-1}
+.plan-guide strong{font-size:19px;font-weight:850;line-height:1.2}
+.plan-guide p{font-size:14px;color:#515b6b;line-height:1.4;margin:0 0 6px}
+.plan-guide-progress{display:flex;gap:5px}
+.plan-guide-progress>*{height:7px;width:7px;border-radius:999px;background:#dfe3e8}
+.plan-guide-progress b{width:20px;background:#388118}
+.plan-guide button{border-radius:999px;height:44px;font-size:14px;padding:0 8px}
+.plan-guide button:not(.shop-checkout-btn){border:0;background:#f2f3f5;color:inherit;font-weight:700;cursor:pointer}
+.plan-guide button[aria-label]{width:34px;height:34px;justify-self:end;font-size:21px;line-height:1}
+.is-guided .plan-dates button{height:var(--guide-cell,42px);grid-template-rows:1fr 1fr;gap:0;font-size:14px}
+.is-guided .plan-dates button span,.is-guided .plan-dates svg{height:14px}
+.subscription-plan-detail.is-guided .plan-body{padding-bottom:30vh}
+.is-guided .plan-mode-info{min-height:32px}
+.plan-guide:not(.is-ready) section{opacity:0;pointer-events:none}
+@media(prefers-reduced-motion:no-preference){
+  .plan-guide.is-ready section{animation:planGuideIn .2s .23s cubic-bezier(.2,.9,.25,1) both}
+  @keyframes planGuideIn{from{opacity:0;translate:0 12px}to{opacity:1;translate:0 0}}
+}
+.plan-mode-info{display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;min-height:58px;padding:4px 8px;color:var(--color-text-muted);font-size:13px;line-height:1.35}
+.plan-mode-info button:not([hidden]){font-weight:700;color:#317513;min-height:30px}
+.plan-mode-info button[hidden]{display:none}
+.plan-selected-count{text-align:center;font-weight:850;font-size:clamp(19px,5.5cqw,24px);margin:6px 0 8px}
+.plan-dates{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:clamp(2px,1cqw,5px);text-align:center}
+.plan-dates>span{font-size:12px;font-weight:600;color:var(--color-text-muted);padding:4px 0}
+.plan-dates>div{min-width:0}
+.plan-dates button{width:100%;height:58px;grid-template-rows:24px 18px;align-content:center;gap:2px;border-radius:clamp(10px,3.7cqw,18px);font-weight:800;font-size:clamp(16px,4.6cqw,21px);background:var(--color-surface-2,#f2f3f5)}
+.plan-dates button span{display:grid;place-items:center;height:18px;font-weight:500;color:var(--color-text-muted)}
+.plan-dates [data-mode=home] button{background:#e8f6dc;color:#286207;box-shadow:inset 0 0 0 1.5px #4d9324}
+.plan-dates [data-mode=work] button{background:#e8f0ff;color:#204e9f;box-shadow:inset 0 0 0 1.5px #6795dc}
+.plan-dates [data-mode=later] button{background:#fff2df;color:#9b4809;box-shadow:inset 0 0 0 1.5px #f5a356}
+.plan-dates [data-mode=custom] button{background:#eeeaff;color:#563e99;box-shadow:inset 0 0 0 1.5px #9988ce}
+.plan-dates button[aria-pressed=true] span{color:inherit}
+.plan-dates svg{width:clamp(14px,4.2cqw,19px);height:auto}
+.plan-dates button:enabled:not([aria-pressed=true]):hover{background-color:#438d0b24}
+.plan-dates button:focus-visible{outline:2px solid var(--color-primary);outline-offset:-3px}
+.plan-summary:not([hidden]),.plan-review{display:grid;gap:10px;font-size:14px}
+.plan-summary{margin-top:12px}
+.plan-summary .shop-order-summary-row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.plan-summary .shop-order-summary-total-row{border-top:1px dashed var(--color-border);padding-top:14px;font-weight:850;font-size:19px}
+.plan-summary .plan-saving{color:#307909}
+.plan-summary .shop-checkout-bonus-row .shop-order-summary-value{color:var(--color-primary)}
+.plan-review div{display:flex;align-items:center;gap:8px}
+.plan-review svg{width:18px;height:18px;color:#387913;flex:none}
+.plan-review p{margin:0;color:var(--color-text-muted)}
+.subscription-plan-detail>footer .shop-checkout-btn,.subscription-plan-step:is(.plan-check,.plan-review-step)>footer .shop-checkout-btn,.plan-guide .shop-checkout-btn{background:linear-gradient(155deg,#438d0b,#205909);border-color:transparent;color:white}
+.subscription-plan-detail>footer .shop-checkout-btn:disabled{opacity:.55}
+.plan-places{display:grid;gap:8px;padding:0 0 14px;margin-bottom:4px;border-bottom:1px solid var(--color-border)}
+.plan-place-row{grid-template-columns:84px minmax(0,1fr) clamp(120px,31vw,144px)}
+.plan-place-row strong{display:flex;align-items:center;gap:5px;font-size:13px}
+.plan-place-row svg{width:19px;height:19px;flex:none;color:var(--color-primary)}
+.plan-place-row select.control{
+  box-sizing:border-box;min-width:0;width:100%;height:42px;border-radius:16px;
+  border:0;background-color:var(--color-surface-2,#f2f3f5);color:var(--color-text);
+  appearance:auto;font:inherit;font-size:13px;padding:0 6px;text-overflow:ellipsis;
+}
+.plan-places small:empty{display:none}
+@media(max-width:420px){
+  .plan-place-row{grid-template-columns:52px minmax(0,1fr) 118px;gap:5px}
+  .plan-place-row strong{flex-direction:column;gap:2px;font-size:11px}
+  .plan-place-row select.control{font-size:12px;padding:0 3px}
+}
+.plan-days-list{display:grid;gap:12px}
+.plan-days-list .plan-day{
+  display:grid;position:relative;isolation:isolate;overflow:hidden;
+  grid-template-columns:minmax(0,1fr) auto;
+  gap:6px;border-radius:30px;border:0;padding:10px 14px;align-items:center;background:#fff;
+}
+.plan-day .plan-day-bg{
+  position:absolute;inset:-12%;width:124%;height:124%;object-fit:cover;
+  filter:blur(18px);opacity:.14;pointer-events:none;z-index:-1;
+}
+.plan-day .shop-combo-detail-card__body{
+  grid-column:1/-1;gap:4px;color:#1f2937;padding-bottom:7px;border-bottom:1px solid rgb(31 41 55 / 12%);
+}
+.plan-day-title{display:flex;align-items:center;gap:8px;width:100%}
+.plan-review>strong,.plan-day-title strong{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:17px;flex:1}
+:is(.plan-day,.plan-review) strong>span{font-size:14px;font-weight:700}
+.plan-check .plan-options h2{display:flex;align-items:center;justify-content:center}
+.plan-check [role=status]:not(:empty){padding:4px 0 10px;font-size:14px}
+.plan-day button,.plan-options>button{
+  border:none;border-radius:16px;background:var(--color-surface-2);color:var(--color-text);
+  cursor:pointer;min-height:40px;font:inherit;font-size:13px;overflow-wrap:anywhere;padding:6px 10px;
+}
+.plan-day :is(.plan-address,.plan-time){background:rgb(255 255 255 / 72%);display:flex;gap:7px;align-items:center;text-align:left}
+.plan-day .plan-time[hidden]{display:none}
+.plan-day .plan-address:disabled{cursor:default;opacity:1;padding:0;min-height:0;background:none;color:inherit;line-height:1.4}
+.plan-day .plan-address:disabled::after{content:none}
+.plan-day .plan-day-edit{flex:none;display:grid;place-items:center;width:36px;height:36px;min-height:36px;padding:0;border-radius:50%;background:rgb(255 255 255 / 80%);color:#515b6b}
+.plan-day .plan-day-edit[aria-expanded=true]{background:#388118;color:#fff}
+.plan-day button svg,.meal-sheet h2 svg{width:18px;height:18px;flex:none;color:var(--color-primary);vertical-align:middle}
+.plan-day .plan-thumbs.is-empty{background:var(--color-primary);color:white}
+.subscription-plan-detail .plan-body:first-child{margin-top:calc(54px + env(safe-area-inset-top,0px))}
+.plan-day :is(.plan-address,.plan-time)::after,.plan-thumbs::after{content:"›";font-size:19px;margin-left:auto}
+.plan-day .plan-thumbs{grid-column:1;grid-row:2;justify-self:start;display:flex;align-items:center;gap:4px;font-weight:700;max-width:100%}
+.plan-thumbs img{width:clamp(28px,8vw,40px);aspect-ratio:1;border:2px solid #fff;object-fit:cover;border-radius:50%}
+.plan-thumbs img+img{margin-left:-16px}
+.plan-day>b{grid-column:2;grid-row:2;justify-self:end}
+.plan-options>button{background:white}
+:is(.subscription-plan-detail,.subscription-plan-step)>footer{
+  position:sticky;bottom:0;z-index:3;margin-top:auto;background:var(--color-surface-2);
+  padding:10px 12px calc(12px + env(safe-area-inset-bottom,0px));text-align:center;
+}
+:is(.subscription-plan-detail,.subscription-plan-step) .shop-checkout-btn{width:100%;gap:8px;min-height:50px}
+.subscription-plan-detail [role=status]:not(:empty){padding:4px 0 10px;font-size:14px}
+.subscription-plan-step,.subscription-plan-detail .plan-message,.subscription-plan-detail.plan-message{
+  padding-top:calc(78px + env(safe-area-inset-top,0px));
+  text-align:center;
+}
+.subscription-plan-step .plan-options{display:grid;gap:8px;padding:0 12px 16px;text-align:left}
+.subscription-plan-step .plan-options>button{font-size:16px;min-height:50px}
+.plan-options [aria-pressed=true]{outline:2px solid var(--color-primary)}
+.subscription-plan-step .plan-options{grid-template-columns:minmax(0,1fr)}
+.subscription-plan-step .plan-options.shop-checkout-selection-sheet--date{grid-template-rows:auto;overflow:visible}
+.subscription-plan-step .plan-options h2{margin:12px 0 0;font-size:18px}
+body.page-shop .subscription-plan-step .shop-category-subcategory-row{display:block!important;position:static;margin:0;min-width:0}
+.subscription-plan-step .plan-dishes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 1px}
+.plan-dishes .cart-title{display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;white-space:normal;color:inherit}
+:is(.subscription-plan-step,.subscription-calendar-panel) .meal-cards .shop-combo-picker-row{
+  position:relative;cursor:pointer
+}
+.plan-dishes .shop-combo-picker-row>.plan-dish-remove{
+  position:absolute;top:2px;right:2px;display:grid;place-items:center;width:36px;height:36px;
+  appearance:none;padding:0;border:0;background:transparent;box-shadow:none;color:#1f2937;cursor:pointer;
+}
+.plan-dish-remove svg{width:20px;height:20px;stroke-width:2.4;filter:drop-shadow(0 0 2px #fff)}
+:is(.subscription-plan-step,.subscription-calendar-panel) .meal-cards .shop-combo-picker-mid{
+  gap:3px;padding:5px 4px 6px;color:inherit;align-self:stretch
+}
+:is(.subscription-plan-step,.subscription-calendar-panel) .meal-cards .cart-sub{
+  display:block;margin:0;font-size:11px;line-height:1.15;color:inherit;white-space:pre;overflow:hidden;text-overflow:ellipsis;opacity:.9
+}
+:is(.subscription-plan-step,.subscription-calendar-panel) .meal-cards .shop-combo-candidate-price{margin-top:auto;color:inherit}
+
+.plan-dishes .shop-combo-picker-row.is-selected{outline:2px solid var(--color-primary);outline-offset:-2px}
+
+.subscription-calendar-panel{
+  min-height:100dvh;
+  box-sizing:border-box;
+  --meal-gap:clamp(6px,1vw,12px);
+  --meal-pad:clamp(10px,2.3vw,24px);
+  --meal-tab:max(98px,calc((100% - 6 * var(--meal-gap)) / 7));
+  position:relative;
+  background:var(--color-surface-2);
+  padding:8px 8px calc(8px + env(safe-area-inset-bottom,0px));
+  border-radius:30px 30px 0 0;
+  overflow:clip;
 }
 picture:not([hidden]) + .subscription-calendar-panel{margin-top:-28px}
 picture[hidden] + .subscription-calendar-panel{padding-top:calc(76px + env(safe-area-inset-top,0px))}
 .subscription-calendar{
   display:flex;
-  gap:8px;
+  position:relative;
+  gap:var(--meal-gap);
   overflow-x:auto;
-  padding-bottom:10px;
-  scrollbar-width:thin;
+  scrollbar-width:none;
+  overscroll-behavior-x:contain;
+  height:clamp(132px,16vw,164px);
 }
-.subscription-calendar button{
-  flex:0 0 54px;
-  padding:10px 0;
-  border:1px solid transparent;
-  border-radius:16px;
-  background:var(--color-surface-2);
+.subscription-calendar [role=tab]{
+  position:relative;
+  flex:0 0 var(--meal-tab);
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:4px;
+  padding:0;
+  border:0;
+  border-radius:30px;
+  margin:0 0 12px;
   color:var(--color-text);
   font:inherit;
-  font-size:13px;
+  font-weight:600;
+  background:color-mix(in srgb,var(--color-surface) 65%,transparent);
+  transition:background .24s;
   cursor:pointer;
+  outline-offset:-3px;
 }
-.subscription-calendar strong{display:block;margin-top:4px;font-size:18px}
-.subscription-calendar button:disabled{opacity:.45;cursor:default}
-.subscription-calendar [aria-current]{border-color:var(--color-primary)}
-.subscription-calendar [aria-pressed="true"]{background:var(--color-primary);color:white}
+.subscription-calendar [role=tab]:disabled{opacity:.45;cursor:default}
+.subscription-calendar strong{font-size:clamp(22px,3vw,30px);line-height:1.1}
+.subscription-calendar small{
+  display:flex;
+  align-items:center;
+  margin-top:6px;
+  border-radius:30px;
+  background:var(--color-surface);
+  font-size:14px;
+  padding-right:6px;
+  height:30px;
+}
+.subscription-calendar img{
+  width:clamp(32px,4.4vw,44px);
+  aspect-ratio:1;
+  object-fit:cover;
+  border:2px solid var(--color-surface);
+  border-radius:50%;
+  margin-right:4px;
+}
+.subscription-calendar img+img{margin-left:-15px}
+.subscription-calendar :is(span,strong,small){transition:transform .24s,opacity .24s,color .24s}
+.subscription-calendar [aria-selected=true]{background:transparent}
+.subscription-calendar [aria-selected=true] span{color:var(--color-primary);transform:scale(1.25)}
+.subscription-calendar [aria-selected=true] strong{transform:translateY(16px) scale(1.75)}
+.subscription-calendar [aria-selected=true] small{opacity:0;transform:scale(.7)}
+.meal-tab-shape{
+  position:absolute;
+  inset:0 auto 0 0;
+  width:var(--meal-tab);
+  background:var(--color-surface);
+  border-radius:30px 30px 0 0;
+  transform:translateX(calc(var(--index) * (100% + var(--meal-gap))));
+  transition:transform .24s ease-in-out;
+  pointer-events:none;
+}
+.meal-tab-shape::before,.meal-tab-shape::after{
+  content:"";
+  position:absolute;
+  bottom:0;
+  width:30px;
+  height:30px;
+  background:radial-gradient(circle at var(--corner) top,transparent 29px,var(--color-surface) 30px);
+}
+.meal-tab-shape::before{right:100%;--corner:left}
+.meal-tab-shape::after{left:100%;--corner:right}
+.meal-tab-shape.is-last::after{display:none}
+.meal-sheet{
+  position:relative;
+  padding:var(--meal-pad);
+  background:var(--color-surface);
+  border-radius:30px;
+  min-width:0;
+}
+.meal-sheet{transition:border-radius .24s}
+.meal-sheet.at-left{border-top-left-radius:0}
+.meal-sheet.at-right{border-top-right-radius:0}
+.meal-plan-section{min-width:0;margin:20px 0 8px}
+.subscription-calendar-panel h2{
+  margin:6px 0 18px;
+  font-size:clamp(15px,2.4vw,24px);
+  font-weight:800;
+  line-height:1.3;
+}
+.meal-sheet h2 i{margin-right:6px;color:var(--color-primary)}
+.meal-arrows{position:absolute;right:var(--meal-pad);top:var(--meal-pad);display:flex;gap:8px;z-index:1}
+.meal-arrows button{
+  width:36px;height:36px;border:none;border-radius:50%;
+  color:var(--color-text);background:var(--color-surface-2);cursor:pointer;
+}
+.meal-arrows button:disabled{opacity:.4;cursor:default}
+.meal-products,.meal-plans,.meal-cost{display:grid;gap:var(--meal-gap);min-width:0}
+.meal-products{
+  grid-auto-flow:column;
+  grid-auto-columns:153px;
+  gap:1px;
+  overflow-x:auto;
+  overscroll-behavior-x:contain;
+  scrollbar-width:none;
+  scroll-snap-type:x proximity;
+}
+.meal-plans:not(:has(.sp-card)){display:block}
+.meal-plans .sp-media>.shop-bonus-site-menu-icon{position:absolute;inset:0;margin:auto}
+.meal-products .shop-combo-picker-row{cursor:pointer;scroll-snap-align:start}
+body.page-shop .shop-products-grid.meal-plans{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:768px){
+  body.page-shop .shop-products-grid.meal-plans{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+body.page-shop .meal-plans.shop-products-grid > .sp-card{container-type:inline-size;min-width:0;cursor:pointer}
+body.page-shop .meal-plans.shop-products-grid > .sp-card > .sp-info{
+  grid-template-columns:minmax(0,1fr);grid-template-rows:2.3em 44px 44px;
+  font-size:clamp(14px,7.6cqw,19px);padding:5cqw 4cqw 4cqw;gap:6px
+}
+body.page-shop .meal-plans.shop-products-grid .sp-card .sp-title{font-size:inherit;line-height:1.15;font-weight:800}
+.meal-plans .sp-info svg{width:1.25em;height:1.25em;flex:none}
+body.page-shop .meal-plans.shop-products-grid .sp-card .sp-bottom{align-items:center;justify-content:space-between;gap:3px}
+.meal-plans .sp-bottom strong{font-size:clamp(18px,10cqw,26px);font-weight:900;line-height:1.05;color:#34810e}
+.meal-plans .plan-reward:not([hidden]){
+  display:flex;align-items:center;gap:4px;background:#effbdc;color:#185609;border-radius:13px;
+  padding:5px 6px;font-size:clamp(11px,6cqw,15px);font-weight:800;line-height:1.15;white-space:nowrap
+}
+.meal-plans .plan-reward small{display:block;font-weight:500}
+.meal-plans .plan-reward .bonus-coin-icon{display:inline-block}
+:is(.meal-plans,.meal-offer-details) .plan-enroll{
+  position:relative;overflow:hidden;display:flex;align-items:center;justify-content:space-evenly;gap:3px;
+  width:100%;padding:0 5px;border:0;border-radius:24px;cursor:pointer;color:white;
+  background:linear-gradient(155deg,#438d0b,#205909);font:inherit;font-size:clamp(12px,6.4cqw,16px);font-weight:750;line-height:1.1
+}
+:is(.meal-plans,.meal-offer-details) .plan-enroll:hover{filter:brightness(1.09)}
+.meal-plans .plan-enroll.is-selected svg:last-child{display:none}
+.meal-plans .plan-enroll.is-selected::after{content:"✓"}
+@container (max-width:190px){
+  .meal-plans .plan-enroll svg:last-child{display:none}
+  .meal-plans .sp-bottom strong{font-size:17px}
+}
+.subscription-plan-step :is(.shop-checkout-selection-sheet__chip,.shop-checkout-selection-sheet__slot):has(.plan-delivery-marker){position:relative}
+.subscription-plan-step .shop-checkout-selection-sheet__chip:has(.plan-delivery-marker){padding-right:39px}
+.plan-delivery-marker{
+  position:absolute;right:7px;top:50%;transform:translateY(-50%);display:grid;place-items:center;
+  width:26px;height:26px;border-radius:50%;overflow:hidden;box-shadow:0 0 0 2px white;background:#e9f8d9;color:#28630b
+}
+.plan-delivery-marker svg{width:17px;height:17px}
+.plan-delivery-marker img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.meal-cost{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:16px;gap:8px;container-type:inline-size}
+.meal-cost:not(:has(div)){display:block}
+.meal-cost>div{min-height:76px;border-radius:30px;font-size:clamp(12px,3.7cqw,17px);text-align:center}
+.meal-regular,.meal-offer-open{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px}
+.meal-regular{background:var(--color-surface-2);color:var(--color-text-muted)}
+.meal-regular:only-child{grid-column:1/-1}
+.meal-offer{position:relative;background:linear-gradient(145deg,#effcdd,#ddf8c6);color:#184909}
+.meal-offer>button{border:none;cursor:pointer;background:transparent;color:inherit;font:inherit;padding:0}
+.meal-offer>.meal-offer-open{width:100%;height:100%;border-radius:inherit;font-weight:800}
+.meal-offer-open:hover{background:#438d0b0c}
+.meal-offer-open span{display:flex;align-items:center;justify-content:center;gap:clamp(4px,1.2cqw,10px);flex-wrap:wrap}
+.meal-offer-open :is(svg,img){width:1.23em;height:1.23em}
+.meal-offer-open strong{padding:4px 8px;border-radius:999px;color:white;background:#34810e;font-size:.87em}
+.meal-offer-open s{font-weight:500;opacity:.7}
+.meal-regular b,.meal-offer-open b{font-size:clamp(17px,5.2cqw,25px);font-weight:850;line-height:1.12;white-space:nowrap}
+.meal-offer>.meal-offer-info{position:absolute;right:4px;top:3px;display:grid;place-items:center;width:36px;height:36px;border-radius:50%}
+.meal-offer-info svg{width:20px;height:20px}
+.meal-offer-info:hover{background:#438d0b18}
+.meal-offer-details{width:min(320px,calc(100vw - 16px));border-radius:30px;padding:20px;font-size:14px;text-align:left}
+.meal-offer-details:popover-open{display:grid;gap:10px}
+.meal-offer-details small,.meal-offer-details p{margin:0;color:var(--color-text-muted);line-height:1.4}
+.meal-offer-details>strong{font-size:19px;line-height:1.2;overflow-wrap:anywhere}
+.meal-offer-details>div{display:flex;justify-content:space-between;gap:6px}
+.meal-offer-details .meal-saving{color:#307909}
+.meal-offer-details>div:last-of-type{border-top:1px dashed var(--color-border);padding-top:10px;font-weight:800}
+.meal-offer-details .plan-enroll{min-height:44px;font-size:14px}
+@container (max-width:520px){
+  .meal-offer-open s{display:none}
+  .meal-offer-open span:first-child{padding-right:21px}
+  .meal-offer>.meal-offer-info{right:1px;top:6px;width:32px;height:32px}
+  .meal-offer-info svg{width:17px;height:17px}
+}
+@media(max-width:768px){
+  .meal-arrows{display:none}
+}
+@media(prefers-reduced-motion:reduce){
+  .subscription-calendar-panel *,.subscription-calendar-panel *::after{transition:none!important;animation:none!important}
+}
 
 /* Desktop storefront: the header, floating actions and sheets share the catalog edges. */
 @media (min-width:769px){

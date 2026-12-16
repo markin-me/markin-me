@@ -1207,8 +1207,9 @@ function bindCheckoutHorizontalWheelScroll(node) {
   }
 
 function openShopOrderTimeSelection(code, { timing, selection, openSheet, onSelect, title = timing.getTitle(code) }) {
-    const currentAvailableTimeCodes = new Set(timing.getAvailable().availableOptions.map(option => option.code));
-    const timeOptionByCode = timing.getOptionsMap();
+    const currentAvailableTimeCodes = timing.getSlots ? new Set(["on_date"])
+      : new Set(timing.getAvailable().availableOptions.map(option => option.code));
+    const timeOptionByCode = timing.getSlots ? null : timing.getOptionsMap();
     const getCheckoutTimeTimezone = timing.getTimezone;
     const getCheckoutTimeScheduleContext = timing.getSchedule;
     const getCheckoutSelectableDates = timing.getDates;
@@ -1290,11 +1291,12 @@ function openShopOrderTimeSelection(code, { timing, selection, openSheet, onSele
 
     function openOnDateSelectionSheet() {
       if (!currentAvailableTimeCodes.has("on_date")) return;
-      const config = timeOptionByCode.on_date;
-      const selectableDates = getCheckoutSelectableDates();
+      const config = timeOptionByCode?.on_date;
+      let selectableDates = getCheckoutSelectableDates();
+      const slotsFor = timing.getSlots || (date => buildTimeSlots(config,date,getCheckoutTimeTimezone(),getCheckoutTimeScheduleContext()));
       const selectedDateKey = toShopDateKey(selectedDate);
       if (selectedDateKey > toShopDateKey(getCheckoutStoreTodayDate()) && !selectableDates.some((date) => toShopDateKey(date) === selectedDateKey)
-        && buildTimeSlots(config,selectedDate,getCheckoutTimeTimezone(),getCheckoutTimeScheduleContext()).length) {
+        && slotsFor(selectedDate).length) {
         selectableDates.unshift(new Date(selectedDate));
       }
       let sheetDate = selectableDates.find((date) => toShopDateKey(date) === selectedDateKey) || selectableDates[0] || new Date(selectedDate);
@@ -1354,6 +1356,7 @@ function openShopOrderTimeSelection(code, { timing, selection, openSheet, onSele
               metaEl.textContent = formatCheckoutSelectionDateMeta(date);
               button.appendChild(titleEl);
               button.appendChild(metaEl);
+              timing.decorateChoice?.(button,dateKey);
               button.addEventListener("click", () => {
                 sheetDate = new Date(date);
                 renderDates();
@@ -1364,7 +1367,7 @@ function openShopOrderTimeSelection(code, { timing, selection, openSheet, onSele
           };
 
           const renderSlots = () => {
-            const slots = buildTimeSlots(config, sheetDate, getCheckoutTimeTimezone(), getCheckoutTimeScheduleContext());
+            const slots = slotsFor(sheetDate);
             slotsGrid.innerHTML = "";
             if (!slots.length) {
               const empty = document.createElement("div");
@@ -1380,17 +1383,27 @@ function openShopOrderTimeSelection(code, { timing, selection, openSheet, onSele
               selectedSlot = slots.includes(preferredSlot) ? preferredSlot : (slots[0] || "");
             }
             slots.forEach((slot) => {
-              slotsGrid.appendChild(buildCheckoutSelectionSlotButton(slot, slot === selectedSlot, () => {
+              const button = buildCheckoutSelectionSlotButton(slot, slot === selectedSlot, () => {
                 selectedSlot = slot;
                 selectedDate = new Date(sheetDate);
                 selectedTime = selectedSlot || "";
                 if (onSelect({ code: "on_date", time: selectedTime, date: selectedDate }) !== false) controls.close();
-              }));
+              });
+              timing.decorateChoice?.(button,toShopDateKey(sheetDate),slot);
+              slotsGrid.appendChild(button);
             });
           };
 
           renderDates();
           renderSlots();
+          timing.onScheduleRefresh?.(()=>{
+            selectableDates=getCheckoutSelectableDates();
+            if (!selectableDates.some(date=>toShopDateKey(date)===toShopDateKey(sheetDate)) && selectableDates.length) {
+              sheetDate=selectableDates[0];
+            }
+            renderDates();
+            renderSlots();
+          });
         },
       });
     }

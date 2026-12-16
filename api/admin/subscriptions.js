@@ -243,7 +243,7 @@ function normalizePlanPayload(body = {}) {
     icon_url: strOrNull(body.icon_url),
     theme_color: themeColor(body.theme_color),
     delivery_count: positiveInt(body.delivery_count, 1),
-    items_per_order: boundedInt(body.items_per_order, 1, 9, 4),
+    items_per_order: settings.subscription_mode === 'ready' ? positiveInt(body.items_per_order) : boundedInt(body.items_per_order, 1, 9, 4),
     item_selection_mode: enumValue(body.item_selection_mode, ['exact', 'up_to'], 'up_to'),
     delivery_interval_days: positiveInt(body.delivery_interval_days, 1),
     price_total: nonNegativeNumber(body.price_total, 0),
@@ -312,7 +312,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
            description_color = VALUES(description_color), image_url = VALUES(image_url),
            button_text = VALUES(button_text), button_color = VALUES(button_color),
            button_icon_url = VALUES(button_icon_url), faq_title = VALUES(faq_title),
-           faq_items_json = VALUES(faq_items_json), info_slides_json = VALUES(info_slides_json), updated_at = NOW()`,
+           faq_items_json = VALUES(faq_items_json), info_slides_json = VALUES(info_slides_json), storefront_revision=storefront_revision+1, updated_at = NOW()`,
         [
           tenantId, storeId, payload.is_active, payload.use_as_banner, payload.aspect_ratio,
           payload.background_color, payload.title, payload.title_font_size,
@@ -334,6 +334,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
         await syncSourceBanner(conn,tenantId,storeId,type,Number(source.id),enabled,title,changed);
       }
       await conn.commit();
+      ordersEvents?.publish(tenantId, storeId, 'subscription.storefront.changed', {});
       await require('../../services/marketing-banners').notifyBannersChanged({ db, tenantId, storeId, ordersEvents });
       res.json({ ok: true, data: await fetchStorefrontSettings(tenantId, storeId) });
     } catch (err) {
@@ -421,9 +422,10 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
       const storeId = helpers.getStoreId(req);
       const defaults = normalizeStorefrontSettingsPayload(STOREFRONT_SETTINGS_DEFAULTS);
       await db.query(
-        'INSERT INTO mkt_subscription_storefront_settings SET ? ON DUPLICATE KEY UPDATE storefront_enabled=?',
+        'INSERT INTO mkt_subscription_storefront_settings SET ? ON DUPLICATE KEY UPDATE storefront_enabled=?, storefront_revision=storefront_revision+1',
         [{ tenant_id: tenantId, store_id: storeId, ...defaults, storefront_enabled: Number(enabled) }, Number(enabled)]
       );
+      ordersEvents?.publish(tenantId, storeId, 'subscription.storefront.changed', {});
       ordersEvents?.publish(tenantId, 0, 'reference.changed', { names: ['marketing-banners'], store_id: storeId, subscription_visibility: true });
       res.json({ ok: true, data: { enabled } });
     } catch (error) {
@@ -509,6 +511,17 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
   async function checkedPlan(req, tenant, store) {
     const payload = normalizePlanPayload(req.body);
     const settings = JSON.parse(payload.settings_json);
+    if (settings.photos != null) {
+      requireSchedule(Array.isArray(settings.photos) && settings.photos.length <= 1 &&
+        settings.photos.every(url => typeof url === 'string' && /^(?:\/[^/]|https?:\/\/)/i.test(url)), 'Проверьте фотографии плана');
+    }
+    if (settings.special_price) {
+      requireSchedule(settings.subscription_mode !== 'custom' && payload.price_total > 0, 'Укажите спеццену за весь план');
+      settings.discount_reward_type = 'none';
+      settings.discount_reward_value = 0;
+      payload.settings_json = JSON.stringify(settings);
+    }
+    if (settings.subscription_mode === 'ready') payload.items_per_order = readyPlanSize(payload);
     if (settings.subscription_mode === 'lunch') {
       const { menus } = await readSchedule(tenant, store);
       const selected = menus.filter(menu => settings.menu_id === 'active' ? menu.active : menu.id === settings.menu_id);
@@ -573,6 +586,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
         ]
       );
       const plan = await fetchPlan(tenantId, storeId, result.insertId);
+      ordersEvents?.publish(tenantId, storeId, 'subscription.storefront.changed', {});
       res.status(201).json({ ok: true, data: plan });
     } catch (err) {
       console.error('POST /api/admin/subscriptions/plans failed:', err);
@@ -592,7 +606,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
              SET title = ?, description = ?, icon_url = ?, theme_color = ?, delivery_count = ?, items_per_order = ?,
                 item_selection_mode = ?, delivery_interval_days = ?, price_total = ?,
                 bonus_reward_type = ?, bonus_reward_value = ?, items_json = ?,
-                settings_json = ?, is_active = ?, sort_order = ?, updated_at = NOW()
+                settings_json = ?, is_active = ?, sort_order = ?, storefront_revision=storefront_revision+1, updated_at = NOW()
           WHERE tenant_id = ? AND store_id = ? AND id = ?`,
         [
           payload.title,
@@ -617,12 +631,24 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
       );
       if (!result.affectedRows) return res.status(404).json({ ok: false, error: 'PLAN_NOT_FOUND' });
       const plan = await fetchPlan(tenantId, storeId, id);
+      ordersEvents?.publish(tenantId, storeId, 'subscription.storefront.changed', {});
       res.json({ ok: true, data: plan });
     } catch (err) {
       console.error('PUT /api/admin/subscriptions/plans/:id failed:', err);
       res.status(err.statusCode || 500).json({ ok: false, error: err.message || 'SUBSCRIPTION_PLAN_UPDATE_ERROR' });
     }
   });
+
+  function readyPlanSize(plan) {
+    const counts = new Map();
+    for (const item of normalizeJsonArray(plan.items_json)) {
+      const day = Number(item.day_index || item.day || 1);
+      requireSchedule(Number.isInteger(day) && day >= 1 && day <= plan.delivery_count, 'Проверьте дни подписки');
+      counts.set(day,(counts.get(day) || 0)+1);
+    }
+    requireSchedule(!plan.is_active || counts.size === plan.delivery_count, 'Добавьте товары во все дни подписки');
+    return Math.max(1,...counts.values());
+  }
 
   router.patch('/plans/:id/status', async (req, res) => {
     try {
@@ -631,13 +657,18 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
       const id = Number(req.params.id || 0);
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ ok: false, error: 'INVALID_PLAN_ID' });
       const isActive = boolFlag(req.body?.is_active, false) ? 1 : 0;
+      if (isActive) {
+        const plan = await fetchPlan(tenantId,storeId,id);
+        if (plan?.settings.subscription_mode==='ready') readyPlanSize({...plan,is_active:true});
+      }
       const [result] = await db.query(
         `UPDATE mkt_subscription_plans
-            SET is_active = ?, updated_at = NOW()
+            SET is_active = ?, storefront_revision=storefront_revision+1, updated_at = NOW()
           WHERE tenant_id = ? AND store_id = ? AND id = ?`,
         [isActive, tenantId, storeId, id]
       );
       if (!result.affectedRows) return res.status(404).json({ ok: false, error: 'PLAN_NOT_FOUND' });
+      ordersEvents?.publish(tenantId, storeId, 'subscription.storefront.changed', {});
       res.json({ ok: true, data: await fetchPlan(tenantId, storeId, id) });
     } catch (err) {
       console.error('PATCH /api/admin/subscriptions/plans/:id/status failed:', err);

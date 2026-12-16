@@ -419,8 +419,8 @@
       container.replaceChildren(collection);
       collection.scrollTop=scrollTop;
       if(enterStep)collection.resumeStory?.();
-      nativeRuntime()?.syncAllProductCardsFromCart?.(null,collection);
-      shell.classList.toggle('marketing-banner-presentation',shell.id==='appModal' && !selection);
+      if (!collection.matches('.subscription-plan-step,.subscription-plan-detail')) nativeRuntime()?.syncAllProductCardsFromCart?.(null,collection);
+      shell.classList.toggle('marketing-banner-presentation',shell.id==='appModal' && !selection && !collection.matches('.subscription-plan-detail,.subscription-plan-step'));
       shell.classList.toggle('marketing-promo-presentation',promoPresentation);
       shell.style.removeProperty('--product-header-progress');
       if(titleNode)titleNode.textContent=title || '';
@@ -428,6 +428,8 @@
       onStepBack?.(null);
       if(backButton)backButton.innerHTML=originalBack;
       selection?.onReturn();
+      if(collection.headerProgress)shell.style.setProperty('--product-header-progress',String(collection.headerProgress()));
+      if(collection.matches('.subscription-plan-step'))shell.querySelector('#shopDetailsPageFavoriteBtn')?.classList.add('hidden');
     };
     const enter=()=>{
       if(enterStep)collection.pauseStory?.();
@@ -443,7 +445,7 @@
     };
     shell.addEventListener('click',onClick,true);
     document.addEventListener('keydown',onKey,true);
-    collection.openContent=next=>{
+    collection.openContent=(next,stepSelection=null)=>{
       generation++;
       scrollTop=collection.scrollTop;
       productHost=document.createElement('div');
@@ -453,11 +455,16 @@
       container.replaceChildren(productHost);
       shell.classList.remove('marketing-promo-presentation');
       if(backButton)backButton.innerHTML='<i class="fas fa-arrow-left" aria-hidden="true"></i>';
-      const detach=bindCollectionNavigation({collection:next,container:productHost,shell,enterStep,title:next.querySelector('h1')?.textContent || title,isCurrent,onStepBack:callback=>{nestedBack=callback;},readOnly,nested:true,loadCombo,renderCombo,storefrontPreview});
+      if(next.matches('.subscription-plan-step')){
+        shell.style.removeProperty('--product-header-progress');
+        if(titleNode)titleNode.textContent=next.querySelector('h1')?.textContent || title;
+      }
+      const detach=bindCollectionNavigation({collection:next,container:productHost,shell,enterStep,title:next.querySelector('h1')?.textContent || title,isCurrent,onStepBack:callback=>{nestedBack=callback;},readOnly,nested:true,loadCombo,renderCombo,storefrontPreview,selection:stepSelection});
       productHost.__shopProductPresentationCleanup=()=>{detach();next.dispose?.();};
       onStepBack?.(()=>{(nestedBack || requestBack)();});
+      return requestBack;
     };
-    collection.openProduct=async (productId,configuration=null)=>{
+    collection.openProduct=async (productId,configuration=null,{preview=false}={})=>{
       const request=++generation;
       if(nativeRuntime())await fetchPassports([productId]);
       else if(!storefrontPreview)await prepareSelections([productId]);
@@ -471,12 +478,12 @@
       enter();
       onStepBack?.(requestBack);
       try {
-        await mount({productId,container:productHost,presentation:true,inlineActions:true,mode:selection?'selection':readOnly && !storefrontPreview?'readonly':'cart',readOnly:readOnly && !storefrontPreview,storefrontPreview,
-          prefillItem:selection?getSelection(productId,configuration).configuration:configuration,
-          ...(selection?{onSave:item=>{
+        await mount({productId,container:productHost,presentation:true,inlineActions:true,mode:preview?'readonly':selection?'selection':readOnly && !storefrontPreview?'readonly':'cart',readOnly:preview || (readOnly && !storefrontPreview),storefrontPreview,
+          prefillItem:selection && !preview?getSelection(productId,configuration).configuration:configuration,
+          ...(selection && !preview?{onSave:item=>{
             if(!disposed && request===generation && isCurrent() && selection.onSave(productId,item)!==false)requestBack();
           }}:{}),
-          showIngredientControls:!!selection || !!storefrontPreview,cartFlightSource:collection.querySelector(`.sp-card[data-product-id="${Number(productId)}"] .sp-media`),onBack:requestBack,isCurrent:()=>!disposed && request===generation && isCurrent()});
+          showIngredientControls:!preview && (!!selection || !!storefrontPreview),cartFlightSource:collection.querySelector(`.sp-card[data-product-id="${Number(productId)}"] .sp-media`),onBack:requestBack,isCurrent:()=>!disposed && request===generation && isCurrent()});
       } catch(error){
         if(!disposed && request===generation && isCurrent())requestBack();
         throw error;

@@ -176,13 +176,14 @@
     start(target, zoomPanel);
   }
 
-  function highlightElement(target, { lastElement = target, duration = 4200, radius = 30, padding = 12, onDismiss } = {}) {
+  function highlightElement(target, { lastElement = target, duration = 4200, radius = 30, padding = 12, onDismiss, guide } = {}) {
     dismissHighlight?.({ immediate: true });
     if (!target?.isConnected || !target.getClientRects().length) return null;
     const overlay = document.createElement("div");
     overlay.className = "modal-backdrop shop-modal-spotlight is-active";
     overlay.setAttribute("aria-hidden", "true");
     const layers = [modal, backdrop, target.closest("#shopCartPage, #shopCartPanel"), document.querySelector(".shop-mobile-bottom-container")];
+    if (guide) layers.push(target.closest(".shop-details-page"));
     overlay.style.zIndex = String(Math.max(...layers.filter(Boolean).map(element => Number(getComputedStyle(element).zIndex) || 0)) + 1);
     let removed = false;
     let closing = false;
@@ -190,7 +191,9 @@
     let timer = 0;
     const update = () => {
       frame = 0;
+      if (guide) ({target,lastElement}=guide);
       if (!target.isConnected || !target.getClientRects().length) { dismiss(); return; }
+      if (guide && guide.layout()===false) return;
       const rect = target.getBoundingClientRect();
       const end = lastElement.getBoundingClientRect();
       const width = document.documentElement.clientWidth;
@@ -202,8 +205,16 @@
       if (right <= left || bottom <= top) { dismiss(); return; }
       const r = Math.max(0, Math.min(radius, (right - left) / 2, (bottom - top) / 2));
       const outer = `M0 0H${width}V${height}H0Z`;
-      const hole = `M${left+r} ${top}H${right-r}Q${right} ${top} ${right} ${top+r}V${bottom-r}Q${right} ${bottom} ${right-r} ${bottom}H${left+r}Q${left} ${bottom} ${left} ${bottom-r}V${top+r}Q${left} ${top} ${left+r} ${top}Z`;
-      overlay.style.clipPath = `path(evenodd, "${outer} ${hole}")`;
+      const spotlight=(left,top,right,bottom,r)=>`path(evenodd, "${outer} M${left+r} ${top}H${right-r}Q${right} ${top} ${right} ${top+r}V${bottom-r}Q${right} ${bottom} ${right-r} ${bottom}H${left+r}Q${left} ${bottom} ${left} ${bottom-r}V${top+r}Q${left} ${top} ${left+r} ${top}Z")`;
+      overlay.style.clipPath=spotlight(left,top,right,bottom,r);
+      if (guide && !guide.element.classList.contains("is-ready")) {
+        if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+          const inset=Math.min(18,r*.75);
+          overlay.animate([{clipPath:spotlight(left+inset,top+inset,right-inset,bottom-inset,r-inset)},{clipPath:overlay.style.clipPath}],
+            {duration:230,easing:"ease-out"});
+        }
+        guide.element.classList.add("is-ready");
+      }
     };
     const queueUpdate = () => { if (!closing && !frame) frame = requestAnimationFrame(update); };
     const observer = new ResizeObserver(queueUpdate);
@@ -221,6 +232,7 @@
       detach();
       cancelOpenAnimation(overlay);
       overlay.remove();
+      guide?.element.remove();
       if (dismissHighlight === dismiss) dismissHighlight = null;
     };
     const dismiss = ({ immediate = false } = {}) => {
@@ -239,9 +251,23 @@
     if (lastElement !== target) observer.observe(lastElement);
     dismissHighlight = dismiss;
     document.body.appendChild(overlay);
+    if (guide) {
+      guide.refresh = () => {
+        if (guide.pending) overlay.style.clipPath="none";
+        observer.disconnect();
+        observer.observe(guide.target);
+        observer.observe(guide.lastElement);
+        observer.observe(guide.element.firstElementChild);
+        queueUpdate();
+      };
+      guide.element.style.zIndex = String(Number(overlay.style.zIndex) + 1);
+      document.body.appendChild(guide.element);
+      observer.observe(guide.element.firstElementChild);
+    }
     update();
+    if (closing) return null;
     animateOpen(overlay, { scale: false });
-    timer = setTimeout(dismiss, duration);
+    if (duration > 0) timer = setTimeout(dismiss, duration);
     return dismiss;
   }
 
@@ -392,6 +418,7 @@
 
     currentOptions = {
       asMobilePage: options.asMobilePage === true,
+      returnOnDismiss: options.returnOnDismiss === true,
       closeOnBackdrop: options.closeOnBackdrop !== false,
       closeOnEsc: options.closeOnEsc !== false,
       saveOnCtrlEnter: options.saveOnCtrlEnter !== false,
@@ -424,7 +451,8 @@
   function close(reason, { immediate = false } = {}) {
     if(dismissConfirmation){dismissConfirmation(false);return;}
     if (!isOpen()) return;
-    if (parentPage && reason === "back") {
+    if (parentPage && (reason === "back" || (currentOptions.returnOnDismiss &&
+        ["esc","close","cancel","backdrop"].includes(reason)))) {
       const parent = parentPage;
       parentPage = null;
       currentOnClose?.({reason:"subpage-back"});

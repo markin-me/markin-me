@@ -779,6 +779,15 @@ app.use('/static', express.static(path.join(__dirname, 'static'), {
   }
 }));
 
+const waDist = path.join(__dirname, 'node_modules', '@awesome.me', 'webawesome', 'dist-cdn');
+// Keep theme defaults off the document root when delivery controls are mounted.
+app.get('/static/vendor/wa/styles/themes/scoped.css', (req, res, next) => {
+  fs.readFile(path.join(waDist, 'styles/themes/default.css'), 'utf8', (error, css) => {
+    if (error) return next(error);
+    res.type('css').send(css.replaceAll(':where(:root)', ':where(.wa-theme-default)'));
+  });
+});
+app.use('/static/vendor/wa', express.static(waDist));
 app.use('/static/vendor/jsqr', express.static(path.join(__dirname, 'node_modules', 'jsqr', 'dist')));
 
 app.use('/uploads', express.static(path.join(__dirname, 'uploads'), {
@@ -2082,6 +2091,10 @@ app.get('/dashboard/products', (req, res) => res.render('pages/products'));
 app.get('/dashboard/orders', (req, res) => res.render('pages/orders'));
 app.get('/dashboard/courier-screen', (req, res) => res.render('pages/courier-screen'));
 app.get('/dashboard/new-order', (req, res) => res.render('pages/new-order'));
+if (process.env.NODE_ENV !== 'production') {
+  app.get('/dashboard/ui-playground', (req, res) => res.render('pages/ui-playground'));
+}
+
 app.get('/dashboard/clients', (req, res) => res.render('pages/clients', { activePage: 'clients' }));
 app.get('/dashboard/chat', (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');

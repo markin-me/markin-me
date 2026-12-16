@@ -536,6 +536,48 @@ function animateNumber(el, newValue, dir) {
     }, 320);
   }
 
+function createComboGrid(combo,gridPhotos,gridThumbs,comboGridOrder,isCriticalCard) {
+      const grid = document.createElement("div");
+      grid.className = "sp-combo-grid";
+      const gridPhotoSets = Array.isArray(combo.grid_photo_sets) ? combo.grid_photo_sets : [];
+      const comboSlideDirections = ["up", "right", "left", "down"];
+      const comboGridRotators = [];
+      for (let i = 0; i < comboGridOrder.length; i++) {
+        const cell = document.createElement("div");
+        cell.className = "sp-combo-grid__cell";
+        const src = gridPhotos[comboGridOrder[i]] || "";
+        const thumb = gridThumbs[comboGridOrder[i]] || "";
+        const finalSrc = thumb || src;
+        if (finalSrc) {
+          if (isCriticalCard) {
+            runtime.preloadImageOnce(finalSrc, { fetchPriority: 'high' });
+          }
+          const imgFull = runtime.createComboGridImageNode(finalSrc, isCriticalCard);
+          const fullImgEl = imgFull.tagName === 'PICTURE' ? imgFull.querySelector('img') : imgFull;
+          if (fullImgEl) {
+            fullImgEl.addEventListener("load", () => cell.classList.add("is-loaded"));
+            fullImgEl.addEventListener("error", () => cell.classList.add("is-loaded"));
+          }
+          cell.appendChild(imgFull);
+          if (fullImgEl && fullImgEl.complete) cell.classList.add("is-loaded");
+          const alternatives = Array.isArray(gridPhotoSets[comboGridOrder[i]])
+            ? gridPhotoSets[comboGridOrder[i]]
+            : [];
+          comboGridRotators.push({
+            cell,
+            photos: [finalSrc, ...alternatives],
+            direction: comboSlideDirections[i],
+            isCriticalCard,
+          });
+        } else {
+          cell.classList.add("sp-combo-grid__cell--empty");
+        }
+        grid.appendChild(cell);
+      }
+      if (gridPhotoSets.length) runtime.startComboGridRotation(comboGridRotators);
+      return grid;
+}
+
 function createCatalogComboCard(combo, options = {}) {
     const comboId = Number(combo.id);
     const onOpen = options.onOpen || ((comboId) => runtime.openComboDetails(comboId));
@@ -586,45 +628,7 @@ function createCatalogComboCard(combo, options = {}) {
       media.appendChild(imgFull);
       if (fullImgEl && fullImgEl.complete) media.classList.add("is-loaded");
     } else if (gridPhotos.length > 0) {
-      const grid = document.createElement("div");
-      grid.className = "sp-combo-grid";
-      const gridPhotoSets = Array.isArray(combo.grid_photo_sets) ? combo.grid_photo_sets : [];
-      const comboSlideDirections = ["up", "right", "left", "down"];
-      const comboGridRotators = [];
-      for (let i = 0; i < 4; i++) {
-        const cell = document.createElement("div");
-        cell.className = "sp-combo-grid__cell";
-        const src = gridPhotos[comboGridOrder[i]] || "";
-        const thumb = gridThumbs[comboGridOrder[i]] || "";
-        const finalSrc = thumb || src;
-        if (finalSrc) {
-          if (isCriticalCard) {
-            runtime.preloadImageOnce(finalSrc, { fetchPriority: 'high' });
-          }
-          const imgFull = runtime.createComboGridImageNode(finalSrc, isCriticalCard);
-          const fullImgEl = imgFull.tagName === 'PICTURE' ? imgFull.querySelector('img') : imgFull;
-          if (fullImgEl) {
-            fullImgEl.addEventListener("load", () => cell.classList.add("is-loaded"));
-            fullImgEl.addEventListener("error", () => cell.classList.add("is-loaded"));
-          }
-          cell.appendChild(imgFull);
-          if (fullImgEl && fullImgEl.complete) cell.classList.add("is-loaded");
-          const alternatives = Array.isArray(gridPhotoSets[comboGridOrder[i]])
-            ? gridPhotoSets[comboGridOrder[i]]
-            : [];
-          comboGridRotators.push({
-            cell,
-            photos: [finalSrc, ...alternatives],
-            direction: comboSlideDirections[i],
-            isCriticalCard,
-          });
-        } else {
-          cell.classList.add("sp-combo-grid__cell--empty");
-        }
-        grid.appendChild(cell);
-      }
-      runtime.startComboGridRotation(comboGridRotators);
-      media.appendChild(grid);
+      media.appendChild(createComboGrid(combo,gridPhotos,gridThumbs,comboGridOrder,isCriticalCard));
     } else {
       const imgPreview = runtime.createOptimizedImage("/static/img/placeholder.png", {
         type: "product-grid",
@@ -801,8 +805,9 @@ function createCatalogProductCard(p, overrides = {}) {
       ...overrides,
     };
     const id = Number(p.id);
-    const qty = context.getQty(id);
-    const available = context.isAvailable(p) && runtime.getProductPreorderInfo(p)?.isOpen !== false;
+    const compact = overrides.compactPreview === true;
+    const qty = compact ? 0 : context.getQty(id);
+    const available = !compact && context.isAvailable(p) && runtime.getProductPreorderInfo(p)?.isOpen !== false;
     const photos = runtime.safePhotos(p);
     const mainPhoto = photos[0] || "";
     const gridPhoto = p.photo_thumb || mainPhoto || "";
@@ -822,30 +827,45 @@ function createCatalogProductCard(p, overrides = {}) {
     }
 
     // LQIP-?????? (????? ???????????? ????????? previewPhoto, ???? ?????? ??? ??????)
-    const imgPreview = runtime.createOptimizedImage(previewPhoto, {
-      type: 'product-grid',
-      className: 'sp-img sp-img-lqip',
-      alt: '',
-      usePicture: false,
-      priority: isCriticalCard,
-    });
-    media.appendChild(imgPreview);
+    if (compact && !gridPhoto) {
+      media.classList.add("is-loaded");
+      if (overrides.emptyMedia) media.append(overrides.emptyMedia);
+    } else {
+      const imgPreview = runtime.createOptimizedImage(previewPhoto, {
+        type: 'product-grid',
+        className: 'sp-img sp-img-lqip',
+        alt: '',
+        usePicture: false,
+        priority: isCriticalCard,
+      });
+      media.appendChild(imgPreview);
 
-    // ??????????? ??????????? ?????? (createOptimizedImage ????? ??????? <picture> ??? .webp)
-    const imgFull = runtime.createOptimizedImage(gridPhoto || mainPhoto || "/static/img/placeholder.png", {
-      type: 'product-grid',
-      className: 'sp-img sp-img-full',
-      alt: '',
-      usePicture: true,
-      priority: isCriticalCard,
-    });
-    const fullImgEl = imgFull.tagName === 'PICTURE' ? imgFull.querySelector('img') : imgFull;
-    if (fullImgEl) {
-      fullImgEl.addEventListener("load", () => media.classList.add("is-loaded"));
-      fullImgEl.addEventListener("error", () => media.classList.add("is-loaded"));
+      // ??????????? ??????????? ?????? (createOptimizedImage ????? ??????? <picture> ??? .webp)
+      const imgFull = runtime.createOptimizedImage(gridPhoto || mainPhoto || "/static/img/placeholder.png", {
+        type: 'product-grid',
+        className: 'sp-img sp-img-full',
+        alt: '',
+        usePicture: true,
+        priority: isCriticalCard,
+      });
+      const fullImgEl = imgFull.tagName === 'PICTURE' ? imgFull.querySelector('img') : imgFull;
+      if (fullImgEl) {
+        fullImgEl.addEventListener("load", () => media.classList.add("is-loaded"));
+        fullImgEl.addEventListener("error", () => media.classList.add("is-loaded"));
+      }
+      media.appendChild(imgFull);
+      if (fullImgEl && fullImgEl.complete) media.classList.add("is-loaded");
+
     }
-    media.appendChild(imgFull);
-    if (fullImgEl && fullImgEl.complete) media.classList.add("is-loaded");
+    if (compact) {
+      card.removeAttribute("data-product-id");
+      const info = document.createElement("div");
+      info.className = "sp-info";
+      info.innerHTML = '<div class="sp-title"></div><div class="sp-sub"></div><div class="sp-bottom"></div>';
+      info.firstElementChild.textContent = p.name;
+      card.append(media,info);
+      return card;
+    }
 
     const overlay = document.createElement("div");
     overlay.className = "sp-qtyOverlay";
@@ -943,19 +963,24 @@ function createCatalogProductCard(p, overrides = {}) {
     return card;
   }
 
-function getCatalogProductDefaultLines(product) {
+function getCatalogProductDefaultLines(product, selection = null) {
     const passport = runtime.getProductPassport?.(product?.id);
     const groups = passport?.optionGroups || passport?.options || [];
     const packagingIds = new Set(groups.filter(group => Number(group.is_packaging ?? group.group?.is_packaging) === 1)
       .flatMap(group => (group.items || []).map(item => Number(item.id))));
-    const configuration = passport?.defaultConfig;
-    if (packagingIds.size && Array.isArray(configuration?.option_items)) {
+    const configuration = selection || passport?.defaultConfig;
+    if (selection || (packagingIds.size && Array.isArray(configuration?.option_items))) {
+      const options = !selection || configuration.option_items?.length ? configuration.option_items
+        : (configuration.option_item_ids || []).map(id => ({ id }));
       return [
-        ...(configuration.ingredients || []).map(runtime.formatIngredientLineForOrder),
-        ...configuration.option_items.filter(item => !packagingIds.has(Number(item.id)) && Number(item.is_packaging) !== 1)
+        ...(selection ? [] : (configuration.ingredients || []).map(runtime.formatIngredientLineForOrder)),
+        ...options.filter(item => !packagingIds.has(Number(item.id)) && Number(item.is_packaging) !== 1)
           .filter(item => Number(item.qty ?? item.quantity ?? 1) > 0)
           .map(item => {
-            const name = runtime.str(item.title || item.name || '').trim();
+            const source = selection && groups.find(group => group.items?.some(o => Number(o.id) === Number(item.id)))
+              ?.items.find(o => Number(o.id) === Number(item.id));
+            const name = runtime.str(item.title || item.name || source?.title || source?.name || '').trim();
+            if (selection && !name) return '';
             const label = runtime.str(item.variant_label || '').trim();
             return label ? `${label} ${name}` : `${Number(item.qty ?? item.quantity ?? 1)} шт ${name}`;
           }),
