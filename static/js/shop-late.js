@@ -17381,6 +17381,7 @@ function openCartSheet({ fromProfile = false, subscription = null } = {}) {
     if (!plan) return false;
     openCartSheetCtx.hideHeaderToggle();
     delete openCartSheetCtx.subscription;
+    plan.guideAddress(null);
     openCartSheetCtx.addressBackMode=null;
     openCartSheetCtx.addressFormReturnScreen=null;
     sheetNavigationState.type=null;
@@ -17994,6 +17995,7 @@ function openCartSheet({ fromProfile = false, subscription = null } = {}) {
       "hidden",
       !sheetAddressLookupState.open && !sheetAddressLookupState.items.length && !sheetAddressLookupState.status
     );
+    openCartSheetCtx?.subscription?.queuePlanGuide();
   }
 
   function clearSheetAddressLookupDebounce() {
@@ -20225,7 +20227,7 @@ function applySheetAddressTitle(backMode = "cart") {
     hideInlineAddressToggle();
     setCartSheetScreenMode("address");
     sheetEditingId = editingId ? Number(editingId) : null;
-    showAddressPreferences(formGet("comment"),prefill,(backMode || openCartSheetCtx.addressBackMode)==="subscription");
+    showAddressPreferences(formGet("comment"),prefill,(backMode || openCartSheetCtx.addressBackMode)==="subscription",openCartSheetCtx.subscription?.queuePlanGuide);
     const resolvedBackMode = backMode || openCartSheetCtx?.addressBackMode || "cart";
     const resolveAddressFormReturnScreen = () => {
       if (openCartSheetCtx?.subscription?.editing) return "subscription";
@@ -20369,6 +20371,7 @@ function applySheetAddressTitle(backMode = "cart") {
     }
     sheetNavigationState.type = 'cart';
     sheetNavigationState.screen = 'addressForm';
+    openCartSheetCtx?.subscription?.guideAddress({form:addressFormView,get:formGet,editing:sheetEditingId});
     sheetNavigationState.data = null;
     if (typeof queueMobileUiStateSync === "function") {
       queueMobileUiStateSync("showSheetAddressForm");
@@ -20819,6 +20822,10 @@ function renderSheetAddressList() {
     row.addEventListener("click", () => {
       if ((useCartPage || desktopCart) && ["header","subscription"].includes(openCartSheetCtx?.addressBackMode) && pendingAddressSelection && addressListConfirmBtn.disabled) return;
       if (openCartSheetCtx?.addressBackMode==="subscription") {
+        if (openCartSheetCtx.subscription?.explainAddress) {
+          void showSheetAddressForm(a,a.id,"subscription");
+          return;
+        }
         pendingAddressSelection=a;
         void confirmSelectedDeliveryAddress();
         return;
@@ -21004,6 +21011,8 @@ function renderSheetAddressList() {
       if (elConfirmBtn) elConfirmBtn.textContent = "Заказать здесь";
       renderInlinePickupList();
     }
+    openCartSheetCtx?.subscription?.guideAddress({pickup:nextMode==="pickup",add:addressNewBtn,
+      rows:nextMode==="pickup"?pickupInlineList:addressList,confirm:addressListConfirmBtn});
     updateDesktopAddressModalTitle(nextMode);
   }
 
@@ -21276,6 +21285,7 @@ function renderSheetAddressList() {
       enabled: !!pendingPickupStoreSelection,
       handler: confirmSelectedPickupStore,
     });
+    openCartSheetCtx?.subscription?.queuePlanGuide();
   }
 
   // events
@@ -33400,7 +33410,7 @@ function setBottomNavActive(tab) {
     return true;
   };
 
-  window.setupPlanPayment = async function(step,options,submit,quote,subscription,complete,current) {
+  window.setupPlanPayment = async function(step,options,submit,quote,subscription,complete,current,guidePayment) {
     const cfg=window.getShopOrderConfigSnapshot?.() || await getOrderConfig();
     if (!current()) return;
     const section=createCheckoutCardSection("Способ оплаты");
@@ -33413,7 +33423,7 @@ function setBottomNavActive(tab) {
     let selected="",change=null,busy=false,done=false;
     const sheet=createCheckoutSelectionSheet({container:step,pageView:true,onOpenState:()=>{},
       historyState:{...window.history.state,shopCheckoutSelection:true}});
-    step.dispose=()=>sheet.destroy();
+    step.dispose=()=>{sheet.destroy();guidePayment(null);};
     function update(next,selecting=false) {
       quote=next;
       if (!selecting && selected==="cash") {
@@ -33425,7 +33435,7 @@ function setBottomNavActive(tab) {
       for(const card of grid.children) card.classList.toggle("is-active",card.dataset.code===selected);
       note.textContent=quote.total===0?"К оплате 0 ₽":selected==="online"?
         "Вы оплачиваете весь период сразу. Скидка уже учтена.":
-        "Скидка действует при оплате всего периода сразу. При оплате наличными или картой внесите "+subscriptionMoney(quote.total)+" при первом получении. В следующие дни доплачивать не нужно.";
+        "При оплате наличными или картой внесите "+subscriptionMoney(quote.total)+" за всю подписку при получении первого заказа. В следующие дни доплачивать не нужно.";
       submit.textContent=(selected==="online"?"Оплатить":"Оформить подписку")+" · "+subscriptionMoney(quote.total);
     }
     for(const payment of cfg.payments) {
@@ -33440,9 +33450,9 @@ function setBottomNavActive(tab) {
       }
       const card=createCheckoutCardOption({title,meta:code==="online"?"За весь период":"При первом получении",
         icon:getPaymentOptionIconElement(code,payment.icon),extraClass:"shop-checkout-card-option--payment",onClick:()=>{
-          if (busy || done || submit.disabled) return;
+          if (step.inert || busy || done || submit.disabled) return;
           if(code!=="cash" || !quote.total) return choose(null);
-          sheet.open({title:"Сдача",description:"Сумма подписки "+subscriptionMoney(quote.total),showApply:false,
+          sheet.open({title:"Сдача",description:"Укажите, с какой суммы нужна сдача при получении первого заказа. За всю подписку — "+subscriptionMoney(quote.total)+".",showApply:false,
             bodyClass:"shop-checkout-selection-sheet--cash",bodyBuilder:body=>buildShopCashChangeOptions(body,{
               total:quote.total,presets:[500,1000,2000,5000].filter(x=>x>quote.total),selection:{},onSelect:value=>{
                 choose(value.mode==="custom"?Number(value.customValue):value.mode==="preset"?Number(value.preset):null);
@@ -33460,8 +33470,9 @@ function setBottomNavActive(tab) {
     }
     update(quote);
     submit.disabled=false;
+    guidePayment({step,grid,submit,amount:quote.total});
     submit.onclick=async()=>{
-      if(busy || done || !current()) return;
+      if(step.inert || busy || done || !current()) return;
       if(!selected) {error.textContent="Выберите способ оплаты";grid.scrollIntoView({block:"center"});return;}
       busy=true;
       submit.disabled=true;

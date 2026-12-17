@@ -1051,7 +1051,9 @@ async function sendOrderStatusPush(tenantId, storeId, order, options={}) {
       [tenantId,storeId,order.subscription_id,order.id]);
     const first=order.pickup_store_id?'Самовывоз':'Первая доставка';
     const time=delivery.start_label+(delivery.end_label?'–'+delivery.end_label:'');
-    order={...order,subscriptionConfirmation:order.subscription_title+' · '+first+' '+time};
+    const due=order.paymentSummary.paymentSatisfied ? 0 : order.total_price;
+    order={...order,subscriptionConfirmation:order.subscription_title+' · '+first+' '+time+
+      '\nК оплате при получении первого заказа — '+due.toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽'};
   }
   await ensurePushSubscriptionsTable();
   const customerId = Number(order?.customer_id || 0);

@@ -183,7 +183,8 @@
     overlay.className = "modal-backdrop shop-modal-spotlight is-active";
     overlay.setAttribute("aria-hidden", "true");
     const layers = [modal, backdrop, target.closest("#shopCartPage, #shopCartPanel"), document.querySelector(".shop-mobile-bottom-container")];
-    if (guide) layers.push(target.closest(".shop-details-page"));
+    if (guide) layers.push(target.closest(".shop-details-page, #shopBonusProgramPage"));
+    if (guide?.interactive) overlay.style.pointerEvents="none";
     overlay.style.zIndex = String(Math.max(...layers.filter(Boolean).map(element => Number(getComputedStyle(element).zIndex) || 0)) + 1);
     let removed = false;
     let closing = false;
@@ -194,18 +195,36 @@
       if (guide) ({target,lastElement}=guide);
       if (!target.isConnected || !target.getClientRects().length) { dismiss(); return; }
       if (guide && guide.layout()===false) return;
-      const rect = target.getBoundingClientRect();
-      const end = lastElement.getBoundingClientRect();
+      const rect = guide?.bounds || target.getBoundingClientRect();
+      const end = guide?.bounds || lastElement.getBoundingClientRect();
       const width = document.documentElement.clientWidth;
       const height = window.innerHeight;
-      const left = Math.max(0, rect.left - padding);
+      const shoulder=guide?.shoulder;
+      const left = Math.max(0, (shoulder?.left ?? rect.left) - padding);
       const top = Math.max(0, rect.top - padding);
-      const right = Math.min(width, rect.right + padding);
-      const bottom = Math.min(height, end.bottom + padding);
-      if (right <= left || bottom <= top) { dismiss(); return; }
+      const right = Math.min(width, (shoulder ? Math.max(rect.right,end.right) : rect.right) + padding);
+      const bottom = Math.min(height, (guide?.separateLast ? rect.bottom : shoulder?.bottom ?? end.bottom) + padding);
+      if (guide?.interactive) {
+        overlay.hidden=guide.element.hidden=right<=left || bottom<=top;
+        if (overlay.hidden) return;
+      } else if (right <= left || bottom <= top) { dismiss(); return; }
       const r = Math.max(0, Math.min(radius, (right - left) / 2, (bottom - top) / 2));
       const outer = `M0 0H${width}V${height}H0Z`;
-      const spotlight=(left,top,right,bottom,r)=>`path(evenodd, "${outer} M${left+r} ${top}H${right-r}Q${right} ${top} ${right} ${top+r}V${bottom-r}Q${right} ${bottom} ${right-r} ${bottom}H${left+r}Q${left} ${bottom} ${left} ${bottom-r}V${top+r}Q${left} ${top} ${left+r} ${top}Z")`;
+      const roundedRect=(left,top,right,bottom,r)=>
+        `M${left+r} ${top}H${right-r}Q${right} ${top} ${right} ${top+r}V${bottom-r}Q${right} ${bottom} ${right-r} ${bottom}H${left+r}Q${left} ${bottom} ${left} ${bottom-r}V${top+r}Q${left} ${top} ${left+r} ${top}Z`;
+      const extra=guide?.separateLast && end.width && end.height
+        ? roundedRect(end.left-padding,end.top-padding,end.right+padding,end.bottom+padding,Math.min(end.width,end.height)/2+padding)
+        : "";
+      const spotlight=(left,top,right,bottom,r)=>{
+        const x=rect.left-padding;
+        const y=shoulder?.top-padding;
+        if (shoulder && x>left && x<right && y>top && y<bottom) {
+          const cap=Math.min(r,(y-top)/2,(right-x)/2,(x-left)/2);
+          const corner=Math.min(r,(bottom-y)/2,(x-left)/2);
+          return `path(evenodd, "${outer} M${x+cap} ${top}H${right-cap}Q${right} ${top} ${right} ${top+cap}V${bottom-corner}Q${right} ${bottom} ${right-corner} ${bottom}H${left+corner}Q${left} ${bottom} ${left} ${bottom-corner}V${y+corner}Q${left} ${y} ${left+corner} ${y}H${x-cap}Q${x} ${y} ${x} ${y-cap}V${top+cap}Q${x} ${top} ${x+cap} ${top}Z")`;
+        }
+        return `path(evenodd, "${outer} ${roundedRect(left,top,right,bottom,r)} ${extra}")`;
+      };
       overlay.style.clipPath=spotlight(left,top,right,bottom,r);
       if (guide && !guide.element.classList.contains("is-ready")) {
         if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -224,6 +243,7 @@
       observer.disconnect();
       document.removeEventListener("scroll", queueUpdate, true);
       window.removeEventListener("resize", queueUpdate);
+      window.visualViewport?.removeEventListener("resize", queueUpdate);
       document.removeEventListener("keydown", onKey, true);
     };
     const remove = () => {
@@ -242,12 +262,14 @@
       if (immediate) { cancelCloseAnimation(overlay); remove(); }
       else if (!animateClose(overlay, { scale: false, onFinish: remove })) remove();
     };
-    const onKey = event => { if (event.key === "Escape") { event.preventDefault(); event.stopImmediatePropagation(); dismiss(); } };
+    const onKey = event => { if (event.key === "Escape") { event.preventDefault(); event.stopImmediatePropagation(); if(guide?.onEscape)guide.onEscape();else dismiss(); } };
     overlay.addEventListener("click", () => dismiss());
     document.addEventListener("keydown", onKey, true);
     document.addEventListener("scroll", queueUpdate, true);
     window.addEventListener("resize", queueUpdate, { passive: true });
+    if (guide?.interactive) window.visualViewport?.addEventListener("resize",queueUpdate);
     observer.observe(target);
+    if (guide?.cards) for (const card of guide.cards) observer.observe(card);
     if (lastElement !== target) observer.observe(lastElement);
     dismissHighlight = dismiss;
     document.body.appendChild(overlay);

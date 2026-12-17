@@ -31549,15 +31549,17 @@ body.shop-plan-address-active #shopBonusProgramPage[data-bonus-program-screen="m
 .plan-modes [aria-pressed=true] small{background:white;color:inherit}
 .plan-guide{position:fixed;inset:0;overscroll-behavior:contain;padding-top:env(safe-area-inset-top,0px);color:#1f2937}
 .plan-guide section{position:absolute;transform:translateX(-50%);box-sizing:border-box;display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center;overflow:auto;overscroll-behavior:contain;background:#fff;border-radius:30px;padding:14px 18px 18px;box-shadow:0 10px 40px #0f172a26}
-.plan-guide strong,.plan-guide p{grid-column:1/-1}
-.plan-guide strong{font-size:19px;font-weight:850;line-height:1.2}
+.plan-guide p,.plan-guide .shop-checkout-btn{grid-column:1/-1}
+.plan-guide strong{grid-area:1/1/2/-1;padding-right:42px;font-size:19px;font-weight:850;line-height:1.2}
 .plan-guide p{font-size:14px;color:#515b6b;line-height:1.4;margin:0 0 6px}
-.plan-guide-progress{display:flex;gap:5px}
-.plan-guide-progress>*{height:7px;width:7px;border-radius:999px;background:#dfe3e8}
-.plan-guide-progress b{width:20px;background:#388118}
 .plan-guide button{border-radius:999px;height:44px;font-size:14px;padding:0 8px}
 .plan-guide button:not(.shop-checkout-btn){border:0;background:#f2f3f5;color:inherit;font-weight:700;cursor:pointer}
-.plan-guide button[aria-label]{width:34px;height:34px;justify-self:end;font-size:21px;line-height:1}
+.plan-guide button[aria-label]{grid-area:1/2;z-index:1;width:34px;height:34px;justify-self:end;font-size:21px;line-height:1}
+.plan-guide{pointer-events:none}
+.plan-guide.is-preview{pointer-events:auto}
+.plan-guide.is-preview button:last-child{grid-column:1/-1}
+.plan-guide.is-ready section{pointer-events:auto}
+.plan-guide [hidden],.plan-guide[hidden]{display:none}
 .is-guided .plan-dates button{height:var(--guide-cell,42px);grid-template-rows:1fr 1fr;gap:0;font-size:14px}
 .is-guided .plan-dates button span,.is-guided .plan-dates svg{height:14px}
 .subscription-plan-detail.is-guided .plan-body{padding-bottom:30vh}
@@ -31570,6 +31572,9 @@ body.shop-plan-address-active #shopBonusProgramPage[data-bonus-program-screen="m
 .plan-mode-info{display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;min-height:58px;padding:4px 8px;color:var(--color-text-muted);font-size:13px;line-height:1.35}
 .plan-mode-info button:not([hidden]){font-weight:700;color:#317513;min-height:30px}
 .plan-mode-info button[hidden]{display:none}
+.plan-mode-info button.plan-first-address:not([hidden]){display:inline-flex;align-items:center;justify-content:center;gap:9px;background:linear-gradient(155deg,#438d0b,#205909);color:white;border-radius:999px;min-height:46px;padding:0 22px;font-size:16px}
+.plan-first-address svg{width:22px;height:22px}
+.plan-month.needs-address .plan-mode-info~*,.subscription-plan-detail:has(.plan-month.needs-address)>footer>button{display:none}
 .plan-selected-count{text-align:center;font-weight:850;font-size:clamp(19px,5.5cqw,24px);margin:6px 0 8px}
 .plan-dates{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:clamp(2px,1cqw,5px);text-align:center}
 .plan-dates>span{font-size:12px;font-weight:600;color:var(--color-text-muted);padding:4px 0}
