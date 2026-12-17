@@ -28,7 +28,8 @@ async function sendCustomerOrderStatus(tenantId,storeId,order,{db,provider}) {
         AND (state='failed' OR (state='sending' AND updated_at<DATE_SUB(NOW(),INTERVAL 2 MINUTE))) AND attempts<3`,ids);
     if (!claim.affectedRows) return;
   }
-  const text = `Ваш заказ №${Number(order.id)}: ${String(rows[0].customer_progress_title||rows[0].title||'статус обновлён')}.`;
+  const text = order.subscriptionConfirmation ? 'Подписка оформлена\n'+order.subscriptionConfirmation
+    : `Ваш заказ №${Number(order.id)}: ${String(rows[0].customer_progress_title||rows[0].title||'статус обновлён')}.`;
   let lastError;
   for (let attempt=0;attempt<3;attempt++) {
     const [claim] = await db.query(`UPDATE telegram_customer_notifications SET attempts=attempts+1,updated_at=NOW()

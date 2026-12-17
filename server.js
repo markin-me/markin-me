@@ -2446,6 +2446,8 @@ app.use('/api/admin/important-messages', authMiddleware, makeAdminImportantMessa
   sendPushToSubscriptions: makeChatTempRouter.sendPushToSubscriptions,
 }));
 const adminOrdersRouter=makeAdminOrdersRouter({db,helpers,ordersEvents,can,validateCheckoutPreorders:publicShopRouter.validateCheckoutPreorders,validateAutoAddOrder:publicShopRouter.validateAutoAddOrder});
+publicShopRouter.settleSubscriptionBonus=adminOrdersRouter.settleSubscriptionBonus;
+
 publicShopRouter.setAbandonedCleanup(()=>adminOrdersRouter.cleanupAbandoned(app.get('paymentServiceClient')));
 app.post('/api/admin/orders/checkout', authMiddleware, requireAdminPermission, (req, res, next) => {
   const value = req.body || {};

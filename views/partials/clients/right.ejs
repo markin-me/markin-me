@@ -59,8 +59,8 @@
 
     <div id="subscriptionHistoryEmpty" class="empty-state hidden">
       <div class="empty-icon"><i class="fas fa-calendar-check"></i></div>
-      <div class="empty-title">Выберите подписчика</div>
-      <div class="empty-text">Нажмите на подписку в истории, чтобы посмотреть прогресс и доставки</div>
+      <div class="empty-title">Выберите событие</div>
+      <div class="empty-text">Нажмите на запись в журнале, чтобы посмотреть подробности</div>
     </div>
 
     <div id="subscriptionDelivery" class="banner-settings-panel settings-right-panel-fixed-footer hidden">
@@ -138,24 +138,9 @@
             <div class="bonus-tariff-settings-body">
               <label class="subscription-inline-reward-field">
                 <span>Название</span>
-                <span class="subscription-plan-appearance-row">
-                  <button class="subscription-plan-icon-upload" id="subscriptionPlanIconButton" type="button" aria-label="Загрузить иконку подписки">
-                    <img class="hidden" id="subscriptionPlanIconPreview" alt="" />
-                    <i class="fas fa-calendar-check" id="subscriptionPlanIconPlaceholder"></i>
-                  </button>
-                  <span class="settings-icon-popover hidden" id="subscriptionPlanIconPopover">
-                    <button type="button" data-subscription-icon-action="upload"><i class="fas fa-upload"></i> Загрузить</button>
-                    <button type="button" data-subscription-icon-action="delete"><i class="fas fa-trash"></i> Удалить</button>
-                  </span>
-                  <input class="hidden" id="subscriptionPlanIconInput" type="file" accept="image/png,image/jpeg,image/webp,image/*" />
                   <span class="discount-inline-value-control subscription-inline-value-control subscription-plan-title-control">
                     <input class="control discount-inline-value-input" id="subscriptionPlanTitleInput" type="text" autocomplete="off" />
                   </span>
-                  <span class="subscription-plan-color-control" aria-label="Цвет подписки">
-                    <input id="subscriptionPlanThemeColorInput" type="color" value="#ff6b00" />
-                    <span id="subscriptionPlanThemeColorValue">#ff6b00</span>
-                  </span>
-                </span>
               </label>
               <label class="subscription-inline-reward-field">
                 <span>Описание</span>
@@ -173,9 +158,11 @@
                 <button class="subscription-mode-tab" type="button" data-subscription-mode="custom">Клиент выбирает сам</button>
                 <button class="subscription-mode-tab" type="button" data-subscription-mode="lunch">Обед дня</button>
               </div>
-              <label class="hidden" id="subscriptionMenuField">Меню для подписки
-                <select class="control" id="subscriptionMenuSelect"></select>
-              </label>
+              <div class="hidden subscription-inline-reward-field" id="subscriptionMenuField">
+                <span>Источник меню</span>
+                <select aria-label="Источник меню" id="subscriptionMenuSelect"></select>
+                <small id="subscriptionMenuHint"></small>
+              </div>
               <label class="switch hidden" id="subscriptionDayCountModeField">
                 <input class="switch-input" type="checkbox" id="subscriptionPlanCustomerSelectDaysSwitch" />
                 <span class="switch-ui" aria-hidden="true"></span>
@@ -192,22 +179,62 @@
                     </span>
                   </span>
                 </label>
+              </div>
+              <div class="hidden" id="planDaysRange">
+                <strong>Количество дней</strong>
+                <div class="subscription-inline-rewards-row">
                 <label class="subscription-inline-reward-field">
-                  <span>Товаров в заказ</span>
+                  <span>От</span>
                   <span class="discount-inline-value-control subscription-inline-value-control subscription-number-stepper">
-                    <input class="control bonus-coin-rate-input subscription-number-input" id="subscriptionPlanItemsPerOrderInput" type="number" min="1" max="9" step="1" />
+                    <input class="control bonus-coin-rate-input subscription-number-input" id="planMinDays" type="number" min="1" step="1" />
+                    <span class="subscription-number-stepper-buttons" aria-hidden="true">
+                      <button type="button" class="subscription-number-stepper-btn" data-subscription-step-target="planMinDays" data-subscription-step="1" tabindex="-1"><i class="fas fa-caret-up"></i></button>
+                      <button type="button" class="subscription-number-stepper-btn" data-subscription-step-target="planMinDays" data-subscription-step="-1" tabindex="-1"><i class="fas fa-caret-down"></i></button>
+                    </span>
+                  </span>
+                </label>
+                <label class="subscription-inline-reward-field">
+                  <span>До</span>
+                  <span class="discount-inline-value-control subscription-inline-value-control subscription-number-stepper">
+                    <input class="control bonus-coin-rate-input subscription-number-input" id="planMaxDays" type="number" min="1" step="1" />
+                    <span class="subscription-number-stepper-buttons" aria-hidden="true">
+                      <button type="button" class="subscription-number-stepper-btn" data-subscription-step-target="planMaxDays" data-subscription-step="1" tabindex="-1"><i class="fas fa-caret-up"></i></button>
+                      <button type="button" class="subscription-number-stepper-btn" data-subscription-step-target="planMaxDays" data-subscription-step="-1" tabindex="-1"><i class="fas fa-caret-down"></i></button>
+                    </span>
+                  </span>
+                </label>
+                </div>
+              </div>
+              <label class="switch">
+                <input class="switch-input" type="checkbox" id="subscriptionPlanExactItemsSwitch" />
+                <span class="switch-ui" aria-hidden="true"></span>
+                <span class="switch-text">Ограничить количество товаров</span>
+              </label>
+              <div class="hidden" id="planItemsRange">
+                <strong>Товаров в одной доставке</strong>
+                <div class="subscription-inline-rewards-row">
+                <label class="subscription-inline-reward-field">
+                  <span>От</span>
+                  <span class="discount-inline-value-control subscription-inline-value-control subscription-number-stepper">
+                    <input class="control bonus-coin-rate-input subscription-number-input" id="planMinItems" type="number" min="1" step="1" />
+                    <span class="subscription-number-stepper-buttons" aria-hidden="true">
+                      <button type="button" class="subscription-number-stepper-btn" data-subscription-step-target="planMinItems" data-subscription-step="1" tabindex="-1"><i class="fas fa-caret-up"></i></button>
+                      <button type="button" class="subscription-number-stepper-btn" data-subscription-step-target="planMinItems" data-subscription-step="-1" tabindex="-1"><i class="fas fa-caret-down"></i></button>
+                    </span>
+                  </span>
+                </label>
+                <label class="subscription-inline-reward-field">
+                  <span>До</span>
+                  <span class="discount-inline-value-control subscription-inline-value-control subscription-number-stepper">
+                    <input class="control bonus-coin-rate-input subscription-number-input" id="subscriptionPlanItemsPerOrderInput" type="number" min="1" step="1" />
                     <span class="subscription-number-stepper-buttons" aria-hidden="true">
                       <button type="button" class="subscription-number-stepper-btn" data-subscription-step-target="subscriptionPlanItemsPerOrderInput" data-subscription-step="1" tabindex="-1"><i class="fas fa-caret-up"></i></button>
                       <button type="button" class="subscription-number-stepper-btn" data-subscription-step-target="subscriptionPlanItemsPerOrderInput" data-subscription-step="-1" tabindex="-1"><i class="fas fa-caret-down"></i></button>
                     </span>
                   </span>
                 </label>
+                </div>
               </div>
-              <label class="switch">
-                <input class="switch-input" type="checkbox" id="subscriptionPlanExactItemsSwitch" />
-                <span class="switch-ui" aria-hidden="true"></span>
-                <span class="switch-text">Обязательно выбрать все товары</span>
-              </label>
               <div class="subscription-inline-rewards-row">
                 <label class="subscription-inline-reward-field">
                   <span>Скидка</span>
@@ -257,9 +284,9 @@
                 </label>
               </div>
               <section id="subscriptionItemsSection">
-                <div class="subscription-items-grid" id="subscriptionItemsGrid"></div>
-                <button class="btn hidden" id="planAddDay" type="button">+ Добавить день</button>
-                <button class="subscription-items-total" type="button" id="subscriptionItemsTotalBtn">Сумма товаров: 0 ₽</button>
+                <strong>Состав подписки</strong>
+                <div class="subscription-items-grid plan-days" id="subscriptionItemsGrid"></div>
+                <output id="planSavings"></output>
               </section>
             </div>
           </div>

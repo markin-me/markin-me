@@ -1107,6 +1107,20 @@ function collectOrderPackagingItems(item) {
 async function annotateOrderPackaging(db, tenantId, items, { components = false } = {}) {
   const options = [];
   const visit = item => {
+    if (components) {
+      // Print snapshots may contain both aliases, or only the selected IDs.
+      const selected = Array.isArray(item.options) && item.options.length ? item.options
+        : Array.isArray(item.option_items) ? item.option_items : [];
+      item.options = selected.map(option => typeof option === 'object' ? option : { id: option }).filter(Boolean);
+      const known = new Set(item.options.map(option => Number(option.id || option.option_item_id)));
+      for (const raw of Array.isArray(item.option_item_ids) ? item.option_item_ids : []) {
+        const id = Number(raw);
+        if (id > 0 && !known.has(id)) {
+          item.options.push({ id });
+          known.add(id);
+        }
+      }
+    }
     for (const option of (Array.isArray(item.options) ? item.options : item.option_items || [])) {
       options.push({ option, parent: item });
       if (components) visit(option);
@@ -1118,7 +1132,8 @@ async function annotateOrderPackaging(db, tenantId, items, { components = false 
     .map(option => Number(option.id || option.option_item_id)).filter(id => id > 0))];
   if (!ids.length) return;
   const [rows] = await db.query(
-    `SELECT i.id, g.is_packaging${components ? ', i.target_product_id, g.id AS group_id, g.is_component_default' : ''} FROM prod_option_items i
+    `SELECT i.id, g.is_packaging${components ? ", i.target_product_id, g.id AS group_id, g.is_component_default, TRIM(i.title) AS option_title, target.name AS target_name" : ''} FROM prod_option_items i
+     ${components ? 'LEFT JOIN prod_products target ON target.tenant_id=i.tenant_id AND target.id=i.target_product_id' : ''}
      JOIN prod_option_groups g ON g.tenant_id=i.tenant_id AND g.id=i.group_id
      WHERE i.tenant_id=? AND i.id IN (?)`, [tenantId, ids]
   );
@@ -1140,6 +1155,7 @@ async function annotateOrderPackaging(db, tenantId, items, { components = false 
     if (!row) continue;
     if (option.is_packaging == null) option.is_packaging = Number(row.is_packaging) === 1;
     if (components) {
+      if (!String(option.title || '').trim()) option.title = option.product_name || option.name || row.option_title || row.target_name;
       const productId = Number(parent.target_product_id || parent.product_id
         || flags.get(Number(parent.id || parent.option_item_id))?.target_product_id || 0);
       if (option.is_component == null) option.is_component = Number(
@@ -1161,6 +1177,8 @@ function getOrderLabelItems(items) {
         components.push({ ...option, qty, options: splitOptions(option, quantity * qty) });
       } else {
         if (!(Number(option.target_product_id || option.product_id) > 0)) throw new Error('PRINT_OPTION_PRODUCT_UNKNOWN');
+        // Keep the selected option on the dish as well as its separate production label.
+        components.push({ ...option, qty, options: [] });
         visit({ ...option, quantity: qty, qty }, quantity);
       }
     }
@@ -1169,6 +1187,7 @@ function getOrderLabelItems(items) {
   const visit = (item, multiplier = 1) => {
     const quantity = multiplier * Number(item.quantity ?? item.qty ?? 1);
     if (!(quantity > 0)) return;
+    if (item.type === 'subscription') return;
     if (item.type === 'combo') {
       for (const selection of item.selections || []) visit(selection, quantity);
       splitOptions(item, quantity);
@@ -1181,7 +1200,7 @@ function getOrderLabelItems(items) {
       variant_label: item.variant_label || item.variantLabel || '',
       variants: (item.variant_label || item.variantLabel)
         ? [{ label: item.variant_label || item.variantLabel, unit: item.variant_unit || item.variantUnit }] : (item.variants || []),
-      ingredients: [], ingredients_display: [], client_composition: '', options: [],
+      client_composition: '', options: [],
     };
     labels.push(label);
     label.options = splitOptions(item, quantity);

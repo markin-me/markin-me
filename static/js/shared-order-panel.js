@@ -421,14 +421,16 @@
       :code==='on_date'?(date?'На '+date[3]+'.'+date[2]+(time?' к '+time[1]:''):'На дату')
       :code==='asap' || code==='urgent'?'Быстрее':String(order.time_option_title || 'Быстрее');
     var timingIcon=code==='on_date'?'fa-calendar-day':code==='at_time'?'fa-clock':'fa-bolt';
-    if (order.sale_mode === 'preorder') timing = 'Предзаказ · ' + timing;
+    var slot=date && time && order.subscription_slot_end;
+    if(slot) timing=date[3]+'.'+date[2]+' '+time[1]+'–'+slot;
+    if ((order.status_code || order.statusCode) === 'preorder') timing = 'Предзаказ · ' + timing;
     var methods={delivery:['fa-truck','Доставка'],pickup:['fa-store','Самовывоз'],takeaway:['fa-bag-shopping','С собой'],dine_in:['fa-utensils','В зале']};
     var method=methods[order.method_code] || ['fa-location-dot',String(order.method_title || 'Не указан')];
-    function line(icon,text) {
-      return '<div class="order-logistics-line" aria-label="'+escapeHtml(text)+'">'+
+    function line(icon,text,interval) {
+      return '<div class="order-logistics-line'+(interval?' order-subscription-interval':'')+'" aria-label="'+escapeHtml(text)+'">'+
         '<i class="fas '+icon+'" aria-hidden="true"></i><span class="order-logistics-text">'+escapeHtml(text)+'</span></div>';
     }
-    return '<div class="order-logistics">'+line(timingIcon,timing)+line(method[0],method[1])+'</div>';
+    return '<div class="order-logistics">'+line(timingIcon,timing,slot)+line(method[0],method[1])+'</div>';
   }
 
   var rowStageTooltip=null;
@@ -607,8 +609,8 @@
         '</div>' +
         customerPhoneHtml +
       '</div>' +
-      '<div class="order-routing"><div class="order-col order-indicators">' + (config.order?renderOrderLogistics(config.order):timeIconHtml) + '</div>' +
-      (config.order && config.statuses?renderOrderRowAssignment(config):'') + '</div>' +
+      '<div class="order-routing"><div class="order-col order-indicators">' + (config.logisticsHtml || (config.order?renderOrderLogistics(config.order):timeIconHtml)) + '</div>' +
+      (config.assignmentHtml || (config.order && config.statuses?renderOrderRowAssignment(config):'')) + '</div>' +
       '<div class="order-col order-address">' +
         (addressLineHtml || ('<div class="order-address-line"><i class="fas fa-map-marker-alt"></i> ' + escapeHtml(addressText) + '</div>')) +
         (addressCommentHtml || ('<div class="order-address-comment muted"><i class="far fa-comment"></i> ' + escapeHtml(addressCommentText) + '</div>')) +
@@ -1048,18 +1050,25 @@
     function renderPaymentSummary(order,generation) {
       var money=typeof helpers.money==='function'?helpers.money:function(value){return String(value);};
       infoEls.onlinePaymentSummary.forEach(function(host) {
-        var signature=JSON.stringify([order?.id,order?.paymentSummary,order?.status_code,order?.refunds]);
+        var signature=JSON.stringify([order?.id,order?.paymentSummary,order?.status_code,order?.refunds,order?.is_paid]);
         if(host.dataset.paymentSummaryKey===signature)return;
         host.dataset.paymentSummaryKey=signature;
         var isCurrent=function(){return host.isConnected && host.dataset.paymentSummaryKey===signature;};
         host.replaceChildren();
+        if(order?.subscription_day>1){
+          host.classList.remove('hidden');
+          host.textContent=order.subscription_title+' · '+order.subscription_day+'/'+order.subscription_days+
+            (Number(order.is_paid)?' · Оплачено подпиской':' · Ожидает оплаты подписки');
+          return;
+        }
         if(!order?.paymentSummary) {host.classList.add('hidden');return;}
         host.classList.remove('hidden');
         var summary=order.paymentSummary;
         var title=document.createElement('strong');title.textContent='Оплата';host.append(title);
         var status=document.createElement('p');
         var stateTitle=function(value){return window.SharedOrderPayment?.stateTitle(value) || value.state;};
-        status.textContent=stateTitle(summary);host.append(status);
+        status.textContent=stateTitle(summary);
+        host.append(status);
         if(summary.attentionRequired){var attention=document.createElement('p');attention.textContent='Статус синхронизации: требуется проверка';host.append(attention);}
         var amounts=document.createElement('p');
         amounts.textContent=money(summary.amount/100)+' · '+(summary.method==='online'?'Онлайн':order.payment_title || '');host.append(amounts);
@@ -1276,9 +1285,10 @@
       });
 
       var isDelivery = order.method_code === "delivery";
-      var deliveryCost = Number(displayOrder && displayOrder.delivery_cost || 0);
+      var discountSummary = buildOrderDiscountSummary(displayOrder);
+      var deliveryCost = discountSummary.subscriptionShipping ?? Number(displayOrder && displayOrder.delivery_cost || 0);
       setTextAll(infoEls.deliveryCost, money(deliveryCost));
-      setHiddenAll(infoEls.deliveryRow, !isDelivery);
+      setHiddenAll(infoEls.deliveryRow, discountSummary.subscriptionShipping != null ? deliveryCost<=0 : !isDelivery);
       setTextAll(infoEls.total, money(displayOrder && displayOrder.total_price || 0));
       var bonusSummary = typeof helpers.buildOrderBonusSummary === "function"
         ? (helpers.buildOrderBonusSummary(displayOrder) || buildFallbackBonusSummary(displayOrder))
@@ -1303,7 +1313,6 @@
       setHiddenAll(infoEls.changeFromRow, !changeFrom);
       setHiddenAll(infoEls.changeAmountRow, !hasChange);
 
-      var discountSummary = buildOrderDiscountSummary(displayOrder);
       var discountAmount = Number(discountSummary.totalDiscount || 0);
       var hasDiscount = discountAmount > 0;
       var promoCode = String(displayOrder && displayOrder.promo_code || "").trim();
@@ -1338,7 +1347,7 @@
       setHiddenAll(infoEls.deliveryZoneRow, !zoneVisible);
 
       var intervalText = formatScheduleText(order, { includeTitle: false }) || String(order.time_option_title || "").trim();
-      if (order.sale_mode === 'preorder') intervalText = 'Предзаказ · ' + intervalText;
+      if ((order.status_code || order.statusCode) === 'preorder') intervalText = 'Предзаказ · ' + intervalText;
       setTextAll(infoEls.deliveryInterval, intervalText || "—");
       setHiddenAll(infoEls.deliveryIntervalRow, !intervalText);
 

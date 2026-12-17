@@ -4812,6 +4812,10 @@ async function fetchStoreWithHours(tenantId, storeId) {
         ]
       );
 
+      await db.query(`INSERT INTO order_statuses (tenant_id,store_id,code,title,customer_progress_title,subtitle,icon,color,sort,is_active,is_final)
+        SELECT tenant_id,?,code,title,customer_progress_title,subtitle,icon,color,sort,is_active,is_final
+        FROM order_statuses WHERE tenant_id=? AND store_id=1 AND store_id<>?`,[nextId,tenantId,nextId]);
+
       if (hoursPayload !== null) {
         await saveStoreHours(tenantId, nextId, hoursPayload);
       }
@@ -5076,6 +5080,13 @@ async function fetchStoreWithHours(tenantId, storeId) {
     // ------------------------------
   // Order settings lists (tenant-level)
   // ------------------------------
+  async function syncStoreStages(tenantId){
+    await db.query(`UPDATE order_statuses child JOIN order_statuses base
+      ON base.tenant_id=child.tenant_id AND base.code=child.code AND base.store_id=1
+      SET child.title=base.title,child.customer_progress_title=base.customer_progress_title,
+      child.icon=base.icon,child.sort=base.sort,child.is_active=base.is_active,child.is_final=base.is_final
+      WHERE child.tenant_id=? AND child.store_id<>1`,[tenantId]);
+  }
   router.get('/order-statuses', async (req, res) => {
     try {
       const tenantId = req.user?.tenantId ?? helpers.getTenantId(req);
@@ -5251,6 +5262,7 @@ async function fetchStoreWithHours(tenantId, storeId) {
         params
       );
 
+      if(type==='order-statuses')await syncStoreStages(tenantId);
       if (icon !== undefined && previousIcon && previousIcon !== icon) {
         await removeTenantUploadUrl(tenantId, previousIcon);
       }
@@ -5304,6 +5316,7 @@ async function fetchStoreWithHours(tenantId, storeId) {
         params
       );
 
+      if(type==='order-statuses')await syncStoreStages(tenantId);
       res.json({ ok: true });
     } catch (err) {
       console.error('РћС€РёР±РєР° СЃРѕС…СЂР°РЅРµРЅРёСЏ СЃРѕСЂС‚РёСЂРѕРІРєРё:', err);
@@ -5374,6 +5387,7 @@ async function fetchStoreWithHours(tenantId, storeId) {
         await removeTenantUploadUrl(tenantId, previousIcon);
       }
 
+      if(type==='order-statuses')await syncStoreStages(tenantId);
       const baseIconFields = ['id', 'code', 'title', 'icon', 'sort', 'is_active'];
       if (cfg.hasFinal) baseIconFields.push('is_final');
       if (cfg.defaultField) baseIconFields.push(cfg.defaultField);

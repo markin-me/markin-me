@@ -1763,6 +1763,25 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
     };
   }
 
+  // The payment order stores the net charge. Read only the original pricing fields for display.
+  const subscriptionPricingSql = `CASE WHEN o.subscription_day=1 THEN (
+    SELECT JSON_OBJECT(
+      'gross',JSON_UNQUOTE(JSON_EXTRACT(b.purchase_json,'$.quote.gross')),
+      'subtotal',JSON_UNQUOTE(JSON_EXTRACT(b.purchase_json,'$.quote.subtotal')),
+      'shipping',JSON_UNQUOTE(JSON_EXTRACT(b.purchase_json,'$.quote.shipping')),
+      'redeem',JSON_UNQUOTE(JSON_EXTRACT(b.purchase_json,'$.quote.redeem')),
+      'special',JSON_UNQUOTE(JSON_EXTRACT(b.purchase_json,'$.settings.special_price')),
+      'discountType',JSON_UNQUOTE(JSON_EXTRACT(b.purchase_json,'$.settings.discount_reward_type')),
+      'discountValue',JSON_UNQUOTE(JSON_EXTRACT(b.purchase_json,'$.settings.discount_reward_value'))
+    ) FROM mkt_customer_subscriptions b
+    WHERE b.tenant_id=o.tenant_id AND b.store_id=o.store_id AND b.id=o.subscription_id AND b.payment_order_id=o.id
+  ) END AS subscription_pricing`;
+  const subscriptionSlotEndSql = `CASE WHEN o.subscription_id IS NOT NULL THEN (
+    SELECT TIME_FORMAT(d.slot_end,'%H:%i') FROM mkt_subscription_deliveries d
+    WHERE d.tenant_id=o.tenant_id AND d.store_id=o.store_id AND d.order_id=o.id
+      AND d.subscription_id=o.subscription_id
+  ) END AS subscription_slot_end`;
+
   async function fetchOrderPayload(tenantId, storeId, id, opts = {}) {
     const storeTimezone = opts.storeTimezone ?? await getStoreTimezone(tenantId, storeId);
     const hasBenefitsMetaColumn = opts.hasBenefitsMetaColumn ?? await ensureOrderBenefitsMetaColumn();
@@ -1797,8 +1816,8 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         o.discount_amount,
         o.discounts_json,
         ${hasBenefitsMetaColumn ? "o.benefits_meta_json" : "NULL AS benefits_meta_json"},
-        o.items, o.sale_mode, o.preorder_snapshot_json,
-        DATE_FORMAT(o.scheduled_at, '%Y-%m-%d %H:%i:%s') AS scheduled_at,
+        o.items, o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title, ${subscriptionPricingSql}, o.sale_mode, o.preorder_snapshot_json,
+        DATE_FORMAT(o.scheduled_at, '%Y-%m-%d %H:%i:%s') AS scheduled_at, ${subscriptionSlotEndSql},
         o.delivery_type_id,
         o.payment_id,
         o.is_paid,
@@ -1931,6 +1950,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
 
     const basePayload = {
       id: r.id,
+      subscription_id:r.subscription_id,subscription_day:r.subscription_day,subscription_days:r.subscription_days,subscription_title:r.subscription_title,
       sale_mode: r.sale_mode,
       preorder_snapshot_json: r.preorder_snapshot_json,
       store_id: r.store_id,
@@ -1961,6 +1981,8 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       benefits_meta: benefitsMeta,
       items,
       scheduled_at: r.scheduled_at,
+      subscription_slot_end: r.subscription_slot_end,
+      subscription_pricing: parseOrderJsonObject(r.subscription_pricing,null),
       delivery_type_id: r.delivery_type_id,
       payment_id: r.payment_id,
       is_paid: Number(r.is_paid || 0) === 1 ? 1 : 0,
@@ -2229,13 +2251,18 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         params
       );
 
+      const [[counts]]=await db.query(`SELECT
+        COUNT(DISTINCT CASE WHEN b.status IN ('active','paused') THEN b.id END) subscriptions
+        FROM order_orders o LEFT JOIN mkt_customer_subscriptions b ON b.id=o.subscription_id AND b.tenant_id=o.tenant_id AND b.store_id=o.store_id
+        WHERE o.tenant_id=? AND o.store_id=? AND o.is_active=1 AND o.subscription_id IS NOT NULL ${joinAccess}`,
+        [tenantId,storeId,...(joinAccess?[Number(req.user?.userId||0)]:[])]);
       const data = rows.map((r) => ({
         ...r,
         count: Number(r.cnt || 0),
         cnt: Number(r.cnt || 0),
       }));
 
-      res.json({ ok: true, data });
+      res.json({ ok: true, data, counts });
     } catch (e) {
       console.error(e);
       res.status(500).json({ ok: false, error: "DB_ERROR" });
@@ -2267,7 +2294,10 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       if(contactPhone){where+=' AND o.customer_phone=?';params.push(contactPhone);}
       if(Number.isSafeInteger(ownerId)&&ownerId>0){where+=' AND o.customer_id=?';params.push(ownerId);}
       const search=String(req.query.q||'').trim();
-      if(search){
+      if(search && req.query.stage==='subscriptions'){
+        where+=' AND (o.subscription_id=? OR o.customer_name LIKE ? OR o.customer_phone LIKE ?)';
+        params.push(Number(search)||0,'%'+search+'%','%'+(helpers.normalizePhone(search)||search)+'%');
+      }else if(search){
         const normalized=helpers.normalizePhone(search);
         where+=` AND (CAST(o.id AS CHAR)=? OR o.customer_phone LIKE ? OR EXISTS(SELECT 1 FROM cust_customers owner
           WHERE owner.tenant_id=o.tenant_id AND owner.id=o.customer_id AND owner.phone LIKE ?))`;
@@ -2286,12 +2316,27 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         params.push(Number(req.user?.userId || 0));
       }
 
+      const stage=req.query.stage;
+      const subscriptions=req.rbacContext!=='courier' && stage==='subscriptions';
+      let revision,plans;
+      if(subscriptions){
+        const filter=String(req.query.filter||'current');
+        const plan=Number(req.query.plan)||0;
+        revision=JSON.stringify(['rows-v2',ordersEvents.getEpoch(),ordersEvents.getCurrentCursor(tenantId,storeId),accessRule,req.user?.userId,filter,plan,search,range]);
+        if(!offset && req.query.revision===revision)return res.json({ok:true,unchanged:true,revision});
+        if(filter==='current')where+=" AND b.status IN ('active','paused')";
+        else if(filter==='all')where+=" AND b.status<>'draft'";
+        else {where+=" AND b.status=? AND b.status<>'draft'";params.push(filter);}
+        if(plan){where+=' AND b.plan_id=?';params.push(plan);}
+        if(bounds){where+=' AND b.starts_at<? AND b.ends_at>=?';params.push(bounds.scheduledEndExclusive,bounds.scheduledStart);}
+        if(!offset)[plans]=await db.query('SELECT id,title FROM mkt_subscription_plans WHERE tenant_id=? AND store_id=? ORDER BY title',[tenantId,storeId]);
+      }
       if (Number.isFinite(statusId) && statusId > 0) {
         where += ` AND o.status_id=?`;
         params.push(statusId);
       }
 
-      if (bounds) {
+      if (!subscriptions && bounds) {
         where += ` AND (
           (o.scheduled_at IS NOT NULL AND o.scheduled_at >= ? AND o.scheduled_at < ?)
           OR
@@ -2305,18 +2350,19 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         );
       }
 
-      const orderBy = (Number.isFinite(statusId) && statusId > 0)
+      const orderBy = subscriptions ? 'o.subscription_id DESC,o.subscription_day' : (Number.isFinite(statusId) && statusId > 0)
         ? `o.status_sort DESC, o.created_at DESC, o.id DESC`
         : `o.created_at DESC, o.id DESC`;
 
-      if (String(req.query.view || "").trim().toLowerCase() === "list") {
-        const listLimit = Math.min(100, Math.max(1, Number(req.query.limit || 50)));
+      if (subscriptions || String(req.query.view || "").trim().toLowerCase() === "list") {
+        const listLimit = subscriptions ? limit : Math.min(100, Math.max(1, Number(req.query.limit || 50)));
         const [listRows] = await db.query(
           `
           SELECT
             o.id,
             o.store_id,
-            o.public_id, o.sale_mode,
+            ${subscriptions ? "b.status,b.plan_id,DATE_FORMAT(b.starts_at,'%d.%m.%Y') starts,DATE_FORMAT(b.ends_at,'%d.%m.%Y') ends,b.delivery_completed,b.price_total,b.payment_status," : ''}
+            o.public_id, o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title, o.sale_mode,
             DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at,
              o.customer_id,
              (SELECT owner.phone FROM cust_customers owner WHERE owner.tenant_id=o.tenant_id AND owner.id=o.customer_id) owner_phone,
@@ -2329,7 +2375,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
             o.comment,
             o.address_comment,
             o.total_price,
-            DATE_FORMAT(o.scheduled_at, '%Y-%m-%d %H:%i:%s') AS scheduled_at,
+            DATE_FORMAT(o.scheduled_at, '%Y-%m-%d %H:%i:%s') AS scheduled_at, ${subscriptionSlotEndSql},
             o.delivery_type_id,
             o.payment_id,
             o.is_paid,
@@ -2353,6 +2399,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
             ps.address AS pickup_store_address,
             dz.name AS delivery_zone_name
           FROM order_orders o
+          ${subscriptions ? 'JOIN mkt_customer_subscriptions b ON b.id=o.subscription_id AND b.tenant_id=o.tenant_id AND b.store_id=o.store_id' : ''}
           LEFT JOIN order_statuses s
             ON s.tenant_id=o.tenant_id AND s.store_id=o.store_id AND s.id=o.status_id
           LEFT JOIN order_payments p
@@ -2390,6 +2437,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         return res.json({
           ok: true,
           data,
+          ...(subscriptions ? {revision,plans} : {}),
           has_more: hasMore,
           next_offset: hasMore ? offset + listLimit : null,
         });
@@ -2402,7 +2450,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         SELECT
           o.id,
           o.store_id,
-          o.public_id,
+          o.public_id, o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title, ${subscriptionPricingSql},
           DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at,
            o.customer_id,
            (SELECT owner.phone FROM cust_customers owner WHERE owner.tenant_id=o.tenant_id AND owner.id=o.customer_id) owner_phone,
@@ -2424,7 +2472,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
           o.discounts_json,
           ${hasBenefitsMetaColumn ? "o.benefits_meta_json" : "NULL AS benefits_meta_json"},
           o.items, o.sale_mode, o.preorder_snapshot_json,
-          DATE_FORMAT(o.scheduled_at, '%Y-%m-%d %H:%i:%s') AS scheduled_at,
+          DATE_FORMAT(o.scheduled_at, '%Y-%m-%d %H:%i:%s') AS scheduled_at, ${subscriptionSlotEndSql},
           o.delivery_type_id,
           o.payment_id,
           o.is_paid,
@@ -2517,6 +2565,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
 
         return {
           ...r,
+          subscription_pricing: parseOrderJsonObject(r.subscription_pricing,null),
           address_comment: effectiveAddressComment,
           created_at: helpers.utcToStoreDateTime(r.created_at, storeTimezone),
           items,
@@ -2969,7 +3018,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       await conn.query('SELECT order_id FROM payment_order_guards WHERE tenant_id=? AND store_id=? AND order_id=? FOR UPDATE',[tenantId,storeId,id]);
       const [existingRows] = await conn.query(
         `SELECT o.id,
-                o.total_price,
+                o.total_price,o.tenant_id,o.store_id,o.subscription_id,o.subscription_day,o.discounts_json,o.benefits_meta_json,
                 o.change_from,
                 o.is_paid, o.assigned_user_id,
                 o.payment_id, o.online_payment_required, o.online_payment_status, o.payment_projection, o.manual_paid_at,
@@ -2993,6 +3042,11 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       }
 
       const existing = existingRows[0] || {};
+      if (existing.subscription_id && (existing.subscription_day>1 || !isPaidRaw)) {
+        await conn.rollback();transactionStarted=false;
+        conn.release();conn=null;
+        return res.status(409).json({ok:false,error:'SUBSCRIPTION_PAYMENT_LOCKED'});
+      }
       if (isPaidRaw === 1 && Object.prototype.hasOwnProperty.call(req.body || {}, "expected_total")) {
         const expectedTotal = Number(req.body.expected_total);
         if (!Number.isFinite(expectedTotal) || Math.abs(expectedTotal - Number(existing.total_price)) > 0.01) {
@@ -3092,6 +3146,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         return res.status(404).json({ ok: false, error: "NOT_FOUND" });
       }
 
+      if (existing.subscription_id) await require('../helpers/orderFulfillment').paySubscription(conn,existing,settleOrderBonus,req.user.userId);
       await completeOrderMutationIdempotency(conn, claim, 200, { ok: true, order_id: id });
       await conn.commit();
       transactionStarted = false;
@@ -3206,7 +3261,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
           o.items,
           o.total_price,
           o.delivery_cost,
-          o.is_paid, o.online_payment_required,o.payment_id,o.payment_projection
+          o.subscription_id,o.is_paid, o.online_payment_required,o.payment_id,o.payment_projection
         FROM order_orders o
         WHERE o.tenant_id=? AND o.store_id=? AND o.id=? AND o.is_active=1
         LIMIT 1
@@ -3222,6 +3277,10 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       }
 
       const orderRow = orderRows[0] || {};
+      if(orderRow.subscription_id){
+        await conn.rollback();transactionStarted=false;safeRelease();
+        return res.status(409).json({ok:false,error:'SUBSCRIPTION_REFUND_REQUIRED'});
+      }
       const gateway=Number(orderRow.online_payment_required)===1;
       const refundKey=String(req.body?.refund_request_key || req.get("Idempotency-Key") || "");
       const fingerprint=crypto.createHash("sha256").update(JSON.stringify({items:itemsInput,comment,email:req.body?.receipt_email || null})).digest("hex");
@@ -3506,6 +3565,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         }
   }
 
+  router.settleSubscriptionBonus=settleOrderBonus;
   router.cleanupAbandoned=async(client)=>{
     if(process.env.PAYMENT_ABANDONED_CLEANUP_ENABLED!=='1')return;
     const hours=Number(process.env.PAYMENT_ABANDONED_ORDER_HOURS || 72);
@@ -3513,7 +3573,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
     const [candidates]=await db.query(`SELECT o.tenant_id,o.store_id,o.id FROM order_orders o
       JOIN order_statuses s ON s.tenant_id=o.tenant_id AND s.id=o.status_id
       WHERE o.online_payment_required=1 AND o.is_paid=0 AND o.payment_abandoned_at IS NULL AND o.is_active=1
-      AND o.payment_satisfied_at IS NULL AND o.stock_deducted_at IS NULL AND s.code='new'
+      AND o.payment_satisfied_at IS NULL AND o.stock_deducted_at IS NULL AND s.code IN ('new','preorder')
       AND o.created_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL ? HOUR)
       AND (o.payment_cleanup_after IS NULL OR o.payment_cleanup_after<=UTC_TIMESTAMP(6)) ORDER BY o.id LIMIT 10`,[hours]);
     for(const candidate of candidates) {
@@ -3524,7 +3584,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         conn=await db.getConnection();await conn.beginTransaction();
         const [rows]=await conn.query(`SELECT o.* FROM order_orders o JOIN order_statuses s ON s.tenant_id=o.tenant_id AND s.id=o.status_id
           WHERE o.tenant_id=? AND o.store_id=? AND o.id=? AND o.is_paid=0 AND o.online_payment_required=1
-          AND o.stock_deducted_at IS NULL AND o.payment_satisfied_at IS NULL AND o.payment_abandoned_at IS NULL AND s.code='new' FOR UPDATE`,[tenantId,storeId,id]);
+          AND o.stock_deducted_at IS NULL AND o.payment_satisfied_at IS NULL AND o.payment_abandoned_at IS NULL AND s.code IN ('new','preorder') FOR UPDATE`,[tenantId,storeId,id]);
         if(!rows.length){await conn.rollback();conn.release();conn=null;continue;}
         const order=rows[0],projection=order.payment_projection?(typeof order.payment_projection==='string'?JSON.parse(order.payment_projection):order.payment_projection):null;
         if(projection?.paidAmount || projection?.anomalies?.length)throw Object.assign(new Error(),{code:'PAYMENT_PROVIDER_RECOVERY_REQUIRED'});
@@ -3533,6 +3593,14 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         const statusId=statuses[0].id;
         await conn.query('UPDATE order_orders SET status_id=?,payment_abandoned_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND store_id=? AND id=?',[statusId,tenantId,storeId,id]);
         await releaseCanceledOrderResources(conn,tenantId,order);
+        if (order.subscription_id) {
+          const scope=[tenantId,order.subscription_id];
+          await conn.query("UPDATE order_orders SET status_id=? WHERE tenant_id=? AND subscription_id=?",[statusId,...scope]);
+          await conn.query("UPDATE mkt_subscription_deliveries SET status='canceled' WHERE tenant_id=? AND subscription_id=?",scope);
+          await conn.query("UPDATE mkt_customer_subscriptions SET status='canceled',canceled_at=UTC_TIMESTAMP() WHERE tenant_id=? AND id=?",scope);
+          const [[sub]]=await conn.query('SELECT * FROM mkt_customer_subscriptions WHERE tenant_id=? AND id=?',scope);
+          await require('../helpers/orderFulfillment').subscriptionEvent(conn,sub,'subscription_cancelled',{reason:'payment_abandoned'});
+        }
         await syncDeliveredOrderDiscountUsage(conn,{tenantId,storeId,orderId:id,statusId,customerId:order.customer_id,discountsJson:order.discounts_json,orderPromoCode:order.promo_code,benefitsMetaRaw:order.benefits_meta_json});
         await syncDeliveredOrderRewardPromoUsage(conn,{tenantId,storeId,statusId,customerId:order.customer_id,benefitsMetaRaw:order.benefits_meta_json});
         await conn.query(`INSERT INTO order_payment_audit (tenant_id,store_id,order_id,actor_user_id,type,amount,created_at) VALUES (?,?,?,NULL,'gateway_abandoned',?,UTC_TIMESTAMP(6))`,[tenantId,storeId,id,order.total_price]);
@@ -3556,7 +3624,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         throw Object.assign(new Error("ORDER_HAS_ACTIVE_ONLINE_PAYMENT"), {status:409});
         }
       }
-      if (!isOrderEligibleForFulfillment(orderRow) && !["canceled","cancelled","new"].includes(String(statusRows[0]?.code))) {
+      if (!isOrderEligibleForFulfillment(orderRow) && !["canceled","cancelled","new","preorder"].includes(String(statusRows[0]?.code))) {
         throw Object.assign(new Error("ORDER_AWAITING_ONLINE_PAYMENT"), {status:409});
       }
       const currentStatusId = Number(orderRow?.status_id || 0);
@@ -3574,6 +3642,13 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       const isCanceledTarget = targetStatusCode === "canceled" || targetStatusCode === "cancelled";
       const isSuccessfulFinalTarget = Number(statusRows[0]?.is_final || 0) === 1 && !isCanceledTarget;
       const isCurrentSuccessfulFinal = currentStatusIsFinal && currentStatusCode !== "canceled" && currentStatusCode !== "cancelled";
+      if(orderRow.subscription_id && !isCanceledTarget && !['new','preorder'].includes(targetStatusCode)){
+        const [[sub]]=await conn.query('SELECT status,payment_status FROM mkt_customer_subscriptions WHERE tenant_id=? AND id=? FOR UPDATE',[tenantId,orderRow.subscription_id]);
+        if(!['active','completed'].includes(sub?.status) || (orderRow.subscription_day>1 && sub.payment_status!=='paid'))
+          throw Object.assign(new Error('SUBSCRIPTION_UNPAID'),{status:409});
+      }
+      if (orderRow.subscription_id && (isCanceledTarget || (isSuccessfulFinalTarget && !Number(orderRow.is_paid))))
+        throw Object.assign(new Error(isCanceledTarget?'SUBSCRIPTION_CANCEL_REQUIRED':'SUBSCRIPTION_UNPAID'),{status:409});
       if (isCurrentSuccessfulFinal && isCanceledTarget) {
         throw Object.assign(new Error("INVALID_STATUS_TRANSITION"), {status:409});
       }
@@ -3612,7 +3687,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
             db: conn,
             tenantId,
             storeId,
-            items: orderItems,
+            items: orderItems.filter(item=>item?.type!=='subscription'),
             orderId: Number(orderRow.id),
             publicId: orderRow.public_id || null,
             createdBy: req.user?.userId || null,
@@ -3637,7 +3712,23 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       return {stockDeductedAt,stockDocumentId,stockChangedProductIds,isCanceledTarget,isSuccessfulFinalTarget};
   }
 
-  async function applyOrderStatusEffects(conn, {tenantId,storeId,id,statusId,orderRow,isCanceledTarget,isSuccessfulFinalTarget}) {
+  async function applyOrderStatusEffects(conn, {tenantId,storeId,id,statusId,orderRow,isCanceledTarget,isSuccessfulFinalTarget,employee}) {
+
+      if (orderRow.subscription_id) {
+        const [[sub]]=await conn.query('SELECT * FROM mkt_customer_subscriptions WHERE tenant_id=? AND id=? FOR UPDATE',[tenantId,orderRow.subscription_id]);
+        const [[delivery]]=await conn.query('SELECT id,status FROM mkt_subscription_deliveries WHERE subscription_id=? AND order_id=? FOR UPDATE',[sub.id,id]);
+        const next=isSuccessfulFinalTarget?'completed':'order_created';
+        if (delivery.status!==next) {
+          await conn.query("UPDATE mkt_subscription_deliveries SET status=?,completed_at=IF(?='completed',UTC_TIMESTAMP(),NULL) WHERE id=?",[next,next,delivery.id]);
+          const [[progress]]=await conn.query("SELECT COUNT(*) done FROM mkt_subscription_deliveries WHERE subscription_id=? AND status='completed'",[sub.id]);
+          const complete=Number(progress.done)===Number(sub.delivery_total);
+          await conn.query("UPDATE mkt_customer_subscriptions SET delivery_completed=?,status=? WHERE id=?",[progress.done,complete?'completed':sub.status==='completed'?'active':sub.status,sub.id]);
+          await require('../helpers/orderFulfillment').subscriptionEvent(conn,sub,complete?'subscription_completed':isSuccessfulFinalTarget?'delivery_completed':'delivery_reopened',{order_id:id},employee,delivery.id);
+        }else if(Number(orderRow.status_id)!==Number(statusId)){
+          await require('../helpers/orderFulfillment').subscriptionEvent(conn,sub,'delivery_status_changed',{order_id:id,status_id:statusId},employee,delivery.id);
+        }
+        return;
+      }
       if (!isCanceledTarget) {
         const autoAddItems = typeof orderRow.items === 'string' ? JSON.parse(orderRow.items) : orderRow.items || [];
         await syncAutoAddOrderUsage(conn, { tenantId, orderId: id, items: autoAddItems });
@@ -3804,7 +3895,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       }
 
       const [orderRows] = await conn.query(
-        `SELECT id, tenant_id, store_id, total_price, payment_projection, public_id, customer_id, promo_code, items, discounts_json, ${hasBenefitsMetaColumn ? "benefits_meta_json," : "NULL AS benefits_meta_json,"} status_id, stock_deducted_at, stock_document_id, online_payment_required, online_payment_status
+        `SELECT id, tenant_id, store_id, subscription_id,subscription_day,is_paid,total_price, payment_projection, public_id, customer_id, promo_code, items, discounts_json, ${hasBenefitsMetaColumn ? "benefits_meta_json," : "NULL AS benefits_meta_json,"} status_id, stock_deducted_at, stock_document_id, online_payment_required, online_payment_status
          FROM order_orders
          WHERE tenant_id=? AND store_id=? AND id=? AND is_active=1
          LIMIT 1
@@ -3820,7 +3911,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
 
       const orderRow = orderRows[0];
       const [statuses]=await conn.query('SELECT id,code,is_final,is_active,sort FROM order_statuses WHERE tenant_id=? AND store_id=?',[tenantId,storeId]);
-      const [tenantRows]=await conn.query('SELECT order_stock_deduct_mode,order_stock_deduct_status_id FROM ten_tenants WHERE id=?',[tenantId]);
+      const [tenantRows]=await conn.query('SELECT t.order_stock_deduct_mode,local_stage.id order_stock_deduct_status_id FROM ten_tenants t LEFT JOIN order_statuses base ON base.id=t.order_stock_deduct_status_id AND base.tenant_id=t.id LEFT JOIN order_statuses local_stage ON local_stage.tenant_id=t.id AND local_stage.store_id=? AND local_stage.code=base.code WHERE t.id=?',[storeId,tenantId]);
       const prepared=await prepareOrderStatusChange(conn,{req,tenantId,storeId,id,statusId,orderRow,statusRows,statuses,tenantRows});
       const {stockDeductedAt,stockDocumentId,stockChangedProductIds}=prepared;
 
@@ -3833,7 +3924,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         [statusId, stockDeductedAt, stockDocumentId, tenantId, storeId, id]
       );
 
-      await applyOrderStatusEffects(conn,{tenantId,storeId,id,statusId,orderRow,...prepared});
+      await applyOrderStatusEffects(conn,{tenantId,storeId,id,statusId,orderRow,...prepared,employee:req.user.userId});
 
       await completeOrderMutationIdempotency(conn, claim, 200, { ok: true, order_id: id });
       await conn.commit();
@@ -3880,10 +3971,10 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       if(typeof provider?.prepare==='function')await provider.prepare();
       conn=await db.getConnection();await conn.beginTransaction();
       const ids=changes.map(change=>change.order_id).sort((a,b)=>a-b);
-      const [orders]=await conn.query(`SELECT id,tenant_id,store_id,assigned_user_id,created_by_user_id,total_price,payment_projection,public_id,customer_id,promo_code,items,discounts_json,${hasBenefitsMetaColumn?'benefits_meta_json':'NULL AS benefits_meta_json'},status_id,stock_deducted_at,stock_document_id,online_payment_required,online_payment_status FROM order_orders WHERE tenant_id=? AND store_id=? AND is_active=1 AND id IN (${ids.map(()=>'?').join(',')}) ORDER BY id FOR UPDATE`,[tenantId,storeId,...ids]);
+      const [orders]=await conn.query(`SELECT id,tenant_id,store_id,subscription_id,subscription_day,is_paid,assigned_user_id,created_by_user_id,total_price,payment_projection,public_id,customer_id,promo_code,items,discounts_json,${hasBenefitsMetaColumn?'benefits_meta_json':'NULL AS benefits_meta_json'},status_id,stock_deducted_at,stock_document_id,online_payment_required,online_payment_status FROM order_orders WHERE tenant_id=? AND store_id=? AND is_active=1 AND id IN (${ids.map(()=>'?').join(',')}) ORDER BY id FOR UPDATE`,[tenantId,storeId,...ids]);
       const orderById=new Map(orders.map(order=>[Number(order.id),order]));
       const [statuses]=await conn.query('SELECT id,code,title,color,is_final,is_active,sort FROM order_statuses WHERE tenant_id=? AND store_id=?',[tenantId,storeId]);
-      const [tenantRows]=await conn.query('SELECT order_stock_deduct_mode,order_stock_deduct_status_id FROM ten_tenants WHERE id=?',[tenantId]);
+      const [tenantRows]=await conn.query('SELECT t.order_stock_deduct_mode,local_stage.id order_stock_deduct_status_id FROM ten_tenants t LEFT JOIN order_statuses base ON base.id=t.order_stock_deduct_status_id AND base.tenant_id=t.id LEFT JOIN order_statuses local_stage ON local_stage.tenant_id=t.id AND local_stage.store_id=? AND local_stage.code=base.code WHERE t.id=?',[storeId,tenantId]);
       for(const change of changes){
         const id=change.order_id,step=change.steps[0],orderRow=orderById.get(id),statusRows=statuses.filter(status=>Number(status.id)===step.status_id);
         if(!orderRow){results.push({order_id:id,ok:false,error:'NOT_FOUND'});continue;}
@@ -3912,7 +4003,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         await conn.query(`UPDATE order_orders SET status_id=CASE id ${cases} ELSE status_id END,stock_deducted_at=COALESCE(CASE id ${cases} END,stock_deducted_at),stock_document_id=COALESCE(CASE id ${cases} END,stock_document_id) WHERE tenant_id=? AND store_id=? AND id IN (${prepared.map(()=>'?').join(',')})`,[...values('statusId'),...values('stockDeductedAt'),...values('stockDocumentId'),tenantId,storeId,...prepared.map(item=>item.id)]);
         for(let index=0;index<prepared.length;index++){
           const item=prepared[index];
-          await applyOrderStatusEffects(conn,{tenantId,storeId,...item});
+          await applyOrderStatusEffects(conn,{tenantId,storeId,...item,employee:req.user.userId});
           await completeOrderMutationIdempotency(conn,claims[index],200,{ok:true,order_id:item.id});
           results.push({order_id:item.id,ok:true});
         }
@@ -4019,7 +4110,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       const hasBenefitsMetaColumn = await ensureOrderBenefitsMetaColumn();
 
       const [existingRows] = await db.query(
-        `SELECT id, public_id, customer_id, guest_session_hash, promo_code, address_comment, cutlery_qty, discounts_json, status_id, is_paid, online_payment_required, online_payment_status,
+        `SELECT id, subscription_id,public_id, customer_id, guest_session_hash, promo_code, address_comment, cutlery_qty, discounts_json, status_id, is_paid, online_payment_required, online_payment_status,
                 ${hasBenefitsMetaColumn ? "benefits_meta_json," : ""}
                 items,
                 stock_deducted_at
@@ -4032,6 +4123,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         return res.status(404).json({ ok: false, error: "NOT_FOUND" });
       }
       const existing = existingRows[0] || {};
+      if(existing.subscription_id)return res.status(409).json({ok:false,error:'SUBSCRIPTION_EDIT_REQUIRED'});
       if(Number(existing.is_paid))return res.status(409).json({ok:false,error:'ORDER_ALREADY_PAID'});
       const [financialLocks]=await db.query("SELECT id FROM payment_payments WHERE tenant_id=? AND store_id=? AND order_id=? AND (status IN ('created','pending','waiting_for_confirmation') OR captured_amount>0 OR reconciliation_state='manual_review') LIMIT 1",[tenantId,storeId,id]);
       if(financialLocks.length)return res.status(409).json({ok:false,error:'ORDER_PAYMENT_EDIT_LOCKED'});
@@ -5054,7 +5146,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       await editConnection.beginTransaction();
       await editConnection.query('INSERT INTO payment_order_guards (tenant_id,store_id,order_id) VALUES (?,?,?) ON DUPLICATE KEY UPDATE order_id=VALUES(order_id)',[tenantId,storeId,id]);
       await editConnection.query('SELECT order_id FROM payment_order_guards WHERE tenant_id=? AND store_id=? AND order_id=? FOR UPDATE',[tenantId,storeId,id]);
-      const [lockedOrders]=await editConnection.query("SELECT is_paid, items, DATE_FORMAT(created_at,'%Y-%m-%d %H:%i:%s') AS created_at, preorder_snapshot_json, (SELECT code FROM order_delivery_types WHERE tenant_id=order_orders.tenant_id AND id=order_orders.delivery_type_id) AS method_code, DATE_FORMAT(scheduled_at,'%Y-%m-%d %H:%i:%s') AS scheduled_at FROM order_orders WHERE tenant_id=? AND store_id=? AND id=? AND is_active=1 FOR UPDATE",[tenantId,storeId,id]);
+      const [lockedOrders]=await editConnection.query("SELECT is_paid, (SELECT code FROM order_statuses WHERE id=order_orders.status_id) stage_code, items, DATE_FORMAT(created_at,'%Y-%m-%d %H:%i:%s') AS created_at, preorder_snapshot_json, (SELECT code FROM order_delivery_types WHERE tenant_id=order_orders.tenant_id AND id=order_orders.delivery_type_id) AS method_code, DATE_FORMAT(scheduled_at,'%Y-%m-%d %H:%i:%s') AS scheduled_at FROM order_orders WHERE tenant_id=? AND store_id=? AND id=? AND is_active=1 FOR UPDATE",[tenantId,storeId,id]);
       const [lockedPayments]=await editConnection.query("SELECT id FROM payment_payments WHERE tenant_id=? AND store_id=? AND order_id=? AND (status IN ('created','pending','waiting_for_confirmation') OR captured_amount>0 OR reconciliation_state='manual_review') LIMIT 1 FOR UPDATE",[tenantId,storeId,id]);
       if(!lockedOrders.length || Number(lockedOrders[0].is_paid) || lockedPayments.length) {
         const error=new Error('ORDER_PAYMENT_EDIT_LOCKED');error.code='ORDER_PAYMENT_EDIT_LOCKED';throw error;
@@ -5066,6 +5158,11 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       await syncAutoAddOrderUsage(editConnection, { tenantId, orderId: id, items, release: isSavedCanceled });
       updateParams[updateFields.indexOf('items=?')] = JSON.stringify(items);
       if (preorderSnapshot?.time_option_id) updateParams[updateParams.length-5] = preorderSnapshot.time_option_id;
+      if (scheduledAt!==lockedOrders[0].scheduled_at && ['new','preorder'].includes(lockedOrders[0].stage_code)){
+        const stage=await require('../helpers/orderFulfillment').initialStages(editConnection,tenantId,storeId,await getStoreTimezone(tenantId,storeId),helpers);
+        updateFields.push('status_id=?');
+        updateParams.splice(updateParams.length-3,0,stage(scheduledAt));
+      }
       updateFields.push('sale_mode=?','preorder_snapshot_json=?');
       updateParams.splice(updateParams.length-3,0,preorderSnapshot?'preorder':'order',preorderSnapshot?JSON.stringify(preorderSnapshot):null);
       await editConnection.query(
@@ -5175,7 +5272,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       }
 
       const [rows] = await db.query(
-        `SELECT customer_id
+        `SELECT customer_id,subscription_id
          FROM order_orders
          WHERE tenant_id=? AND store_id=? AND id=? AND is_active=1
          LIMIT 1`,
@@ -5183,6 +5280,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       );
       const customerId = Number(rows?.[0]?.customer_id || 0);
 
+      if(rows[0]?.subscription_id)return res.status(409).json({ok:false,error:'SUBSCRIPTION_EDIT_REQUIRED'});
       const deleteConnection = await db.getConnection();
       try {
       await deleteConnection.beginTransaction();

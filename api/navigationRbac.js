@@ -77,7 +77,7 @@ const NAVIGATION_RBAC_NODES = Object.freeze([
   node('marketing.bonus_programs', 'marketing.bonus', 'clients', 'Бонусы', 'marketing.bonus_programs.access', { read: 'marketing.bonus_programs.read' }),
   node('marketing.bonus_settings', 'marketing.bonus', 'clients', 'Настройки бонусов', 'marketing.bonus_settings.access', { read: 'marketing.bonus_settings.read', update: 'marketing.bonus_settings.update' }),
   node('marketing.subscriptions', 'marketing', 'clients', 'Подписка', null),
-  node('marketing.subscription_history', 'marketing.subscriptions', 'clients', 'История подписок', 'marketing.subscription_history.access', { read: 'marketing.subscription_history.read' }),
+  node('marketing.subscription_history', 'marketing.subscriptions', 'clients', 'Журнал событий', 'marketing.subscription_history.access', { read: 'marketing.subscription_history.read' }),
   node('marketing.subscription_plans', 'marketing.subscriptions', 'clients', 'Настройка подписки', 'marketing.subscription_plans.access', { read: 'marketing.subscription_plans.read', create: 'marketing.subscription_plans.create', update: 'marketing.subscription_plans.update' }),
   node('marketing.subscription_info', 'marketing.subscriptions', 'clients', 'Настройки', 'marketing.subscription_info.access', { read: 'marketing.subscription_info.read', update: 'marketing.subscription_info.update' }),
   node('marketing.broadcasts', 'marketing', 'clients', 'Promo рассылки', 'marketing.broadcasts.access', { read: 'marketing.broadcasts.read', create: 'marketing.broadcasts.create', update: 'marketing.broadcasts.update', delete: 'marketing.broadcasts.delete' }, [

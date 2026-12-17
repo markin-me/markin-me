@@ -273,6 +273,7 @@ function findNotificationClientByPath(clientList, targetUrl) {
 }
 
 function buildNotificationPostMessageData(data) {
+  if(data && data.type==='subscription_created')return {type:'subscription-notification-click'};
   var importantMessageId = normalizeImportantMessageId(data && data.important_message_id);
   var isImportantMessage = !!(data && data.open_important_messages === true)
     || String((data && data.type) || "").trim().toLowerCase() === "important_message"

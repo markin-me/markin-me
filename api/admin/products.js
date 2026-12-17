@@ -3274,7 +3274,14 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       const [rows] = await conn.query(`SELECT id,product_id,configuration_json FROM ${table} WHERE tenant_id=? AND product_id IN (?) AND configuration_json IS NOT NULL`, [tenantId, productIds]);
       for (const row of rows) {
         const config = parse(row.configuration_json);
-        const next = await reconcile(structuredClone(config), Number(row.product_id) === productId);
+        const direct = Number(row.product_id) === productId;
+        const next = await reconcile(structuredClone(config), direct);
+        if (direct && table === 'prod_combo_block_products' && Array.isArray(next?.option_items)) {
+          const current = await normalizeProductConfiguration(conn, tenantId, productId,
+            { option_items: next.option_items, ingredients: [] }, 0, true, false, true);
+          next.option_items = current.option_items;
+          next.option_item_ids = current.option_item_ids;
+        }
         if (!isDeepStrictEqual(config, next)) await conn.query(`UPDATE ${table} SET configuration_json=? WHERE tenant_id=? AND id=?`, [JSON.stringify(next), tenantId, row.id]);
       }
     }
@@ -6368,9 +6375,11 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
         const productIds = rows.map((row) => Number(row.id));
         const [variantRows] = await db.query(
           `SELECT va.product_id, va.variant_group_id, va.default_value_index AS assignment_default_value_index,
+                  p.blocks_config_json,
                   vg.\`values\` AS variant_values, vg.default_value_index AS group_default_value_index,
                   u.short_title AS unit_short_title
            FROM prod_variant_assignments va
+           JOIN prod_products p ON p.tenant_id=va.tenant_id AND p.id=va.product_id
            JOIN prod_variant_groups vg ON vg.tenant_id=va.tenant_id AND vg.id=va.variant_group_id
            LEFT JOIN prod_units u ON u.tenant_id=vg.tenant_id AND u.id=vg.unit_id
            WHERE va.tenant_id=? AND va.is_active=1 AND vg.is_active=1
@@ -6380,6 +6389,7 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
         );
         const variantsByProduct = new Map();
         variantRows.forEach((row) => {
+          if (!normalizeProductBlocksConfig(row.blocks_config_json).variants) return;
           const productId = Number(row.product_id);
           if (!variantsByProduct.has(productId)) variantsByProduct.set(productId, []);
           variantsByProduct.get(productId).push({
@@ -7275,6 +7285,7 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
     try {
       await conn.beginTransaction();
       const result = await saveProductOptionItems(conn, tenantId, productId, groupId, req.body);
+      await syncProductVariantReferences(conn, tenantId, productId);
       await conn.commit();
       return res.json(result);
     } catch (error) {

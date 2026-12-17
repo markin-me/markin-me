@@ -13027,6 +13027,17 @@ function updateOptionGroupSelectionUi() {
     }
   }
 
+  function getOptionItemVariantPayload(item, allowVariants) {
+    const hasVariants = Array.isArray(item.available_variants)
+      ? item.available_variants.some(group => group.values?.length)
+      : true;
+    const useDefault = allowVariants && hasVariants && item.default_variant_group_id != null;
+    return {
+      default_variant_group_id: useDefault ? item.default_variant_group_id : null,
+      default_variant_value_index: useDefault ? (item.default_variant_value_index ?? null) : null,
+    };
+  }
+
   async function saveOptionGroup() {
     if (!optionGroupForm) return;
     const formValues = getOptionGroupFormValues();
@@ -13065,8 +13076,7 @@ function updateOptionGroupSelectionUi() {
           qty_min: hasItemLimits ? (item.qty_min ?? 1) : 1,
           qty_max: hasItemLimits ? (selectionUi === "packaging" ? item.qty_min ?? 1 : item.qty_max ?? 1) : 1,
           default_selected: selectionUi === "packaging" || item.default_selected ? 1 : 0,
-          default_variant_group_id: payload.allow_variants ? (item.default_variant_group_id ?? null) : null,
-          default_variant_value_index: payload.allow_variants ? (item.default_variant_value_index ?? null) : null,
+          ...getOptionItemVariantPayload(item, payload.allow_variants),
           configuration: readSelectedProductConfiguration(item, false),
           sort_order: idx * 10,
         };
@@ -13126,8 +13136,7 @@ function updateOptionGroupSelectionUi() {
         qty_min: hasItemLimits ? (item.qty_min ?? 1) : 1,
         qty_max: hasItemLimits ? (selectionUi === "packaging" ? item.qty_min ?? 1 : item.qty_max ?? 1) : 1,
         default_selected: selectionUi === "packaging" || item.default_selected ? 1 : 0,
-        default_variant_group_id: payload.allow_variants ? (item.default_variant_group_id ?? null) : null,
-        default_variant_value_index: payload.allow_variants ? (item.default_variant_value_index ?? null) : null,
+        ...getOptionItemVariantPayload(item, payload.allow_variants),
         configuration: readSelectedProductConfiguration(item, false),
         sort_order: item.sort_order ?? index * 10,
       }));
@@ -17608,6 +17617,12 @@ function updateOptionGroupSelectionUi() {
                 item.photo = getOptionProductPhoto({ product_photos_json: savedProduct.photos_json ?? savedProduct.photos ?? [] });
                 item.price = savedProduct.price;
                 item.has_variants = Boolean(confirmedPassport.variants?.length);
+                const preset = typeof item.configuration_json === "string" ? JSON.parse(item.configuration_json) : item.configuration_json;
+                if (Array.isArray(preset?.option_items)) {
+                  const { configuration } = window.SharedProductDetails.getSelection(productId, preset);
+                  item.configuration_json = { ...preset, option_items: configuration.option_items,
+                    option_item_ids: configuration.option_item_ids };
+                }
               }
             };
             refreshBlockItems(state.comboBlockProducts);

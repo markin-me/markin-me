@@ -3068,13 +3068,6 @@
   const subscriptionStorefrontButtonIconInput = right$("#subscriptionStorefrontButtonIconInput");
   const subscriptionPlanForm = right$("#subscriptionPlanForm");
   const subscriptionPlanTitleInput = right$("#subscriptionPlanTitleInput");
-  const subscriptionPlanIconButton = right$("#subscriptionPlanIconButton");
-  const subscriptionPlanIconPreview = right$("#subscriptionPlanIconPreview");
-  const subscriptionPlanIconPlaceholder = right$("#subscriptionPlanIconPlaceholder");
-  const subscriptionPlanIconInput = right$("#subscriptionPlanIconInput");
-  const subscriptionPlanIconPopover = right$("#subscriptionPlanIconPopover");
-  const subscriptionPlanThemeColorInput = right$("#subscriptionPlanThemeColorInput");
-  const subscriptionPlanThemeColorValue = right$("#subscriptionPlanThemeColorValue");
   const subscriptionPlanDescriptionInput = right$("#subscriptionPlanDescriptionInput");
   const subscriptionPlanActiveSwitch = right$("#subscriptionPlanActiveSwitch");
   const subscriptionPlanDeliveryCountField = right$("#subscriptionPlanDeliveryCountField");
@@ -3090,7 +3083,6 @@
   const subscriptionPlanModeTabs = right$("#subscriptionPlanModeTabs");
   const subscriptionItemsSection = right$("#subscriptionItemsSection");
   const subscriptionItemsGrid = right$("#subscriptionItemsGrid");
-  const subscriptionItemsTotalBtn = right$("#subscriptionItemsTotalBtn");
   const subscriptionDayCountModeField = right$("#subscriptionDayCountModeField");
   const subscriptionPlanCustomerSelectDaysSwitch = right$("#subscriptionPlanCustomerSelectDaysSwitch");
   const subscriptionPlanDeliveryCountLabel = right$("#subscriptionPlanDeliveryCountLabel");
@@ -4733,7 +4725,8 @@
       : state.currentView?.startsWith('bonus-')
       ? tabsState.tabs.filter(tab => tab.type.startsWith('bonus-'))
         : isSubscriptionHistoryView || isSubscriptionSettingsView || isSubscriptionInfoView
-          ? tabsState.tabs.filter((tab) => ['subscription-history', 'subscription-plan', 'subscription-global-settings', 'subscription-info'].includes(tab.type))
+          ? tabsState.tabs.filter(tab => isSubscriptionHistoryView ? tab.type==='subscription-history'
+            : isSubscriptionSettingsView ? tab.type==='subscription-plan' : ['subscription-global-settings','subscription-info'].includes(tab.type))
         : tabsState.tabs.filter(tab => !tab.type.startsWith('bonus-') && tab.type !== 'subscription-menu');
     const hasVisibleTabs = visibleTabs.length > 0;
     clientTabsHeader.classList.toggle("hidden", !hasVisibleTabs);
@@ -4995,7 +4988,9 @@
     }
 
     if (wasActive) {
-      const remaining = tabsState.tabs.filter(tab => (tab.type === 'subscription-menu') === (closedTab.type === 'subscription-menu')
+      const remaining = tabsState.tabs.filter(tab => (closedTab.type.startsWith('subscription-')
+        ? tab.type===closedTab.type || (['subscription-global-settings','subscription-info'].includes(tab.type) && ['subscription-global-settings','subscription-info'].includes(closedTab.type))
+        : !tab.type.startsWith('subscription-'))
         && tab.type.startsWith('bonus-') === closedTab.type.startsWith('bonus-'));
       if (remaining.length > 0) {
         const newIdx = Math.min(idx, remaining.length - 1);
@@ -24817,24 +24812,36 @@
     try {
       if (!data) {
         select.replaceChildren(new Option('Загрузка…', ''));
+        syncDiscountEditorCustomSelects(select.parentElement,'select');
         const session = await getMealSession();
         if (session!==mealSession) return;
         data = session.data;
       }
-      if (state.subscriptionPlanDraft !== draft) return;
+      if (state.subscriptionPlanDraft !== draft || draft.subscription_mode!=='lunch') return;
       select.replaceChildren(new Option(data.menus.length ? 'Выберите меню' : 'Сначала создайте меню', ''));
       const active = data.menus.find(menu => menu.active);
-      if (active) select.add(new Option('Автосмена по расписанию', 'active'));
+      if (active) select.add(new Option('По расписанию календаря', 'active'));
       for (const menu of data.menus) {
         const complete = menu.days.every(day => day.items.length);
         const option = new Option(menu.title + (complete ? ' · Закрепить' : ' · Не заполнено'), menu.id);
         option.disabled = !complete;
         select.add(option);
       }
-      select.value = String(draft.menu_id || (active ? 'active' : ''));
-      select.onchange = () => { draft.menu_id = select.value; };
+      select.value=String(draft.menu_id || (active?'active':''));
+      if (select.selectedOptions[0]?.disabled) select.value='';
+      const hint = () => {
+        right$('#subscriptionMenuHint').textContent = !select.value ? 'Выберите действующее меню' : select.value==='active'
+          ? 'Состав определяется меню, действующим в каждую выбранную дату.'
+          : 'Доступны только даты действия выбранного меню.';
+      };
+      select.onchange = () => { draft.menu_id = select.value; hint(); };
+      hint();
+      syncDiscountEditorCustomSelects(select.parentElement,'select');
     } catch (error) {
-      if (state.subscriptionPlanDraft === draft) select.replaceChildren(new Option(error.message, ''));
+      if (state.subscriptionPlanDraft === draft) {
+        select.replaceChildren(new Option(error.message, ''));
+        syncDiscountEditorCustomSelects(select.parentElement,'select');
+      }
     }
   }
 
@@ -25039,7 +25046,7 @@
         try { await openSubscriptionItemPickerV2(i+1,1,day); }
         catch(error) { closeSubscriptionItemPicker(); alert(error.message); }
       };
-      if (!tab.renderingDays) syncPlanDays(tab);
+      if (!tab.renderingDays) { syncPlanDays(tab); showPlanSavings(); }
     }
     if (!day.items.length) return;
     const strip = document.createElement('div');
@@ -25407,11 +25414,19 @@
     session.pending = false;
     const previous = session.data;
     const url = previous ? scheduleUrl+'?revision='+previous.revision : scheduleUrl;
+    clearTimeout(session.retryTimer);
     session.sync = apiJson(url).then(({data})=>{
       if (session!==mealSession || session.store!==mealStore() || session.data!==previous) return;
       if (data.unchanged && previous.timezone===data.timezone) return;
       storeMealSchedule(session,data.unchanged ? {...previous,timezone:data.timezone} : data);
-      if (previous) showMealSchedule(session);
+      if (previous || session.recovering) showMealSchedule(session);
+      session.recovering=false;
+    }).catch(error=>{
+      if (!error.status || error.status>=500) {
+        session.recovering=true;
+        session.retryTimer=setTimeout(()=>{void refreshMealSchedule(session).catch(reportMealSyncError);},15000);
+      }
+      throw error;
     }).finally(()=>{
       session.sync = null;
       if (session.pending && !session.saving) void refreshMealSchedule(session).catch(reportMealSyncError);
@@ -25531,18 +25546,49 @@
     return `${completed} из ${total} доставок`;
   }
 
-  async function loadSubscriptionHistory(force = false) {
+  const subscriptionEvents={
+    page_opened:'Открыта страница подписок',plan_viewed:'Просмотр плана',configuration_started:'Начата настройка',
+    checkout_started:'Переход к оформлению',subscription_created:'Подписка оформлена',subscription_paid:'Подписка оплачена',
+    plan_created:'План создан',plan_updated:'План изменён',plan_status_changed:'Изменён статус плана',
+    menu_updated:'Меню изменено',menu_deleted:'Меню удалено',intervals_updated:'Изменены интервалы',
+    visibility_changed:'Изменена видимость',settings_updated:'Обновлены настройки',
+    delivery_status_changed:'Изменён этап доставки',payment_failed:'Ошибка оплаты',payment_reopened:'Повторное открытие оплаты',delivery_reopened:'Доставка возобновлена',item_replaced:'Замена товара',delivery_rescheduled:'Перенос доставки',subscription_paused:'Подписка приостановлена',
+    subscription_resumed:'Подписка возобновлена',subscription_cancelled:'Подписка отменена',subscription_completed:'Подписка завершена'
+  };
+  async function loadSubscriptionHistory(force = false,before=null) {
     if (state.subscriptionHistoryLoading) return;
     if (state.subscriptionHistoryLoaded && !force) return;
     state.subscriptionHistoryLoading = true;
+    clearTimeout(state.journalRetry);
+    const store=mealStore();
     try {
-      const json = await apiJson('/api/admin/subscriptions/history');
-      state.subscriptionHistory = Array.isArray(json.data) ? json.data : [];
+      const cache=window.AdminPersistentCache.scope({domain:'marketing:subscription-events',version:1});
+      const key='events:'+ (before || 'latest');
+      const saved=await cache.getEntry(key,{allowStale:true}).catch(error=>console.error('Journal cache',error));
+      if (store!==mealStore()) return;
+      const query=new URLSearchParams();
+      if (before) query.set('before',before);
+      if (saved) query.set('latest',saved.data.data[0]?.id || 0);
+      const [history,response]=await Promise.all([
+        before ? null : apiJson('/api/admin/subscriptions/history'),
+        apiJson('/api/admin/subscriptions/history/events?'+query)
+      ]);
+      const events=response.unchanged?saved.data:response;
+      if (!response.unchanged) void cache.set(key,events).catch(error=>console.error('Journal cache',error));
+      if (store!==mealStore()) return;
+      const entries=events.data.map(event=>({...event,id:-Number(event.id),
+        status:subscriptionEvents[event.event_type] || event.event_type,plan_title:event.title,
+        customer_name:event.source==='admin'?'Сотрудник '+(event.employee_id || ''):event.customer_name || 'Гость'}));
+      state.subscriptionHistory=[...(before?state.subscriptionHistory:history.data),...entries];
+      state.journalBefore=events.more?events.data.at(-1).id:null;
       state.subscriptionHistoryLoaded = true;
     } catch (error) {
       console.error('Failed to load subscription history:', error);
-      state.subscriptionHistory = [];
-      state.subscriptionHistoryLoaded = true;
+      state.subscriptionHistoryLoaded = false;
+      showToast('Не удалось загрузить журнал подписок');
+      if (!error.status || error.status>=500) state.journalRetry=setTimeout(()=>{
+        if (store===mealStore() && state.currentView==='subscription-history') void loadSubscriptionHistory(true,before);
+      },15000);
     } finally {
       state.subscriptionHistoryLoading = false;
       renderSubscriptionHistory();
@@ -25550,20 +25596,49 @@
   }
 
   async function loadSubscriptionPlans(force = false) {
-    if (state.subscriptionPlansLoading) return;
-    if (state.subscriptionPlansLoaded && !force) return;
+    if (state.subscriptionPlansLoading) {
+      if (force) state.pendingPlanRefresh=true;
+      return;
+    }
+    const cache=window.AdminPersistentCache.scope({domain:'marketing:subscription-plans',version:1});
+    const scope=cache.namespace;
+    const store=mealStore();
+    if (state.planScope!==scope) {
+      state.planScope=scope;
+      state.subscriptionPlans=[];
+      state.subscriptionPlansLoaded=false;
+    }
+    clearTimeout(state.planRetry);
     state.subscriptionPlansLoading = true;
     try {
-      const json = await apiJson('/api/admin/subscriptions/plans');
-      state.subscriptionPlans = Array.isArray(json.data) ? json.data : [];
+      let saved;
+      try {saved=(await cache.getEntry('plans',{allowStale:true}))?.data;}
+      catch(error){console.error('Subscription cache',error);}
+      if (state.planScope!==scope || store!==mealStore()) return;
+      if (saved && !state.subscriptionPlansLoaded) {
+        state.subscriptionPlans=saved.data;
+        renderSubscriptionPlans();
+      }
+      const query=saved && saved.revision.length<4000 ? '?revision='+encodeURIComponent(saved.revision) : '';
+      const json = await apiJson('/api/admin/subscriptions/plans'+query);
+      if (state.planScope!==scope || store!==mealStore()) return;
+      if (!json.unchanged) {
+        state.subscriptionPlans=json.data;
+        renderSubscriptionPlans();
+        await cache.set('plans',json).catch(error=>console.error('Subscription cache',error));
+      }
       state.subscriptionPlansLoaded = true;
     } catch (error) {
       console.error('Failed to load subscription plans:', error);
-      state.subscriptionPlans = [];
-      state.subscriptionPlansLoaded = true;
+      state.subscriptionPlansLoaded=false;
+      showToast('Не удалось обновить подписки');
+      if (!error.status || error.status>=500) state.planRetry=setTimeout(()=>{if(state.currentView==='subscription-settings' && state.planScope===scope) void loadSubscriptionPlans(true);},15000);
     } finally {
       state.subscriptionPlansLoading = false;
-      renderSubscriptionPlans();
+      if (state.pendingPlanRefresh) {
+        state.pendingPlanRefresh=false;
+        void loadSubscriptionPlans(true);
+      }
     }
   }
 
@@ -25577,6 +25652,7 @@
         item.customer_name,
         item.customer_phone,
         item.plan_title,
+        item.event_type ? '' : 'Подписка оформлена',
         subscriptionProgressText(item),
       ].some((value) => String(value || '').toLowerCase().includes(query));
     });
@@ -25588,7 +25664,7 @@
         return pb - pa;
       }
       if (state.subscriptionSort === 'status_asc') return String(a.status || '').localeCompare(String(b.status || ''), 'ru');
-      return Number(b.id || 0) - Number(a.id || 0);
+      return Date.parse(b.created_at)-Date.parse(a.created_at) || Math.abs(b.id)-Math.abs(a.id);
     });
   }
 
@@ -25596,6 +25672,17 @@
     if (!elSubscriptionHistoryList) return;
     const rows = filteredSubscriptionHistory();
     elSubscriptionHistoryList.innerHTML = '';
+    let more=elSubscriptionHistoryList.parentElement.querySelector('[data-journal-more]');
+    if (!more) {
+      more=document.createElement('button');
+      more.type='button';
+      more.className='btn';
+      more.dataset.journalMore='';
+      more.textContent='Показать ещё';
+      more.onclick=()=>loadSubscriptionHistory(true,state.journalBefore);
+      elSubscriptionHistoryList.after(more);
+    }
+    more.classList.toggle('hidden',!state.journalBefore);
     if (!rows.length) {
       if (elSubscriptionHistoryEmptyHint) elSubscriptionHistoryEmptyHint.classList.remove('hidden');
       return;
@@ -25607,10 +25694,14 @@
       row.className = `order-row ${tabsState.activeKey === tabKey ? 'is-active' : ''}`;
       row.setAttribute('role', 'button');
       row.setAttribute('tabindex', '0');
-      row.innerHTML = `
+      row.innerHTML = item.event_type ? `
+        <div class="order-left">${escapeHtml(new Date(item.created_at).toLocaleString('ru-RU'))}</div>
+        <div class="order-mid"><strong>${escapeHtml(item.status)}</strong>
+        <div>${escapeHtml(item.customer_name)}</div><div>${escapeHtml(item.plan_title || '')}</div></div>
+        <div class="order-actions"><span class="pill">${item.source==='admin'?'Админка':'Витрина'}</span></div>` : `
         <div class="order-left">
-          <div>${escapeHtml(String(item.id || ''))}</div>
-          <span>${escapeHtml(subscriptionStatusText(item.status))}</span>
+          <div>${escapeHtml(new Date(item.created_at).toLocaleString('ru-RU'))}</div>
+          <span>Подписка оформлена · №${Number(item.id)}</span>
         </div>
         <div class="order-mid">
           <strong class="customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(item.customer_photo)}${escapeHtml(item.customer_name || 'Клиент')}</strong>
@@ -25661,7 +25752,18 @@
     return type === 'fixed' ? `+${subscriptionPlanBadgeNumber(value)} Б` : `+${subscriptionPlanBadgeNumber(value)}% Б`;
   }
 
+  window.AdminPersistentCache?.realtime?.subscribe('meals',()=>({}),message=>{
+    if(message.type==='meals.invalidate'||message.type==='meals.ready'){
+      if(state.currentView==='subscription-settings')void loadSubscriptionPlans(true);
+      if(state.currentView==='subscription-history')void loadSubscriptionHistory(true);
+    }
+  });
   function renderSubscriptionPlans() {
+    const counter=document.getElementById('subscriptionActiveCount');
+    if(counter){
+      counter.hidden=false;
+      counter.textContent=String(state.subscriptionPlans.reduce((n,p)=>n+Number(p.active_count||0),0));
+    }
     if (!elSubscriptionPlansList) return;
     elSubscriptionPlansList.innerHTML = '';
     if (!state.subscriptionPlans.length) {
@@ -25676,16 +25778,17 @@
       const photo = plan.settings?.photos?.[0] || plan.icon_url;
       const special = plan.settings?.special_price;
       const ready = plan.settings?.subscription_mode === 'ready';
-      const days = plan.settings?.day_count_mode === 'customer_select' ? 'На выбор' : plan.delivery_count;
+      const days = plan.settings?.day_count_mode !== 'customer_select' ? plan.delivery_count :
+        plan.settings.max_days ? plan.settings.min_days+'–'+plan.settings.max_days : 'На выбор';
       const benefits = [special ? 'Спеццена' : subscriptionPlanDiscountBadge(plan),subscriptionPlanBonusBadge(plan)].filter(Boolean);
       row.className = `order-row subscription-plan-list-row ${tabsState.activeKey === tabKey ? 'is-active' : ''}`;
       row.setAttribute('role','button');
       row.tabIndex = 0;
       row.innerHTML = `
         <img class="meal-cover-thumb" src="${escapeHtml(photo || '/static/img/placeholder.png')}" alt="">
-        <strong>${escapeHtml(plan.title)}</strong>
+        <strong>${escapeHtml(plan.title)} <small class="stage-count" title="Действующие подписки">${Number(plan.active_count||0)}</small></strong>
         <span>${escapeHtml(ready ? 'Готовая' : plan.settings?.subscription_mode === 'lunch' ? 'Обед дня' : 'Клиент выбирает сам')}</span>
-        <span>${days}</span>
+        <span>${escapeHtml(String(days))}</span>
         <span>${ready || special ? money(plan.price_total) : plan.settings?.subscription_mode==='lunch' ? 'По меню' : 'По составу'}</span>
         <span>${escapeHtml(benefits.join(' · ') || '—')}</span>
         <label class="switch subscription-plan-list-status" title="${plan.is_active ? 'Активна' : 'Неактивна'}">
@@ -25707,6 +25810,11 @@
           const json = await apiJson(`/api/admin/subscriptions/plans/${plan.id}/status`, { method: 'PATCH', body: { is_active: nextActive } });
           const index = state.subscriptionPlans.findIndex((item) => Number(item.id) === Number(plan.id));
           if (index >= 0 && json.data) state.subscriptionPlans[index] = json.data;
+          const draft=tabsState.tabs.find(tab=>tab.key===tabKey)?.planDraft;
+          if (draft) {
+            draft.is_active=nextActive;
+            if (draft===state.subscriptionPlanDraft) subscriptionPlanActiveSwitch.checked=nextActive;
+          }
           renderSubscriptionPlans();
         } catch (error) {
           input.checked = !nextActive;
@@ -25728,6 +25836,10 @@
 
   function createSubscriptionPlanDraft(plan = null) {
     return {
+      minDays: plan?.settings?.min_days ?? (plan ? 1 : 3),
+      maxDays: plan?.settings?.max_days ?? (plan?.settings?.day_count_mode==='customer_select' ? '' : 30),
+      limited: plan?.settings?.limit_items ?? (plan?.settings?.subscription_mode==='custom'),
+      minItems: plan?.settings?.min_items ?? (plan?.item_selection_mode==='exact' ? plan.items_per_order : 1),
       photo_square: plan?.settings?.photos?.[0] || '',
       special_price: !!plan?.settings?.special_price,
       id: plan?.id || null,
@@ -25736,7 +25848,7 @@
       icon_url: String(plan?.icon_url || '').trim(),
       theme_color: /^#[0-9a-f]{6}$/i.test(String(plan?.theme_color || '')) ? String(plan.theme_color).toLowerCase() : '#ff6b00',
       delivery_count: Math.max(1, Number(plan?.delivery_count || 1)),
-      items_per_order: Math.min(9, Math.max(1, Number(plan?.items_per_order || 4))),
+      items_per_order: Number(plan?.settings?.max_items || plan?.items_per_order || 4),
       item_selection_mode: ['exact', 'up_to'].includes(String(plan?.item_selection_mode || '')) ? plan.item_selection_mode : 'up_to',
       delivery_interval_days: Math.max(1, Number(plan?.delivery_interval_days || 1)),
       price_total: Number(plan?.price_total || 0),
@@ -25765,17 +25877,25 @@
     ensureTab({
       type: 'subscription-history',
       id,
-      title: `${row?.customer_name || 'Клиент'} / Подписка`,
-      onActivate: () => activateSubscriptionHistoryTab(id),
+      title: row?.event_type ? row.status : (row?.customer_name || 'Клиент')+' / Подписка',
+      onActivate: () => activateSubscriptionHistoryTab(id,row),
     });
   }
 
-  async function activateSubscriptionHistoryTab(id) {
+  async function activateSubscriptionHistoryTab(id,row) {
     state.activeSubscriptionId = Number(id || 0);
+    if (row?.event_type) {
+      state.activeSubscription={event:row};
+      renderSubscriptionHistoryInfo();
+      renderSubscriptionHistory();
+      return;
+    }
     try {
       const json = await apiJson(`/api/admin/subscriptions/history/${state.activeSubscriptionId}`);
+      if (state.activeSubscriptionId!==Number(id)) return;
       state.activeSubscription = json.data || null;
     } catch (error) {
+      if (state.activeSubscriptionId!==Number(id)) return;
       console.error('Failed to load subscription detail:', error);
       state.activeSubscription = null;
     }
@@ -25786,6 +25906,16 @@
   function renderSubscriptionHistoryInfo() {
     if (!subscriptionHistoryInfoContent) return;
     const detail = state.activeSubscription || {};
+    if (detail.event) {
+      const e=detail.event;
+      const info=typeof e.details_json==='string'?JSON.parse(e.details_json):e.details_json;
+      const labels={mode:'Тип плана',enabled:'Включено',menu:'Меню',menu_id:'Номер меню',date:'Дата',revision:'Версия',before:'До',after:'После'};
+      const fields=[['Время',new Date(e.created_at).toLocaleString('ru-RU')],['Источник',e.source==='admin'?'Админка':'Витрина'],
+        ['Участник',e.customer_name],['Телефон',e.customer_phone],['План',e.plan_title || e.plan_id],['Подписка',e.subscription_id],['Доставка',e.delivery_id],
+        ...Object.entries(info || {}).map(([key,val])=>[labels[key] || key,typeof val==='boolean'?(val?'Да':'Нет'):typeof val==='object'?JSON.stringify(val):val])];
+      subscriptionHistoryInfoContent.innerHTML='<h3>'+escapeHtml(e.status)+'</h3>'+fields.filter(([,v])=>v!=null).map(([label,v])=>'<p>'+escapeHtml(label)+' · '+escapeHtml(String(v))+'</p>').join('');
+      return;
+    }
     const item = detail.subscription || null;
     const deliveries = Array.isArray(detail.deliveries) ? detail.deliveries : [];
     if (!item) {
@@ -26150,37 +26280,13 @@
     const isNew = id === 'new';
     const plan = isNew ? null : state.subscriptionPlans.find((item) => Number(item.id) === Number(id));
     state.activeSubscriptionPlanId = isNew ? 'new' : Number(id || 0);
-    state.subscriptionPlanDraft = createSubscriptionPlanDraft(plan);
+    const tab=tabsState.tabs.find(item=>item.key===buildTabKey('subscription-plan',id));
+    state.subscriptionPlanDraft = tab?.planDraft || createSubscriptionPlanDraft(plan);
+    if (tab) tab.planDraft=state.subscriptionPlanDraft;
     renderSubscriptionPlanEditor();
     renderSubscriptionPlans();
   }
 
-  function renderSubscriptionPlanAppearance() {
-    const draft = state.subscriptionPlanDraft || createSubscriptionPlanDraft();
-    const iconUrl = String(draft.icon_url || '').trim();
-    const color = /^#[0-9a-f]{6}$/i.test(String(draft.theme_color || '')) ? String(draft.theme_color).toLowerCase() : '#ff6b00';
-    if (subscriptionPlanIconPreview) {
-      subscriptionPlanIconPreview.src = iconUrl;
-      subscriptionPlanIconPreview.classList.toggle('hidden', !iconUrl);
-    }
-    if (subscriptionPlanIconPlaceholder) subscriptionPlanIconPlaceholder.classList.toggle('hidden', Boolean(iconUrl));
-    if (subscriptionPlanIconButton) subscriptionPlanIconButton.style.setProperty('--subscription-color', color);
-    if (subscriptionPlanThemeColorInput) subscriptionPlanThemeColorInput.value = color;
-    if (subscriptionPlanThemeColorValue) subscriptionPlanThemeColorValue.textContent = color;
-  }
-
-  function closeSubscriptionPlanIconPopover() {
-    subscriptionPlanIconPopover?.classList.add('hidden');
-  }
-
-  function openSubscriptionPlanIconPopover() {
-    if (!subscriptionPlanIconPopover || !subscriptionPlanIconButton) return;
-    const rect = subscriptionPlanIconButton.getBoundingClientRect();
-    subscriptionPlanIconPopover.classList.remove('hidden');
-    const width = Math.max(180, subscriptionPlanIconPopover.offsetWidth || 180);
-    subscriptionPlanIconPopover.style.left = `${Math.min(window.innerWidth - width - 8, Math.max(8, rect.left))}px`;
-    subscriptionPlanIconPopover.style.top = `${Math.min(window.innerHeight - 96, Math.max(8, rect.bottom + 8))}px`;
-  }
 
   const planGallery = right$('#planGallery');
   const planSpecial = right$('#planSpecial');
@@ -26195,11 +26301,13 @@
     planSpecial.checked = draft.special_price;
     if (subscriptionPlanTitleInput) subscriptionPlanTitleInput.value = draft.title || '';
     if (subscriptionPlanDescriptionInput) subscriptionPlanDescriptionInput.value = draft.description || '';
-    renderSubscriptionPlanAppearance();
+    right$('#planMinDays').value=draft.minDays;
+    right$('#planMaxDays').value=draft.maxDays;
+    right$('#planMinItems').value=draft.minItems;
     if (subscriptionPlanActiveSwitch) subscriptionPlanActiveSwitch.checked = draft.is_active !== false;
     if (subscriptionPlanDeliveryCountInput) subscriptionPlanDeliveryCountInput.value = String(draft.delivery_count || 1);
     if (subscriptionPlanItemsPerOrderInput) subscriptionPlanItemsPerOrderInput.value = String(draft.items_per_order || 4);
-    if (subscriptionPlanExactItemsSwitch) subscriptionPlanExactItemsSwitch.checked = draft.item_selection_mode === 'exact';
+    subscriptionPlanExactItemsSwitch.checked=draft.limited;
     if (subscriptionPlanPriceTotalInput) subscriptionPlanPriceTotalInput.value = String(draft.price_total || 0);
     if (subscriptionPlanOldPriceTotalInput) subscriptionPlanOldPriceTotalInput.value = String(draft.old_price_total || 0);
     if (subscriptionPlanBonusRewardValueInput) subscriptionPlanBonusRewardValueInput.value = String(draft.bonus_reward_value || 0);
@@ -26221,32 +26329,25 @@
     const mode = state.subscriptionPlanDraft?.subscription_mode || 'custom';
     const lunch = mode === 'lunch';
     right$('#subscriptionMenuField')?.classList.toggle('hidden', !lunch);
-    subscriptionPlanItemsPerOrderInput?.closest('label')?.classList.toggle('hidden', mode !== 'custom');
+    right$('#planItemsRange').classList.toggle('hidden',mode!=='custom' || !subscriptionPlanExactItemsSwitch.checked);
+    right$('#planDaysRange').classList.toggle('hidden',mode!=='custom' || !subscriptionPlanCustomerSelectDaysSwitch.checked);
     right$('#planSpecialField').classList.toggle('hidden',mode==='custom');
-    right$('#planAddDay').classList.toggle('hidden',mode!=='ready');
-    subscriptionItemsGrid.classList.toggle('plan-days',mode==='ready');
     if (lunch) loadPlanMenuOptions(state.subscriptionPlanDraft);
     $$('[data-subscription-mode]', subscriptionPlanModeTabs || document).forEach((button) => {
       button.classList.toggle('is-active', button.dataset.subscriptionMode === mode);
     });
-    if (subscriptionItemsSection) subscriptionItemsSection.classList.toggle('hidden', lunch);
+    subscriptionItemsSection.classList.toggle('hidden',mode!=='ready');
     if (subscriptionDayCountModeField) subscriptionDayCountModeField.classList.toggle('hidden', mode !== 'custom');
     if (subscriptionPlanExactItemsField) subscriptionPlanExactItemsField.classList.toggle('hidden', mode !== 'custom');
     if (subscriptionPlanDeliveryCountField) {
       const hideDaysInput = mode === 'custom' && subscriptionPlanCustomerSelectDaysSwitch?.checked === true;
-      subscriptionPlanDeliveryCountField.classList.toggle('hidden', hideDaysInput);
+      right$('#subscriptionPlanLimitsRow').classList.toggle('hidden',hideDaysInput);
     }
     syncPlanPricingFields();
     if (subscriptionPlanDeliveryCountLabel) {
       subscriptionPlanDeliveryCountLabel.textContent = mode === 'lunch' ? 'Обедов' : 'Дней';
     }
     renderSubscriptionItemsGrid();
-  }
-
-  function getSubscriptionItemsPerOrderValue() {
-    const raw = Number(subscriptionPlanItemsPerOrderInput?.value || state.subscriptionPlanDraft?.items_per_order || 4);
-    if (!Number.isFinite(raw)) return 4;
-    return Math.min(9, Math.max(1, Math.floor(raw)));
   }
 
   function getSubscriptionDraftItem(dayIndex, slotIndex) {
@@ -26311,14 +26412,22 @@
       .reduce((sum, item) => sum + (subscriptionItemOldPrice(item) * Math.max(1, Number(item?.qty || 1))), 0);
   }
 
+  function roundSubscriptionPrice(value) {
+    const amount=Number(value);
+    const {mode,precision}=getDiscountPickerPriceRoundingSettings();
+    const nearest=Math.round(amount*100)/100;
+    if((mode==='none'||precision===2) && Math.abs(amount-nearest)<1e-9)return nearest;
+    return Math.round(roundDiscountPickerPrice(Number(amount.toFixed(9)))*100)/100;
+  }
+
   function subscriptionItemsTotal() {
     const items = Array.isArray(state.subscriptionPlanDraft?.items) ? state.subscriptionPlanDraft.items : [];
-    return items.reduce((sum, item) => sum + (Math.max(0, Number(item?.price || 0)) * Math.max(1, Number(item?.qty || 1))), 0);
+    return items.reduce((sum, item) => sum + roundSubscriptionPrice(Math.max(0, Number(item?.price || 0))) * Math.max(1, Number(item?.qty || 1)), 0);
   }
 
   function subscriptionItemsOldTotal() {
     const items = Array.isArray(state.subscriptionPlanDraft?.items) ? state.subscriptionPlanDraft.items : [];
-    return items.reduce((sum, item) => sum + (subscriptionItemOldPrice(item) * Math.max(1, Number(item?.qty || 1))), 0);
+    return items.reduce((sum, item) => sum + roundSubscriptionPrice(subscriptionItemOldPrice(item)) * Math.max(1, Number(item?.qty || 1)), 0);
   }
 
   function syncPlanPricingFields() {
@@ -26335,13 +26444,13 @@
     const initial = !plan.daysLoaded;
     plan.daysLoaded = true;
     plan.items = plan.days.flatMap((day,i)=>day.items.map((item,j)=>({...item,day_index:i+1,slot_index:j+1})));
-    if (initial && plan.id && plan.old_price_total>0) return;
+    if (initial && plan.id && plan.old_price_total>0 && !planSpecial.checked) return;
     syncSubscriptionPlanPricesFromItems();
   }
 
   function syncSubscriptionPlanPricesFromItems() {
-    const currentTotal = roundDiscountPickerPrice(subscriptionItemsTotal());
-    const oldTotal = roundDiscountPickerPrice(subscriptionItemsOldTotal());
+    const currentTotal = roundSubscriptionPrice(subscriptionItemsTotal());
+    const oldTotal = planSpecial.checked ? currentTotal : roundSubscriptionPrice(subscriptionItemsOldTotal());
     if (subscriptionPlanOldPriceTotalInput) subscriptionPlanOldPriceTotalInput.value = String(oldTotal);
     state.subscriptionPlanDraft.old_price_total = oldTotal;
     if (planSpecial.checked) return;
@@ -26356,7 +26465,7 @@
     }
     const discountValue = oldTotal > currentTotal
       ? (state.subscriptionPlanDraft?.discount_reward_type === 'fixed'
-          ? roundDiscountPickerPrice(oldTotal - currentTotal)
+          ? roundSubscriptionPrice(oldTotal - currentTotal)
           : Math.round(((oldTotal - currentTotal) / oldTotal) * 10000) / 100)
       : 0;
     if (subscriptionPlanDiscountRewardValueInput) subscriptionPlanDiscountRewardValueInput.value = String(discountValue);
@@ -26375,7 +26484,7 @@
     const price = type === 'fixed'
       ? Math.max(0, oldTotal - value)
       : Math.max(0, oldTotal * (1 - Math.min(100, value) / 100));
-    const roundedPrice = roundDiscountPickerPrice(price);
+    const roundedPrice = roundSubscriptionPrice(price);
     if (subscriptionPlanPriceTotalInput) subscriptionPlanPriceTotalInput.value = String(roundedPrice);
     if (state.subscriptionPlanDraft) {
       state.subscriptionPlanDraft.price_total = roundedPrice;
@@ -26390,7 +26499,7 @@
     const type = String(state.subscriptionPlanDraft?.discount_reward_type || 'percent');
     const discountValue = oldTotal > price
       ? (type === 'fixed'
-          ? roundDiscountPickerPrice(oldTotal - price)
+          ? roundSubscriptionPrice(oldTotal - price)
           : Math.round(((oldTotal - price) / oldTotal) * 10000) / 100)
       : 0;
     if (subscriptionPlanDiscountRewardValueInput) subscriptionPlanDiscountRewardValueInput.value = String(discountValue);
@@ -26543,59 +26652,12 @@
   }
 
   function renderSubscriptionItemsGrid() {
-    if (state.subscriptionPlanDraft?.subscription_mode === 'lunch') return;
-    if (!subscriptionItemsGrid) return;
-    const count = getSubscriptionItemsPerOrderValue();
+    if (state.subscriptionPlanDraft?.subscription_mode!=='ready' || !subscriptionItemsGrid) return;
     const days = Math.max(1, Math.floor(Number(subscriptionPlanDeliveryCountInput?.value || state.subscriptionPlanDraft?.delivery_count || 1)) || 1);
-    const mode = state.subscriptionPlanDraft?.subscription_mode === 'ready' ? 'ready' : 'custom';
-    if (mode==='ready' && state.subscriptionPlanDraft.days?.length===days && subscriptionItemsGrid.dataset.mode===mode) return;
-    if (mode!=='ready' || !state.subscriptionPlanDraft.days || subscriptionItemsGrid.dataset.mode!==mode) subscriptionItemsGrid.replaceChildren();
-    subscriptionItemsGrid.dataset.mode = mode;
-    const renderSlots = (root, dayIndex = null) => {
-      for (let index = 0; index < count; index += 1) {
-        const slotIndex = index + 1;
-        const item = getSubscriptionDraftItem(dayIndex || 1, slotIndex);
-        const slot = document.createElement(item ? 'div' : 'button');
-        slot.className = `subscription-item-slot${item ? ' is-filled' : ''}`;
-        if (!item) slot.type = 'button';
-        if (!item) slot.dataset.subscriptionItemSlot = '1';
-        if (item) slot.dataset.subscriptionItemOpen = '1';
-        slot.dataset.dayIndex = String(dayIndex || 1);
-        slot.dataset.slotIndex = String(slotIndex);
-        slot.setAttribute('aria-label', dayIndex ? `День ${dayIndex}, товар ${slotIndex}` : `Товар ${slotIndex}`);
-        if (item) {
-          const baseTitle = String(item.title || item.name || `Товар #${item.product_id || item.id || ''}`).trim();
-          const variantLabel = String(item.variant_label || '').trim();
-          const itemQty = Math.max(1, Number(item?.qty || 1));
-          const title = `${itemQty} × ${[variantLabel, baseTitle].filter(Boolean).join(' ')}`;
-          const photo = String(item.photo || '').trim();
-          const price = Math.max(0, Number(item.price || 0)) * itemQty;
-          const oldPrice = subscriptionItemOldPrice(item) * itemQty;
-          const discountPercent = oldPrice > price && oldPrice > 0 ? Math.round(((oldPrice - price) / oldPrice) * 100) : 0;
-          const infoLines = getSubscriptionPickerSelectedLines(item, []);
-          slot.innerHTML = `
-            ${photo ? `<img src="${escapeHtml(photo)}" alt="${escapeHtml(title)}" />` : '<span><i class="fas fa-utensils"></i></span>'}
-            <div class="subscription-item-slot-actions">
-              <button type="button" data-subscription-item-info aria-label="Состав товара"><i class="fas fa-info"></i></button>
-              <button type="button" data-subscription-item-remove aria-label="Удалить товар"><i class="fas fa-times"></i></button>
-            </div>
-            ${discountPercent > 0 ? `<span class="subscription-item-slot-discount">-${discountPercent}%</span>` : ''}
-            <div class="subscription-item-slot-caption">
-              <b>${escapeHtml(title)}</b>
-              <small>${oldPrice > price ? `<em>${escapeHtml(money(oldPrice))}</em>` : ''}<strong>${escapeHtml(money(price))}</strong></small>
-            </div>
-            <div class="subscription-item-info-popover hidden" data-subscription-item-info-popover>
-              <b>${escapeHtml(title)}</b>
-              ${infoLines.length ? infoLines.map((line) => `<span>• ${escapeHtml(line)}</span>`).join('') : '<span>Дополнительный состав не выбран</span>'}
-            </div>
-          `;
-        } else {
-          slot.innerHTML = '<i class="fas fa-plus"></i>';
-        }
-        root.appendChild(slot);
-      }
-    };
-    if (mode === 'ready') {
+    if (state.subscriptionPlanDraft.days?.length===days && subscriptionItemsGrid.plan===state.subscriptionPlanDraft) return;
+    if (subscriptionItemsGrid.plan!==state.subscriptionPlanDraft) subscriptionItemsGrid.replaceChildren();
+    subscriptionItemsGrid.plan=state.subscriptionPlanDraft;
+    {
       const plan = state.subscriptionPlanDraft;
       if (!plan.savedDays) {
         plan.savedDays = [];
@@ -26614,13 +26676,14 @@
       }
       plan.renderingDays = false;
       syncPlanDays(plan);
-    } else {
-      renderSlots(subscriptionItemsGrid);
     }
-    if (subscriptionItemsTotalBtn) {
-      subscriptionItemsTotalBtn.classList.toggle('hidden', mode === 'ready');
-      subscriptionItemsTotalBtn.textContent = `Сумма товаров: ${money(subscriptionItemsTotal())}`;
-    }
+    showPlanSavings();
+  }
+
+  function showPlanSavings() {
+    const gross=Number(subscriptionPlanOldPriceTotalInput.value);
+    const saving=roundSubscriptionPrice(gross-roundSubscriptionPrice(subscriptionPlanPriceTotalInput.value));
+    right$('#planSavings').textContent='Сумма товаров '+money(gross)+(saving>0?' · Выгода '+money(saving)+' ('+Number((100*saving/gross).toFixed(2))+'%)':'');
   }
 
   function closeSubscriptionItemInfoPopovers() {
@@ -27734,7 +27797,20 @@
     const draft = state.subscriptionPlanDraft;
     if (draft.uploading) return alert('Дождитесь загрузки фото');
     const special = draft.subscription_mode!=='custom' && planSpecial.checked;
-    if (special && !(Number(subscriptionPlanPriceTotalInput.value)>0)) return alert('Укажите спеццену за весь план');
+    const custom=draft.subscription_mode==='custom';
+    const flexible=custom && subscriptionPlanCustomerSelectDaysSwitch.checked;
+    const limited=custom && subscriptionPlanExactItemsSwitch.checked;
+    const limits={};
+    if (flexible) Object.assign(limits,{min_days:Number(right$('#planMinDays').value),max_days:Number(right$('#planMaxDays').value)});
+    if (custom) limits.limit_items=limited;
+    if (limited) Object.assign(limits,{min_items:Number(right$('#planMinItems').value),max_items:Number(subscriptionPlanItemsPerOrderInput.value)});
+    const validRange=(min,max)=>Number.isSafeInteger(min)&&min>0&&Number.isSafeInteger(max)&&max>=min;
+    if (flexible && !validRange(limits.min_days,limits.max_days)) return alert('Проверьте количество дней от и до');
+    if (limited && !validRange(limits.min_items,limits.max_items)) return alert('Проверьте количество товаров от и до');
+    if (!flexible && !validRange(1,Number(subscriptionPlanDeliveryCountInput.value))) return alert('Укажите количество дней');
+    if (draft.subscription_mode==='ready') renderSubscriptionItemsGrid();
+    const planPrice=special || draft.subscription_mode==='ready' ? roundSubscriptionPrice(subscriptionPlanPriceTotalInput.value || 0) : 0;
+    if (special && !(planPrice>0)) return alert('Укажите спеццену за весь план');
     if (draft.subscription_mode==='ready' && subscriptionPlanActiveSwitch.checked && draft.days.some(day=>!day.items.length)) return alert('Добавьте товары во все дни подписки');
     const lunch = state.subscriptionPlanDraft?.subscription_mode === 'lunch';
     const selectedMenu = right$('#subscriptionMenuSelect')?.value;
@@ -27747,14 +27823,15 @@
       description: subscriptionPlanDescriptionInput?.value || '',
       icon_url: state.subscriptionPlanDraft?.icon_url || null,
       theme_color: state.subscriptionPlanDraft?.theme_color || '#ff6b00',
-      delivery_count: subscriptionPlanDeliveryCountInput?.value || 1,
-      items_per_order: subscriptionPlanItemsPerOrderInput?.value || 4,
-      item_selection_mode: state.subscriptionPlanDraft?.subscription_mode === 'ready' ? 'exact' : (subscriptionPlanExactItemsSwitch?.checked === true ? 'exact' : 'up_to'),
+      delivery_count: flexible ? limits.min_days : subscriptionPlanDeliveryCountInput.value,
+      items_per_order: limited ? limits.max_items : 1,
+      item_selection_mode: !custom || (limited && limits.min_items===limits.max_items) ? 'exact' : 'up_to',
       delivery_interval_days: state.subscriptionPlanDraft?.delivery_interval_days || 1,
-      price_total: special || draft.subscription_mode === 'ready' ? (subscriptionPlanPriceTotalInput?.value || 0) : 0,
+      price_total: planPrice,
       bonus_reward_type: getSubscriptionRewardPayloadType('bonus', subscriptionPlanBonusRewardValueInput?.value),
       bonus_reward_value: subscriptionPlanBonusRewardValueInput?.value || 0,
       settings: {
+        ...limits,
         subscription_mode: state.subscriptionPlanDraft?.subscription_mode || 'custom',
         photos:draft.photo_square ? [draft.photo_square] : [], special_price:special,
         ...(lunch ? {menu_id: menuId} : {}),
@@ -27763,11 +27840,11 @@
         discount_reward_value: special ? 0 : subscriptionPlanDiscountRewardValueInput?.value || 0,
         discount_reward_percent_value: state.subscriptionPlanDraft?.discount_reward_percent_value ?? null,
         discount_reward_fixed_value: state.subscriptionPlanDraft?.discount_reward_fixed_value ?? null,
-        old_price_total: subscriptionPlanOldPriceTotalInput?.value || 0,
+        old_price_total: roundSubscriptionPrice(subscriptionPlanOldPriceTotalInput?.value || 0),
       },
       sort_order: state.subscriptionPlanDraft?.sort_order || 0,
       is_active: subscriptionPlanActiveSwitch?.checked === true,
-      items: lunch ? [] : draftItems,
+      items: draft.subscription_mode==='ready' ? draftItems : [],
     };
     const isNew = id === 'new' || !Number(id || 0);
     try {
@@ -27775,12 +27852,17 @@
         method: isNew ? 'POST' : 'PUT',
         body,
       });
-      await loadSubscriptionPlans(true);
       const saved = json.data;
+      const position=state.subscriptionPlans.findIndex(plan=>plan.id===saved.id);
+      if (position<0) state.subscriptionPlans.push(saved);
+      else state.subscriptionPlans[position]=saved;
+      await loadSubscriptionPlans(true);
       if (isNew) {
         await closeTab(buildTabKey('subscription-plan', 'new'));
       }
-      if (saved?.id) openSubscriptionPlanTab(saved.id);
+      const tab=tabsState.tabs.find(item=>item.planDraft===draft);
+      if (tab) delete tab.planDraft;
+      if (saved?.id && state.currentView==='subscription-settings' && (isNew || state.subscriptionPlanDraft===draft)) openSubscriptionPlanTab(saved.id);
     } catch (error) {
       console.error('Failed to save subscription plan:', error);
       alert(error.status === 400 ? error.message : 'Не удалось сохранить подписку');
@@ -27863,7 +27945,7 @@
         'bonus-rewards': 'Бонусы',
         'bonus-referrals': 'Рефералы',
         'bonus-settings': 'Журнал событий',
-        'subscription-history': 'История подписок',
+        'subscription-history': 'Журнал событий',
         'subscription-menus': 'Меню для подписки',
         'subscription-settings': 'Настройка подписки',
         'subscription-info': 'Настройки',
@@ -27922,7 +28004,7 @@
     const isSubscriptionHistoryView = viewName === 'subscription-history';
     if (elSearchWrap) elSearchWrap.style.display = (viewName === 'clients' || isSubscriptionHistoryView) ? '' : 'none';
     if (elSearch) {
-      elSearch.placeholder = isSubscriptionHistoryView ? 'Поиск по подпискам' : 'Поиск клиентов';
+      elSearch.placeholder = isSubscriptionHistoryView ? 'Поиск по журналу' : 'Поиск клиентов';
       elSearch.value = isSubscriptionHistoryView ? state.subscriptionSearchQuery : state.q;
     }
     if (elSortWrap) elSortWrap.style.display = (viewName === 'clients' || isSubscriptionHistoryView) ? '' : 'none';
@@ -27979,22 +28061,18 @@
     } else if (viewName === 'bonus-settings') {
       renderBonusSettings();
     } else if (viewName === 'subscription-history') {
-      window.SharedProductDetails?.preload?.().catch(console.error);
-      loadCatalogCategories().catch(console.error);
+      renderTabs();
       renderSubscriptionHistory();
-      if (!state.subscriptionHistoryLoaded && !state.subscriptionHistoryLoading) {
-        loadSubscriptionHistory().catch(console.error);
-      }
+      void loadSubscriptionHistory(true);
     } else if (viewName === 'subscription-menus') {
       renderTabs();
       void openMealSchedule(viewName);
     } else if (viewName === 'subscription-settings') {
+      renderTabs();
       window.SharedProductDetails?.preload?.().catch(console.error);
       loadCatalogCategories().catch(console.error);
       renderSubscriptionPlans();
-      if (!state.subscriptionPlansLoaded && !state.subscriptionPlansLoading) {
-        loadSubscriptionPlans().catch(console.error);
-      }
+      void loadSubscriptionPlans(true);
     } else if (viewName === 'subscription-info') {
       renderTabs();
     } else if (viewName === 'clients') {
@@ -28028,7 +28106,7 @@
     const inlineBannerStories=syncInlineBannerStories();
     const sourceTab=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey);
     if(state.currentView==='important-messages' && !sourceTab){state.importantMessagesSelectedId=null;state.importantMessagesEditingId=null;renderImportantMessageEditor();}
-    const sourceInfo=sourceTab?.retainedView==='banners' && ['subscription-global-settings','subscription-info'].includes(sourceTab.type);
+    const sourceInfo=state.currentView==='banners' && sourceTab?.retainedView==='banners' && ['subscription-global-settings','subscription-info'].includes(sourceTab.type);
     const sourceCampaign=sourceTab?.type==='campaign-source' || sourceTab?.type?.startsWith('promo-');
     if(!sourceCampaign && (sourceTab || state.currentView!=='important-messages')){
       elImportantMessagesRightWrap?.classList.add('hidden');
@@ -28105,10 +28183,10 @@
     const isBannerTab = activeTab?.type === 'banner';
     const isBonusLevelTab = activeTab?.type === 'bonus-level';
     const isBonusReferralCardTab = activeTab?.type === 'bonus-referral-card';
-    const isSubscriptionHistoryTab = activeTab?.type === 'subscription-history';
-    const isSubscriptionPlanTab = activeTab?.type === 'subscription-plan';
-    const isSubscriptionGlobalSettingsTab = activeTab?.type === 'subscription-global-settings';
-    const isSubscriptionInfoTab = activeTab?.type === 'subscription-info';
+    const isSubscriptionHistoryTab = isSubscriptionHistoryView && activeTab?.type === 'subscription-history';
+    const isSubscriptionPlanTab = isSubscriptionSettingsView && activeTab?.type === 'subscription-plan';
+    const isSubscriptionGlobalSettingsTab = isSubscriptionInfoView && activeTab?.type === 'subscription-global-settings';
+    const isSubscriptionInfoTab = isSubscriptionInfoView && activeTab?.type === 'subscription-info';
     const isSubscriptionFaqTab = isSubscriptionInfoTab && activeTab?.id === 'faq';
     const isSubscriptionAboutTab = (isSubscriptionInfoTab && activeTab?.id === 'about');
     const hasClientId = Number(state.activeClientId || 0) > 0;
@@ -31153,7 +31231,7 @@
 
   if (elSubscriptionHistoryBtn) {
     elSubscriptionHistoryBtn.addEventListener('click', () => {
-      openMarketingCenter('subscription-history', 'История подписок');
+      openMarketingCenter('subscription-history', 'Журнал событий');
     });
   }
 
@@ -31473,18 +31551,15 @@
       setSubscriptionPlanMode(button.dataset.subscriptionMode);
     });
   }
-  if (subscriptionPlanItemsPerOrderInput) {
-    subscriptionPlanItemsPerOrderInput.addEventListener('input', renderSubscriptionItemsGrid);
-    subscriptionPlanItemsPerOrderInput.addEventListener('change', () => {
-      const normalized = getSubscriptionItemsPerOrderValue();
-      subscriptionPlanItemsPerOrderInput.value = String(normalized);
-      renderSubscriptionItemsGrid();
-    });
-  }
   if (subscriptionPlanDeliveryCountInput) {
-    subscriptionPlanDeliveryCountInput.addEventListener('input', renderSubscriptionItemsGrid);
     subscriptionPlanDeliveryCountInput.addEventListener('change', () => {
       const raw = Number(subscriptionPlanDeliveryCountInput.value || 1);
+      const days=state.subscriptionPlanDraft?.days;
+      if (state.subscriptionPlanDraft?.subscription_mode==='ready' && days && raw<days.length && days.slice(Math.max(1,raw)).some(day=>day.items.length)
+          && !confirm('Убрать заполненные дни из подписки?')) {
+        subscriptionPlanDeliveryCountInput.value=days.length;
+        return;
+      }
       subscriptionPlanDeliveryCountInput.value = String(Math.max(1, Math.floor(Number.isFinite(raw) ? raw : 1)));
       renderSubscriptionItemsGrid();
     });
@@ -31492,74 +31567,31 @@
   if (subscriptionPlanCustomerSelectDaysSwitch) {
     subscriptionPlanCustomerSelectDaysSwitch.addEventListener('change', syncSubscriptionPlanModeUi);
   }
-  if (subscriptionPlanExactItemsSwitch) {
-    subscriptionPlanExactItemsSwitch.addEventListener('change', () => {
-      if (!state.subscriptionPlanDraft) state.subscriptionPlanDraft = createSubscriptionPlanDraft();
-      state.subscriptionPlanDraft.item_selection_mode = subscriptionPlanExactItemsSwitch.checked ? 'exact' : 'up_to';
+  subscriptionPlanExactItemsSwitch?.addEventListener('change',syncSubscriptionPlanModeUi);
+  function rememberPlanFields() {
+    const draft=state.subscriptionPlanDraft;
+    if (!draft) return;
+    Object.assign(draft,{
+      title:subscriptionPlanTitleInput.value,description:subscriptionPlanDescriptionInput.value,
+      is_active:subscriptionPlanActiveSwitch.checked,special_price:planSpecial.checked,
+      delivery_count:subscriptionPlanDeliveryCountInput.value,items_per_order:subscriptionPlanItemsPerOrderInput.value,
+      limited:subscriptionPlanExactItemsSwitch.checked,minItems:right$('#planMinItems').value,
+      minDays:right$('#planMinDays').value,maxDays:right$('#planMaxDays').value,
+      day_count_mode:subscriptionPlanCustomerSelectDaysSwitch.checked?'customer_select':'fixed',
+      price_total:subscriptionPlanPriceTotalInput.value,bonus_reward_value:subscriptionPlanBonusRewardValueInput.value,
+      discount_reward_value:subscriptionPlanDiscountRewardValueInput.value
     });
+    if (draft.subscription_mode==='ready') showPlanSavings();
   }
+  subscriptionPlanForm?.addEventListener('input',rememberPlanFields);
+  subscriptionPlanForm?.addEventListener('change',rememberPlanFields);
   if (subscriptionPlanDiscountRewardValueInput) {
     subscriptionPlanDiscountRewardValueInput.addEventListener('input', recalculateSubscriptionPriceFromDiscount);
   }
   planSpecial?.addEventListener('change',()=>{
     syncPlanPricingFields();
-    if (!planSpecial.checked && state.subscriptionPlanDraft.subscription_mode==='ready') syncSubscriptionPlanPricesFromItems();
+    if (state.subscriptionPlanDraft.subscription_mode==='ready') syncSubscriptionPlanPricesFromItems();
   });
-  right$('#planAddDay')?.addEventListener('click',()=>{
-    subscriptionPlanDeliveryCountInput.stepUp();
-    renderSubscriptionItemsGrid();
-    subscriptionItemsGrid.lastElementChild?.scrollIntoView({block:'nearest'});
-  });
-  if (subscriptionPlanIconButton) {
-    subscriptionPlanIconButton.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (String(state.subscriptionPlanDraft?.icon_url || '').trim()) openSubscriptionPlanIconPopover();
-      else subscriptionPlanIconInput?.click();
-    });
-  }
-  if (subscriptionPlanIconPopover) {
-    subscriptionPlanIconPopover.addEventListener('click', (event) => {
-      const actionButton = event.target.closest('[data-subscription-icon-action]');
-      if (!actionButton) return;
-      event.preventDefault();
-      event.stopPropagation();
-      const action = actionButton.dataset.subscriptionIconAction;
-      closeSubscriptionPlanIconPopover();
-      if (action === 'upload') subscriptionPlanIconInput?.click();
-      if (action === 'delete' && state.subscriptionPlanDraft) {
-        state.subscriptionPlanDraft.icon_url = '';
-        renderSubscriptionPlanAppearance();
-      }
-    });
-  }
-  if (subscriptionPlanIconInput) {
-    subscriptionPlanIconInput.addEventListener('change', async () => {
-      const file = subscriptionPlanIconInput.files?.[0] || null;
-      subscriptionPlanIconInput.value = '';
-      if (!file || !state.subscriptionPlanDraft) return;
-      subscriptionPlanIconButton?.classList.add('is-loading');
-      try {
-        const uploaded = await apiUploadBannerImages([file]);
-        const iconUrl = String(uploaded?.urls?.[0] || '').trim();
-        if (!iconUrl) throw new Error('SUBSCRIPTION_ICON_UPLOAD_FAILED');
-        state.subscriptionPlanDraft.icon_url = iconUrl;
-        renderSubscriptionPlanAppearance();
-      } catch (error) {
-        console.error('Failed to upload subscription icon:', error);
-        showBonusLevelRequirementsValidationMessage('Не удалось загрузить иконку подписки');
-      } finally {
-        subscriptionPlanIconButton?.classList.remove('is-loading');
-      }
-    });
-  }
-  if (subscriptionPlanThemeColorInput) {
-    subscriptionPlanThemeColorInput.addEventListener('input', () => {
-      if (!state.subscriptionPlanDraft) return;
-      state.subscriptionPlanDraft.theme_color = subscriptionPlanThemeColorInput.value;
-      renderSubscriptionPlanAppearance();
-    });
-  }
   if (subscriptionPlanForm) {
     subscriptionPlanForm.addEventListener('click', (event) => {
       const infoButton = event.target.closest?.('[data-subscription-item-info]');
@@ -31625,9 +31657,6 @@
     });
   }
   document.addEventListener('click', (event) => {
-    if (subscriptionPlanIconPopover && !subscriptionPlanIconPopover.classList.contains('hidden')
-      && !subscriptionPlanIconPopover.contains(event.target)
-      && !subscriptionPlanIconButton?.contains(event.target)) closeSubscriptionPlanIconPopover();
     if (event.target.closest?.('[data-subscription-item-info], [data-subscription-item-info-popover]')) return;
     closeSubscriptionItemInfoPopovers();
   });

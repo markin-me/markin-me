@@ -29,6 +29,23 @@
 
   <div class="toolbar-right">
     <% if (activePage === 'orders') { %>
+    <div id="subscriptionFilters" class="new-order-right-select-wrap cash-toolbar-filter toolbar-filter hidden">
+      <button class="new-order-right-select-trigger cash-toolbar-filter-trigger toolbar-filter-button" type="button" aria-label="Фильтры подписок" aria-expanded="false" aria-controls="subscriptionFilterMenu">
+        <i class="fas fa-filter" aria-hidden="true"></i>
+      </button>
+      <div id="subscriptionFilterMenu" class="new-order-right-select-menu no-scrollbar important-messages-filter-menu">
+        <% for (const [name,title] of [['subscriptionStatus','Статус'],['subscriptionTariff','Тариф']]) { %>
+          <div class="important-messages-filter-group">
+            <button class="important-messages-filter-title" type="button" aria-expanded="false">
+              <span><%= title %></span><i class="fas fa-chevron-down" aria-hidden="true"></i>
+            </button>
+            <div id="<%= name %>" class="important-messages-filter-options"></div>
+          </div>
+        <% } %>
+        <button class="important-messages-filter-reset hidden" type="button" id="subscriptionClearDates">Сбросить период</button>
+        <button class="important-messages-filter-reset" type="button" data-reset>Сбросить</button>
+      </div>
+    </div>
     <form class="cl-search-wrap" id="ordersPhoneSearch" role="search">
       <input class="cl-search-input" id="ordersPhoneSearchInput" type="search" placeholder="№ заказа / телефон" aria-label="Поиск по номеру заказа, контактному телефону или телефону владельца" autocomplete="off" tabindex="-1" />
       <button id="ordersSearchToggle" class="icon-btn cl-search-toggle" type="button" aria-label="Поиск" title="Поиск" aria-controls="ordersPhoneSearchInput" aria-expanded="false">

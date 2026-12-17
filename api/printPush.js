@@ -173,6 +173,10 @@ function formatScheduleText(order) {
 function formatLabelScheduleText(order) {
   const title = String(order?.time_option_title || "").trim();
   const scheduledAt = String(order?.scheduled_at || "").trim();
+  if(order.subscription_slot_end){
+    const start=scheduledAt.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2})/);
+    if(start)return start[3]+'.'+start[2]+' '+start[4]+'–'+order.subscription_slot_end;
+  }
   if (!title) return scheduledAt;
   if (title.includes("Ко времени")) {
     const match = scheduledAt.match(/(\d{2}):(\d{2})/);
@@ -235,7 +239,12 @@ async function fetchActivePrintTemplateHtml(db, tenantId, documentType, template
 }
 
 async function buildProductionLabelJobs(db, { tenantId, storeId, order }) {
-  const sourceItems = structuredClone(Array.isArray(order?.items) ? order.items : []);
+  if(order?.subscription_id && !order.subscription_slot_end){
+    const [[slot]]=await db.query("SELECT TIME_FORMAT(slot_end,'%H:%i') AS slot_end FROM mkt_subscription_deliveries WHERE tenant_id=? AND store_id=? AND subscription_id=? AND order_id=?",
+      [tenantId,storeId,order.subscription_id,order.id || order.order_id || order.orderId]);
+    order={...order,subscription_slot_end:slot?.slot_end};
+  }
+  const sourceItems = structuredClone(Array.isArray(order?.items) ? order.items.filter(item=>item.type!=='subscription') : []);
   await annotateOrderPackaging(db, tenantId, sourceItems, { components: true });
   const items = getOrderLabelItems(sourceItems);
   if (!items.length) return [];
@@ -354,9 +363,17 @@ async function buildProductionLabelJobs(db, { tenantId, storeId, order }) {
       const text = variantText(variant);
       if (text) compositionLines.push(text);
     }
+    const ingredients=item.ingredients_display?.length ? item.ingredients_display : item.ingredients;
+    for(const ingredient of Array.isArray(ingredients) ? ingredients : []){
+      const qty=ingredient?.qty ?? ingredient?.quantity;
+      const name=ingredient?.ingredient_name || ingredient?.name;
+      if(!name || (qty!=null && !(Number(qty)>0)))continue;
+      const unit=ingredient.unit_label || ingredient.unit || ingredient.unitLabel || ingredient.unit_short_title || ingredient.unit_title;
+      compositionLines.push([qty,unit,name].filter(Boolean).join(' '));
+    }
     const appendOptions = (options) => {
       for (const option of options) {
-        const qty = Number(option.qty ?? option.quantity ?? 0);
+        const qty = Number(option.qty ?? option.quantity ?? 1);
         if (!(qty > 0) || Number(option.is_packaging) === 1) continue;
         const variant = option.variant_label || option.variantLabel || (option.variants || [])
           .map(variantText).filter(Boolean).join(', ');
@@ -754,11 +771,12 @@ async function preparePrintDocuments(db, {tenantId,storeId,orderIds,selections,a
           const asap=['asap','urgent'].includes(code) || (!order.scheduled_at && !['at_time','on_date'].includes(code));
           const date=scheduled?.[1] || String(order.created_at || '').match(/^(\d{4}-\d{2}-\d{2})/)?.[1];
           if(!date)throw new Error('BAD_ORDER_SCHEDULE');
-          const key=`${date}:${asap?'0:asap':scheduled?'1:'+scheduled[2]:'2:unscheduled'}`;
-          if(!groups.has(key))groups.set(key,{key,date,title:asap?'Как можно быстрее':scheduled?`Ко времени ${scheduled[2]}`:'Время не указано',orders:[],items:[]});
+          const time=scheduled && scheduled[2]+(order.subscription_slot_end?'–'+order.subscription_slot_end:'');
+          const key=`${date}:${asap?'0:asap':scheduled?'1:'+time:'2:unscheduled'}`;
+          if(!groups.has(key))groups.set(key,{key,date,title:asap?'Как можно быстрее':scheduled?`Ко времени ${time}`:'Время не указано',orders:[],items:[]});
           const group=groups.get(key);
           group.orders.push({id:Number(order.id),comment:String(order.comment || '').trim()});
-          group.items.push(...(order.remaining_order?.items || order.items));
+          group.items.push(...(order.remaining_order?.items || order.items).filter(item=>item.type!=='subscription'));
         }
         assemblyGroups=[...groups.values()].sort((a,b)=>a.key.localeCompare(b.key)).map(group=>({...group,items:mergeAssemblyItems(group.items)}));
         batchItems=assemblyGroups.flatMap(group=>group.items);

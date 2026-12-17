@@ -480,7 +480,7 @@
     const next = { ...cachedOrder };
     const protectedNullableFields = new Set([
       "customer_name", "customer_photo", "customer_phone", "address", "comment", "address_comment",
-      "scheduled_at", "payment_code", "payment_title", "payment_icon",
+      "scheduled_at", "subscription_slot_end", "payment_code", "payment_title", "payment_icon",
       "method_code", "method_title", "time_option_code", "time_option_title", "time_option_icon",
       "discounts_json", "benefits_meta", "delivery_address_city", "delivery_address_street",
       "delivery_address_house", "delivery_address_entrance", "delivery_address_floor",
@@ -669,7 +669,7 @@
           formatDateTimeNumeric,
           formatScheduleText,
           totalQty,
-          buildOrderDiscountSummary,
+          buildOrderDiscountSummary: buildOrderPanelDiscountSummary,
           buildOrderBonusSummary,
           renderOrderDiscountBreakdownHtml,
         renderOrderPaymentIcon,
@@ -703,7 +703,7 @@
           formatDateTimeNumeric,
           formatScheduleText,
           totalQty,
-          buildOrderDiscountSummary,
+          buildOrderDiscountSummary: buildOrderPanelDiscountSummary,
           buildOrderBonusSummary,
           renderOrderDiscountBreakdownHtml,
         renderOrderPaymentIcon,
@@ -975,7 +975,8 @@
     const storeNow = getStoreDateNow(state.storeTimezone || "+0");
     const isToday = toDateKey(d) === toDateKey(storeNow);
     const showDate = code === "on_date" ? true : code === "at_time" ? false : !isToday;
-    const valueText = showDate ? formatDateTime(scheduledAt) : formatTime(scheduledAt);
+    const startText = showDate ? formatDateTime(scheduledAt) : formatTime(scheduledAt);
+    const valueText = startText && order.subscription_slot_end ? startText+'–'+order.subscription_slot_end : startText;
     if (!valueText) return includeTitle ? title : "";
     if (includeTitle && title) return `${title}: ${valueText}`;
     return valueText;
@@ -1053,7 +1054,7 @@
     );
     if (isUrgent) return "Быстрее";
     const schedule = formatScheduleText(order, { includeTitle: false }) || String(order.time_option_title || "").trim() || "—";
-    return order.sale_mode === 'preorder' ? `Предзаказ · ${schedule}` : schedule;
+    return (order.status_code || order.statusCode) === 'preorder' ? `Предзаказ · ${schedule}` : schedule;
   }
 
   function buildCourierScheduleBadgeHtml(order) {
@@ -1478,6 +1479,12 @@
     const sortedStatuses = getSortedStatuses();
     if (!sortedStatuses.length) return null;
     const currentStatusId = Number(order?.status_id || 0);
+    const origin=sortedStatuses.find(status=>Number(status.id)===currentStatusId);
+    if(origin && ['new','preorder'].includes(origin.code)){
+      const initial=sortedStatuses.findIndex(status=>status.code==='new');
+      return sortedStatuses.slice(initial+1).find(status=>!['new','preorder','canceled','cancelled'].includes(status.code)
+        && !isForbiddenStatusTransition(origin,status)) || null;
+    }
     const currentIndex = sortedStatuses.findIndex((status) => Number(status.id) === currentStatusId);
     const currentStatus = currentIndex >= 0 ? sortedStatuses[currentIndex] : null;
     if (currentIndex < 0) return sortedStatuses[0];
@@ -1487,7 +1494,7 @@
       : sortedStatuses.length;
     for (let offset = 1; offset <= maxOffset; offset += 1) {
       const candidate = sortedStatuses[(currentIndex + offset) % sortedStatuses.length];
-      if (!candidate) continue;
+      if (!candidate || candidate.code==='preorder') continue;
       if (Number(candidate.id) === Number(currentStatus?.id || 0)) break;
       if (isForbiddenStatusTransition(currentStatus, candidate)) continue;
       return candidate;
@@ -1605,11 +1612,18 @@
     return renderOrderStatusHoverCycleButton(order);
   }
 
+  function subscriptionDelivery(id){
+    const tab=tabsState.tabs.find(t=>t.type==='subscription' && t.key===tabsState.activeKey);
+    return tab?.deliveries.find(item=>Number(item.id)===id);
+  }
+
   function refreshOrderStatusSyncControl(orderId) {
     const id = Number(orderId || 0);
     const row = elOrdersList?.querySelector(`.order-row[data-order-id="${id}"]`);
     const order = state.orders.find((item) => Number(item?.id || 0) === id) || null;
     if (row && order) updateOrderRow(row, order);
+    const delivery=subscriptionDelivery(id);
+    if(delivery)document.querySelectorAll('.subscription-delivery[data-order-id="'+id+'"]').forEach(node=>updateOrderRow(node,orderStatusQueue.overlay(delivery)));
   }
 
   function setOrderStatusSyncState(orderId, mode, label, duration = 0) {
@@ -1763,7 +1777,9 @@
   }
 
   function syncActiveOrderRowState() {
-    $$(".order-row.is-active").forEach((el) => el.classList.remove("is-active"));
+    $$(".order-row.is-active").forEach(el=>{
+      if(!el.dataset.subscriptionKey || el.dataset.subscriptionKey!==tabsState.activeKey)el.classList.remove("is-active");
+    });
   }
 
   function normalizeSelectedOrderIds() {
@@ -2237,6 +2253,8 @@
       return;
     }
     tabsState.activeKey = key;
+    document.querySelectorAll('.subscription-order-tab').forEach(el=>el.remove());
+    elOrdersList?.querySelectorAll('[data-subscription-key]').forEach(el=>el.classList.toggle('is-active',el.dataset.subscriptionKey===key));
     const activationRevision = ++checkoutTabActivationRevision;
     if(ordersPrintPanel?.isPrintApiTabId(key)){
       mountedCheckoutTabKey=null;state.activeOrderId=null;setOrdersCheckoutLayoutEnabled(false);renderOrderTabs();showOrdersPrintPanel(true);
@@ -2245,7 +2263,12 @@
       if(openMobile&&isMobile())openSheet();schedulePersistOrdersCache();return;
     }
     showOrdersPrintPanel(false);
-
+    if(tab.type==='subscription'){
+      mountedCheckoutTabKey=null;state.activeOrderId=null;
+      setOrdersCheckoutLayoutEnabled(false);renderOrderTabs();setInfo(null);
+      if(openMobile && shouldUseMobileSheet())openSheet();
+      showSubscriptionTab(tab);return;
+    }
 
     if (tab.type === "order") {
       tab.mode = normalizeTabMode(tab.mode);
@@ -2368,7 +2391,8 @@
     return tab;
   }
 
-  function needsOrderPackagingMetadata(order) {
+  function needsOrderDetailsMetadata(order) {
+    if (Number(order?.subscription_day) === 1 && !Object.prototype.hasOwnProperty.call(order, 'subscription_pricing')) return true;
     return (order?.items || []).some(item => (item.options || item.option_items || [])
       .some(option => option.is_packaging == null && Number(option.id || option.option_item_id) > 0));
   }
@@ -2379,7 +2403,7 @@
     const context = orderDetailsContext(id);
     const fromState = state.orders.find((order) => Number(order?.id) === id) || null;
     if (isFullOrder(fromState) && authoritativeFullOrderRuntimeKeys.has(context.runtimeKey)) {
-      if ((orderDetailsDirty.has(context.runtimeKey) || needsOrderPackagingMetadata(fromState)) && navigator.onLine !== false) {
+      if ((orderDetailsDirty.has(context.runtimeKey) || needsOrderDetailsMetadata(fromState)) && navigator.onLine !== false) {
         revalidateCachedFullOrder(id, { context });
       }
       return fromState;
@@ -2397,7 +2421,7 @@
       const idx = state.orders.findIndex((order) => Number(order?.id) === id);
       if (idx >= 0) state.orders[idx] = { ...state.orders[idx], ...nextOrder };
       else if (shouldKeepOrderInState(nextOrder)) state.orders.unshift(nextOrder);
-      if ((cachedEntry.stale || orderDetailsDirty.has(context.runtimeKey) || needsOrderPackagingMetadata(nextOrder)) && navigator.onLine !== false) {
+      if ((cachedEntry.stale || orderDetailsDirty.has(context.runtimeKey) || needsOrderDetailsMetadata(nextOrder)) && navigator.onLine !== false) {
         revalidateCachedFullOrder(id, { context });
       }
       return nextOrder;
@@ -2827,6 +2851,12 @@
     if (!activeTab) {
       setInfo(null);
       setOrdersCheckoutLayoutEnabled(false);
+      return;
+    }
+
+    if(activeTab.type==='subscription'){
+      setOrdersCheckoutLayoutEnabled(false);
+      showSubscriptionTab(activeTab);
       return;
     }
 
@@ -3792,7 +3822,7 @@
     const payload = {
       ts: Date.now(),
       data: {
-        activeStatusId: state.activeStatusId,
+        activeStatusId: scheduledStages[state.activeStatusId] ? "all" : state.activeStatusId,
         storeTimezone: String(state.storeTimezone || "+0"),
         date: cachedDate,
         tabs: tabsState.tabs.map(serializeTabForCache).filter(Boolean),
@@ -4255,6 +4285,29 @@
       breakdown,
       orderDiscountTitles: [],
     };
+  }
+
+  function buildOrderPanelDiscountSummary(order) {
+    const quote=order?.subscription_pricing;
+    if(Number(order?.subscription_day)!==1 || quote?.gross==null || quote.subtotal==null || hasOrderRefunds(order)){
+      return buildOrderDiscountSummary(order);
+    }
+    const gross=roundMoney(quote.gross),subtotal=roundMoney(quote.subtotal);
+    const shipping=roundMoney(quote.shipping),redeem=roundMoney(quote.redeem);
+    if(roundMoney(subtotal+shipping-redeem)!==roundMoney(order.total_price) || gross<subtotal){
+      return buildOrderDiscountSummary(order);
+    }
+    const breakdown=[];
+    if(gross>subtotal){
+      const special=['true','1'].includes(String(quote.special));
+      const percent=!special && quote.discountType==='percent' && Number(quote.discountValue)>0
+        ? ' · '+Number(quote.discountValue)+'%' : '';
+      const title=(special?'Спеццена':'Подписка')+(order.subscription_title?' «'+order.subscription_title+'»':'')+percent;
+      breakdown.push({title,amount:roundMoney(gross-subtotal)});
+    }
+    if(redeem>0)breakdown.push({title:'Списано бонусов',amount:redeem});
+    return {subtotalBeforeDiscount:gross,totalDiscount:roundMoney(gross-subtotal+redeem),
+      breakdown,orderDiscountTitles:[],subscriptionShipping:shipping};
   }
 
   function bindOrderSummaryDiscountToggles() {
@@ -4762,6 +4815,8 @@
   }
 
   function getOrderPaymentActionLabel(order) {
+    if(order?.subscription_id && Number(order.is_paid))return order.subscription_day>1 ? "Оплачено подпиской" : "Подписка оплачена";
+    if(order?.subscription_day>1)return "Ожидает оплаты подписки";
     if (!order || !Number(order?.id || 0)) return "\u041f\u0440\u0438\u043d\u044f\u0442\u044c \u043e\u043f\u043b\u0430\u0442\u0443";
     if (!isPaidOrder(order)) return "\u041f\u0440\u0438\u043d\u044f\u0442\u044c \u043e\u043f\u043b\u0430\u0442\u0443";
     if (isOrderFullyRefunded(order)) return "\u0412\u043e\u0437\u0432\u0440\u0430\u0449\u0435\u043d\u043e";
@@ -4831,7 +4886,230 @@
     };
   }
 
+  const scheduledStages={
+    subscriptions:{id:'subscriptions',title:'Подписки',icon:'fa-calendar-check'}
+  };
+  const subscriptionFilters=$('#subscriptionFilters'),subFilter=$('#subscriptionStatus'),tariffFilter=$('#subscriptionTariff'),clearPeriod=$('#subscriptionClearDates');
+  let filterPeriod=false,subscriberQuery='',scheduledGeneration=0,scheduledRefresh;
+  const filterTrigger=subscriptionFilters?.querySelector('.toolbar-filter-button');
+  function toggleSubscriptionMenu(open){
+    subscriptionFilters?.classList.toggle('is-open',open);
+    filterTrigger?.setAttribute('aria-expanded',String(open));
+    if(open){
+      const menu=subscriptionFilters.querySelector('#subscriptionFilterMenu');
+      menu.style.right='0px';
+      const {left}=menu.getBoundingClientRect();
+      if(left<12)menu.style.right=(left-12)+'px';
+    }
+  }
+  function fillSubscriptionOptions(host,options){
+    if(!host)return;
+    const previous=host.value;
+    host.replaceChildren(...options.map(([value,title])=>{
+      const label=document.createElement('label'),input=document.createElement('input');
+      label.className='important-messages-filter-option';
+      input.type='radio';input.name=host.id;input.value=value;
+      label.append(input,document.createTextNode(title));
+      return label;
+    }));
+    const chosen=Array.from(host.querySelectorAll('input')).find(input=>input.value===previous)||host.querySelector('input');
+    chosen.checked=true;host.value=chosen.value;
+  }
+  fillSubscriptionOptions(subFilter,[['current','Действующие'],['active','Активные'],['paused','Приостановленные'],['completed','Завершённые'],['canceled','Отменённые'],['all','Все']]);
+  fillTariffs([]);
+  filterTrigger?.addEventListener('click',()=>toggleSubscriptionMenu(!subscriptionFilters.classList.contains('is-open')));
+  subscriptionFilters?.addEventListener('click',e=>{
+    const title=e.target.closest('.important-messages-filter-title');
+    if(title)title.setAttribute('aria-expanded',String(title.parentElement.classList.toggle('is-open')));
+    if(e.target.closest('[data-reset]')||e.target.closest('#subscriptionClearDates')){
+      if(e.target.closest('[data-reset]'))for(const group of [subFilter,tariffFilter]){
+        const first=group.querySelector('input');first.checked=true;group.value=first.value;
+      }
+      filterPeriod=false;updateDateLabel();loadScheduledStage(true);
+    }
+  });
+  subscriptionFilters?.addEventListener('change',e=>{
+    e.target.closest('.important-messages-filter-options').value=e.target.value;
+    updateDateLabel();loadScheduledStage(true);
+  });
+  document.addEventListener('click',e=>{
+    if(subscriptionFilters?.classList.contains('is-open')&&!subscriptionFilters.contains(e.target))toggleSubscriptionMenu(false);
+  });
+  subscriptionFilters?.addEventListener('keydown',e=>{
+    if(e.key==='Escape'){toggleSubscriptionMenu(false);filterTrigger.focus();}
+  });
+  function subscriptionParams(){
+    const params=new URLSearchParams({filter:subFilter?.value||'current',plan:tariffFilter?.value||'',q:subscriberQuery});
+    if(filterPeriod && state.date.start && state.date.end){
+      params.set('start_date',toDateKey(state.date.start));params.set('end_date',toDateKey(state.date.end));
+    }
+    return params.toString();
+  }
+  function fillTariffs(plans){
+    if(!tariffFilter || !plans)return;
+    fillSubscriptionOptions(tariffFilter,[['','Все тарифы'],...plans.map(p=>[String(p.id),p.title])]);
+  }
+  function refreshSchedules() {
+    if(isCourierWorkspace)return;
+    scheduleStageCountersRefresh();
+    clearTimeout(scheduledRefresh);
+    scheduledRefresh=setTimeout(()=>{
+      if(scheduledStages[state.activeStatusId]) loadScheduledStage();
+    },250);
+  }
+  let scheduleRetry;
+  async function loadScheduledStage(opening=false){
+    clearTimeout(scheduleRetry);
+    const key=state.activeStatusId,generation=++scheduledGeneration;
+    const cache=ordersPersistentScope();
+    const current=()=>generation===scheduledGeneration && key===state.activeStatusId &&
+      (!cache || cache.namespace===ordersPersistentScope()?.namespace);
+    const params=subscriptionParams(),entry=key+':rows-v3:'+params;
+    const scope=cache?.namespace+':'+entry;
+    if(state.scheduleScope!==scope){
+      state.scheduleRows=null;
+      state.scheduleScope=scope;
+      state.scheduleRevision=null;
+      state.scheduleError=false;
+      renderOrders();
+    } else if(opening)renderOrders();
+    if(cache?.complete && !state.scheduleRows){
+      const saved=await cache.getEntry(entry,{allowStale:true}).catch(console.error);
+      if(!current())return;
+      if(saved?.data){
+        state.scheduleRows=saved.data.rows;
+        fillTariffs(saved.data.plans);
+        state.scheduleRevision=saved.data.revision;
+        renderOrders();
+      }
+    }
+    try {
+      const rows=[];
+      let revision,plans;
+      for(;;){
+        const version=rows.length?'':'&revision='+encodeURIComponent(state.scheduleRevision||'');
+        const result=await apiJson('/api/admin/orders?stage='+key+'&'+params+'&limit=250&offset='+rows.length+version);
+        if(!current())return;
+        if(result.unchanged){
+          if(state.scheduleError){state.scheduleError=false;renderOrders();}
+          return;
+        }
+        if(revision && result.revision!==revision){
+          scheduleRetry=setTimeout(()=>{if(current())void loadScheduledStage();},1000);
+          return;
+        }
+        revision=result.revision;
+        if(result.plans)plans=result.plans;
+        rows.push(...result.data);
+        if(result.data.length<250)break;
+      }
+      state.scheduleRows=rows;
+      state.scheduleRevision=revision;
+      state.scheduleError=false;
+      fillTariffs(plans);
+      if(cache?.complete)void cache.set(entry,{revision,rows,plans},{ttlMs:ORDERS_WORKSPACE_CACHE_MAX_AGE_MS}).catch(console.error);
+    } catch(error){
+      if(!current())return;
+      console.error(error);
+      state.scheduleError=true;
+      if(!error.status||error.status>=500)scheduleRetry=setTimeout(()=>{if(current())void loadScheduledStage();},15000);
+    }
+    renderOrders();
+  }
+  function renderScheduledStage(){
+    const rows=state.scheduleRows;
+    if(elEmptyHint){
+      elEmptyHint.classList.toggle('hidden',!!rows?.length);
+      elEmptyHint.textContent=state.scheduleError?'Ошибка загрузки. Откройте раздел повторно.':!rows?'Загрузка…':
+        'Подписок по выбранным условиям нет';
+    }
+    if(state.scheduleError && rows?.length){
+      const warning=document.createElement('p');
+      warning.textContent='Не удалось обновить. Показаны сохранённые заказы.';
+      elOrdersList.append(warning);
+    }
+    const groups=new Map();
+    for(const row of rows||[]){
+      if(!groups.has(row.subscription_id))groups.set(row.subscription_id,[]);
+      groups.get(row.subscription_id).push(row);
+    }
+    for(const [id,deliveries] of groups){
+      const row=deliveries[0],key='subscription:'+id;
+      const button=document.createElement('div');
+      button.className='order-row order-list-card shared-order-summary-row subscriber-row';
+      button.classList.toggle('is-active',tabsState.activeKey===key);
+      const paid=row.payment_status==='paid';
+      const status=({active:'Активна',paused:'Приостановлена',completed:'Завершена',canceled:'Отменена'})[row.status];
+      const line=(icon,text)=>'<div class="order-logistics-line"><i class="fas fa-'+icon+'"></i><span class="order-logistics-text">'+escapeHtml(String(text))+'</span></div>';
+      button.innerHTML=sharedOrderPanel.buildOrderListRowInnerHtml({
+        order:row,orderNumberText:'№'+id,createdAtText:formatTime(row.created_at),
+        customerName:row.customer_name,customerPhoneHtml:sharedOrderPanel.buildOrderClientPhoneHtml({phoneText:row.customer_phone,canLink:true}),
+        logisticsHtml:line('calendar-check',row.subscription_title)+line('circle',status),
+        assignmentHtml:'<div class="order-col order-assignment">'+line('check',row.delivery_completed+' из '+row.subscription_days)+line('clock','Осталось '+(row.subscription_days-row.delivery_completed))+'</div>',
+        addressLineHtml:line('calendar-alt','С '+row.starts),addressCommentHtml:line('calendar-alt','По '+row.ends),
+        paymentHtml:sharedOrderPanel.buildOrderPaymentButtonHtml({
+          paymentTypeClass:row.payment_code==='cash'?'order-payment-cash':'order-payment-card',
+          paymentStateClass:paid?'order-payment-paid':'order-payment-unpaid',
+          paymentIconHtml:renderOrderPaymentIcon(row),totalText:money(row.price_total),
+          statusText:paid?'Оплачено':row.status==='canceled'?'Отменена':'При первом получении'
+        }),
+        stageHtml:'<button type="button" class="order-stage-btn order-stage-btn--arrow" aria-label="Открыть подписку"><i class="fas fa-arrow-right"></i></button>',
+        useMobileControls:shouldUseOrdersMobileCardLayout()
+      });
+      bindSubscriptionClient(button,row);
+      let tab=tabsState.tabs.find(t=>t.key===key);
+      if(tab){tab.deliveries=deliveries;if(tabsState.activeKey===key)showSubscriptionTab(tab);}
+      button.dataset.subscriptionKey=key;
+      button.onclick=e=>{
+        if(e.target.closest('[data-action="open-client"]'))return;
+        if(e.target.closest('.order-payment-btn')){
+          if(row.status==='active' && Number(row.subscription_day)===1)void openOrderPaymentDialog(row).catch(console.error);
+          return;
+        }
+        if(!tab || !tabsState.tabs.includes(tab)){
+          tab={type:'subscription',key,title:'Подписка №'+id,deliveries};tabsState.tabs.push(tab);
+        }
+        setActiveOrderTab(key,{openMobile:true});
+      };
+      elOrdersList.append(button);
+    }
+  }
+  function bindSubscriptionClient(host,order){
+    for(const node of host.querySelectorAll('.order-client-name-text,.order-client-phone,[data-subscription-client]')){
+      Object.assign(node.dataset,{action:'open-client',clientId:order.customer_id||'',clientName:order.customer_name||'',clientPhone:order.customer_phone||''});
+      if(node.tagName!=='BUTTON'){
+        node.setAttribute('role','button');node.tabIndex=0;
+        node.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();node.click();}};
+      }
+    }
+  }
+  function showSubscriptionTab(tab){
+    const row=tab.deliveries[0];
+    for(const empty of infoEls.empty){
+      empty.classList.add('hidden');
+      const panel=empty.parentElement.querySelector('.subscription-order-tab')||document.createElement('div');
+      if(panel.renderedDeliveries===tab.deliveries)continue;
+      panel.renderedDeliveries=tab.deliveries;
+      panel.className='subscription-order-tab';
+      panel.innerHTML='<div class="info-card"><strong></strong><span></span><span></span><span></span></div>';
+      const [title,client,progress,payment]=panel.firstChild.children;
+      title.textContent=tab.title+' · '+row.subscription_title;
+      client.textContent=[row.customer_name,row.customer_phone].filter(Boolean).join(' · ');
+      progress.textContent=row.starts+' — '+row.ends+' · Получено '+row.delivery_completed+' из '+row.subscription_days+' · Осталось '+(row.subscription_days-row.delivery_completed);
+      payment.textContent=money(row.price_total)+' · '+(row.payment_status==='paid'?'Оплачено':row.status==='canceled'?'Отменена':'При первом получении');
+      client.dataset.subscriptionClient='';
+      bindSubscriptionClient(panel,row);
+      const list=document.createElement('div');
+      list.className='orders-list subscription-deliveries';
+      for(const delivery of tab.deliveries){
+        list.append(buildOrderRow(orderStatusQueue.overlay(delivery),true));
+      }
+      panel.append(list);
+      if(!panel.isConnected)empty.after(panel);
+    }
+  }
   function getActiveStageMeta() {
+    if(scheduledStages[state.activeStatusId])return scheduledStages[state.activeStatusId];
     if (state.activeStatusId === "all") {
       return { id: "all", title: "Все заказы" };
     }
@@ -4849,6 +5127,15 @@
   function updateOrdersToolbarTitle() {
     if (!ordersToolbarTitle || isCourierWorkspace) return;
     ordersToolbarTitle.textContent = getActiveStageTitle();
+    const subs=state.activeStatusId==='subscriptions';
+    subscriptionFilters?.classList.toggle('hidden',!subs);
+    if(!subs)toggleSubscriptionMenu(false);
+    document.getElementById('ordersStageToggleAll')?.closest('label')?.classList.toggle('hidden',subs);
+    if(ordersSearchInput){
+      ordersSearchInput.placeholder=subs?'Имя / телефон / № подписки':'№ заказа / телефон';
+      if(document.activeElement!==ordersSearchInput)ordersSearchInput.value=subs?subscriberQuery:orderSearchQuery;
+    }
+    updateDateLabel();
   }
 
   function rebuildOrdersStageIndex() {
@@ -4914,6 +5201,7 @@
   }
 
   function isOrderEditPaymentLocked(order) {
+    if(order?.subscription_id)return true;
     return window.SharedOrderPayment.isEditLocked(order);
   }
 
@@ -4931,8 +5219,10 @@
     const activeTab = tabsState.tabs.find((tab) => tab.key === tabsState.activeKey) || null;
     const overrides = activeTab?.orderPassportContext?.capabilities;
     const editAllowed=!isOrderEditPaymentLocked(getActiveOrder());
-    const paymentAllowed = workspaceCapabilities.payment && canCourierAcceptPayment(getActiveOrder());
-    if (!overrides || typeof overrides !== "object") return {...workspaceCapabilities,payment:paymentAllowed,edit:workspaceCapabilities.edit && editAllowed};
+    const active=getActiveOrder();
+    const paymentAllowed = workspaceCapabilities.payment && canCourierAcceptPayment(active) && !(active?.subscription_day>1 || (active?.subscription_id && Number(active.is_paid)));
+    if (!overrides || typeof overrides !== "object") return {...workspaceCapabilities,payment:paymentAllowed,edit:workspaceCapabilities.edit && editAllowed,
+      status:workspaceCapabilities.status};
     return {
       payment: paymentAllowed && overrides.payment !== false,
       status: overrides.status == null ? workspaceCapabilities.status : overrides.status !== false,
@@ -4959,7 +5249,7 @@
     const label = getOrderPaymentActionLabel(order);
     orderInfoPaymentButtons.forEach((button) => {
       if (!button) return;
-      button.disabled = !capabilities.payment || !hasOrder || isOrderFullyRefunded(order);
+      button.disabled = !capabilities.payment || !hasOrder || isOrderFullyRefunded(order) || order?.subscription_day>1 || !!(order?.subscription_id && Number(order.is_paid));
       if (orderPaymentPreparingId > 0 && Number(order?.id) === orderPaymentPreparingId) {
         button.disabled = true;
         button.setAttribute('aria-busy', 'true');
@@ -5100,7 +5390,8 @@
     state.orders = snapshot.orders.filter(shouldKeepOrderInState);
     if (Array.isArray(snapshot.statuses)) {
       state.statuses = snapshot.statuses.map((status) => ({ ...status }));
-      orderStageCountersQueryKey=currentOrdersQueryKey();
+      state.scheduledCounts=snapshot.scheduledCounts;
+      orderStageCountersQueryKey=snapshot.scheduledCounts || isCourierWorkspace ? currentOrdersQueryKey() : null;
     }
     state.ordersPagination = {
       hasMore: snapshot.pagination?.hasMore === true,
@@ -5125,6 +5416,7 @@
       syncCursor: Number(state.lastEventId || 0),
       syncEpoch: state.lastEventEpoch,
       query: currentOrdersQuery(),
+      scheduledCounts:state.scheduledCounts,
       statuses: Array.isArray(state.statuses) ? state.statuses.map((status) => ({ ...status })) : [],
       updatedAt: Date.now(),
     };
@@ -5152,6 +5444,7 @@
   let orderPaymentOpening = false;
   let orderPaymentPreparingId = 0;
   async function openOrderPaymentDialog(order) {
+    if(order?.subscription_day>1 || (order?.subscription_id && Number(order.is_paid)))return;
     if (orderPaymentOpening) return;
     orderPaymentOpening = true;
     orderPaymentPreparingId = Number(order?.id || 0);
@@ -5361,7 +5654,7 @@
 
     const orderIdx = state.orders.findIndex((row) => Number(row?.id || 0) === id);
     const tabOrder = tabsState.tabs.find((tab) => Number(tab?.orderId || 0) === id)?.order || null;
-    const previous=orderIdx >= 0 ? state.orders[orderIdx] : tabOrder;
+    const previous=subscriptionDelivery(id) || (orderIdx >= 0 ? state.orders[orderIdx] : tabOrder);
     const prevOrder=isCourierWorkspace?previous:orderStatusQueue.overlay(previous);
     const prevStatusId = Number(prevOrder?.status_id || 0);
     const prevStatusMeta = getStatusMetaById(prevStatusId) || null;
@@ -5870,6 +6163,7 @@
   }
 
   function setInfo(order) {
+    if(!tabsState.activeKey?.startsWith('subscription:'))document.querySelectorAll('.subscription-order-tab').forEach(el=>el.remove());
     syncOrderPaymentFooter(order);
     sharedOrderPayment?.prepare({
       order, apiJson, money, formatDateTimeNumeric, getOrderNumber,
@@ -5957,9 +6251,10 @@
     const payTitle = order.payment_title || "?";
     setTextAll(infoEls.payMethod, payTitle);
     const isDelivery = order.method_code === "delivery";
-    const deliveryCost = Number(order.delivery_cost || 0);
+    const discountSummary = buildOrderPanelDiscountSummary(order);
+    const deliveryCost = discountSummary.subscriptionShipping ?? Number(order.delivery_cost || 0);
     setTextAll(infoEls.deliveryCost, money(deliveryCost));
-    setHiddenAll(infoEls.deliveryRow, !isDelivery);
+    setHiddenAll(infoEls.deliveryRow, discountSummary.subscriptionShipping != null ? deliveryCost<=0 : !isDelivery);
     setTextAll(infoEls.total, money(order.total_price || 0));
     const bonusSummary = buildOrderBonusSummary(order);
     const showBonusRow = Boolean(bonusSummary.visible);
@@ -5986,7 +6281,6 @@
     setHiddenAll(infoEls.changeFromRow, !changeFrom);
     setHiddenAll(infoEls.changeAmountRow, !changeFrom);
 
-    const discountSummary = buildOrderDiscountSummary(order);
     const discountAmount = Number(discountSummary.totalDiscount || 0);
     const hasDiscount = discountAmount > 0;
     const promoCode = String(order?.promo_code || "").trim();
@@ -6033,7 +6327,7 @@
     setHiddenAll(infoEls.deliveryZoneRow, !zoneVisible);
 
     const intervalValue = formatScheduleText(order, { includeTitle: false }) || String(order.time_option_title || "").trim();
-    const intervalText = order.sale_mode === 'preorder' ? `Предзаказ · ${intervalValue}` : intervalValue;
+    const intervalText = (order.status_code || order.statusCode) === 'preorder' ? `Предзаказ · ${intervalValue}` : intervalValue;
     setTextAll(infoEls.deliveryInterval, intervalText || "—");
     setHiddenAll(infoEls.deliveryIntervalRow, !intervalText);
 
@@ -6197,6 +6491,7 @@
       }
       state.activeStatusId = id;
       syncActiveStage();
+      if(scheduledStages[id]){await loadScheduledStage(true);return;}
       if (isCourierWorkspace) {
         if (!tabsState.tabs.length) {
           state.activeOrderId = null;
@@ -6442,6 +6737,7 @@
           count: Number(s.count || 0),
         }));
       });
+    elStagesList.append(stageButton({...scheduledStages.subscriptions,count:state.scheduledCounts?.subscriptions||0}));
 
     syncActiveStage();
     wireDragTargets();
@@ -6512,7 +6808,7 @@
     return true;
   }
 
-  function buildOrderRow(order) {
+  function buildOrderRow(order, embedded=false) {
     const row = document.createElement("div");
     row.className = "order-row order-list-card js-order shared-order-summary-row";
     row.setAttribute("role", "button");
@@ -6520,7 +6816,12 @@
     row.setAttribute("draggable", isCourierWorkspace ? "false" : "true");
     row.setAttribute("data-order-id", String(order.id));
 
+    if(embedded){
+      row.draggable=false;
+      row.classList.add('subscription-delivery');
+    }
     updateOrderRow(row, order);
+    if(embedded)return row;
 
     row.addEventListener("dragstart", (e) => {
       if (isCourierWorkspace || matchMedia('(max-width: 768px)').matches) {
@@ -6613,12 +6914,12 @@
     const normalizedOrderId = Number(orderId || 0);
     if (!(normalizedOrderId > 0)) return;
     const row = $(`.order-row[data-order-id="${normalizedOrderId}"]`, elOrdersList);
-    if (row) row.remove();
+    if (row) {const group=row.parentElement;row.remove();updateGroupCount(group);}
     syncOrdersListEmptyState();
   }
 
   function reconcileOrderListDom(order, { prevVisible = false, nextVisible = false } = {}) {
-    if (!elOrdersList) return;
+    if (!elOrdersList || scheduledStages[state.activeStatusId]) return;
     const orderId = Number(order?.id || 0);
     if (!nextVisible) {
       removeOrderRowFromDom(orderId);
@@ -6641,7 +6942,9 @@
       ? sharedOrderPanel.renderOrderTimeIcon(order)
       : renderOrderTimeIcon(order);
     const stageCycleBtnHtml = renderOrderStatusControl(order);
-    const addressCommentDisplay = String(order.address_comment || order.comment || "Нет комментария");
+    const addressCommentDisplay = order.subscription_id
+      ? 'Подписка №'+order.subscription_id+' · '+order.subscription_day+'/'+order.subscription_days
+      : String(order.address_comment || order.comment || "Нет комментария");
     const rawAddress = String(order.address ||
       (order.pickup_store_address
         ? (order.pickup_store_name ? `${order.pickup_store_name}, ${order.pickup_store_address}` : order.pickup_store_address)
@@ -6695,7 +6998,9 @@
     const isCash = paymentCode.includes("cash");
     const isFullyRefunded = isOrderFullyRefunded(order);
     const paymentIconHtml = renderOrderPaymentIcon(order);
-    const paymentStatusText = order.paymentSummary && window.SharedOrderPayment
+    const paymentStatusText = order.subscription_day>1 && Number(order.is_paid) && !hasOrderRefunds(order) ? "Оплачено подпиской"
+      : Number(order.subscription_day)===1 && Number(order.is_paid) && !hasOrderRefunds(order) && payment ? "Оплачено · "+payment
+      : order.subscription_day>1 && !Number(order.is_paid) ? "Ожидает оплаты подписки" : order.paymentSummary && window.SharedOrderPayment
       ? window.SharedOrderPayment.stateTitle(order.paymentSummary)
       : isFullyRefunded ? "Возврат" : (isPaidOrder(order) ? "Оплачено" : "Не оплачено");
     const paymentStateClass = isFullyRefunded
@@ -6835,7 +7140,7 @@
         orderNumberText: String(order.id || ""),
         orderNumberSuffixHtml: renderCourierPassportCacheIndicator(orderId),
         createdAtText: formatTime(order.created_at),
-        showMultiSelect: true,
+        showMultiSelect: !row.classList.contains('subscription-delivery'),
         multiSelected,
         customerName: order.customer_name || "?",
         customerPhoneHtml: clientPhoneLineHtml,
@@ -6844,8 +7149,12 @@
         addressCommentText: addressCommentDisplay,
         stageHtml: stageCycleBtnHtml,
         paymentHtml,
-        useMobileControls: shouldUseOrdersMobileCardLayout(),
+        useMobileControls: row.classList.contains('subscription-delivery') || shouldUseOrdersMobileCardLayout(),
       });
+      if(row.classList.contains('subscription-delivery')){
+        bindSubscriptionClient(row,order);
+        return;
+      }
       row.classList.remove("is-active");
       applyOrderMultiSelectionState(row, orderId);
       return;
@@ -6904,12 +7213,38 @@
     applyOrderMultiSelectionState(row, orderId);
   }
 
+  const collapsedOrderDays=new Set();
+  function orderDay(order){return String(order.scheduled_at||order.created_at||'').slice(0,10);}
+  function orderDayGroup(order){
+    if(isCourierWorkspace || orderSearchQuery || !state.date.start || !state.date.end || toDateKey(state.date.start)===toDateKey(state.date.end))return elOrdersList;
+    const day=orderDay(order);
+    if(!/^\d{4}-\d\d-\d\d$/.test(day))return elOrdersList;
+    let section=elOrdersList.querySelector('[data-order-day="'+day+'"]');
+    if(section)return section;
+    section=document.createElement('details');
+    section.dataset.orderDay=day;section.className='orders-scheduled-group';
+    section.open=!collapsedOrderDays.has(day);
+    section.ontoggle=()=>{if(section.isConnected)collapsedOrderDays[section.open?'delete':'add'](day);};
+    const heading=document.createElement('summary');
+    heading.textContent=new Date(day+'T12:00:00').toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+    heading.append(document.createElement('small'));section.append(heading);
+    const next=[...elOrdersList.children].find(node=>node.dataset.orderDay>day);
+    elOrdersList.insertBefore(section,next||null);
+    return section;
+  }
+  function updateGroupCount(group){
+    if(!group?.dataset.orderDay)return;
+    if(group.children.length===1)group.remove();
+    else group.firstChild.lastChild.textContent=' · '+(group.children.length-1);
+  }
   function renderOrders() {
     if (!elOrdersList) return;
     elOrdersList.innerHTML = "";
 
     normalizeSelectedOrderIds();
     syncOrdersSelectionToolbar();
+    elOrdersLoadMore?.classList.toggle('hidden',!!scheduledStages[state.activeStatusId] || !state.ordersPagination.hasMore);
+    if(scheduledStages[state.activeStatusId])return renderScheduledStage();
     const filtered = getOrdersForActiveStage();
     if (!filtered.length) {
       if (elEmptyHint) {
@@ -6941,8 +7276,9 @@
         const paymentButton = row.querySelector('.order-payment-btn');
         if (paymentButton) paymentButton.disabled = !canCourierAcceptPayment(o);
       }
-      elOrdersList.appendChild(row);
+      orderDayGroup(o).appendChild(row);
     });
+    elOrdersList.querySelectorAll('[data-order-day]').forEach(updateGroupCount);
     void inspectOrdersSharedPassportCache(filtered);
 
     if (tabsState.tabs.length) {
@@ -6966,17 +7302,19 @@
     const shouldRender = orderMatchesFilters(order);
 
     if (!shouldRender) {
-      if (existingRow) existingRow.remove();
+      if (existingRow) removeOrderRowFromDom(order.id);
       return;
     }
-
+    const group=orderDayGroup(order);
     if (existingRow) {
+      if(existingRow.parentElement!==group){const old=existingRow.parentElement;group.append(existingRow);updateGroupCount(old);updateGroupCount(group);}
       updateOrderRow(existingRow, order);
       return;
     }
 
     const row = buildOrderRow(order);
-    elOrdersList.prepend(row);
+    if(group===elOrdersList)elOrdersList.prepend(row);
+    else {group.firstChild.after(row);updateGroupCount(group);}
     void inspectOrdersSharedPassportCache([order]);
   }
 
@@ -7011,6 +7349,7 @@
     const json = await apiJson(`/api/admin/orders/statuses?${qs.toString()}`);
     if (context && !isCurrentCourierSyncContext(context)) return false;
     if(requestGeneration!==orderStatusesRequestGeneration || scopeRevision!==orderStatusScopeRevision || dateKey!==currentOrdersQueryKey())return false;
+    state.scheduledCounts=json.counts;
     const preserveCounts=!isCourierWorkspace && orderStageCountersQueryKey===dateKey && (hadPendingStatuses || orderStatusQueue.hasPendingChanges() || countersRevision!==orderStageCountersRevision);
     const currentCounts=new Map(state.statuses.map(status=>[Number(status.id),status.count]));
     state.statuses = (Array.isArray(json.data) ? json.data : []).map(status=>preserveCounts && currentCounts.has(Number(status.id)) ? {...status,count:currentCounts.get(Number(status.id))} : status);
@@ -7032,7 +7371,7 @@
       ordersSearchInput.tabIndex = -1;
     }
     ordersSearchToggle?.focus();
-    if (orderSearchQuery) ordersSearchForm?.requestSubmit();
+    if (orderSearchQuery||subscriberQuery) ordersSearchForm?.requestSubmit();
   }
   ordersSearchToggle?.addEventListener('click', () => {
     if (ordersSearchForm.classList.contains('is-open')) return closeOrdersSearch();
@@ -7054,6 +7393,9 @@
   ordersSearchForm?.addEventListener('submit',async(event)=>{
     event.preventDefault();
     clearTimeout(ordersSearchTimer);
+    if(state.activeStatusId==='subscriptions'){
+      subscriberQuery=ordersSearchInput.value.trim();await loadScheduledStage(true);return;
+    }
     if (orderSearchQuery === String(ordersSearchInput?.value || '').trim()) return;
     orderSearchQuery=String(document.getElementById('ordersPhoneSearchInput')?.value||'').trim();
     ordersPersistentCacheRestored=false;
@@ -7192,10 +7534,21 @@
   }
 
   function updateDateLabel() {
+    const subs=state.activeStatusId==='subscriptions';
+    clearPeriod?.classList.toggle('hidden',!subs||!filterPeriod);
+    if(filterTrigger)filterTrigger.dataset.filterCount=String(Number(subFilter.value!=='current')+Number(!!tariffFilter.value)+Number(filterPeriod));
+    if(subs && dateLabel){dateLabel.textContent=filterPeriod?formatDateLabel(state.date.start,state.date.end):'Все даты';return;}
     if (dateLabel) dateLabel.textContent = orderSearchQuery?'Все даты · поиск':formatDateLabel(state.date.start, state.date.end);
   }
 
   function applyDateFilter(closePopover = true) {
+    if(state.activeStatusId==='subscriptions'){
+      filterPeriod=true;updateDateLabel();void loadScheduledStage(true);
+      if(closePopover)closeDatePopover();
+      ordersPersistentCacheRestored=false;state.orders=[];rebuildOrdersStageIndex();
+      void Promise.all([loadStatuses({force:true}),loadOrders()]).then(renderStages).catch(console.error);
+      return;
+    }
     updateDateLabel();
     schedulePersistOrdersCache(0);
     if (!isCourierWorkspace) {
@@ -7480,13 +7833,33 @@
     clearTimeout(orderStageCountersRefreshTimer);
     orderStageCountersRefreshTimer = setTimeout(() => {
       orderStageCountersRefreshTimer = null;
-      void loadStatuses({ force: true }).then(applied => { if (applied) renderStages(); }).catch(console.error);
+      void loadStatuses({ force: true }).then(applied => { if (applied) {renderStages();void persistOrdersListCache();} }).catch(console.error);
     }, 100);
   }
 
   function handleOrderEvent(order, { localOnly = false, skipStageRefresh = false, persistList = true, skipStatusNotification = false, updateStageCounters = true } = {}) {
     if (!order || !order.id) return;
     if(!localOnly && !isCourierWorkspace)order=orderStatusQueue.overlay(order);
+    for(const tab of tabsState.tabs){
+      if(tab.type!=='subscription')continue;
+      const delivery=tab.deliveries.find(item=>Number(item.id)===Number(order.id));
+      if(!delivery)continue;
+      const {status,payment_status,price_total}=delivery;
+      Object.assign(delivery,order,{status,payment_status,price_total});
+      if(tab.key===tabsState.activeKey)refreshOrderStatusSyncControl(order.id);
+    }
+    if(!localOnly && order.subscription_id && scheduledStages[state.activeStatusId])refreshSchedules();
+    if(!localOnly && order.subscription_id && Number(order.subscription_day)===1 && Number(order.is_paid)===1){
+      const related=new Map();
+      for(const child of [...state.orders,...tabsState.tabs.flatMap(tab=>tab.deliveries||[tab.order])]){
+        if(child?.subscription_id===order.subscription_id && child.subscription_day>1 && !Number(child.is_paid))
+          related.set(child.id,child);
+      }
+      for(const child of related.values()){
+        const paymentSummary=child.paymentSummary && {...child.paymentSummary,state:'paid',paymentSatisfied:true,canChangeMethod:false,canPay:false};
+        handleOrderEvent({...child,is_paid:1,paymentSummary},{persistList:false,skipStatusNotification:true,updateStageCounters:false});
+      }
+    }
     const detailContext = orderDetailsContext(order.id);
     orderDetailsMutationGeneration.set(
       detailContext.runtimeKey,
@@ -7618,6 +7991,14 @@
     const createdOrders = [];
     rows.forEach((evt) => {
       if (!/^order\./.test(String(evt?.event || ""))) return;
+      if(evt.event==='order.schedule'||evt.data?.subscription_id)refreshSchedules();
+      if(evt.event==='order.schedule'){
+        if(advanceCursor)state.lastEventId=evt.id||state.lastEventId;
+        if(!isCourierWorkspace && (!evt.data?.dates || evt.data.dates.some(scheduled_at=>orderMatchesDateRange({scheduled_at})))) {
+          void loadOrders().then(applied=>{if(applied&&!scheduledStages[state.activeStatusId])renderOrders();}).catch(console.error);
+        }
+        return;
+      }
       const eventOrderId = Number(evt?.data?.id || 0);
       if (evt.event === 'order.customer-name') {
         const existing = state.orders.find(order => Number(order.id) === eventOrderId)
@@ -7938,6 +8319,7 @@
         if (generation !== ordersRealtimeGeneration || !isCurrentCourierSyncContext(context)) return;
         const reset = message.reset_required || message.type === 'orders.invalidate';
         if (reset) {
+          if(scheduledStages[state.activeStatusId])refreshSchedules();
           window.AdminPersistentCache?.clientData?.setOrdersSynchronized(false);
           ordersPersistentCacheRestored = false;
           state.lastEventId = null; state.lastEventEpoch = message.epoch || state.lastEventEpoch;
@@ -8295,8 +8677,9 @@
       e.stopPropagation();
       const row = rowPaymentBtn.closest(".js-order");
       const orderId = Number(row?.getAttribute("data-order-id") || 0);
-      const order = state.orders.find((item) => Number(item?.id || 0) === orderId) || null;
-      if (order && isMobile()) await openOrderPaymentDialog(order);
+      const embedded=row?.classList.contains('subscription-delivery');
+      const order = embedded ? subscriptionDelivery(orderId) : state.orders.find(item=>Number(item.id)===orderId);
+      if (order && (embedded || isMobile())) await openOrderPaymentDialog(order);
       return;
     }
 
@@ -9065,10 +9448,13 @@
     const deliveryCost = Number(receiptOrder.delivery_cost || 0);
     const changeFromRaw = receiptOrder.change_from;
     const changeFrom = Number.isFinite(Number(changeFromRaw)) ? Number(changeFromRaw) : 0;
-    const paymentTitle = receiptOrder.payment_method_title || receiptOrder.payment_title || "";
+    const paidByPlan=receiptOrder.subscription_day>1 && Number(receiptOrder.is_paid)===1 && !hasRefunds;
+    const paymentTitle = paidByPlan ? 'Оплачено подпиской' :
+      receiptOrder.subscription_day>1 && !Number(receiptOrder.is_paid) ? 'Ожидает оплаты подписки' :
+      receiptOrder.payment_method_title || receiptOrder.payment_title || "";
     const paymentCode = receiptOrder.payment_code || "";
     const changeAmount = Math.max(0, changeFrom - total);
-    const showChange = !hasRefunds && changeAmount > 0;
+    const showChange = !paidByPlan && !hasRefunds && changeAmount > 0;
     const scheduleText = formatScheduleText(receiptOrder, { includeTitle: true });
 
     function receiptTotalStr(val) {
@@ -9181,6 +9567,33 @@
         : receiptTotalStr(lineTotal);
     }
 
+    function appendReceiptIngredients(item,lines) {
+      const ingredients=Array.isArray(item?.ingredients_display) && item.ingredients_display.length
+        ? item.ingredients_display : Array.isArray(item?.ingredients) ? item.ingredients : [];
+      for(const ing of ingredients){
+        const qty=ing?.qty ?? ing?.quantity;
+        const name=ing?.ingredient_name || ing?.name;
+        if(!name || (qty!=null && !(Number(qty)>0)))continue;
+        const line=formatQtyUnitName(qty,ing.unit_label || ing.unit || ing.unitLabel || ing.unit_short_title || ing.unit_title,name);
+        lines.push('<div class="receipt-composition-item receipt-composition-item--sub">&bull; '+escapeHtml(line)+'</div>');
+      }
+    }
+
+    function appendReceiptOptions(item,lines) {
+      const options=Array.isArray(item?.options) && item.options.length ? item.options : item?.option_items;
+      if(!Array.isArray(options))return;
+      for(const opt of options){
+        const qty=Number(opt?.qty ?? opt?.quantity ?? 1);
+        if(!opt || !(qty>0) || Number(opt.is_packaging)===1)continue;
+        const variant=mergeVariantUnit(opt.variant_label || opt.variantLabel,opt.variant_unit || opt.variantUnit)
+          || (Array.isArray(opt.variants)?opt.variants:[]).map(v=>mergeVariantUnit(v.label || v.value,v.unit || v.unit_label)).filter(Boolean).join(', ');
+        const title=String(opt.title || opt.product_name || opt.name || 'Опция').trim();
+        const text=variant ? (qty>1?qty+' x ':'')+variant+' '+title : formatQtyUnitName(qty,opt.unit_label || opt.unit,title);
+        lines.push('<div class="receipt-composition-item receipt-composition-item--sub">&bull; '+escapeHtml(text)+'</div>');
+        appendReceiptOptions(opt,lines);
+      }
+    }
+
     function renderComboItem(item) {
       const name = escapeHtml(item?.name || item?.combo_title || "Комбо");
       const qty = Math.max(1, Number(item?.quantity || item?.qty || 1));
@@ -9197,16 +9610,11 @@
           compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--group">1 x ${escapeHtml(primaryLine)}</div>`);
         }
 
-        const ingredientsDisplay = Array.isArray(sel?.ingredients_display) ? sel.ingredients_display : [];
-        ingredientsDisplay.forEach((ing) => {
-          const ingQty = ing?.qty ?? ing?.quantity;
-          const ingNumQty = Number(ingQty);
-          if (!Number.isFinite(ingNumQty) || ingNumQty <= 0) return;
-          const line = formatQtyUnitName(ingQty, ing?.unit, ing?.name);
-          if (!line) return;
-          compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(line)}</div>`);
-        });
+        appendReceiptIngredients(sel,compositionLines);
+        appendReceiptOptions(sel,compositionLines);
       });
+      appendReceiptIngredients(item,compositionLines);
+      appendReceiptOptions(item,compositionLines);
 
       const compositionHtml = compositionLines.length
         ? `<div class="receipt-composition">${compositionLines.join("")}</div>`
@@ -9257,27 +9665,8 @@
         });
       }
 
-      const ingredients = (Array.isArray(item?.ingredients) ? item.ingredients : [])
-        .filter((ing) => Number(ing?.quantity ?? ing?.qty ?? 0) > 0);
-      ingredients.forEach((ing) => {
-        const line = formatQtyUnitName(
-          ing?.quantity ?? ing?.qty,
-          ing?.unit_label || ing?.unit || ing?.unitLabel || ing?.unit_short_title || ing?.unit_title || "",
-          ing?.name || "Ингредиент"
-        );
-        if (line) compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(line)}</div>`);
-      });
-
-      const options = (Array.isArray(item?.options) ? item.options : [])
-        .filter((opt) => Number(opt?.qty ?? opt?.quantity ?? 0) > 0 && Number(opt.is_packaging) !== 1);
-      options.forEach((opt) => {
-        const variant = mergeVariantUnit(opt?.variant_label || opt?.variantLabel, opt?.variant_unit || opt?.variantUnit);
-        const title = String(opt?.title || "Опция").trim();
-        const line = variant
-          ? `${variant} ${title}`.trim()
-          : `${Math.max(1, Number(opt?.qty || opt?.quantity || 1))} ${title}`.trim();
-        if (line) compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(line)}</div>`);
-      });
+      appendReceiptIngredients(item,compositionLines);
+      appendReceiptOptions(item,compositionLines);
 
       const compositionHtml = compositionLines.length
         ? `<div class="receipt-composition">${compositionLines.join("")}</div>`
@@ -9595,6 +9984,7 @@
   }
 
   function ensureActiveStatusSelection() {
+    if(scheduledStages[state.activeStatusId])return;
     if (isCourierWorkspace) {
       const hasCurrent = courierBucketDefs.some((bucket) => String(bucket.id) === String(state.activeStatusId));
       if (!hasCurrent) {
@@ -9610,7 +10000,7 @@
     }
     const activeNumeric = Number(state.activeStatusId);
     const hasCurrent = sortedStatuses.some((status) => Number(status.id) === activeNumeric);
-    if (state.activeStatusId === "all" || !hasCurrent) {
+    if (state.activeStatusId !== "all" && !hasCurrent) {
       state.activeStatusId = sortedStatuses[0].id;
     }
   }
@@ -9803,6 +10193,11 @@
     courierPassportCacheStates.clear();
     orderStatusSyncStates.clear();
     orderStatusScopeRevision++;
+    scheduledGeneration++;
+    clearTimeout(scheduleRetry);
+    clearTimeout(scheduledRefresh);
+    state.scheduleRows=state.scheduleScope=state.scheduledCounts=state.expandedSchedule=null;
+    if(scheduledStages[state.activeStatusId])state.activeStatusId='all';
     orderStageCountersQueryKey=null;
     state.clientsCache.clear();
     state.statuses = [];

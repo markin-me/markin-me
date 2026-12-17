@@ -9,6 +9,16 @@ function positiveId(value) {
   return Number.isFinite(number) && number > 0 ? Math.trunc(number) : null;
 }
 
+async function readSubscriptionVersions(db,tenantId,storeId) {
+  const key=[tenantId,storeId];
+  const [rows] = await db.query(`
+    SELECT 'schedule' AS resource, revision FROM mkt_subscription_menus WHERE tenant_id=? AND store_id=?
+    UNION ALL SELECT 'info', storefront_revision FROM mkt_subscription_storefront_settings WHERE tenant_id=? AND store_id=?
+    UNION ALL SELECT CONCAT('plan:',id), storefront_revision FROM mkt_subscription_plans WHERE tenant_id=? AND store_id=? AND is_active=1`,
+    [...key,...key,...key]);
+  return Object.fromEntries(rows.map(row=>[row.resource,Number(row.revision)]));
+}
+
 function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustomer, submitOrder, submitPromo, loadCheckoutSettings }) {
   const rooms = new Map();
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
@@ -22,13 +32,8 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
     room.sockets.forEach((socket) => send(socket, payload));
   }
   async function sendSubscriptionVersions(room, client) {
-    const key = [room.tenantId,room.storeId];
-    const [rows] = await db.query(`
-      SELECT 'schedule' AS resource, revision FROM mkt_subscription_menus WHERE tenant_id=? AND store_id=?
-      UNION ALL SELECT 'info', storefront_revision FROM mkt_subscription_storefront_settings WHERE tenant_id=? AND store_id=?
-      UNION ALL SELECT CONCAT('plan:',id), storefront_revision FROM mkt_subscription_plans WHERE tenant_id=? AND store_id=? AND is_active=1`,
-      [...key,...key,...key]);
-    const payload = {type:'subscription.versions',versions:Object.fromEntries(rows.map(row=>[row.resource,Number(row.revision)]))};
+    const versions=await readSubscriptionVersions(db,room.tenantId,room.storeId);
+    const payload = {type:'subscription.versions',versions};
     if (client) send(client,payload);
     else room.sockets.forEach(socket=>{if(socket.subscriptionActive) send(socket,payload);});
   }
@@ -56,10 +61,11 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
         room.sockets.forEach((client) => {
           if (client.catalogSubscribed) send(client, { type: 'product.passports.changed', ...(event.data || {}) });
         });
-      } else if (event?.event === "order.updated") {
+      } else if (event?.event === "order.updated" || event?.event==="order.schedule") {
         room.sockets.forEach((client) => {
           if (Number(client.customerId) === Number(event.data?.customer_id) && client.customerId) {
-            void client.notifyOrder(event);
+            if(event.data.subscription_id)send(client,{type:'subscription.progress.changed'});
+            if(event.event==="order.updated")void client.notifyOrder(event);
           }
         });
       }
@@ -179,12 +185,12 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
         if (message.type === 'customer.delivery.check') {
           if (!socket.customerId) return;
           const version=authVersion;
-          const [rows]=await db.query(`SELECT m.revision,d.place,d.address_id,d.slot_from,d.slot_to
-            FROM mkt_subscription_menus m LEFT JOIN cust_subscription_delivery d
+          const [rows]=await db.query(`SELECT m.revision,d.address_id,d.slot_from,d.slot_to,d.in_subscription_list,a.address_icon,a.address_icon_selected
+            FROM mkt_subscription_menus m LEFT JOIN (cust_subscription_delivery d JOIN cust_customer_addresses a
+              ON a.tenant_id=d.tenant_id AND a.customer_id=d.customer_id AND a.id=d.address_id AND a.is_active=1)
               ON d.tenant_id=m.tenant_id AND d.store_id=m.store_id AND d.customer_id=?
-              AND EXISTS (SELECT 1 FROM cust_customer_addresses a WHERE a.tenant_id=d.tenant_id AND a.customer_id=d.customer_id AND a.id=d.address_id AND a.is_active=1)
-            WHERE m.tenant_id=? AND m.store_id=? ORDER BY d.place`,[socket.customerId,room.tenantId,room.storeId]);
-          const signature=JSON.stringify([Number(rows[0]?.revision || 0),...rows.filter(r=>r.place).map(r=>[r.place,String(r.address_id),r.slot_from,r.slot_to])]);
+            WHERE m.tenant_id=? AND m.store_id=? ORDER BY d.address_id`,[socket.customerId,room.tenantId,room.storeId]);
+          const signature=JSON.stringify([Number(rows[0]?.revision || 0),...rows.filter(r=>r.address_id).map(r=>[String(r.address_id),r.slot_from,r.slot_to,Number(r.in_subscription_list),r.address_icon,Number(r.address_icon_selected)])]);
           if (version===authVersion && signature!==message.signature)
             send(socket,{type:'customer.delivery.changed',signature:message.signature});
           return;
@@ -478,6 +484,10 @@ function createAdminOrderCommandsHub({ server, dispatch, ordersEvents }) {
               || event.event === 'reference.changed' && (topic !== 'banners'
                 || (event.data?.names?.includes('marketing-banners') && Number(event.data.store_id) === storeId));
             dataSubscriptions.set(topic, ordersEvents.subscribe(tenantId, channelStore, event => {
+              if(topic==='meals' && event.data?.subscription_id && ['order.schedule','order.updated'].includes(event.event)){
+                send({type:'meals.invalidate',cursor:event.id});
+                return;
+              }
               if (!accepts(event)) return;
               send(restricted ? { type: `${topic}.invalidate`, cursor: event.id }
                 : { type: `${topic}.event`, event });
@@ -574,4 +584,4 @@ function createAdminOrderCommandsHub({ server, dispatch, ordersEvents }) {
   return { wss };
 }
 
-module.exports = { createStockWebSocketHub, createOrdersWebSocketHub, createAdminOrderCommandsHub };
+module.exports = { readSubscriptionVersions, createStockWebSocketHub, createOrdersWebSocketHub, createAdminOrderCommandsHub };

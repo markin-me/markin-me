@@ -436,11 +436,11 @@
       requestBack=enterStep?enterStep(restore):restore;
     };
     const onClick=event=>{
-      if(!productHost || !event.target.closest('#appModalCloseBtn,#shopDetailsPageBackBtn'))return;
+      if(!productHost?.isConnected || shell.classList.contains('hidden') || !event.target.closest('#appModalCloseBtn,#shopDetailsPageBackBtn'))return;
       event.preventDefault();event.stopImmediatePropagation();(nestedBack || requestBack)();
     };
     const onKey=event=>{
-      if(!productHost || event.key!=='Escape')return;
+      if(!productHost?.isConnected || shell.classList.contains('hidden') || event.key!=='Escape')return;
       event.preventDefault();event.stopImmediatePropagation();(nestedBack || requestBack)();
     };
     shell.addEventListener('click',onClick,true);
@@ -718,12 +718,33 @@
     const optionGroups = details.optionGroups || [];
     const assignedGroups = new Set((passport.optionAssignments || [])
       .filter(assignment => Number(assignment.is_active ?? 1) === 1).map(assignment => Number(assignment.group_id)));
-    optionGroups.forEach(group => assignedGroups.add(Number(group.id || group.group_id || group.group?.id)));
+    const loadedGroups = new Set();
+    optionGroups.forEach(group => {
+      const groupId = Number(group.id || group.group_id || group.group?.id);
+      assignedGroups.add(groupId);
+      if (Array.isArray(group.items)) loadedGroups.add(groupId);
+    });
     const optionsById = new Map(optionGroups.flatMap(group => (group.items || []).map(item => [Number(item.id), { group, item }])));
+    const removedGroups = new Set();
     configuration.option_items = (configuration.option_items || []).filter(option => {
       if (optionsById.has(Number(option.id))) return true;
+      if (option.group_id != null && loadedGroups.has(Number(option.group_id))) {
+        removedGroups.add(Number(option.group_id));
+        return false;
+      }
       return !Array.isArray(passport.optionAssignments) || option.group_id == null || assignedGroups.has(Number(option.group_id));
     });
+    if (removedGroups.size) {
+      for (const choice of configuration.option_items) {
+        const group = optionsById.get(Number(choice.id))?.group;
+        if (group) removedGroups.delete(Number(group.id || group.group_id || group.group?.id));
+      }
+      for (const choice of passport.defaultConfig?.option_items || []) {
+        const group = optionsById.get(Number(choice.id))?.group;
+        if (group && removedGroups.has(Number(group.id || group.group_id || group.group?.id))
+            && (includePackaging || !Number(group.is_packaging))) configuration.option_items.push(structuredClone(choice));
+      }
+    }
     const selectedOptionIds = new Set(configuration.option_items.map(option => Number(option.id)));
     for (const [optionId, { group, item }] of optionsById) {
       if (!item.is_locked || selectedOptionIds.has(optionId) || (!includePackaging && Number(group.is_packaging) === 1)) continue;

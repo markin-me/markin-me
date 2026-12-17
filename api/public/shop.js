@@ -60,7 +60,7 @@ const productPassportSnapshots = require('../../services/product-passport-snapsh
 const catalogSync = require('../../services/catalog-sync');
 const {createOrderOnlinePayment,paymentError} = require('../../data/order-online-payment');
 const {isOrderEligibleForFulfillment} = require('../helpers/orderFulfillment');
-const {usesProductPriceSource,applyProductPromoPricing,buildOnlineItemPrices, autoAddFreeQty, loadAutoAddRuleConfig, validateAutoAddOrder, syncAutoAddOrderUsage, normalizeProductConfiguration} = require('../helpers/orderOnlinePricing');
+const {getDefaultOptionGroupItems,usesProductPriceSource,applyProductPromoPricing,buildOnlineItemPrices, autoAddFreeQty, loadAutoAddRuleConfig, validateAutoAddOrder, syncAutoAddOrderUsage, normalizeProductConfiguration} = require('../helpers/orderOnlinePricing');
 const {getOrderPaymentSummary,storedProjection,clientPaymentSummary}=require('../helpers/orderPaymentSummary');
 const {
   MessengerAuthError,
@@ -501,11 +501,15 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         [order.tenant_id,order.store_id,order.id]);
       if(!preparationOnly && !offlineMethod)await conn.query("UPDATE order_orders SET payment_projection=?,online_payment_status=?,is_paid=? WHERE tenant_id=? AND store_id=? AND id=?",
         [JSON.stringify(projection),(manualPaid?Boolean(projection.paidAmount):summary.paymentSatisfied)?'paid':'pending',summary.paymentSatisfied?1:0,order.tenant_id,order.store_id,order.id]);
+      if (current.subscription_id && !preparationOnly && !offlineMethod && summary.paymentSatisfied)
+        await require('../helpers/orderFulfillment').paySubscription(conn,current,router.settleSubscriptionBonus);
+      if (current.subscription_id && offlineMethod)
+        await conn.query("UPDATE mkt_customer_subscriptions SET status='active' WHERE id=? AND tenant_id=? AND status='draft'",[current.subscription_id,current.tenant_id]);
       if (!firstSatisfied) {await conn.commit();}
       else {
       const [settings]=await conn.query("SELECT order_stock_deduct_mode FROM ten_tenants WHERE id=?",[order.tenant_id]);
       let stock=null;
-      if (String(settings[0]?.order_stock_deduct_mode || 'on_create')==='on_create' && !current.stock_deducted_at && !['canceled','cancelled'].includes(current.status_code)) {
+      if (String(settings[0]?.order_stock_deduct_mode || 'on_create')==='on_create' && !current.subscription_id && !current.stock_deducted_at && !['canceled','cancelled'].includes(current.status_code)) {
         stock=await applyStockDeductionForOrderItems({db:conn,tenantId:order.tenant_id,storeId:order.store_id,
           items:typeof current.items==='string'?JSON.parse(current.items):current.items,publicId:current.public_id,createdBy:null});
         stockChanged=(stock?.deductions || []).map(item=>Number(item.productId)).filter(Boolean);
@@ -514,10 +518,8 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         [stock?.stockDeductedAt || null,stock?.stockDocumentId || null,order.tenant_id,order.store_id,order.id]);
       await accrueOrderBenefitProgress({conn,tenantId:order.tenant_id,storeId:order.store_id,orderId:order.id});
       await syncCustomerOrderMetrics(conn,order.tenant_id,current.customer_id);
-      await conn.query(`INSERT INTO order_payment_release_effects (tenant_id,store_id,order_id,effect,created_at,updated_at)
-        VALUES (?,?,?,'print',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)),(?,?,?,'telegram',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)),
-        (?,?,?,'max',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)),(?,?,?,'push',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`,
-      Array(4).fill([order.tenant_id,order.store_id,order.id]).flat());
+      if(current.subscription_id)stockChanged=await activateSubscriptionOrders(conn,current);
+      else await enqueueReleaseEffects(conn,order);
       await conn.commit();
       }
     } catch(error){await conn.rollback();throw error;}finally{conn.release();}
@@ -530,11 +532,37 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
   }
   // Admin and customer refresh use the same application flow and durable release marker.
   router.synchronizeOnlinePayment=synchronizeOnlinePayment;
+  async function activateSubscriptionOrders(conn,first) {
+    const [orders]=await conn.query(`SELECT o.*,t.order_stock_deduct_mode FROM order_orders o
+      JOIN ten_tenants t ON t.id=o.tenant_id WHERE o.tenant_id=? AND o.store_id=? AND o.subscription_id=? AND o.is_active=1 FOR UPDATE`,
+      [first.tenant_id,first.store_id,first.subscription_id]);
+    const changed=[];
+    for(const order of orders){
+      if(order.order_stock_deduct_mode!=='on_status' && !order.stock_deducted_at){
+        const stock=await applyStockDeductionForOrderItems({db:conn,tenantId:order.tenant_id,storeId:order.store_id,
+          orderId:order.id,publicId:order.public_id,items:safeJsonArray(order.items).filter(item=>item.type!=='subscription'),createdBy:null});
+        await conn.query('UPDATE order_orders SET stock_deducted_at=?,stock_document_id=? WHERE id=?',
+          [stock?.stockDeductedAt||null,stock?.stockDocumentId||null,order.id]);
+        changed.push(...(stock?.deductions||[]).map(item=>item.productId));
+      }
+      await enqueueReleaseEffects(conn,order);
+    }
+    return changed;
+  }
+
+  async function enqueueReleaseEffects(conn,order) {
+      const effects=['print','telegram','max'];
+      if(!order.subscription_id || Number(order.subscription_day)===1)effects.push('push');
+      await conn.query(`INSERT INTO order_payment_release_effects (tenant_id,store_id,order_id,effect,created_at,updated_at)
+        VALUES ${effects.map(()=>'(?,?,?,?,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))').join(',')} ON DUPLICATE KEY UPDATE effect=effect`,
+      effects.flatMap(effect=>[order.tenant_id,order.store_id,order.id,effect]));
+  }
+
   async function deliverPaymentReleaseEffects(order,payload){
     const actions={print:()=>sendOrderToPrintBot({db,order:payload,tenantId:order.tenant_id,storeId:order.store_id,strictErrors:true}),
       telegram:()=>sendNewOrderNotification(order.tenant_id,order.store_id,payload,{db,strictErrors:true}),
       max:()=>sendNewOrderMaxNotification(order.tenant_id,order.store_id,payload,{db,strictErrors:true}),
-      push:()=>typeof makeChatTempRouter.sendOrderStatusPush==='function'?makeChatTempRouter.sendOrderStatusPush(order.tenant_id,order.store_id,payload,{strictErrors:true}):null};
+      push:()=>makeChatTempRouter.sendOrderStatusPush(order.tenant_id,order.store_id,payload,{strictErrors:true,initial:true})};
     for(const [effect,send] of Object.entries(actions)){
       const ids=[order.tenant_id,order.store_id,order.id,effect];
       const [claim]=await db.query("UPDATE order_payment_release_effects SET status='sending',updated_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND store_id=? AND order_id=? AND effect=? AND status='pending'",ids);
@@ -589,6 +617,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       const key=String(req.headers['idempotency-key'] || '');
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(key)) throw paymentError('PAYMENT_INPUT_INVALID',400);
       let order=await authorizeOnlineOrder(req);
+      if(order.subscription_day>1)throw paymentError("SUBSCRIPTION_PAYMENT_LOCKED",409);
       const availability=await onlineAvailability(order.tenant_id,order.store_id);
       if(!availability.available)throw paymentError(availability.code || 'ONLINE_PAYMENT_NOT_AVAILABLE',409);
       if(!Number(order.online_payment_required) || order.payment_code!=='online') {
@@ -632,6 +661,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       const changeFrom=req.body.change_from==null?null:Number(req.body.change_from);
       if(changeFrom!==null && (!Number.isSafeInteger(changeFrom) || changeFrom<0 || changeFrom>99999999))throw paymentError('PAYMENT_INPUT_INVALID',400);
       const order=await authorizeOnlineOrder(req);
+      if(order.subscription_day>1)throw paymentError("SUBSCRIPTION_PAYMENT_LOCKED",409);
       await applyOnlinePayment(order,null,null,req.body.method,changeFrom);
       const current=await onlinePayments.load(order.tenant_id,order.public_id);
       res.set('cache-control','no-store').json({ok:true,data:await fetchOrderPayload(current.tenant_id,current.store_id,current.id)});
@@ -5148,21 +5178,6 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     return rawIndex;
   }
 
-  function getDefaultOptionGroupItems(items, selectionType, minSelect, requiredSingle, packaging) {
-    if (packaging) return items;
-    const locked = items.filter(item => item.is_locked);
-    const choices = items.filter(item => !item.is_locked);
-    const defaults = choices.filter(item => item.effective_default_selected);
-    if (selectionType === 'single') {
-      return [...locked, ...(defaults.length ? defaults.slice(0, 1) : requiredSingle ? choices.slice(0, 1) : [])];
-    }
-    for (const item of choices) {
-      if (defaults.length >= Math.max(0, minSelect)) break;
-      if (!defaults.includes(item)) defaults.push(item);
-    }
-    return [...locked, ...defaults];
-  }
-
   async function computeOptionItemResolvedDefaultPrice(optionItem, getConversionFactor, roundPrice, original = false) {
     if (original) {
       const price = Math.max(Number(optionItem.price || 0), Number(optionItem.old_price || 0));
@@ -5995,21 +6010,6 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   }
 
-  async function getActiveStatusIdDefault(tenantId, storeId) {
-    // Р С—РЎР‚Р С•Р В±РЎС“Р ВµР С "new", Р ВµРЎРѓР В»Р С‘ Р Р…Р ВµРЎвЂљ РІР‚вЂќ Р С—Р ВµРЎР‚Р Р†РЎвЂ№Р в„– Р В°Р С”РЎвЂљР С‘Р Р†Р Р…РЎвЂ№Р в„– Р С—Р С• sort
-    const [r1] = await db.query(
-      `SELECT id FROM order_statuses WHERE tenant_id=? AND store_id=? AND code='new' AND is_active=1 LIMIT 1`,
-      [tenantId, storeId]
-    );
-    if (r1.length) return Number(r1[0].id);
-
-    const [r2] = await db.query(
-      `SELECT id FROM order_statuses WHERE tenant_id=? AND store_id=? AND is_active=1 ORDER BY sort ASC, id ASC LIMIT 1`,
-      [tenantId, storeId]
-    );
-    return r2.length ? Number(r2[0].id) : null;
-  }
-
   async function getCustomerByToken(tenantId, token, options = {}) {
     if (!token || token.startsWith('g_')) return null;
     const sessionTable = 'cust_customer_sessions';
@@ -6236,7 +6236,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         o.discount_amount,
         o.discounts_json,
         ${hasBenefitsMetaColumn ? 'o.benefits_meta_json' : 'NULL AS benefits_meta_json'},
-        o.items, o.sale_mode,
+        o.items, o.sale_mode,o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title,
         DATE_FORMAT(o.scheduled_at, '%Y-%m-%d %H:%i:%s') AS scheduled_at,
         o.delivery_type_id,
         o.payment_id,
@@ -6339,6 +6339,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       discounts_json: discountsJson,
       benefits_meta: benefitsMeta,
       items,
+      subscription_id:r.subscription_id,subscription_day:r.subscription_day,subscription_days:r.subscription_days,subscription_title:r.subscription_title,
       scheduled_at: r.scheduled_at,
       delivery_type_id: r.delivery_type_id,
       payment_id: r.payment_id,
@@ -7754,20 +7755,13 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       if (!customer) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED' });
       await ensureSharedCustomerAddressIdentityColumns(db);
 
-      const [addresses] = await db.query(
-        `SELECT
-           ${sharedCustomerAddressSelectFields}
-         FROM cust_customer_addresses
-         WHERE tenant_id=? AND customer_id=? AND is_active=1
-         ORDER BY is_default DESC, updated_at DESC, id DESC`,
-        [tenantId, customer.id]
-      );
+      const addresses=await readCustomerAddresses(tenantId,helpers.getStoreId(req),customer.id);
 
       return res.json({
         ok: true,
         data: {
           customer,
-          addresses: Array.isArray(addresses) ? addresses.map((row) => serializeSharedCustomerAddress(helpers, row)) : [],
+          addresses: Array.isArray(addresses) ? addresses.map(serializeAddressPreferences) : [],
         },
       });
     } catch (e) {
@@ -8993,57 +8987,85 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     return true;
   }
 
-  router.route('/me/subscription-delivery')
-    .get(subscriptionDelivery)
-    .put(subscriptionDelivery);
+  async function readCustomerAddresses(tenant,store,customer) {
+    const [rows]=await db.query(
+      `SELECT ${sharedCustomerAddressSelectFields},address_icon,address_icon_selected,d.slot_from,d.slot_to,d.in_subscription_list
+       FROM cust_customer_addresses a LEFT JOIN
+         (SELECT address_id,slot_from,slot_to,in_subscription_list FROM cust_subscription_delivery
+          WHERE tenant_id=? AND store_id=? AND customer_id=?) d ON d.address_id=a.id
+       WHERE tenant_id=? AND customer_id=? AND is_active=1
+       ORDER BY is_default DESC, updated_at DESC, id DESC`,
+      [tenant,store,customer,tenant,customer]
+    );
+    return rows;
+  }
+
+  function serializeAddressPreferences(row) {
+    return {...serializeSharedCustomerAddress(helpers,row),address_icon:row.address_icon,address_icon_selected:Number(row.address_icon_selected)===1,
+      in_subscription_list:Number(row.in_subscription_list)===1,
+      delivery_slot:row.slot_from ? {from:row.slot_from,to:row.slot_to} : null};
+  }
+
+  async function saveAddressPreferences(conn,req,tenant,customer,id) {
+    const {address_icon:icon,delivery_slot:slot}=req.body;
+    if (icon!==undefined) {
+      if (!['pin','home','work','heart','building','star'].includes(icon)) return false;
+      await conn.query('UPDATE cust_customer_addresses SET address_icon=?,address_icon_selected=1 WHERE tenant_id=? AND customer_id=? AND id=?',[icon,tenant,customer,id]);
+    }
+    if (slot===undefined) return true;
+    const store=helpers.getStoreId(req), key=[tenant,store,customer,id];
+    if (slot===null) {
+      await conn.query('DELETE FROM cust_subscription_delivery WHERE tenant_id=? AND store_id=? AND customer_id=? AND address_id=?',key);
+    } else {
+      const [[menu]]=await conn.query('SELECT intervals_json FROM mkt_subscription_menus WHERE tenant_id=? AND store_id=?',[tenant,store]);
+      if (!safeJsonArray(menu?.intervals_json).some(s=>s.from===slot.from && s.to===slot.to)) return false;
+      await conn.query(`INSERT INTO cust_subscription_delivery (tenant_id,store_id,customer_id,address_id,slot_from,slot_to)
+        VALUES (?,?,?,?,?,?) ON DUPLICATE KEY UPDATE slot_from=VALUES(slot_from),slot_to=VALUES(slot_to)`,[...key,slot.from,slot.to]);
+    }
+    return true;
+  }
+
+  router.get('/me/subscription-delivery',subscriptionDelivery);
+  router.put('/me/subscription-delivery',subscriptionDelivery);
 
   async function subscriptionDelivery(req,res) {
     try {
       const tenant=helpers.getTenantId(req), store=helpers.getStoreId(req);
-      const customer=await getCustomerByToken(tenant,str(req.headers['x-customer-token']));
-      if (!customer) return res.status(401).json({ok:false,error:'UNAUTHORIZED'});
+      const intervalsOnly=req.method==='GET' && req.query.intervals_only==='1';
+      const customer=intervalsOnly ? null : await getCustomerByToken(tenant,str(req.headers['x-customer-token']));
+      if (!intervalsOnly && !customer) return res.status(401).json({ok:false,error:'UNAUTHORIZED'});
       const [[schedule]]=await db.query('SELECT intervals_json,revision FROM mkt_subscription_menus WHERE tenant_id=? AND store_id=?',[tenant,store]);
       const intervals=safeJsonArray(schedule?.intervals_json);
-      const scope=[tenant,store,customer.id];
+      if (intervalsOnly) return res.json({ok:true,data:{intervals,places:[]}});
       if (req.method==='PUT') {
-        const changes=Array.isArray(req.body?.places) ? req.body.places : [req.body];
-        if (!changes.length || changes.length>2 || new Set(changes.map(p=>p?.place)).size!==changes.length ||
-            changes.some(p=>!['home','work'].includes(p?.place) || !(p.addressId===null ||
-              (Number.isSafeInteger(p.addressId) && p.addressId>0 && intervals.some(s=>s.from===p.from && s.to===p.to)))))
+        const id=Number(req.body?.address_id), included=req.body?.included;
+        if (!Number.isSafeInteger(id) || id<=0 || typeof included!=='boolean')
           return res.status(400).json({ok:false,error:'INVALID_DELIVERY_PREFERENCE'});
         const conn=await db.getConnection();
         try {
           await conn.beginTransaction();
-          const primary=req.body?.defaultAddressId;
-          if (primary!=null && (!Number.isSafeInteger(primary) || primary<=0 ||
-              !await setDefaultCustomerAddress(conn,tenant,customer,primary))) {
+          const key=[tenant,store,customer.id,id];
+          const [[row]]=await conn.query(`SELECT d.slot_from,d.slot_to,a.address_icon_selected
+            FROM cust_subscription_delivery d JOIN cust_customer_addresses a
+            ON a.id=d.address_id AND a.tenant_id=d.tenant_id AND a.customer_id=d.customer_id AND a.is_active=1
+            WHERE d.tenant_id=? AND d.store_id=? AND d.customer_id=? AND d.address_id=? FOR UPDATE`,key);
+          if (included && (!Number(row?.address_icon_selected) ||
+              !intervals.some(s=>s.from===row.slot_from && s.to===row.slot_to))) {
             await conn.rollback();
-            return res.status(404).json({ok:false,error:'ADDRESS_NOT_FOUND'});
+            return res.status(409).json({ok:false,error:'INVALID_DELIVERY_PREFERENCE'});
           }
-          for (const {place,addressId,from,to} of changes) {
-            if (addressId===null) {
-              await conn.query('DELETE FROM cust_subscription_delivery WHERE tenant_id=? AND store_id=? AND customer_id=? AND place=?',[...scope,place]);
-              continue;
-            }
-            const [[address]]=await conn.query('SELECT id FROM cust_customer_addresses WHERE tenant_id=? AND customer_id=? AND id=? AND is_active=1 FOR UPDATE',[tenant,customer.id,addressId]);
-            if (!address) {
-              await conn.rollback();
-              return res.status(404).json({ok:false,error:'ADDRESS_NOT_FOUND'});
-            }
-            await conn.query(`INSERT INTO cust_subscription_delivery
-              (tenant_id,store_id,customer_id,place,address_id,slot_from,slot_to) VALUES (?,?,?,?,?,?,?)
-              ON DUPLICATE KEY UPDATE address_id=VALUES(address_id),slot_from=VALUES(slot_from),slot_to=VALUES(slot_to)`,
-              [...scope,place,addressId,from,to]);
-          }
+          if (row) await conn.query(`UPDATE cust_subscription_delivery SET in_subscription_list=?
+            WHERE tenant_id=? AND store_id=? AND customer_id=? AND address_id=?`,[Number(included),...key]);
           await conn.commit();
-        } catch(error) {await conn.rollback();throw error;}
+        } catch (error) {await conn.rollback();throw error;}
         finally {conn.release();}
+        ordersEvents?.publish(tenant,0,'customer.delivery.changed',{customer_id:Number(customer.id),store_id:Number(store)});
+        return res.json({ok:true});
       }
-      const [places]=await db.query(`SELECT d.place,d.address_id,d.slot_from,d.slot_to FROM cust_subscription_delivery d
-        JOIN cust_customer_addresses a ON a.id=d.address_id AND a.tenant_id=d.tenant_id AND a.customer_id=d.customer_id AND a.is_active=1
-        WHERE d.tenant_id=? AND d.store_id=? AND d.customer_id=?`,scope);
-      const data={places,intervals,schedule:Number(schedule?.revision || 0)};
-      if (req.method==='PUT') ordersEvents?.publish(tenant,0,'customer.delivery.changed',{customer_id:Number(customer.id),store_id:Number(store)});
+      const rows=await readCustomerAddresses(tenant,store,customer.id);
+      const places=rows.filter(r=>r.slot_from).map(r=>({address_id:r.id,slot_from:r.slot_from,slot_to:r.slot_to,
+        included:Number(r.in_subscription_list),icon:r.address_icon,chosen:Number(r.address_icon_selected)}));
+      const data={places,addresses:rows.map(serializeAddressPreferences),intervals,schedule:Number(schedule?.revision || 0)};
       res.set('Cache-Control','no-store').json({ok:true,data});
     } catch(error) {
       console.error('Subscription delivery',error);
@@ -9060,16 +9082,9 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       if (!customer) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED' });
       await ensureSharedCustomerAddressIdentityColumns(db);
 
-      const [rows] = await db.query(
-        `SELECT
-           ${sharedCustomerAddressSelectFields}
-         FROM cust_customer_addresses
-         WHERE tenant_id=? AND customer_id=? AND is_active=1
-         ORDER BY is_default DESC, updated_at DESC, id DESC`,
-        [tenantId, customer.id]
-      );
+      const rows=await readCustomerAddresses(tenantId,helpers.getStoreId(req),customer.id);
 
-      res.json({ ok: true, data: Array.isArray(rows) ? rows.map((row) => serializeSharedCustomerAddress(helpers, row)) : [] });
+      res.json({ ok: true, data: rows.map(serializeAddressPreferences) });
     } catch (e) {
       console.error(e);
       res.status(500).json({ ok: false, error: 'DB_ERROR' });
@@ -9150,7 +9165,12 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         ]
       );
 
+      if (!await saveAddressPreferences(conn,req,tenantId,customer.id,r.insertId)) {
+        await conn.rollback();
+        return res.status(400).json({ok:false,error:'INVALID_DELIVERY_PREFERENCE'});
+      }
       await conn.commit();
+      if (req.body.delivery_slot!==undefined) ordersEvents?.publish(tenantId,0,'customer.delivery.changed',{customer_id:Number(customer.id),store_id:Number(helpers.getStoreId(req))});
       res.json({ ok: true, id: r.insertId });
     } catch (e) {
       try { await conn.rollback(); } catch {}
@@ -9245,7 +9265,12 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         ]
       );
 
+      if (!await saveAddressPreferences(conn,req,tenantId,customer.id,addressId)) {
+        await conn.rollback();
+        return res.status(400).json({ok:false,error:'INVALID_DELIVERY_PREFERENCE'});
+      }
       await conn.commit();
+      if (req.body.delivery_slot!==undefined) ordersEvents?.publish(tenantId,0,'customer.delivery.changed',{customer_id:Number(customer.id),store_id:Number(helpers.getStoreId(req))});
       res.json({ ok: true });
     } catch (e) {
       try { await conn.rollback(); } catch {}
@@ -9384,7 +9409,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
            o.id,
            DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_utc,
            DATE_FORMAT(DATE_ADD(o.created_at, INTERVAL 10 MINUTE), '%Y-%m-%dT%H:%i:%sZ') AS payment_method_deadline,
-           o.total_price, o.items, o.public_id, o.address,
+           o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title,o.total_price,o.items, o.public_id, o.address,
            o.is_paid,o.online_payment_required,o.online_payment_status,o.online_payment_total,o.payment_projection,o.manual_paid_at,
            COALESCE(NULLIF(TRIM(s.customer_progress_title), ''), s.title) AS status_title, s.code AS status_code,
            CASE WHEN COALESCE(s.is_final, 0) = 1
@@ -9437,7 +9462,8 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           refund_state:r.refund_state,
           refunded_total:r.refunded_total,
           paymentSummary:clientPaymentSummary(r),
-          payment_title: r.payment_title || null,
+          subscription_id:r.subscription_id,subscription_day:r.subscription_day,subscription_days:r.subscription_days,subscription_title:r.subscription_title,is_paid:Number(r.is_paid),
+          payment_title:r.payment_title || null,
           payment_code: r.payment_code || null,
           items,
         };
@@ -9467,11 +9493,15 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const token = str(req.headers['x-customer-token']);
       const customer = req.authGuest ? null : await getCustomerByToken(tenantId, token);
       if (!customer && !req.authGuest) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED' });
-      const ownerClause=req.authGuest
+      const subscriptionId=req.query.subscription_id===undefined?null:Number(req.query.subscription_id);
+      if(subscriptionId!==null && (!Number.isSafeInteger(subscriptionId) || subscriptionId<=0 || req.authGuest)){
+        return res.status(400).json({ok:false,error:'INVALID_SUBSCRIPTION'});
+      }
+      const ownerClause=subscriptionId?'o.customer_id=? AND o.subscription_id=?':req.authGuest
         ? '(o.customer_phone=? OR (o.guest_session_hash=? AND o.customer_id IS NULL))'
         : '(o.customer_id=? OR (o.customer_id IS NULL AND o.customer_phone=?))';
       const guestPhone=req.authGuest && /^7\d{10}$/.test(req.authGuest.phone || '') ? req.authGuest.phone : null;
-      const ownerParams=req.authGuest?[guestPhone,req.authGuest.token_hash]:[customer.id,customer.auth_strength==='strong'?customer.phone:null];
+      const ownerParams=subscriptionId?[customer.id,subscriptionId]:req.authGuest?[guestPhone,req.authGuest.token_hash]:[customer.id,customer.auth_strength==='strong'?customer.phone:null];
 
       let limit = Number(req.query.limit ?? 50);
       if (!Number.isFinite(limit) || limit <= 0) limit = 50;
@@ -9493,6 +9523,11 @@ window.location.replace(${JSON.stringify(redirectUrl)});
 
       const fetchLimit = limit + 1;
       const storeTimezone = await getStoreTimezone(tenantId, storeId);
+      const orderBy=subscriptionId
+        ? statusIsFinal===1?'o.scheduled_at DESC, o.id DESC':'o.scheduled_at < ?, o.scheduled_at ASC, o.id ASC'
+        :'o.created_at DESC, o.id DESC';
+      const sortParams=subscriptionId && statusIsFinal!==1
+        ? [require('../helpers/orderFulfillment').storeDay(storeTimezone,helpers)] : [];
 
       let summary = null;
       if (statusIsFinal !== null) {
@@ -9523,7 +9558,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
            o.id, o.customer_id, o.guest_session_hash,
            DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_utc,
            DATE_FORMAT(DATE_ADD(o.created_at, INTERVAL 10 MINUTE), '%Y-%m-%dT%H:%i:%sZ') AS payment_method_deadline,
-           o.total_price, o.items, o.public_id, o.address,
+           o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title,o.total_price,o.items, o.public_id, o.address,
            o.is_paid,o.online_payment_required,o.online_payment_status,o.online_payment_total,o.payment_projection,o.manual_paid_at,
            DATE_FORMAT(o.scheduled_at, '%Y-%m-%d %H:%i:%s') AS scheduled_at,
            t.code AS time_option_code, t.title AS time_option_title,
@@ -9556,10 +9591,10 @@ window.location.replace(${JSON.stringify(redirectUrl)});
                        OR LOWER(COALESCE(s.code, '')) IN ('canceled', 'cancelled')
                   THEN 1 ELSE 0 END
            )=?)
-         ORDER BY o.created_at DESC, o.id DESC
+         ORDER BY ${orderBy}
          LIMIT ?
          OFFSET ?`,
-        [tenantId, storeId, ...ownerParams, statusIsFinal, statusIsFinal, fetchLimit, offset]
+        [tenantId, storeId, ...ownerParams, statusIsFinal, statusIsFinal, ...sortParams, fetchLimit, offset]
       );
 
       const hasMore = rows.length > limit;
@@ -9598,7 +9633,8 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           refund_state:r.refund_state,
           refunded_total:r.refunded_total,
           paymentSummary:clientPaymentSummary(r),
-          payment_title: r.payment_title || null,
+          subscription_id:r.subscription_id,subscription_day:r.subscription_day,subscription_days:r.subscription_days,subscription_title:r.subscription_title,is_paid:Number(r.is_paid),
+          payment_title:r.payment_title || null,
           payment_code: r.payment_code || null,
           items,
         });
@@ -13944,6 +13980,350 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     return menu.days[index % menu.days.length];
   }
 
+  // Use the same quote for the confirmation screen and the idempotent order submission.
+  function orderPriceRounder(rounding) {
+    return value => {
+      const factor = Number(rounding.price_rounding_precision) === 0 ? 1 : 100;
+      if (rounding.price_rounding_mode === 'up') return Math.ceil(value * factor) / factor;
+      if (rounding.price_rounding_mode === 'down') return Math.floor(value * factor) / factor;
+      if (rounding.price_rounding_mode === 'nearest') return Math.round(value * factor) / factor;
+      return Number(value);
+    };
+  }
+
+  function subscriptionPriceRounder(settings) {
+    const round=orderPriceRounder(settings);
+    const cents=settings.price_rounding_mode==='none' || Number(settings.price_rounding_precision)!==0;
+    return value=>{
+      const amount=Number(value);
+      const nearest=Math.round(amount*100)/100;
+      // A stored cent amount must not drift by a cent on repeated up/down rounding.
+      if(cents && Math.abs(amount-nearest)<1e-9)return nearest;
+      return Math.round(round(Number(amount.toFixed(9)))*100)/100;
+    };
+  }
+
+  async function subscriptionCheckout(req,res,customer,submissionId=null,fingerprint=null) {
+    const tenantId=helpers.getTenantId(req),storeId=helpers.getStoreId(req);
+    const input=req.body.subscription,days=input?.days;
+    const check=(ok,message)=>{if(!ok)throw Object.assign(new Error(message),{subscriptionInput:true});};
+    if (!customer?.id || !customer.phone) return res.status(401).json({ok:false,error:'Для оформления войдите по номеру телефона'});
+    const customerId=customer.id;
+    const money=n=>Math.round(n*100)/100;
+    const {workTime,subscriptionEvent,paySubscription}=require('../helpers/orderFulfillment');
+    try {
+      check(Array.isArray(days) && days.length,'Выберите дни доставки');
+      const [[plan]]=await db.query(`SELECT p.*,m.revision schedule,m.intervals_json,m.menus_json
+        FROM mkt_subscription_plans p JOIN mkt_subscription_menus m ON m.tenant_id=p.tenant_id AND m.store_id=p.store_id
+        JOIN ten_stores s ON s.id=p.store_id AND s.tenant_id=p.tenant_id AND s.is_active=1
+        LEFT JOIN mkt_subscription_storefront_settings cfg ON cfg.tenant_id=p.tenant_id AND cfg.store_id=p.store_id
+        WHERE p.id=? AND p.tenant_id=? AND p.store_id=? AND p.is_active=1 AND COALESCE(cfg.storefront_enabled,1)=1`,
+        [Number(input.plan_id)||0,tenantId,storeId]);
+      check(plan && Number(plan.storefront_revision)===input.revision && Number(plan.schedule)===input.schedule,'Условия подписки изменились. Откройте план заново');
+      const settings=typeof plan.settings_json==='string'?JSON.parse(plan.settings_json):plan.settings_json;
+      const custom=settings.subscription_mode==='custom',lunch=settings.subscription_mode==='lunch';
+      const flexible=custom && settings.day_count_mode==='customer_select';
+      check(flexible ? days.length>=(settings.min_days||1) && days.length<=(settings.max_days||Infinity) :
+        days.length===Number(plan.delivery_count),'Проверьте количество дней');
+      const cfg=await loadPublicOrderConfigPayload(req);
+      const priceForPlan=subscriptionPriceRounder(cfg);
+      const timezone=await getStoreTimezone(tenantId,storeId);
+      const now=helpers.formatUtcDateTime(Date.now());
+      const intervals=safeJsonArray(plan.intervals_json),menus=safeJsonArray(plan.menus_json);
+      const ready=safeJsonArray(plan.items_json);
+      const deliveries=[];
+      const time=cfg.timeOptions.find(x=>x.code==='on_date');
+      check(time,'В магазине не настроено получение по дате');
+      const today=require('../helpers/orderFulfillment').storeDay(timezone,helpers);
+      const end=new Date(today),dayOfMonth=end.getUTCDate();
+      end.setUTCMonth(end.getUTCMonth()+3,0);
+      end.setUTCDate(Math.min(dayOfMonth,end.getUTCDate()));
+      const [preferences]=await db.query(`SELECT d.address_id,d.slot_from,d.slot_to FROM cust_subscription_delivery d
+        JOIN cust_customer_addresses a ON a.id=d.address_id AND a.tenant_id=d.tenant_id AND a.customer_id=d.customer_id
+        WHERE d.tenant_id=? AND d.store_id=? AND d.customer_id=? AND a.is_active=1 AND a.address_icon_selected=1`,
+        [tenantId,storeId,customerId]);
+      const deliveryPreferences=new Map(preferences.map(row=>[Number(row.address_id),row]));
+      for (const [i,day] of days.entries()) {
+        check(/^\d{4}-\d{2}-\d{2}$/.test(day.date) && Number.isFinite(Date.parse(day.date)) && new Date(day.date).toISOString().startsWith(day.date)
+          && day.date>=today && Date.parse(day.date)<=end.getTime() && (!i || day.date>days[i-1].date),'Проверьте даты подписки');
+        if (!day.pickup_store_id) {
+          const preference=deliveryPreferences.get(Number(day.address_id));
+          check(preference && intervals.some(s=>s.from===preference.slot_from && s.to===preference.slot_to),
+            'Выберите иконку и удобный интервал для адреса доставки');
+        }
+        const slot=intervals.find(s=>s.from===day.from && s.to===day.to);
+        check(slot,'Интервал больше не доступен');
+        const scheduled=day.date+' '+slot.from.slice(0,5)+':00';
+        check(workTime(scheduled,timezone,0,helpers)>now && isStoreOpenNow(cfg.storeHours,timezone,new Date(scheduled.replace(' ','T')+'Z')),'Время получения недоступно');
+        const pickup=!!day.pickup_store_id;
+        const method=cfg.methods.find(m=>pickup?['pickup','takeaway'].includes(m.code):m.code==='delivery');
+        check(method,'Способ получения недоступен');
+        const address=pickup ? null : await loadCustomerAddressById(tenantId,customerId,Number(day.address_id));
+        check(pickup ? Number(day.pickup_store_id)===Number(storeId) : address,'Проверьте адрес или точку самовывоза');
+        let source=day.items;
+        if (lunch) {
+          const menu=menus.find(m=>m.active && m.start<=day.date && (!m.end || m.end>=day.date));
+          check(menu && (settings.menu_id==='active'||menu.id===settings.menu_id),'Меню изменилось');
+          source=subscriptionDay(menu,day.date)?.items;
+        } else if (!custom) source=ready.filter(item=>Number(item.day_index||item.day||1)===i+1);
+        check(Array.isArray(source) && source.length,'Проверьте состав каждого дня');
+        const items=[];
+        for (const item of source) {
+          const product_id=Number(item.product_id||item.id),qty=Number(item.qty??1);
+          check(Number.isSafeInteger(product_id)&&product_id>0&&Number.isSafeInteger(qty)&&qty>0,'Проверьте состав заказа');
+          const config=await normalizeProductConfiguration(db,tenantId,product_id,{
+            variant_group_id:item.variant_group_id,variant_value_index:item.variant_value_index,
+            option_items:item.option_items||item.options||[],option_item_ids:item.option_item_ids||[],ingredients:item.ingredients||[]
+          });
+          items.push({...config,product_id,qty,type:'product'});
+        }
+        const count=items.reduce((n,item)=>n+item.qty,0);
+        if (custom && settings.limit_items!==false) check(count>=(settings.min_items || (plan.item_selection_mode==='exact'?plan.items_per_order:1)) &&
+          count<=(settings.max_items||plan.items_per_order),'Изменилось количество товаров в доставке');
+        const preorder=await validateCheckoutPreorders(db,{tenantId,storeId,items,timeOptionCode:'on_date',scheduledAt:scheduled,methodCode:method.code,timezone});
+        deliveries.push({scheduled,slot,method,address,pickup,items,preorder});
+      }
+      const all=deliveries.flatMap(d=>d.items);
+      const prices=await buildOnlineItemPrices({db,tenantId,storeId,customerId,items:all,roundPrice:priceForPlan,
+        variantPrice:computeDisplayPriceForProduct,conversion:getConversionFactorMap(tenantId,db),availability:buildPublicProductAvailabilityMap});
+      let gross=0;
+      for (const day of deliveries) {
+        day.gross=0;
+        for (const item of day.items) {
+          const price=prices.get(item);
+          Object.assign(item,{name:price.name,options:item.option_items,price:price.unitPrice,line_total:price.lineTotal});
+          day.gross+=price.lineTotal;
+        }
+        gross+=day.gross;
+      }
+      gross=money(gross);
+      const discount=Number(settings.discount_reward_value||0);
+      const subtotal=priceForPlan(settings.special_price || (!lunch&&!custom) ? Number(plan.price_total) :
+        Math.max(0,gross-(settings.discount_reward_type==='percent'?gross*Math.min(100,discount)/100:settings.discount_reward_type==='fixed'?discount:0)));
+      check(gross>0 && subtotal>=0 && Number.isFinite(subtotal),'Проверьте стоимость плана');
+      let shipping=0,cumulative=0,allocated=0;
+      for (const day of deliveries) {
+        cumulative+=day.gross;
+        const target=priceForPlan(subtotal*cumulative/gross);
+        day.subtotal=money(target-allocated);
+        allocated=target;
+        day.cost=0;
+        if (day.address) {
+          const quote=await buildDeliveryQuote({db,tenantId,storeId,subtotal:day.subtotal,address:day.address,storeAddressMapEnabled:cfg.storeAddressMapEnabled});
+          check(!quote.delivery_store_id || Number(quote.delivery_store_id)===Number(storeId),'Адрес обслуживает другой магазин');
+          check(day.subtotal>=Number(quote.min_order_amount||0),'Не достигнута минимальная сумма доставки на '+day.scheduled.slice(0,10));
+          day.cost=priceForPlan(quote.delivery_cost||0);
+          shipping+=day.cost;
+        }
+      }
+      const [[account]]=await db.query(`SELECT a.id,a.balance,a.level_id,l.redeem_percent,s.allow_redeem_and_accrue
+        FROM mkt_customer_bonus_accounts a JOIN mkt_bonus_levels l ON l.id=a.level_id AND l.tenant_id=a.tenant_id AND l.is_active=1
+        JOIN mkt_bonus_program_settings s ON s.tenant_id=a.tenant_id AND s.bonus_program_enabled=1
+        WHERE a.tenant_id=? AND a.customer_id=? AND a.joined_at IS NOT NULL AND a.status='active'`,[tenantId,customerId]);
+      const available=account && customer.auth_strength==='strong'?Math.floor(Math.min(subtotal,Number(account.balance),subtotal*Number(account.redeem_percent)/100)):0;
+      const redeem=input.redeem?Math.max(0,available):0;
+      const total=priceForPlan(subtotal+shipping-redeem);
+      const blocked=redeem>0 && !Number(account?.allow_redeem_and_accrue);
+      const reward=Number(plan.bonus_reward_value||0);
+      const gift=plan.bonus_reward_type==='fixed'?reward:plan.bonus_reward_type==='percent'?subtotal*reward/100:0;
+      const accrual=account&&!blocked?money(gift+await customerBonus.calculateAccrual(db,{tenantId,customerId,levelId:account.level_id,
+        items:deliveries.flatMap(day=>{
+          let weight=0,distributed=0;
+          return day.items.map(item=>{
+            weight+=item.line_total;
+            const target=day.gross ? priceForPlan(day.subtotal*weight/day.gross) : 0;
+            const line_total=money(target-distributed);
+            distributed=target;
+            return {...item,line_total};
+          });
+        })})):0;
+      const quote={gross,subtotal,shipping:money(shipping),total,available,balance:Number(account?.balance||0),redeem,accrual};
+      if (!submissionId) return res.json({ok:true,data:quote});
+      check(total===input.total && redeem===input.redeemed,'Стоимость изменилась. Повторно откройте оформление');
+      const payment=cfg.payments.find(p=>p.code===req.body.payment_code);
+      check(payment,'Выберите способ оплаты');
+      const online=payment.code==='online' && total>0;
+      const change=payment.code==='cash'?Number(req.body.change_from||0):0;
+      check(change===0 || (Number.isFinite(change)&&change>=total),'Укажите сумму для сдачи');
+      const position={type:'subscription',name:'Подписка «'+plan.title+'»',qty:1,price:total,line_total:total};
+      if (online) {
+        check((await onlineAvailability(tenantId,storeId)).available,'Онлайн-оплата недоступна');
+        await onlinePayments.returnUrl(tenantId,crypto.randomUUID());
+        await onlinePayments.receipt({tenant_id:tenantId,customer_phone:customer.phone,items:[position],delivery_cost:0},total.toFixed(2));
+      }
+      const status=await require('../helpers/orderFulfillment').initialStages(db,tenantId,storeId,timezone,helpers);
+      check(status,'Не настроен статус заказа');
+      const benefits={bonus_account_id:account?.id,bonus_level_id:account?.level_id,bonus_redeem_amount:redeem,
+        bonus_redeem_enabled:redeem>0,bonus_accrual_amount:accrual,bonus_accrual_blocked_by_redeem:blocked};
+      const sub={tenant_id:tenantId,store_id:storeId,customer_id:customerId,plan_id:plan.id,plan_title_snapshot:plan.title,
+        customer_name_snapshot:customer.name||null,customer_phone_snapshot:customer.phone,status:online?'draft':'active',
+        delivery_total:days.length,price_total:total,items_json:JSON.stringify(deliveries.map(d=>d.items)),
+        purchase_json:JSON.stringify({settings,quote,places:days.map(day=>day.pickup_store_id?'pickup':['home','work'].includes(day.place)?day.place:'address')}),starts_at:deliveries[0].scheduled,ends_at:deliveries.at(-1).scheduled,created_source:'storefront'};
+      const conn=await db.getConnection();
+      let first,stockChanges=[];
+      try {
+        await conn.beginTransaction();
+        const [[locked]]=await conn.query(`SELECT p.storefront_revision,m.revision FROM mkt_subscription_plans p JOIN mkt_subscription_menus m
+          ON p.tenant_id=m.tenant_id AND p.store_id=m.store_id WHERE p.tenant_id=? AND p.store_id=? AND p.id=? AND p.is_active=1 FOR UPDATE`,[tenantId,storeId,plan.id]);
+        check(locked && Number(locked.storefront_revision)===input.revision && Number(locked.revision)===input.schedule,'Условия плана изменились');
+        const [insert]=await conn.query('INSERT INTO mkt_customer_subscriptions SET ?',[sub]);
+        sub.id=insert.insertId;
+        for(const [index,d] of deliveries.entries()) {
+          const address=d.address?[d.address.city,d.address.street,d.address.house,d.address.apartment].filter(Boolean).join(', '):null;
+          const lines=d.items.map(item=>({...item,price:0,line_total:0,subscription_price:item.price}));
+          if (!index) lines.push(position);
+          const order={tenant_id:tenantId,store_id:storeId,customer_id:customerId,public_id:makeUuid36(),
+            customer_name:customer.name||null,customer_phone:customer.phone,address,delivery_address_id:d.address?.id||null,
+            pickup_store_id:d.pickup?storeId:null,delivery_type_id:d.method.id,time_option_id:time.id,status_id:status(d.scheduled),
+            scheduled_at:d.scheduled,created_at:now,
+            sale_mode:d.scheduled.slice(0,10)>today?'preorder':'order',preorder_snapshot_json:d.preorder?JSON.stringify(d.preorder):null,items:JSON.stringify(lines),
+            subscription_id:sub.id,subscription_day:index+1,subscription_days:days.length,subscription_title:plan.title,
+            payment_id:index?null:payment.id,change_from:index?null:change||null,total_price:index?0:total,delivery_cost:0,discount_amount:0,
+            auth_status_at_creation:customer.auth_strength==='strong'?'verified':'unverified',
+            benefits_meta_json:JSON.stringify(index?{bonus_accrual_amount:0}:benefits),created_via:'web',is_active:1};
+          if (!index) {
+            Object.assign(order,{submission_scope_store_id:storeId,submission_id:submissionId,submission_fingerprint:fingerprint});
+            if (online) Object.assign(order,{online_payment_required:1,online_payment_status:'pending',online_payment_total:total.toFixed(2)});
+          }
+          const [created]=await conn.query('INSERT INTO order_orders SET ?',[order]);
+          order.id=created.insertId;
+          if (!index) first=order;
+          await conn.query('INSERT INTO mkt_subscription_deliveries SET ?',[{tenant_id:tenantId,store_id:storeId,subscription_id:sub.id,
+            order_id:order.id,sequence_no:index+1,status:'order_created',scheduled_at:d.scheduled,slot_end:d.slot.to,
+            delivery_type_id:d.method.id,time_option_id:time.id,delivery_address_id:d.address?.id||null,address_snapshot:address,
+            items_json:JSON.stringify(d.items),subtotal:d.subtotal,delivery_cost:d.cost}]);
+        }
+        await conn.query('UPDATE mkt_customer_subscriptions SET payment_order_id=? WHERE id=? AND tenant_id=?',[first.id,sub.id,tenantId]);
+        await reserveOrderBonusRedeem(conn,{tenantId,customerId,orderId:first.id,benefitsMetaRaw:first.benefits_meta_json});
+        await subscriptionEvent(conn,sub,'subscription_created',{amount:total,days:days.length});
+        if (!total) await paySubscription(conn,first,router.settleSubscriptionBonus);
+        if(!online)stockChanges=await activateSubscriptionOrders(conn,first);
+        await conn.commit();
+      } catch(error) {await conn.rollback();throw error;} finally {conn.release();}
+      if(stockChanges.length)void publishStockChanged(tenantId,storeId,{source:'subscription',order_id:first.id,product_ids:stockChanges}).catch(console.error);
+      ordersEvents?.publish(tenantId,storeId,'order.schedule',{customer_id:customerId,subscription_id:sub.id,dates:days.map(day=>day.date+' 00:00:00')});
+      const result=online?await onlinePayments.result(tenantId,first.public_id,submissionId):{};
+      if (online && !result.payment?.error) {
+        try {await synchronizeOnlinePayment(await onlinePayments.load(tenantId,first.public_id),result.payment);}
+        catch(error){console.error('Subscription payment synchronization',first.id,error);}
+      }
+      return res.json({ok:true,...result,data:{...result.data,id:first.id,public_id:first.public_id,subscription_id:sub.id,total_price:total}});
+    } catch(error) {
+      if(error.subscriptionInput) return res.status(409).json({ok:false,error:error.message});
+      if(error.status>=400 && error.status<500) return res.status(error.status).json({ok:false,error:error.code||error.message});
+      console.error('Subscription checkout',error);
+      return res.status(500).json({ok:false,error:error.code||'SUBSCRIPTION_CHECKOUT_FAILED'});
+    }
+  }
+
+  router.get('/shop/my-subscriptions',async(req,res)=>{
+    res.set('Cache-Control','private, no-store');
+    try {
+      const tenant=helpers.getTenantId(req),store=helpers.getStoreId(req);
+      const customer=await getCustomerByToken(tenant,str(req.headers['x-customer-token']),{refreshSession:false});
+      if(!customer)return res.status(401).json({ok:false,error:'UNAUTHORIZED'});
+      const scope=[tenant,store,customer.id];
+      const visiblePlans="(b.status IN ('active','paused','draft') OR (b.status='completed' AND b.updated_at>=UTC_TIMESTAMP()-INTERVAL 30 DAY))";
+      const [versions]=await db.query(`SELECT b.id,b.status,b.payment_status,b.delivery_completed,b.updated_at,t.address pickup_address,
+        (SELECT MAX(e.id) FROM mkt_subscription_events e WHERE e.tenant_id=b.tenant_id AND e.store_id=b.store_id AND e.subscription_id=b.id) event_id
+        FROM mkt_customer_subscriptions b JOIN ten_stores t ON t.tenant_id=b.tenant_id AND t.id=b.store_id
+        WHERE b.tenant_id=? AND b.store_id=? AND b.customer_id=?
+        AND ${visiblePlans} ORDER BY b.id DESC`,scope);
+      const revision=crypto.createHash('sha256').update(JSON.stringify(versions)).digest('hex');
+      if(req.query.revision===revision)return res.json({ok:true,unchanged:true,revision});
+      const [rows]=await db.query(`SELECT b.id,b.plan_title_snapshot title,b.delivery_total total,b.delivery_completed done,b.status,b.payment_status,
+        JSON_UNQUOTE(JSON_EXTRACT(b.purchase_json,'$.settings.photos[0]')) photo,
+        JSON_UNQUOTE(JSON_EXTRACT(b.purchase_json,CONCAT('$.places[',d.sequence_no-1,']'))) place,
+        d.sequence_no day_number,d.order_id,IF(o.pickup_store_id,ps.address,d.address_snapshot) address,d.status delivery_status,
+        DATE_FORMAT(d.scheduled_at,'%Y-%m-%d') delivery_date,DATE_FORMAT(d.scheduled_at,'%H:%i') slot_start,
+        TIME_FORMAT(d.slot_end,'%H:%i') slot_end,o.pickup_store_id,o.public_id,s.customer_progress_title,s.title status_title,
+        IF(d.sequence_no=1,o.public_id,NULL) payment_public_id,d.items_json
+        FROM mkt_customer_subscriptions b JOIN mkt_subscription_deliveries d
+        ON d.tenant_id=b.tenant_id AND d.store_id=b.store_id AND d.subscription_id=b.id
+        JOIN order_orders o ON o.id=d.order_id AND o.tenant_id=b.tenant_id AND o.store_id=b.store_id AND o.customer_id=b.customer_id
+        LEFT JOIN ten_stores ps ON ps.tenant_id=o.tenant_id AND ps.id=o.pickup_store_id
+        JOIN order_statuses s ON s.tenant_id=o.tenant_id AND s.id=o.status_id
+        WHERE b.tenant_id=? AND b.store_id=? AND b.customer_id=? AND ${visiblePlans}
+        ORDER BY b.id DESC,d.sequence_no`,scope);
+      const groups=new Map();
+      for(const r of rows){
+        if(!groups.has(r.id))groups.set(r.id,{id:r.id,title:r.title,total:r.total,done:r.done,status:r.status,
+          payment:r.payment_status,photo:r.photo,publicId:r.payment_public_id,days:[]});
+        groups.get(r.id).days.push({date:r.delivery_date,number:r.day_number,order:r.order_id,
+          place:r.pickup_store_id?'pickup':r.place||'address',address:r.address,from:r.slot_start,to:r.slot_end,
+          completed:r.delivery_status==='completed',status:r.customer_progress_title||r.status_title,
+          items:safeJsonArray(r.items_json).map(item=>({name:item.name||item.title,qty:item.qty}))});
+      }
+      res.json({ok:true,data:[...groups.values()],revision});
+    } catch(error){console.error('Subscription progress',error);res.status(500).json({ok:false,error:'SUBSCRIPTION_READ_ERROR'});}
+  });
+
+  router.post('/shop/subscription-review',async(req,res)=>{
+    try {
+      if (req.body.subscription) return await subscriptionCheckout(req,res,await getCustomerByToken(helpers.getTenantId(req),str(req.headers['x-customer-token'])));
+      const tenant=helpers.getTenantId(req),store=helpers.getStoreId(req);
+      const [[plan]]=await db.query(`SELECT p.delivery_count,p.items_per_order,p.item_selection_mode,p.settings_json,
+        p.storefront_revision,COALESCE(m.revision,0) schedule
+        FROM mkt_subscription_plans p LEFT JOIN mkt_subscription_menus m ON m.tenant_id=p.tenant_id AND m.store_id=p.store_id
+        LEFT JOIN mkt_subscription_storefront_settings cfg ON cfg.tenant_id=p.tenant_id AND cfg.store_id=p.store_id
+        WHERE p.tenant_id=? AND p.store_id=? AND p.id=? AND p.is_active=1 AND COALESCE(cfg.storefront_enabled,1)=1`,
+        [tenant,store,Number(req.body?.plan_id)||0]);
+      const counts=req.body?.counts;
+      if (!plan || Number(plan.storefront_revision)!==req.body.revision || Number(plan.schedule)!==req.body.schedule)
+        return res.status(409).json({ok:false,error:'PLAN_CHANGED'});
+      const settings=typeof plan.settings_json==='string'?JSON.parse(plan.settings_json):plan.settings_json;
+      const custom=settings.subscription_mode==='custom';
+      const flexible=custom && settings.day_count_mode==='customer_select';
+      const min=flexible ? settings.min_days || 1 : Number(plan.delivery_count);
+      const max=flexible ? settings.max_days || Infinity : min;
+      const limited=custom && settings.limit_items!==false;
+      const lower=limited ? settings.min_items || (plan.item_selection_mode==='exact'?Number(plan.items_per_order):1) : 1;
+      const upper=limited ? settings.max_items || Number(plan.items_per_order) : Infinity;
+      if (!Array.isArray(counts) || counts.length<min || counts.length>max ||
+          counts.some(n=>!Number.isSafeInteger(n) || n<lower || n>upper))
+        return res.status(400).json({ok:false,error:'INVALID_PLAN_LIMITS'});
+      res.json({ok:true});
+    } catch(error) {
+      console.error('Subscription review',error);
+      res.status(500).json({ok:false,error:'SUBSCRIPTION_REVIEW_ERROR'});
+    }
+  });
+
+  router.post('/shop/subscription-events',async(req,res)=>{
+    try {
+      const tenant=helpers.getTenantId(req),store=helpers.getStoreId(req);
+      const type=req.body?.event_type;
+      if (!['page_opened','plan_viewed','configuration_started','checkout_started'].includes(type))
+        return res.status(400).json({ok:false,error:'INVALID_EVENT'});
+      const token=str(req.headers['x-customer-token']);
+      const customer=token && !token.startsWith('g_') ? await getCustomerByToken(tenant,token) : null;
+      const customerId=customer?.id || (token.startsWith('g_') ? await customerAuth.marketingCustomerId(db,tenant,token,store) : null);
+      const entry={tenant_id:tenant,store_id:store,customer_id:customerId || null,source:'storefront',event_type:type};
+      if (type!=='page_opened') {
+        const [[plan]]=await db.query('SELECT id,title FROM mkt_subscription_plans WHERE tenant_id=? AND store_id=? AND id=? AND is_active=1',[tenant,store,Number(req.body.plan_id)||0]);
+        if (!plan) return res.status(404).json({ok:false,error:'PLAN_UNAVAILABLE'});
+        entry.plan_id=plan.id;
+        entry.plan_title=plan.title;
+      }
+      await db.query('INSERT INTO mkt_subscription_events SET ?',[entry]);
+      res.json({ok:true});
+    } catch(error) {
+      console.error('Subscription view event',error);
+      res.status(500).json({ok:false,error:'SUBSCRIPTION_EVENT_ERROR'});
+    }
+  });
+
+  router.get('/shop/subscription-versions',async(req,res)=>{
+    try {
+      const {readSubscriptionVersions}=require('../../services/stock-websocket');
+      const data=await readSubscriptionVersions(db,helpers.getTenantId(req),helpers.getStoreId(req));
+      res.set('Cache-Control','no-store').json({ok:true,data});
+    } catch(error) {
+      console.error('Subscription versions',error);
+      res.status(500).json({ok:false,error:'SUBSCRIPTION_VERSIONS_ERROR'});
+    }
+  });
+
   router.get('/shop/subscription-info', async (req,res) => {
     try {
       const tenantId=helpers.getTenantId(req), storeId=helpers.getStoreId(req);
@@ -13963,7 +14343,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
   router.get('/shop/subscription-calendar', async (req, res) => {
     try {
       const [[row]] = await db.query(`
-        SELECT m.revision, m.menus_json, m.intervals_json, COALESCE(NULLIF(s.timezone,''), NULLIF(t.timezone,''), 'UTC') timezone
+        SELECT t.price_rounding_mode,t.price_rounding_precision,m.revision, m.menus_json, m.intervals_json, COALESCE(NULLIF(s.timezone,''), NULLIF(t.timezone,''), 'UTC') timezone
         FROM ten_tenants t JOIN ten_stores s ON s.tenant_id=t.id AND s.id=?
         LEFT JOIN mkt_subscription_menus m ON m.tenant_id=t.id AND m.store_id=s.id
         LEFT JOIN mkt_subscription_storefront_settings cfg ON cfg.tenant_id=t.id AND cfg.store_id=s.id
@@ -13984,6 +14364,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         price_total,bonus_reward_type,bonus_reward_value,items_per_order,item_selection_mode ${detail?',items_json':''}
         FROM mkt_subscription_plans WHERE tenant_id=? AND store_id=? AND is_active=1 ${detail?'AND id=?':''} ORDER BY sort_order,id`,
         [helpers.getTenantId(req), helpers.getStoreId(req), ...(detail?[Number(req.query.plan_id)||0]:[])]);
+      const priceForPlan=subscriptionPriceRounder(row);
       const versions={schedule:Number(row.revision || 0)};
       for (const plan of rows) versions['plan:'+plan.id]=Number(plan.storefront_revision);
       const delta=!detail && req.query.day===today && Number(req.query.schedule)===versions.schedule;
@@ -13997,8 +14378,11 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         return [{ id:plan.id, title:plan.title, description:plan.description, mode,
           photo:settings.photos?.[0] || plan.icon_url, menuId:settings.menu_id,
           flexible:settings.day_count_mode==='customer_select' && mode==='custom',
-          items:Number(plan.items_per_order), exact:plan.item_selection_mode==='exact',
-          special:!!settings.special_price, price:Number(plan.price_total), original:Number(settings.old_price_total || 0),
+          minDays:settings.min_days || 1,maxDays:settings.max_days || null,
+          minItems:settings.limit_items===false ? 1 : settings.min_items || (plan.item_selection_mode==='exact'?Number(plan.items_per_order):1),
+          items:settings.limit_items===false ? null : settings.max_items || Number(plan.items_per_order),
+          exact:plan.item_selection_mode==='exact',
+          special:!!settings.special_price, price:priceForPlan(plan.price_total), original:priceForPlan(settings.old_price_total || 0),
           discountType:settings.discount_reward_type, discount:Number(settings.discount_reward_value || 0),
           bonusType:plan.bonus_reward_type, bonus:Number(plan.bonus_reward_value || 0),
           count:Number(plan.delivery_count), interval:Number(plan.delivery_interval_days) || 1 }];
@@ -14022,7 +14406,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           })),
           ingredients:safeJsonArray(item.ingredients).map(i=>({ingredient_id:i.ingredient_id || i.product_id,qty:i.qty ?? i.quantity,quantity:i.quantity ?? i.qty})),
           photo:item.photo || item.photos?.[0], qty:Math.max(1,Number(item.qty || 1)),
-          price:item.price != null && Number.isFinite(Number(item.price)) ? Number(item.price) : null
+          price:item.price != null && Number.isFinite(Number(item.price)) ? priceForPlan(item.price) : null
         }));
         const total = items.length && items.every(item => item.price !== null)
           ? Math.round(items.reduce((sum,item) => sum + item.price*item.qty,0)*100)/100 : null;
@@ -14058,7 +14442,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         if (plan.special) price = plan.price;
         else if (plan.discountType==='fixed') price = Math.max(0,original-plan.discount);
         else if (plan.discountType==='percent') price = original*(100-Math.min(100,plan.discount))/100;
-        return { id:plan.id, days:offset-first+1, original, total:Math.round(price*100)/100 };
+        return { id:plan.id, days:offset-first+1, original, total:priceForPlan(price) };
       }
       if (detail) {
         const plan = plans[0];
@@ -14076,6 +14460,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
             if (!byDay.has(key)) byDay.set(key,[]);
             byDay.get(key).push(item);
           }
+          if (plan.count>horizon) return res.status(409).json({ok:false,error:'PLAN_EXCEEDS_CALENDAR'});
           for (let i=0;i<plan.count;i++) deliveries.push({
             date:dateAt(offset+i*plan.interval),photo:plan.photo,...mealContents(byDay.get(i+1)||[])
           });
@@ -14802,7 +15187,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
   async function calculateComboProductPrices(tenantId, storeId, products, roundPrice, minimum = false) {
     const pricingDb = createPublicPricingDb();
     const ids = [...new Set(products.map(row => Number(row.product_id || row.id)).filter(id => id > 0))];
-    const details = await buildPublicProductPassportDetails(tenantId, storeId, ids);
+    const details = await buildPublicProductPassportDetails(tenantId, storeId, ids, false, false, true);
     const candidates = new Map();
     for (const row of products) {
       const id = Number(row.product_id || row.id);
@@ -14823,7 +15208,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         ? group.visible_value_indexes : [preset?.variant_value_index ?? defaultIndex];
       const choices = await mapWithConcurrency(indexes, 4, async index => {
         const selection = { ...configuration, variant_value_index: index };
-        const normalized = preset ? await normalizeProductConfiguration(pricingDb, tenantId, id, selection, 0, true) : selection;
+        const normalized = preset ? await normalizeProductConfiguration(pricingDb, tenantId, id, selection, 0, true, false, true) : selection;
         return { ...selection, ...normalized, product_id: id, qty: 1 };
       });
       candidates.set(row, choices);
@@ -15830,7 +16215,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     }
   });
 
-  async function buildPublicProductPassportDetails(tenantId, storeId, sortedIds, includeOptionPackaging = false, packagingOnly = false) {
+  async function buildPublicProductPassportDetails(tenantId, storeId, sortedIds, includeOptionPackaging = false, packagingOnly = false, structural = false) {
     const empty = { assignments: {}, ingredients: {}, variants: {}, optionGroupsByProduct: {}, defaultConfigs: {} };
     const ids = Array.isArray(sortedIds)
       ? sortedIds.map(Number).filter((id) => Number.isFinite(id) && id > 0)
@@ -16095,7 +16480,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
            AND i.is_active=1
            AND p.is_active=1
            AND (p.site_visibility=1 OR og.is_packaging=1)
-           AND (ps.qty IS NULL OR ps.qty > 0)
+           ${structural ? '' : 'AND (ps.qty IS NULL OR ps.qty > 0)'}
          ORDER BY i.group_id ASC, i.sort_order ASC, i.id ASC`,
         [storeId, tenantId, ...optionGroupIds]
       );
@@ -16468,7 +16853,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         .flatMap(group => group.items));
       const targetIds = [...new Set(separateItems.map(item => Number(item.target_product_id)).filter(id => id > 0))];
       const targetDetails = targetIds.length
-        ? await buildPublicProductPassportDetails(tenantId, storeId, targetIds, false, true) : null;
+        ? await buildPublicProductPassportDetails(tenantId, storeId, targetIds, false, true, structural) : null;
       for (const item of separateItems) {
         const targetId = Number(item.target_product_id);
         item.packaging_groups = (targetDetails?.optionGroupsByProduct[targetId] || []).filter(group => group.is_packaging);
@@ -17200,7 +17585,8 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         p.is_available = p.stock_qty == null || Number(p.stock_qty) > 0;
       }
       const rowIds = rows.map((row) => Number(row.id || 0)).filter((id) => id > 0).sort((a, b) => a - b);
-      const detailsTask = buildPublicProductPassportDetails(tenantId, storeId, rowIds, !includeInactiveHidden);
+      // Stock changes refresh availability independently of the saved option structure.
+      const detailsTask = buildPublicProductPassportDetails(tenantId, storeId, rowIds, !includeInactiveHidden, false, true);
       const [details, support] = await Promise.all([
         detailsTask,
         detailsTask.then(details => buildPublicFullProductPassportSupport(tenantId, storeId, rowIds, {
@@ -17471,7 +17857,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     const blocks = {};
     const blockInputs = blockRows.map(row => {
       const products = relations.filter(relation => Number(relation.block_id) === Number(row.id));
-      const source = JSON.stringify([row, products.map(product => [product,
+      const source = JSON.stringify(['combo-options-v2', row, products.map(product => [product,
         passports[product.product_id]?.storefront_revision])]);
       const signature = crypto.createHash('sha256').update(source).digest('hex');
       const old = previous.get(`combo_block:${row.id}`);
@@ -17488,11 +17874,16 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       else {
         payload = { block_id: Number(row.id), block_title: row.title || '',
           min_select: Math.max(1, Number(row.min_select) || 1), max_select: Math.max(1, Number(row.max_select) || 1),
-          products: products.map(product => ({ ...product,
-            configuration_json: typeof product.configuration_json === 'string' ? JSON.parse(product.configuration_json) : product.configuration_json,
-            is_default: Number(product.is_default) === 1,
-            product_photo: safeJsonArray(product.product_photos_json)[0] || null,
-            min_price: minimumPrices.get(product).price })) };
+          products: products.map(product => {
+            const preset = typeof product.configuration_json === 'string' ? JSON.parse(product.configuration_json) : product.configuration_json;
+            const { price, configuration } = minimumPrices.get(product);
+            return { ...product,
+              configuration_json: preset && Array.isArray(preset.option_items) ? { ...preset,
+                option_items: configuration.option_items, option_item_ids: configuration.option_item_ids } : preset,
+              is_default: Number(product.is_default) === 1,
+              product_photo: safeJsonArray(product.product_photos_json)[0] || null,
+              min_price: price };
+          }) };
       }
       blocks[row.id] = payload;
       entities.push({ type: 'combo_block', id: Number(row.id), payload, refs: { source_signature: signature,
@@ -20554,13 +20945,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     const [tenants] = await conn.query('SELECT price_rounding_mode,price_rounding_precision FROM ten_tenants WHERE id=? LIMIT 1', [context.tenantId]);
     const rounding = tenants[0];
     if (!rounding) throw new Error('TENANT_ROUNDING_UNAVAILABLE');
-    const round = value => {
-      const factor = Number(rounding.price_rounding_precision) === 0 ? 1 : 100;
-      if (rounding.price_rounding_mode === 'up') return Math.ceil(value * factor) / factor;
-      if (rounding.price_rounding_mode === 'down') return Math.floor(value * factor) / factor;
-      if (rounding.price_rounding_mode === 'nearest') return Math.round(value * factor) / factor;
-      return Number(value);
-    };
+    const round = orderPriceRounder(rounding);
     const selections = autoItems.map(item => ({ ...item,
       option_items: item.option_items || item.options || [],
       variant_group_id: item.variant_group_id ?? item.variants?.[0]?.variant_group_id ?? item.variants?.[0]?.group_id,
@@ -20601,8 +20986,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
   /**
    * Check if store is currently open (based on regular hours, not delivery hours)
    */
-  function isStoreOpenNow(hours, timezoneOffset) {
-    const local=new Date(getStoreLocalTimestamp(timezoneOffset || '+0'));
+  function isStoreOpenNow(hours, timezoneOffset,local=new Date(getStoreLocalTimestamp(timezoneOffset || '+0'))) {
     const minute=local.getUTCHours()*60+local.getUTCMinutes(),day=local.getUTCDay();
     for(const shift of [-1,0])for(const row of (Array.isArray(hours)?hours:[])) {
       if(Number(row.day_of_week)!==(day+shift+7)%7 || Number(row.is_closed)===1)continue;
@@ -25201,6 +25585,10 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       if(token.startsWith('g_')&&!authGuest)return res.status(401).json({ok:false,error:'UNAUTHORIZED'});
       if(authCustomer?.auth_strength!=='strong'&&(Number(req.body.bonus_redeem_amount)>0||['true','1'].includes(String(req.body.bonus_redeem_enabled))))return res.status(403).json({ok:false,error:'AUTH_REQUIRED_FOR_BONUSES'});
 
+      if (req.body.subscription) {
+        if (!submissionId) return res.status(400).json({ok:false,error:'BAD_IDEMPOTENCY_KEY'});
+        return subscriptionCheckout(req,res,authCustomer,submissionId,submissionFingerprint);
+      }
       const items = Array.isArray(req.body.items) ? req.body.items : [];
       if (!items.length) return res.status(400).json({ ok: false, error: 'EMPTY_ITEMS' });
 
@@ -27196,7 +27584,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         }
       }
 
-      const statusId = await getActiveStatusIdDefault(tenantId, orderStoreId);
+      const statusId = (await require('../helpers/orderFulfillment').initialStages(db,tenantId,orderStoreId,storeTimezone,helpers))(req.body.scheduled_at);
       if (!statusId) return res.status(500).json({ ok: false, error: 'NO_STATUSES' });
 
       const addrLine = (str(methodCode).trim() === 'delivery') ? deliveryAddress : null;
@@ -27209,7 +27597,6 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const changeFrom = Number.isFinite(Number(req.body.change_from)) ? Number(req.body.change_from) : null;
 
       const scheduledAt = helpers.strOrNull(req.body.scheduled_at) || null;
-
       const publicId = makeUuid36();
 
       // created_at Р Р† Р вЂР вЂќ РЎРѓР С•РЎвЂ¦РЎР‚Р В°Р Р…РЎРЏР ВµР С РЎвЂљР С•Р В»РЎРЉР С”Р С• Р Р† UTC.
@@ -27354,6 +27741,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         }
         orderInsertColumns.push('auth_status_at_creation');
         orderInsertParams.push(authCustomer?.auth_strength==='strong'?'verified':'unverified');
+
         orderInsertColumns.push('sale_mode', 'preorder_snapshot_json');
         orderInsertParams.push(preorderSnapshot ? 'preorder' : 'order', preorderSnapshot ? JSON.stringify(preorderSnapshot) : null);
         if (isOnline) {

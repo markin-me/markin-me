@@ -3282,6 +3282,31 @@ body[data-admin-active-page] .sidebar-edge-toggle .sidebar-edge-icon{
   text-overflow:ellipsis;
 }
 
+.orders-scheduled-group{width:100%;margin-bottom:12px}
+.orders-scheduled-group summary{padding:12px;font-weight:700;cursor:pointer}
+.orders-scheduled-group>.order-row{margin-bottom:6px}
+#subscriptionFilters{min-width:0;width:40px;flex:none}
+#subscriptionFilterMenu{left:auto;right:0;max-width:calc(100vw - 24px);max-height:65vh;overflow:auto}
+.subscription-order-tab{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:12px}
+.subscription-order-tab .info-card{display:grid;gap:5px;min-width:0;overflow-wrap:anywhere}
+.subscription-order-tab [data-action="open-client"],.subscriber-row [data-action="open-client"]{cursor:pointer}
+.subscription-order-tab [data-action="open-client"]:hover,.subscriber-row [data-action="open-client"]:hover{color:var(--color-primary)}
+body.page-orders .orders-list.subscription-deliveries{padding:0;margin:0;grid-template-columns:minmax(0,1fr);overflow:visible}
+body.page-orders .orders-list.subscription-deliveries .order-row.shared-order-summary-row{
+  grid-template-columns:max-content minmax(0,1fr);
+  grid-template-areas:"id client" "routing routing" "address address" "controls controls";
+  gap:8px 24px;align-items:start;width:100%;margin:0;min-width:0
+}
+.subscription-deliveries .order-id{grid-area:id}
+.subscription-deliveries .order-id-select-hit{display:grid;justify-items:center;gap:2px}
+.subscription-deliveries .order-client{grid-area:client}
+.subscription-deliveries .order-address{grid-area:address}
+.subscription-deliveries .order-routing{grid-area:routing;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+.subscription-deliveries .order-orders-mobile-controls{grid-area:controls;min-width:0}
+.subscription-deliveries .order-orders-mobile-status-row{display:grid;grid-template-columns:minmax(0,1fr) 50px;gap:8px}
+body.page-orders .orders-list.subscription-deliveries .order-row.shared-order-summary-row .order-col.order-total{width:100%;min-width:0;max-width:100%}
+.subscription-deliveries .order-row .order-col{min-width:0}
+
 .order-row{
   color:var(--color-text);
   font:inherit;
@@ -4861,6 +4886,7 @@ body.page-clients .shop-chip-btn.important-recipient-mode-btn.is-active{
 .order-logistics{width:150px;max-width:100%;min-width:0;display:grid;gap:0}
 .order-logistics-line{position:relative;display:grid;grid-template-columns:16px minmax(0,1fr);align-items:center;gap:6px;width:100%;min-width:0;padding:0;border:0;background:transparent;color:var(--color-text);font:inherit;text-align:left;cursor:inherit}
 .order-logistics-line > i{text-align:center;color:var(--color-text-muted)}
+.order-subscription-interval .order-logistics-text{font-size:13px;white-space:normal;overflow-wrap:normal;mask-image:none;-webkit-mask-image:none}
 .order-logistics-text{display:block;overflow:hidden;white-space:nowrap;mask-image:linear-gradient(to right,#000 calc(100% - 14px),transparent);-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 14px),transparent)}
 @media(min-width:769px){
   body.page-orders .orders-list .order-row.shared-order-summary-row,
@@ -34643,7 +34669,12 @@ body.page-products #productInfoPanel > .product-tab-saving-overlay{
 .subscription-footer-close i{font-size:18px;}
 #subscriptionPlanModeTabs{grid-template-columns:repeat(3,minmax(0,1fr))}
 #subscriptionPlanModeTabs .subscription-mode-tab{height:auto;min-height:44px;padding:6px;overflow-wrap:anywhere}
-#subscriptionMenuField select{width:100%;margin:6px 0 12px}
+#subscriptionPlanForm :is(.switch,.subscription-mode-tabs,.subscription-inline-rewards-row,#subscriptionMenuField,#planDaysRange,#planItemsRange,#subscriptionItemsSection){margin-block:12px}
+#subscriptionMenuField :is(.custom-select,.discount-editor-select-host){width:100%;max-width:none}
+#subscriptionMenuHint,#planSavings{display:block;color:var(--color-text-muted);line-height:1.5;margin-top:6px}
+#subscriptionPlanForm .subscription-number-stepper:focus-within{border-color:var(--color-primary);box-shadow:0 0 0 3px var(--primary-10)}
+#subscriptionPlanForm .subscription-number-input:is(:focus,:focus-visible){border:0!important;outline:0!important;box-shadow:none!important}
+#subscriptionPlanForm .subscription-number-input{min-width:0;max-width:none;flex:1}
 #mealMonthNav{flex:none;gap:4px}
 #mealMonthNav .date-popover-title{min-width:115px;text-align:center;font-size:14px}
 #subscriptionMenus .banners-placement-head,#mealMenusList button{justify-content:space-between;align-items:center;gap:12px}

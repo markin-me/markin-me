@@ -1040,6 +1040,19 @@ async function listOrderStatuses(tenantId, storeId) {
 }
 
 async function sendOrderStatusPush(tenantId, storeId, order, options={}) {
+  const subscription=!!order?.subscription_id;
+  // Older release queues may still contain one initial push per delivery.
+  if(subscription && (options.initial ? Number(order.subscription_day)!==1 : ['new','preorder'].includes(order.status_code)))return;
+  const confirmation=subscription && options.initial;
+  if(confirmation){
+    const [[delivery]]=await db.query(`SELECT DATE_FORMAT(scheduled_at,'%d.%m в %H:%i') start_label,
+        TIME_FORMAT(slot_end,'%H:%i') end_label
+      FROM mkt_subscription_deliveries WHERE tenant_id=? AND store_id=? AND subscription_id=? AND order_id=?`,
+      [tenantId,storeId,order.subscription_id,order.id]);
+    const first=order.pickup_store_id?'Самовывоз':'Первая доставка';
+    const time=delivery.start_label+(delivery.end_label?'–'+delivery.end_label:'');
+    order={...order,subscriptionConfirmation:order.subscription_title+' · '+first+' '+time};
+  }
   await ensurePushSubscriptionsTable();
   const customerId = Number(order?.customer_id || 0);
   const statusId = Number(order?.status_id || 0);
@@ -1066,7 +1079,11 @@ async function sendOrderStatusPush(tenantId, storeId, order, options={}) {
     require('./'+moduleName).sendCustomerOrderStatus(tenantId,storeId,order,{db}).catch(error=>{
       console.error('CUSTOMER_MESSENGER_STATUS_FAILED:',moduleName,/^[A-Z0-9_]+$/.test(String(error.code))?error.code:'DELIVERY_ERROR');
     })));
-  await Promise.all([messengerDelivery, sendPushToSubscriptions(rows, Object.assign({
+  await Promise.all([messengerDelivery, sendPushToSubscriptions(rows, confirmation ? {
+    type:'subscription_created',tenant_id:Number(tenantId),store_id:Number(storeId),
+    tag:'subscription-'+tenantId+'-'+order.subscription_id,url:'/shop?open_subscription=1',
+    title:'Подписка оформлена',body:order.subscriptionConfirmation
+  } : Object.assign({
     type: "order_status",
     tenant_id: Number(tenantId),
     store_id: Number(storeId),

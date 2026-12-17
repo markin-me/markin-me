@@ -261,7 +261,7 @@ async function buildOnlineItemPrices({db,tenantId,storeId,customerId,items,round
         giftQuantities.set(giftKey,giftQty);
         gift=true;unitPrice=0;
       }
-      prices.set(item,{unitPrice,originalPrice:gift ? 0 : configured.originalPrice,
+      prices.set(item,{name:products.get(item.product_id)?.name,unitPrice,originalPrice:gift ? 0 : configured.originalPrice,
         costPrice:configuredCost?.price ?? null,lineTotal:roundPrice(unitPrice*qty),gift});
     }
   }
@@ -446,7 +446,22 @@ function normalizeStoredIngredientQuantity(row, quantity) {
   return value;
 }
 
-async function normalizeProductConfiguration(conn, tenantId, productId, configuration, depth = 0, storedConfiguration = false, optionProduct = false) {
+function getDefaultOptionGroupItems(items, selectionType, minSelect, requiredSingle, packaging) {
+  if (packaging) return items;
+  const locked = items.filter(item => item.is_locked);
+  const choices = items.filter(item => !item.is_locked);
+  const defaults = choices.filter(item => item.effective_default_selected);
+  if (selectionType === 'single') {
+    return [...locked, ...(defaults.length ? defaults.slice(0, 1) : requiredSingle ? choices.slice(0, 1) : [])];
+  }
+  for (const item of choices) {
+    if (defaults.length >= Math.max(0, minSelect)) break;
+    if (!defaults.includes(item)) defaults.push(item);
+  }
+  return [...locked, ...defaults];
+}
+
+async function normalizeProductConfiguration(conn, tenantId, productId, configuration, depth = 0, storedConfiguration = false, optionProduct = false, reconcileCombo = false) {
   if (configuration == null) return null;
   const fail = (reason = 'INVALID_SELECTION', context = {}) => {
     throw Object.assign(new Error('INVALID_PRODUCT_CONFIGURATION'), {
@@ -561,18 +576,24 @@ async function normalizeProductConfiguration(conn, tenantId, productId, configur
     const optionIds = [...new Set([...configuredOptions.map(value => Number(value?.id)),
       ...(storedConfiguration ? lockedRows.map(row => Number(row.option_item_id)) : [])])];
     if (optionIds.some(id => !Number.isSafeInteger(id) || id <= 0)) fail('INVALID_OPTION_ID');
-    const [currentOptions] = optionIds.length ? await conn.query(`SELECT oi.*,g.is_packaging,
+    const [currentOptions] = optionIds.length || reconcileCombo ? await conn.query(`SELECT oi.*,g.is_packaging,
+      COALESCE(s.default_selected,oi.default_selected) AS effective_default_selected,
+      s.is_locked, p.sale_mode AS product_sale_mode,
+      IF(s.variant_override_enabled=1,s.default_variant_group_id,oi.default_variant_group_id) AS effective_variant_group_id,
+      IF(s.variant_override_enabled=1,s.default_variant_value_index,oi.default_variant_value_index) AS effective_variant_index,
       CASE WHEN g.is_packaging=1 THEN oi.configuration_json ELSE COALESCE(s.configuration_json,oi.configuration_json) END AS configuration_json,
       p.name AS product_name FROM prod_option_items oi
       JOIN prod_option_groups g ON g.tenant_id=oi.tenant_id AND g.id=oi.group_id AND g.is_active=1
       JOIN prod_option_assignments a ON a.tenant_id=g.tenant_id AND a.group_id=g.id AND a.is_active=1
       JOIN prod_products p ON p.tenant_id=oi.tenant_id AND p.id=oi.target_product_id AND p.is_active=1
       LEFT JOIN prod_option_item_product_settings s ON s.tenant_id=oi.tenant_id AND s.option_item_id=oi.id AND s.product_id=a.assign_id AND s.group_id=oi.group_id
-      WHERE oi.tenant_id=? AND oi.id IN (?) AND oi.is_active=1 AND oi.target_type='product'
+      WHERE oi.tenant_id=? ${reconcileCombo ? '' : 'AND oi.id IN (?)'}
+        AND oi.is_active=1 AND oi.target_type='product'
         AND a.assign_type='product' AND a.assign_id=?
         AND (g.is_packaging=1 OR NOT EXISTS (SELECT 1 FROM prod_option_item_exclusions e
-          WHERE e.tenant_id=oi.tenant_id AND e.product_id=? AND e.group_id=oi.group_id AND e.option_item_id=oi.id))`,
-      [tenantId, optionIds, productId, productId]) : [[]];
+          WHERE e.tenant_id=oi.tenant_id AND e.product_id=? AND e.group_id=oi.group_id AND e.option_item_id=oi.id))
+        ${reconcileCombo ? 'ORDER BY oi.sort_order,oi.id' : ''}`,
+      [tenantId, ...(reconcileCombo ? [] : [optionIds]), productId, productId]) : [[]];
     const optionById = new Map(currentOptions.map(option => [Number(option.id), option]));
     const currentStoredIds = new Set(currentOptions.filter(option => assignedGroupIds.has(Number(option.group_id))
       && (Number(option.is_packaging) !== 1 || lockedIds.has(Number(option.id))))
@@ -583,6 +604,22 @@ async function normalizeProductConfiguration(conn, tenantId, productId, configur
         if (requestedOptions.some(value => Number(value.id) === Number(row.option_item_id))) continue;
         requestedOptions.push({ id: Number(row.option_item_id), qty: Math.max(1, Number(row.qty_min || 1)),
           variant_group_id: row.default_variant_group_id, variant_value_index: row.default_variant_value_index });
+      }
+    }
+    if (reconcileCombo) {
+      for (const group of groups) {
+        const groupId = Number(group.id);
+        if (Number(group.is_packaging) || lockedGroupIds.has(groupId)
+            || requestedOptions.some(value => Number(optionById.get(Number(value.id))?.group_id) === groupId)) continue;
+        const replaced = configuredOptions.some(value => Number(value.group_id) === groupId);
+        if (!replaced && !Number(group.is_required) && !Number(group.minimum)) continue;
+        const choices = currentOptions.filter(item => Number(item.group_id) === groupId
+          && ['order', 'preorder'].includes(item.product_sale_mode));
+        for (const item of getDefaultOptionGroupItems(choices, group.selection_type, Number(group.minimum || 0),
+          Number(group.is_required) === 1 || Number(group.minimum) > 0, false)) {
+          requestedOptions.push({ id: Number(item.id), qty: Math.max(1, Number(item.qty_min || 1)),
+            variant_group_id: item.effective_variant_group_id, variant_value_index: item.effective_variant_index });
+        }
       }
     }
     const selectedIds = new Set(), counts = new Map();
@@ -626,4 +663,4 @@ async function normalizeProductConfiguration(conn, tenantId, productId, configur
   return result;
 }
 
-module.exports={usesProductPriceSource,applyProductPromoPricing,buildOnlineItemPrices, autoAddDate, autoAddFreeQty, loadAutoAddRuleConfig, validateAutoAddOrder, syncAutoAddOrderUsage, normalizeProductConfiguration};
+module.exports={getDefaultOptionGroupItems,usesProductPriceSource,applyProductPromoPricing,buildOnlineItemPrices, autoAddDate, autoAddFreeQty, loadAutoAddRuleConfig, validateAutoAddOrder, syncAutoAddOrderUsage, normalizeProductConfiguration};
