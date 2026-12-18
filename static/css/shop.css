@@ -31462,22 +31462,6 @@ html.shop-ios-standalone body.page-shop:has(> #shopBonusProgramPage[data-bonus-p
   position:sticky;
   top:0;
 }
-.subscription-backdrop .plan-help:not([hidden]){
-  position:absolute;left:calc(12px + env(safe-area-inset-left,0px));bottom:38px;
-  display:flex;align-items:center;width:max-content;height:36px;padding:0 14px 0 0;box-sizing:border-box;border:0;border-radius:999px;
-  color:#fff;background:#101c20b8;backdrop-filter:blur(8px);font:inherit;font-size:13px;font-weight:700;cursor:pointer
-}
-.subscription-backdrop .plan-help i{width:36px;flex:none;text-align:center;font-size:16px}
-.subscription-backdrop .plan-help span{flex:none;white-space:nowrap}
-@media(prefers-reduced-motion:no-preference){
-  .subscription-backdrop .plan-help:not([hidden]){animation:subscription-help-expand .5s ease-out .4s backwards}
-  .subscription-backdrop .plan-help:not([hidden]) span{animation:subscription-help-text .35s ease-out .5s backwards}
-  @keyframes subscription-help-expand{
-    from{clip-path:inset(0 calc(100% - 36px) 0 0 round 18px)}
-    to{clip-path:inset(0 round 18px)}
-  }
-  @keyframes subscription-help-text{from{opacity:0}to{opacity:1}}
-}
 .subscription-backdrop > picture:not([hidden]){
   pointer-events:none;
   display:block;
@@ -31573,8 +31557,6 @@ body.page-shop .shop-product-immersive:has(.subscription-plan-detail,.subscripti
 .plan-month-nav button:enabled:hover{background:var(--color-surface-2,#f2f3f5)}
 body.shop-plan-address-active #shopBonusProgramPage[data-bonus-program-screen="my-subscription"]{visibility:hidden}
 .plan-destination-title{display:flex;align-items:center;justify-content:center;font-weight:800;margin:0 0 8px}
-:is(.plan-month,.plan-check) .plan-help{width:36px;height:36px;display:grid;place-items:center;color:var(--color-text-muted);border:0;background:transparent;cursor:pointer;border-radius:50%}
-.plan-help svg{width:20px;height:20px}
 .shop-address-form-view .shop-address-form-sr-label{
   position:static;width:auto;height:auto;overflow:visible;clip:auto;margin:0 0 6px 3px;
 }
@@ -31643,40 +31625,6 @@ body.shop-plan-address-active #shopBonusProgramPage[data-bonus-program-screen="m
 .plan-modes svg{width:clamp(14px,4.5cqw,19px);height:auto}
 .plan-modes small{display:grid;place-items:center;border-radius:999px;background:#ffffffcf;color:var(--color-text);font-size:.9em;font-weight:800;min-width:1.65em;height:1.65em;font-variant-numeric:tabular-nums}
 .plan-modes [aria-pressed=true] small{background:white;color:inherit}
-.plan-guide{position:fixed;inset:0;overscroll-behavior:contain;padding-top:env(safe-area-inset-top,0px);color:#1f2937}
-.plan-guide section{position:absolute;transform:translateX(-50%);box-sizing:border-box;display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center;overflow:auto;overscroll-behavior:contain;background:#fff;border-radius:30px;padding:14px 18px 18px;box-shadow:0 10px 40px #0f172a26}
-.plan-guide p,.plan-guide .shop-checkout-btn{grid-column:1/-1}
-.plan-guide strong{grid-area:1/1/2/-1;padding-right:42px;font-size:19px;font-weight:850;line-height:1.2}
-.plan-guide p{font-size:14px;color:#515b6b;line-height:1.4;margin:0 0 6px}
-.plan-guide button{border-radius:999px;height:44px;font-size:14px;padding:0 8px}
-.plan-guide button:not(.shop-checkout-btn){border:0;background:#f2f3f5;color:inherit;font-weight:700;cursor:pointer}
-.plan-guide button[aria-label]{grid-area:1/2;z-index:1;width:34px;height:34px;justify-self:end;font-size:21px;line-height:1}
-.plan-guide{pointer-events:none}
-.plan-guide.is-preview{pointer-events:auto}
-.plan-guide.is-preview button:last-child{grid-column:1/-1}
-.plan-guide.is-ready section{pointer-events:auto}
-.plan-guide-pulse{
-  position:fixed;pointer-events:none;box-sizing:border-box;
-  color:#438d0b;outline:2px solid currentColor;outline-offset:2px;
-}
-.plan-guide.is-storefront .plan-guide-pulse{color:var(--shop-buy)}
-@media(prefers-reduced-motion:no-preference){
-  .plan-guide-pulse{animation:planGuidePulse 1.4s ease-out infinite}
-  @keyframes planGuidePulse{
-    from{outline-offset:1px;opacity:1}
-    to{outline-offset:10px;opacity:0}
-  }
-}
-.plan-guide [hidden],.plan-guide[hidden]{display:none}
-.is-guided .plan-dates button{height:var(--guide-cell,42px);grid-template-rows:1fr 1fr;gap:0;font-size:14px}
-.is-guided .plan-dates button span,.is-guided .plan-dates svg{height:14px}
-.subscription-plan-detail.is-guided .plan-body{padding-bottom:30vh}
-.is-guided .plan-mode-info{min-height:32px}
-.plan-guide:not(.is-ready) section{opacity:0;pointer-events:none}
-@media(prefers-reduced-motion:no-preference){
-  .plan-guide.is-ready section{animation:planGuideIn .2s .23s cubic-bezier(.2,.9,.25,1) both}
-  @keyframes planGuideIn{from{opacity:0;translate:0 12px}to{opacity:1;translate:0 0}}
-}
 .plan-mode-info{display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;min-height:58px;padding:4px 8px;color:var(--color-text-muted);font-size:13px;line-height:1.35}
 .plan-mode-info button:not([hidden]){font-weight:700;color:#317513;min-height:30px}
 .plan-mode-info button[hidden]{display:none}
@@ -31877,7 +31825,7 @@ body.page-shop:is(.shop-orders-page-active,.shop-details-page-active) #shopBonus
 .plan-review div{display:flex;align-items:center;gap:8px}
 .plan-review svg{width:18px;height:18px;color:#387913;flex:none}
 .plan-review p{margin:0;color:var(--color-text-muted)}
-.subscription-plan-detail>footer .shop-checkout-btn,.plan-receipt:not(.shop-checkout-receipt)>footer .shop-checkout-btn,.subscription-plan-step:is(.plan-check,.plan-review-step)>footer .shop-checkout-btn,.plan-guide:not(.is-storefront) .shop-checkout-btn{background:linear-gradient(155deg,#438d0b,#205909);border-color:transparent;color:white}
+.subscription-plan-detail>footer .shop-checkout-btn,.plan-receipt:not(.shop-checkout-receipt)>footer .shop-checkout-btn,.subscription-plan-step:is(.plan-check,.plan-review-step)>footer .shop-checkout-btn{background:linear-gradient(155deg,#438d0b,#205909);border-color:transparent;color:white}
 .subscription-plan-detail>footer .shop-checkout-btn:disabled{opacity:.55}
 .plan-days-list{display:grid;gap:12px}
 .plan-days-list .plan-day{

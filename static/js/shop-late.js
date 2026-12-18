@@ -17386,7 +17386,6 @@ function openCartSheet({ fromProfile = false, subscription = null } = {}) {
     if (!plan) return false;
     openCartSheetCtx.hideHeaderToggle();
     delete openCartSheetCtx.subscription;
-    plan.guideAddress(null);
     openCartSheetCtx.addressBackMode=null;
     openCartSheetCtx.addressFormReturnScreen=null;
     sheetNavigationState.type=null;
@@ -18000,7 +17999,6 @@ function openCartSheet({ fromProfile = false, subscription = null } = {}) {
       "hidden",
       !sheetAddressLookupState.open && !sheetAddressLookupState.items.length && !sheetAddressLookupState.status
     );
-    openCartSheetCtx?.subscription?.queuePlanGuide();
   }
 
   function clearSheetAddressLookupDebounce() {
@@ -20232,7 +20230,7 @@ function applySheetAddressTitle(backMode = "cart") {
     hideInlineAddressToggle();
     setCartSheetScreenMode("address");
     sheetEditingId = editingId ? Number(editingId) : null;
-    showAddressPreferences(formGet("comment"),prefill,(backMode || openCartSheetCtx.addressBackMode)==="subscription",openCartSheetCtx.subscription?.queuePlanGuide);
+    showAddressPreferences(formGet("comment"),prefill,(backMode || openCartSheetCtx.addressBackMode)==="subscription");
     const resolvedBackMode = backMode || openCartSheetCtx?.addressBackMode || "cart";
     const resolveAddressFormReturnScreen = () => {
       if (openCartSheetCtx?.subscription?.editing) return "subscription";
@@ -20376,7 +20374,6 @@ function applySheetAddressTitle(backMode = "cart") {
     }
     sheetNavigationState.type = 'cart';
     sheetNavigationState.screen = 'addressForm';
-    openCartSheetCtx?.subscription?.guideAddress({form:addressFormView,get:formGet,editing:sheetEditingId});
     sheetNavigationState.data = null;
     if (typeof queueMobileUiStateSync === "function") {
       queueMobileUiStateSync("showSheetAddressForm");
@@ -20827,10 +20824,6 @@ function renderSheetAddressList() {
     row.addEventListener("click", () => {
       if ((useCartPage || desktopCart) && ["header","subscription"].includes(openCartSheetCtx?.addressBackMode) && pendingAddressSelection && addressListConfirmBtn.disabled) return;
       if (openCartSheetCtx?.addressBackMode==="subscription") {
-        if (openCartSheetCtx.subscription?.explainAddress) {
-          void showSheetAddressForm(a,a.id,"subscription");
-          return;
-        }
         pendingAddressSelection=a;
         void confirmSelectedDeliveryAddress();
         return;
@@ -21016,8 +21009,6 @@ function renderSheetAddressList() {
       if (elConfirmBtn) elConfirmBtn.textContent = "Заказать здесь";
       renderInlinePickupList();
     }
-    openCartSheetCtx?.subscription?.guideAddress({pickup:nextMode==="pickup",add:addressNewBtn,
-      rows:nextMode==="pickup"?pickupInlineList:addressList,confirm:addressListConfirmBtn});
     updateDesktopAddressModalTitle(nextMode);
   }
 
@@ -21290,7 +21281,6 @@ function renderSheetAddressList() {
       enabled: !!pendingPickupStoreSelection,
       handler: confirmSelectedPickupStore,
     });
-    openCartSheetCtx?.subscription?.queuePlanGuide();
   }
 
   // events
@@ -28418,7 +28408,7 @@ function renderSheetAddressList() {
           scroller.scrollTop=0;
         };
         home.onclick=goHome;
-        prepareCatalogOrderGuide(receiptDestination);
+        void window.updateActiveOrdersBadge?.({force:true});
       };
       if(receipt)root.showCheckoutReceipt(order);
       if (ordersOnly && window.history.state?.shopOrderProducts) setOrderProductsVisible(true);
@@ -33645,7 +33635,7 @@ function setBottomNavActive(tab) {
     overlay.classList.toggle("hidden",!message);
     overlay.querySelector(".shop-checkout-sending-text").textContent=message || "Подождите, отправляем заказ...";
   };
-  window.setupPlanPayment = async function(step,options,submit,quote,subscription,complete,current,guidePayment,summary) {
+  window.setupPlanPayment = async function(step,options,submit,quote,subscription,complete,current,summary) {
     const cfg=window.getShopOrderConfigSnapshot?.() || await getOrderConfig();
     if (!current()) return;
     const section=createCheckoutCardSection("Способ оплаты");
@@ -33659,7 +33649,7 @@ function setBottomNavActive(tab) {
     const sheet=createCheckoutSelectionSheet({container:step,pageView:true,onOpenState:()=>{},
       historyState:{...window.history.state,shopCheckoutSelection:true}});
     let dismissPaymentAttention=null;
-    step.dispose=()=>{dismissPaymentAttention?.({immediate:true});sheet.destroy();guidePayment(null);};
+    step.dispose=()=>{dismissPaymentAttention?.({immediate:true});sheet.destroy();};
     function update(next,selecting=false) {
       quote=next;
       if (!selecting && selected==="cash") {
@@ -33707,7 +33697,6 @@ function setBottomNavActive(tab) {
     }
     update(quote);
     submit.disabled=false;
-    guidePayment({step,grid,submit,amount:quote.total});
     submit.onclick=async()=>{
       if(step.inert || busy || done || !current()) return;
       if(!selected) {
