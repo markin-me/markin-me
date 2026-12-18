@@ -31359,17 +31359,18 @@ html.shop-ios-standalone body.page-shop:has(> #shopBonusProgramPage[data-bonus-p
   background:var(--color-surface);pointer-events:auto;
 }
 #shopBonusProgramPage[data-bonus-program-screen="my-subscription"].subscription-scrolled h1{opacity:1}
-#shopBonusProgramPage .purchased-header-button{
-  grid-area:1/3;align-self:center;justify-self:end;width:44px;height:44px;min-width:0;padding:0;
-  border:0;background:none;opacity:0;visibility:hidden;pointer-events:none;cursor:pointer
+#shopBonusProgramPage .purchased-header-actions:not([hidden]){
+  grid-area:1/3;display:flex;justify-self:end;align-items:center;gap:6px;pointer-events:auto
 }
-#shopBonusProgramPage .purchased-header-button .shop-bonus-site-menu-icon{width:44px;height:44px;font-size:20px}
+#shopBonusProgramPage .purchased-header-actions button{
+  display:grid;place-items:center;align-content:center;flex:0 0 44px;width:44px;height:44px;min-width:0;padding:0;border:0;border-radius:50%;
+  background:var(--color-surface);color:var(--color-text);cursor:pointer;font-size:19px
+}
+#shopBonusProgramPage .purchased-header-actions .purchased-header-button{background:transparent}
+#shopBonusProgramPage .purchased-header-button .shop-bonus-site-menu-icon{width:44px;height:44px;border-radius:50%;font-size:20px}
 #shopBonusProgramPage .purchased-header-button svg{width:23px;height:23px}
-#shopBonusProgramPage.subscription-scrolled .purchased-header-button:not([hidden]){
-  opacity:1;visibility:visible;pointer-events:auto
-}
-@media(prefers-reduced-motion:no-preference){
-  #shopBonusProgramPage .purchased-header-button{transition:opacity .2s,visibility .2s}
+@media(max-width:380px){
+  #shopBonusProgramPage[data-bonus-program-screen="my-subscription"] h1{font-size:15px}
 }
 @media(prefers-reduced-motion:no-preference){
   #shopBonusProgramPage[data-bonus-program-screen="my-subscription"] :is(.shop-bonus-program-page-header,h1){transition:opacity .2s,background-color .2s}
@@ -31398,6 +31399,22 @@ html.shop-ios-standalone body.page-shop:has(> #shopBonusProgramPage[data-bonus-p
 .subscription-backdrop{
   position:sticky;
   top:0;
+}
+.subscription-backdrop .plan-help:not([hidden]){
+  position:absolute;left:calc(12px + env(safe-area-inset-left,0px));bottom:38px;
+  display:flex;align-items:center;width:max-content;height:36px;padding:0 14px 0 0;box-sizing:border-box;border:0;border-radius:999px;
+  color:#fff;background:#101c20b8;backdrop-filter:blur(8px);font:inherit;font-size:13px;font-weight:700;cursor:pointer
+}
+.subscription-backdrop .plan-help i{width:36px;flex:none;text-align:center;font-size:16px}
+.subscription-backdrop .plan-help span{flex:none;white-space:nowrap}
+@media(prefers-reduced-motion:no-preference){
+  .subscription-backdrop .plan-help:not([hidden]){animation:subscription-help-expand .5s ease-out .4s backwards}
+  .subscription-backdrop .plan-help:not([hidden]) span{animation:subscription-help-text .35s ease-out .5s backwards}
+  @keyframes subscription-help-expand{
+    from{clip-path:inset(0 calc(100% - 36px) 0 0 round 18px)}
+    to{clip-path:inset(0 round 18px)}
+  }
+  @keyframes subscription-help-text{from{opacity:0}to{opacity:1}}
 }
 .subscription-backdrop > picture:not([hidden]){
   pointer-events:none;
@@ -31593,55 +31610,15 @@ body.shop-plan-address-active #shopBonusProgramPage[data-bonus-program-screen="m
 .plan-summary .shop-order-summary-total-row{border-top:1px dashed var(--color-border);padding-top:14px;font-weight:850;font-size:19px}
 .plan-summary .plan-saving{color:#307909}
 .plan-summary .shop-checkout-bonus-row .shop-order-summary-value{color:var(--color-primary)}
-.subscription-backdrop:has(>.purchased-plans:not([hidden])){
-  display:grid;grid-template-columns:minmax(0,1fr);background:#263d27
-}
-.subscription-backdrop > picture:not([hidden]):has(+.purchased-plans:not([hidden])){
-  grid-area:1/1;align-self:start;width:100%
-}
-.purchased-plans:not([hidden])::before{
-  content:"";position:absolute;inset:calc(44px + env(safe-area-inset-top,0px)) 0 0;z-index:-1;pointer-events:none;
-  background:linear-gradient(#07140870,#07140899);
-  -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
-  -webkit-mask-image:linear-gradient(transparent,#000 46%);mask-image:linear-gradient(transparent,#000 46%)
-}
-.purchased-plans:not([hidden]){
-  position:relative;z-index:1;grid-area:1/1;align-self:end;min-width:0;
-  padding:calc(68px + env(safe-area-inset-top,0px)) 0 44px
-}
-.purchased-title{
-  display:flex;align-items:center;gap:9px;margin:0 16px 8px;padding:6px 0;background:none;border:0;
-  color:white;font:inherit;font-size:clamp(19px,3vw,24px);font-weight:800;cursor:pointer
-}
-.purchased-title b{background:white;color:#264319;font-size:14px;border-radius:20px;padding:3px 9px}
-.purchased-title i{font-size:13px}
-.purchased-dates{
-  position:relative;display:flex;gap:9px;overflow-x:auto;overscroll-behavior-x:contain;
-  padding:5px 16px;scroll-padding-inline:16px
-}
-.purchased-dates button{
-  display:flex;flex-direction:column;align-items:center;flex:none;gap:8px;
-  width:74px;border:0;padding:0;background:transparent;cursor:pointer;font:inherit;font-size:12px;line-height:1.1
-}
-.purchased-dates button>strong{color:white;white-space:nowrap;text-shadow:0 1px 4px #000a}
 .purchased-face{
   position:relative;display:flex;align-items:center;gap:10px;overflow:hidden;
   box-sizing:border-box;width:100%;height:108px;border-radius:17px;padding:7px 7px 9px
 }
 .purchased-face{background:#fff;color:#1f2937}
-.purchased-dates .paid{--payment-color:#28720c}
-.purchased-dates .unpaid{--payment-color:#ae5000}
-.purchased-dates button[aria-current]{width:min(292px,100%)}
-[aria-current]>.purchased-face{outline:2px solid white;outline-offset:2px}
-.purchased-preview{display:grid;flex:0 0 60px;justify-items:center;gap:4px}
-.purchased-preview svg{width:17px;height:17px}
-.purchased-preview small,.purchased-delivery small{display:flex;align-items:center;gap:4px;font:inherit}
-.purchased-preview small::before,.purchased-delivery small::before{
-  content:"";width:6px;height:6px;border-radius:50%;background:var(--payment-color)
-}
-[aria-current]>.purchased-face .purchased-preview{flex-basis:84px}
-[aria-current]>.purchased-face .purchased-preview :is(img,i){width:84px;height:84px}
-[aria-current]>.purchased-face .purchased-preview small{display:none}
+.purchased-face.paid{--payment-color:#28720c}
+.purchased-face.unpaid{--payment-color:#ae5000}
+.purchased-delivery small{display:flex;align-items:center;gap:4px}
+.purchased-delivery small::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
 .purchased-delivery{display:grid;gap:3px;min-width:0;text-align:left;padding-right:18px;line-height:1.2}
 .purchased-delivery small{color:var(--payment-color);font-weight:700}
 .purchased-delivery b{display:flex;align-items:center;gap:5px;font-size:14px}
@@ -31649,19 +31626,11 @@ body.shop-plan-address-active #shopBonusProgramPage[data-bonus-program-screen="m
 .purchased-delivery>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 .purchased-delivery::after{content:"›";position:absolute;right:10px;top:50%;transform:translateY(-50%);font-size:22px}
 @media(prefers-reduced-motion:no-preference){
-  .purchased-dates button{transition:width .2s ease}
   .purchased-delivery{animation:purchased-info-in .2s ease}
   @keyframes purchased-info-in{from{opacity:0;transform:translateX(-6px)}}
 }
-.purchased-dates strong{font-size:15px;font-weight:800}
-.purchased-dates :is(img,i),.purchased-day button>:is(img,i:first-child),.purchased-plan-title :is(img,i){
-  width:54px;aspect-ratio:1;object-fit:cover;border-radius:12px;display:grid;place-items:center
-}
-.purchased-dates button.done>.purchased-face::after{
-  content:"✓";position:absolute;left:46px;top:4px;border:2px solid white;border-radius:50%;
-  background:#38830f;color:white;width:20px;height:20px;display:grid;place-items:center;font-weight:800
-}
-.purchased-dates button.done[aria-current]>.purchased-face::after{left:71px}
+.purchased-face>:is(img,i),.purchased-plan-title :is(img,i){width:54px;aspect-ratio:1;object-fit:cover;border-radius:12px;display:grid;place-items:center}
+.purchased-face>:is(img,i){width:84px;flex:none}
 .subscription-plan-step.purchased-details{padding:calc(80px + env(safe-area-inset-top,0px)) 14px 24px;gap:12px}
 .shop-product-immersive:has(.purchased-details)>:is(.shop-details-page-header,.app-modal-header){
   background:var(--color-surface);--product-header-progress:1
@@ -31712,18 +31681,61 @@ body.page-shop:is(.shop-orders-page-active,.shop-details-page-active) #shopBonus
 .purchased-marker:has(b:nth-child(3)) b{min-width:17px;padding:0 1px;font-size:9px}
 .purchased-marker:has(b:nth-child(3)) svg{width:10px}
 .subscription-calendar [role=tab]:has(.purchased-marker){padding-top:20px}
-.purchased-day{display:grid;gap:2px;margin:0 0 16px;border-radius:18px;background:var(--color-surface-2);padding:4px}
-.purchased-day button{
-  display:flex;align-items:center;text-align:left;gap:10px;cursor:pointer;font:inherit;color:var(--color-text);
-  background:none;border:1px solid transparent;border-radius:14px;padding:9px;min-width:0
+.purchased-day{position:relative;display:grid;align-content:start;gap:8px;min-width:0;text-align:left}
+.purchased-day .purchased-face{border:1px solid var(--color-border);cursor:pointer;font:inherit;font-size:13px;text-align:left;min-width:0}
+.purchased-day .purchased-face[aria-current=true]{border-color:#79aa56}
+.purchased-day .purchased-delivery strong{font-size:16px}
+.purchased-details h2{font-size:18px;margin:10px 0 4px;text-align:left}
+.day-tabs{display:none}
+.meal-sheet>[role=tabpanel]{--menu-height:clamp(384px,39vw,396px);min-height:var(--menu-height)}
+.day-menu{display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-width:0;height:var(--menu-height)}
+.subscription-calendar-panel .day-menu .meal-products{
+  min-height:0;max-height:244px;grid-template-rows:minmax(0,1fr);align-self:stretch;overflow-y:hidden
 }
-.purchased-day button[aria-current=true]{background:var(--color-surface);border-color:#79aa5655}
-.purchased-day button>:is(img,i:first-child){width:40px;flex:none}
-.purchased-day button span{font-size:13px;color:var(--color-text-muted);overflow-wrap:anywhere}
-.purchased-day button strong{display:block;margin-bottom:3px;color:var(--color-text);font-size:15px}
-.purchased-day button i:last-child{margin-left:auto;font-size:13px}
-.purchased-day .fa-check{color:#418305}
-@media(min-width:769px){.purchased-day{margin-right:92px}}
+.subscription-calendar-panel .day-menu .shop-combo-picker-row{
+  --meal-photo-height:140px;
+  grid-template-rows:var(--meal-photo-height) 94px;min-height:0;box-sizing:border-box
+}
+.subscription-calendar-panel .day-menu .shop-combo-picker-row > picture,
+.subscription-calendar-panel .day-menu .shop-combo-picker-row img.cart-thumb{
+  grid-area:1/1;display:block;align-self:start;min-width:0;min-height:0;
+  width:100%;height:var(--meal-photo-height);aspect-ratio:auto;object-fit:contain;object-position:center
+}
+.subscription-calendar-panel .day-menu .meal-products .shop-combo-picker-mid{
+  min-height:0;box-sizing:border-box;padding:4px 4px 10px;gap:2px
+}
+.split-day{display:grid;grid-template-columns:minmax(285px,34%) minmax(0,1fr);gap:var(--meal-pad)}
+.split-day .purchased-day{gap:6px}
+.split-day .purchased-day h2{margin:6px 0 8px}
+.split-day .purchased-face{height:105px}
+.split-day .purchased-day:has(.all-day-orders) .purchased-face{height:94px}
+.split-day .purchased-face>:is(img,i){width:74px}
+.all-day-orders{border:0;border-radius:24px;background:#eef8df;color:#28580d;font:inherit;font-weight:750;height:38px;cursor:pointer}
+@media(max-width:768px){
+  .meal-sheet>[role=tabpanel]{--menu-height:374px}
+  .split-day{grid-template-columns:minmax(0,1fr);grid-template-rows:46px auto;gap:0}
+  .day-tabs{display:flex;justify-content:space-evenly;gap:6px;align-items:start}
+  .day-tabs button{display:flex;align-items:center;gap:5px;border:0;border-bottom:3px solid transparent;padding:8px 0;background:none;color:var(--color-text-muted);font:inherit;font-size:clamp(13px,3.8vw,16px);font-weight:800;cursor:pointer}
+  .day-tabs svg{width:16px;height:16px;flex:none}
+  .day-tabs button{white-space:nowrap}
+  @media(max-width:350px){.day-tabs svg{display:none}}
+  .day-tabs [aria-pressed=true]{border-color:var(--color-primary);color:var(--color-primary)}
+  .split-day :is(.purchased-day,.day-menu){grid-area:2/1}
+  .split-day .day-menu{height:calc(var(--menu-height) - 46px);grid-template-rows:minmax(0,1fr) auto}
+  .split-day :is(.purchased-day,.day-menu) h2{display:none}
+  .split-day:not(.show-menu) .day-menu,.split-day.show-menu .purchased-day{visibility:hidden;pointer-events:none}
+  .split-day .purchased-face{height:105px}
+  .split-day .purchased-day:has(.all-day-orders) .purchased-face{height:90px;padding-block:4px}
+  .split-day .purchased-day:has(.all-day-orders) .purchased-delivery{gap:1px}
+  .purchased-day .purchased-face>:is(img,i){width:clamp(52px,17vw,80px);height:auto;aspect-ratio:1}
+}
+
+.plan-receipt>section{display:grid;justify-items:center;gap:12px;text-align:center;margin:auto 16px;padding:24px 0}
+.plan-receipt>section>i{color:#397d10;font-size:44px}
+.plan-receipt>section>img{width:100px;aspect-ratio:1;object-fit:cover;border-radius:22px}
+.plan-receipt>section :is(h2,h3,h4,p){margin:0}
+.plan-receipt>section strong{background:#eef8df;color:#28580d;border-radius:18px;padding:14px}
+.plan-receipt>footer button{white-space:normal}
 .subscription-plan-step.plan-checkout{background:var(--color-bg,#fff)}
 .subscription-plan-step.plan-checkout .plan-options{gap:18px}
 .plan-checkout summary{cursor:pointer;font-weight:700}
@@ -31812,12 +31824,12 @@ body.page-shop .subscription-plan-step .shop-category-subcategory-row{display:bl
 .subscription-calendar-panel{
   min-height:100dvh;
   box-sizing:border-box;
-  --meal-gap:clamp(6px,1vw,12px);
+  --meal-gap:8px;
   --meal-pad:clamp(10px,2.3vw,24px);
   --meal-tab:max(98px,calc((100% - 6 * var(--meal-gap)) / 7));
   position:relative;
   background:var(--color-surface-2);
-  padding:8px 8px calc(8px + env(safe-area-inset-bottom,0px));
+  padding:var(--meal-gap) var(--meal-gap) calc(var(--meal-gap) + env(safe-area-inset-bottom,0px));
   border-radius:30px 30px 0 0;
   overflow:clip;
 }
@@ -31843,7 +31855,7 @@ body.page-shop .subscription-plan-step .shop-category-subcategory-row{display:bl
   padding:0;
   border:0;
   border-radius:30px;
-  margin:0 0 12px;
+  margin:0 0 var(--meal-gap);
   color:var(--color-text);
   font:inherit;
   font-weight:600;
@@ -31852,6 +31864,8 @@ body.page-shop .subscription-plan-step .shop-category-subcategory-row{display:bl
   cursor:pointer;
   outline-offset:-3px;
 }
+.subscription-calendar [role=tab]:focus:not(:focus-visible){outline:none}
+.subscription-calendar [role=tab]:focus-visible{outline:2px solid var(--color-primary);outline-offset:-3px}
 .subscription-calendar [role=tab]:disabled{opacity:.45;cursor:default}
 .subscription-calendar strong{font-size:clamp(22px,3vw,30px);line-height:1.1}
 .subscription-calendar small{
@@ -31906,9 +31920,6 @@ body.page-shop .subscription-plan-step .shop-category-subcategory-row{display:bl
   border-radius:30px;
   min-width:0;
 }
-.meal-sheet{transition:border-radius .24s}
-.meal-sheet.at-left{border-top-left-radius:0}
-.meal-sheet.at-right{border-top-right-radius:0}
 .meal-plan-section{min-width:0;margin:20px 0 8px}
 .subscription-calendar-panel h2{
   margin:6px 0 18px;
@@ -31917,8 +31928,13 @@ body.page-shop .subscription-plan-step .shop-category-subcategory-row{display:bl
   line-height:1.3;
 }
 .meal-sheet h2 i{margin-right:6px;color:var(--color-primary)}
-.meal-arrows{position:absolute;right:var(--meal-pad);top:var(--meal-pad);display:flex;gap:8px;z-index:1}
+.meal-day-navigation{position:relative}
+@media(min-width:769px){
+  .meal-day-navigation{padding-inline:44px}
+}
+.meal-arrows{position:absolute;inset:0;display:flex;align-items:center;justify-content:space-between;pointer-events:none;z-index:1}
 .meal-arrows button{
+  pointer-events:auto;box-shadow:0 3px 12px #18212c30;
   width:36px;height:36px;border:none;border-radius:50%;
   color:var(--color-text);background:var(--color-surface-2);cursor:pointer;
 }
@@ -31977,7 +31993,7 @@ body.page-shop .meal-plans.shop-products-grid .sp-card .sp-bottom{align-items:ce
 .plan-delivery-marker img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .meal-cost{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:16px;gap:8px;container-type:inline-size}
 .meal-cost:not(:has(div)){display:block}
-.meal-cost>div{min-height:76px;border-radius:30px;font-size:clamp(12px,3.7cqw,17px);text-align:center}
+.meal-cost>div{min-height:60px;border-radius:999px;font-size:clamp(12px,3.7cqw,17px);text-align:center}
 .meal-regular,.meal-offer-open{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px}
 .meal-regular{background:var(--color-surface-2);color:var(--color-text-muted)}
 .meal-regular:only-child{grid-column:1/-1}
@@ -31987,25 +32003,26 @@ body.page-shop .meal-plans.shop-products-grid .sp-card .sp-bottom{align-items:ce
 .meal-offer-open:hover{background:#438d0b0c}
 .meal-offer-open span{display:flex;align-items:center;justify-content:center;gap:clamp(4px,1.2cqw,10px);flex-wrap:wrap}
 .meal-offer-open :is(svg,img){width:1.23em;height:1.23em}
-.meal-offer-open strong{padding:4px 8px;border-radius:999px;color:white;background:#34810e;font-size:.87em}
+.meal-offer-open strong{position:absolute;top:0;right:10px;transform:translateY(-50%);padding:3px 8px;border-radius:999px;color:white;background:#34810e;font-size:.87em;white-space:nowrap}
 .meal-offer-open s{font-weight:500;opacity:.7}
 .meal-regular b,.meal-offer-open b{font-size:clamp(17px,5.2cqw,25px);font-weight:850;line-height:1.12;white-space:nowrap}
-.meal-offer>.meal-offer-info{position:absolute;right:4px;top:3px;display:grid;place-items:center;width:36px;height:36px;border-radius:50%}
-.meal-offer-info svg{width:20px;height:20px}
-.meal-offer-info:hover{background:#438d0b18}
-.meal-offer-details{width:min(320px,calc(100vw - 16px));border-radius:30px;padding:20px;font-size:14px;text-align:left}
-.meal-offer-details:popover-open{display:grid;gap:10px}
+.meal-offer-details{border-radius:22px;padding:16px;font-size:14px;text-align:left;overscroll-behavior:contain}
+.meal-offer-details:popover-open{
+  display:flex;flex-direction:column;justify-content:flex-start;gap:8px;
+  height:max-content;min-height:0;max-height:var(--offer-room);
+}
+.meal-offer-details:popover-open>*{flex:none}
+.meal-offer-details[data-below]:popover-open{max-height:calc(var(--offer-room) - env(safe-area-inset-bottom,0px))}
+.meal-offer-details .meal-offer-close{position:absolute;right:10px;top:10px;display:grid;place-items:center;border:none;background:var(--color-surface-2);color:inherit;border-radius:50%;width:32px;height:32px;font-size:21px;cursor:pointer}
+.meal-offer-details :is(small,strong){padding-right:32px}
 .meal-offer-details small,.meal-offer-details p{margin:0;color:var(--color-text-muted);line-height:1.4}
 .meal-offer-details>strong{font-size:19px;line-height:1.2;overflow-wrap:anywhere}
 .meal-offer-details>div{display:flex;justify-content:space-between;gap:6px}
 .meal-offer-details .meal-saving{color:#307909}
 .meal-offer-details>div:last-of-type{border-top:1px dashed var(--color-border);padding-top:10px;font-weight:800}
-.meal-offer-details .plan-enroll{min-height:44px;font-size:14px}
+.meal-offer-details .plan-enroll{height:44px;min-height:44px;font-size:14px}
 @container (max-width:520px){
   .meal-offer-open s{display:none}
-  .meal-offer-open span:first-child{padding-right:21px}
-  .meal-offer>.meal-offer-info{right:1px;top:6px;width:32px;height:32px}
-  .meal-offer-info svg{width:17px;height:17px}
 }
 @media(max-width:768px){
   .meal-arrows{display:none}

@@ -33410,7 +33410,13 @@ function setBottomNavActive(tab) {
     return true;
   };
 
-  window.setupPlanPayment = async function(step,options,submit,quote,subscription,complete,current,guidePayment) {
+  window.subscriptionSending=message=>{
+    const overlay=ensureCheckoutSendingOverlay();
+    overlay.classList.toggle("is-payment-loading",!!message);
+    overlay.classList.toggle("hidden",!message);
+    overlay.querySelector(".shop-checkout-sending-text").textContent=message || "Подождите, отправляем заказ...";
+  };
+  window.setupPlanPayment = async function(step,options,submit,quote,subscription,complete,current,guidePayment,summary) {
     const cfg=window.getShopOrderConfigSnapshot?.() || await getOrderConfig();
     if (!current()) return;
     const section=createCheckoutCardSection("Способ оплаты");
@@ -33479,15 +33485,14 @@ function setBottomNavActive(tab) {
       options.inert=true;
       const payload={subscription:{...subscription,total:quote.total,redeemed:quote.redeem},payment_code:selected,change_from:change};
       try {
-        const result=await window.submitShopOrder(payload);
+        const {result}=await window.submitSubscription(payload,summary);
         if(!result?.data?.id) throw new Error(result?.error || "Не удалось оформить подписку");
         done=true;
-        await complete(result);
-        submit.textContent="Подписка оформлена";
-        note.textContent=selected==="online" && quote.total?"Ожидаем подтверждения оплаты":note.textContent;
-        if(quote.total && selected==='online' && !await finishShopOnlineOrder(result,payload)) note.textContent="Подписка оплачена";
+        await complete(result,payload);
+        if(quote.total && selected==='online')await finishShopOnlineOrder(result,payload);
       } catch(e) {
-        error.textContent=done?"Проверьте оплату в разделе заказов":e.message;
+        if(done)showToast("Проверьте оплату в разделе заказов");
+        else error.textContent=e.message;
         console.error("Subscription submission",e);
       } finally {busy=false;options.inert=done;submit.disabled=done;}
     };

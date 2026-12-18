@@ -414,6 +414,8 @@
       productHost=null;
     };
     const restore=()=>{
+      const child=productHost?.firstElementChild;
+      if(child?.onCompletedBack)return child.onCompletedBack();
       generation++;
       cleanupProduct();
       container.replaceChildren(collection);

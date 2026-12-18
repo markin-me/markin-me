@@ -376,6 +376,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
   let abandonedCleanup=null;
   router.setAbandonedCleanup=work=>{abandonedCleanup=work;};
   router.startPaymentReleaseWorker=()=>{
+    startSubscriptionRecovery();
     if(releaseWorkerStarted || process.env.PAYMENT_ORDER_RELEASE_WORKER_ENABLED!=='1')return;
     releaseWorkerStarted=true;
     const tick=async()=>{
@@ -708,7 +709,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
 
   async function findOrderSubmission(tenantId, scopeStoreId, submissionId) {
     const [rows] = await db.query(
-      `SELECT id, public_id, submission_fingerprint,tenant_id,store_id,submission_scope_store_id,submission_id,customer_id,guest_session_hash
+      `SELECT id, public_id, submission_fingerprint,tenant_id,store_id,submission_scope_store_id,submission_id,customer_id,guest_session_hash,subscription_id,total_price,online_payment_required
        FROM order_orders
        WHERE tenant_id=? AND submission_scope_store_id=? AND submission_id=?
        LIMIT 1`,
@@ -14003,6 +14004,103 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     };
   }
 
+  const submissionWhere='tenant_id=? AND store_id=? AND submission_id=?';
+  const queuedSubscription={ok:true,queued:true};
+  async function subscriptionResult(order){
+    const result={ok:true,idempotent_replay:true,data:{id:Number(order.id),public_id:order.public_id,
+      subscription_id:Number(order.subscription_id),total_price:Number(order.total_price)}};
+    if(Number(order.online_payment_required)===1){
+      result.paymentAccessToken=order.submission_id;
+      try{
+        result.payment=await onlinePayments.state(await onlinePayments.load(order.tenant_id,order.public_id));
+      }catch(error){
+        console.error("Subscription payment status",order.id,error.code || error.message);
+        result.payment={status:"pending",action:null};
+      }
+    }
+    return result;
+  }
+  router.get("/orders/subscription-status",async(req,res)=>{
+    res.set("Cache-Control","no-store");
+    try{
+      const tenant=helpers.getTenantId(req),store=helpers.getStoreId(req);
+      const id=str(req.headers["idempotency-key"]);
+      const customer=await getCustomerByToken(tenant,str(req.headers["x-customer-token"]));
+      if(!customer)return res.status(401).json({ok:false,error:"UNAUTHORIZED"});
+      const [[job]]=await db.query(`SELECT failure_status,failure_message FROM subscription_submission_queue
+        WHERE ${submissionWhere} AND customer_id=?`,[tenant,store,id,customer.id]);
+      if(job?.failure_status)return res.status(job.failure_status).json({ok:false,error:job.failure_message});
+      if(job)return res.status(202).json(queuedSubscription);
+      const order=await findOrderSubmission(tenant,store,id);
+      if(!order?.subscription_id || Number(order.customer_id)!==Number(customer.id))return res.json({ok:true,missing:true});
+      return res.json(await subscriptionResult(order));
+    }catch(error){
+      console.error("Subscription status",error);
+      return res.status(500).json({ok:false,error:"SUBSCRIPTION_STATUS_FAILED"});
+    }
+  });
+  let subscriptionRecoveryStarted=false;
+  function startSubscriptionRecovery(){
+    if(subscriptionRecoveryStarted)return;
+    subscriptionRecoveryStarted=true;
+    const tick=async()=>{
+      try {
+        const [jobs]=await db.query(`SELECT * FROM subscription_submission_queue
+          WHERE next_attempt<=UTC_TIMESTAMP(6) ORDER BY next_attempt LIMIT 8`);
+        for(const job of jobs) await processSubscription(job);
+      } catch(error){console.error('Subscription recovery',error.code || error.message);}
+      finally {setTimeout(tick,5000).unref();}
+    };
+    void tick();
+  }
+  async function processSubscription(job){
+    const {tenant_id:tenant,store_id:store,submission_id:id}=job;
+    const key=[tenant,store,id];
+    const [claim]=await db.query(`UPDATE subscription_submission_queue SET attempts=attempts+1,
+      next_attempt=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 120 SECOND)
+      WHERE ${submissionWhere} AND attempts=? AND next_attempt<=UTC_TIMESTAMP(6)`,[...key,job.attempts]);
+    if(!claim.affectedRows)return {status:202,body:queuedSubscription};
+    const attempt=Number(job.attempts)+1;
+    let status=200,body;
+    const res={status(code){status=code;return this;},json(value){body=value;}};
+    try {
+      if(await findOrderSubmission(tenant,store,id)){
+        await db.query(`DELETE FROM subscription_submission_queue WHERE ${submissionWhere}`,key);
+        return {status:202,body:queuedSubscription};
+      }
+      const [[customer]]=await db.query('SELECT id,name,phone FROM cust_customers WHERE tenant_id=? AND id=? AND is_active=1',[tenant,job.customer_id]);
+      if(customer)customer.auth_strength=Number(job.strong_auth)?'strong':'weak';
+      const req={headers:{'x-tenant-id':String(tenant),'x-store-id':String(store)},query:{},
+        body:typeof job.payload==='string'?JSON.parse(job.payload):job.payload};
+      await subscriptionCheckout(req,res,customer,id,job.fingerprint);
+      if(status===200 && body?.ok)return {status,body};
+      if(status>=400 && status<500 && ![408,429].includes(status)){
+        await db.query(`UPDATE subscription_submission_queue SET next_attempt=NULL,payload=NULL,
+          failure_status=?,failure_message=? WHERE ${submissionWhere} AND attempts=?`,[status,body.error,...key,attempt]);
+        return {status,body};
+      }
+    } catch(error){console.error('Subscription processing',id,error.code || error.message);}
+    await db.query(`UPDATE subscription_submission_queue SET next_attempt=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL ? SECOND)
+      WHERE ${submissionWhere} AND attempts=?`,[Math.min(60,2**Math.min(attempt,6)),...key,attempt]);
+    return {status:202,body:queuedSubscription};
+  }
+  async function enqueueSubscription(req,res,customer,id,fingerprint){
+    if(!customer?.id || !customer.phone)return res.status(401).json({ok:false,error:'Для оформления войдите по номеру телефона'});
+    const key=[helpers.getTenantId(req),helpers.getStoreId(req),id];
+    const {subscription,payment_code,change_from}=req.body;
+    await db.query(`INSERT INTO subscription_submission_queue
+      (tenant_id,store_id,submission_id,customer_id,strong_auth,fingerprint,payload,next_attempt,created_at)
+      VALUES (?,?,?,?,?,?,?,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE submission_id=submission_id`,
+      [...key,customer.id,customer.auth_strength==='strong'?1:0,fingerprint,JSON.stringify({subscription,payment_code,change_from})]);
+    const [[job]]=await db.query(`SELECT * FROM subscription_submission_queue WHERE ${submissionWhere}`,key);
+    if(!job)return res.status(202).json(queuedSubscription);
+    if(Number(job.customer_id)!==Number(customer.id) || job.fingerprint!==fingerprint)
+      return res.status(409).json({ok:false,error:'IDEMPOTENCY_PAYLOAD_MISMATCH'});
+    if(job.failure_status)return res.status(job.failure_status).json({ok:false,error:job.failure_message});
+    const result=await processSubscription(job);
+    return res.status(result.status).json(result.body);
+  }
+
   async function subscriptionCheckout(req,res,customer,submissionId=null,fingerprint=null) {
     const tenantId=helpers.getTenantId(req),storeId=helpers.getStoreId(req);
     const input=req.body.subscription,days=input?.days;
@@ -14012,7 +14110,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     const money=n=>Math.round(n*100)/100;
     const {workTime,subscriptionEvent,paySubscription}=require('../helpers/orderFulfillment');
     try {
-      check(Array.isArray(days) && days.length,'Выберите дни доставки');
+      check(Array.isArray(days) && days.length && days.every(day=>day && typeof day==="object"),'Выберите дни доставки');
       const [[plan]]=await db.query(`SELECT p.*,m.revision schedule,m.intervals_json,m.menus_json
         FROM mkt_subscription_plans p JOIN mkt_subscription_menus m ON m.tenant_id=p.tenant_id AND m.store_id=p.store_id
         JOIN ten_stores s ON s.id=p.store_id AND s.tenant_id=p.tenant_id AND s.is_active=1
@@ -14066,7 +14164,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           check(menu && (settings.menu_id==='active'||menu.id===settings.menu_id),'Меню изменилось');
           source=subscriptionDay(menu,day.date)?.items;
         } else if (!custom) source=ready.filter(item=>Number(item.day_index||item.day||1)===i+1);
-        check(Array.isArray(source) && source.length,'Проверьте состав каждого дня');
+        check(Array.isArray(source) && source.length && source.every(item=>item && typeof item==="object"),'Проверьте состав каждого дня');
         const items=[];
         for (const item of source) {
           const product_id=Number(item.product_id||item.id),qty=Number(item.qty??1);
@@ -14198,6 +14296,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         await subscriptionEvent(conn,sub,'subscription_created',{amount:total,days:days.length});
         if (!total) await paySubscription(conn,first,router.settleSubscriptionBonus);
         if(!online)stockChanges=await activateSubscriptionOrders(conn,first);
+        await conn.query(`DELETE FROM subscription_submission_queue WHERE ${submissionWhere}`,[tenantId,storeId,submissionId]);
         await conn.commit();
       } catch(error) {await conn.rollback();throw error;} finally {conn.release();}
       if(stockChanges.length)void publishStockChanged(tenantId,storeId,{source:'subscription',order_id:first.id,product_ids:stockChanges}).catch(console.error);
@@ -14229,7 +14328,9 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         FROM mkt_customer_subscriptions b JOIN ten_stores t ON t.tenant_id=b.tenant_id AND t.id=b.store_id
         WHERE b.tenant_id=? AND b.store_id=? AND b.customer_id=?
         AND ${visiblePlans} ORDER BY b.id DESC`,scope);
-      const revision=crypto.createHash('sha256').update(JSON.stringify(versions)).digest('hex');
+      const hasHistory=versions.length>0 || !!(await db.query(`SELECT 1 FROM mkt_customer_subscriptions
+        WHERE tenant_id=? AND store_id=? AND customer_id=? LIMIT 1`,scope))[0].length;
+      const revision=crypto.createHash('sha256').update(JSON.stringify([hasHistory,versions])).digest('hex');
       if(req.query.revision===revision)return res.json({ok:true,unchanged:true,revision});
       const [rows]=await db.query(`SELECT b.id,b.plan_title_snapshot title,b.delivery_total total,b.delivery_completed done,b.status,b.payment_status,
         JSON_UNQUOTE(JSON_EXTRACT(b.purchase_json,'$.settings.photos[0]')) photo,
@@ -14237,7 +14338,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         d.sequence_no day_number,d.order_id,IF(o.pickup_store_id,ps.address,d.address_snapshot) address,d.status delivery_status,
         DATE_FORMAT(d.scheduled_at,'%Y-%m-%d') delivery_date,DATE_FORMAT(d.scheduled_at,'%H:%i') slot_start,
         TIME_FORMAT(d.slot_end,'%H:%i') slot_end,o.pickup_store_id,o.public_id,s.customer_progress_title,s.title status_title,
-        IF(d.sequence_no=1,o.public_id,NULL) payment_public_id,d.items_json
+        IF(d.sequence_no=1,o.public_id,NULL) payment_public_id,d.items_json,d.subtotal
         FROM mkt_customer_subscriptions b JOIN mkt_subscription_deliveries d
         ON d.tenant_id=b.tenant_id AND d.store_id=b.store_id AND d.subscription_id=b.id
         JOIN order_orders o ON o.id=d.order_id AND o.tenant_id=b.tenant_id AND o.store_id=b.store_id AND o.customer_id=b.customer_id
@@ -14252,9 +14353,17 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         groups.get(r.id).days.push({date:r.delivery_date,number:r.day_number,order:r.order_id,
           place:r.pickup_store_id?'pickup':r.place||'address',address:r.address,from:r.slot_start,to:r.slot_end,
           completed:r.delivery_status==='completed',status:r.customer_progress_title||r.status_title,
-          items:safeJsonArray(r.items_json).map(item=>({name:item.name||item.title,qty:item.qty}))});
+          subtotal:r.subtotal,items:safeJsonArray(r.items_json).map(item=>({id:item.product_id||item.id,name:item.name||item.title,
+            title:item.name||item.title,qty:item.qty,price:item.price,photo:item.photo||item.photos?.[0],variant_label:item.variant_label}))});
       }
-      res.json({ok:true,data:[...groups.values()],revision});
+      const data=[...groups.values()];
+      const missingPhotos=data.flatMap(plan=>plan.days.filter(day=>!day.completed)
+        .flatMap(day=>day.items.filter(item=>item.id && !item.photo)));
+      if(missingPhotos.length){
+        const products=await loadCheckoutRewardProductsByIds(tenant,missingPhotos.map(item=>item.id));
+        for(const item of missingPhotos)item.photo=products.get(Number(item.id))?.photo_url;
+      }
+      res.json({ok:true,data,revision,hasHistory});
     } catch(error){console.error('Subscription progress',error);res.status(500).json({ok:false,error:'SUBSCRIPTION_READ_ERROR'});}
   });
 
@@ -25536,6 +25645,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           if (String(existingSubmission.submission_fingerprint || '') !== submissionFingerprint) {
             return res.status(409).json({ ok: false, error: 'IDEMPOTENCY_PAYLOAD_MISMATCH' });
           }
+          if(existingSubmission.subscription_id)return res.json(await subscriptionResult(existingSubmission));
           return res.json({
             ok: true,
             data: { id: Number(existingSubmission.id), public_id: existingSubmission.public_id },
@@ -25587,7 +25697,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
 
       if (req.body.subscription) {
         if (!submissionId) return res.status(400).json({ok:false,error:'BAD_IDEMPOTENCY_KEY'});
-        return subscriptionCheckout(req,res,authCustomer,submissionId,submissionFingerprint);
+        return await enqueueSubscription(req,res,authCustomer,submissionId,submissionFingerprint);
       }
       const items = Array.isArray(req.body.items) ? req.body.items : [];
       if (!items.length) return res.status(400).json({ ok: false, error: 'EMPTY_ITEMS' });
