@@ -9524,11 +9524,21 @@ window.location.replace(${JSON.stringify(redirectUrl)});
 
       const fetchLimit = limit + 1;
       const storeTimezone = await getStoreTimezone(tenantId, storeId);
-      const orderBy=subscriptionId
+      const todayOnly = req.query.today === '1';
+      const storeDay = todayOnly ? require('../helpers/orderFulfillment').storeDay(storeTimezone, helpers) : null;
+      const offsetMinutes = helpers.parseTimezoneOffsetToMinutes(storeTimezone);
+      const dayParams = todayOnly ? [offsetMinutes, storeDay] : [];
+      if (todayOnly && req.authGuest) dayParams.push(req.authGuest.token_hash);
+      let orderBy=subscriptionId
         ? statusIsFinal===1?'o.scheduled_at DESC, o.id DESC':'o.scheduled_at < ?, o.scheduled_at ASC, o.id ASC'
         :'o.created_at DESC, o.id DESC';
-      const sortParams=subscriptionId && statusIsFinal!==1
+      let sortParams=subscriptionId && statusIsFinal!==1
         ? [require('../helpers/orderFulfillment').storeDay(storeTimezone,helpers)] : [];
+      if (req.query.sort === 'receipt' && statusIsFinal !== null) {
+        const direction = statusIsFinal === 1 ? 'DESC' : 'ASC';
+        orderBy = `COALESCE(o.scheduled_at, DATE_ADD(o.created_at, INTERVAL ? MINUTE)) ${direction}, o.id ${direction}`;
+        sortParams = [offsetMinutes];
+      }
 
       let summary = null;
       if (statusIsFinal !== null) {
@@ -9557,6 +9567,9 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const [rows] = await db.query(
         `SELECT
            o.id, o.customer_id, o.guest_session_hash,
+           ${todayOnly ? `b.payment_status plan_payment, JSON_UNQUOTE(JSON_EXTRACT(b.purchase_json,'$.settings.photos[0]')) plan_photo,
+             JSON_UNQUOTE(JSON_EXTRACT(b.purchase_json,CONCAT('$.places[',d.sequence_no-1,']'))) plan_place,
+             TIME_FORMAT(d.slot_end,'%H:%i') slot_end, d.address_snapshot, o.pickup_store_id,` : ''}
            DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_utc,
            DATE_FORMAT(DATE_ADD(o.created_at, INTERVAL 10 MINUTE), '%Y-%m-%dT%H:%i:%sZ') AS payment_method_deadline,
            o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title,o.total_price,o.items, o.public_id, o.address,
@@ -9576,6 +9589,10 @@ window.location.replace(${JSON.stringify(redirectUrl)});
          FROM order_orders o
          LEFT JOIN order_statuses s
            ON s.tenant_id=o.tenant_id AND s.store_id=o.store_id AND s.id=o.status_id
+         ${todayOnly ? `LEFT JOIN mkt_customer_subscriptions b ON b.tenant_id=o.tenant_id AND b.store_id=o.store_id
+           AND b.id=o.subscription_id AND b.customer_id=o.customer_id
+           LEFT JOIN mkt_subscription_deliveries d ON d.tenant_id=o.tenant_id AND d.store_id=o.store_id
+           AND d.subscription_id=b.id AND d.order_id=o.id` : ''}
          LEFT JOIN order_delivery_types m
            ON m.tenant_id=o.tenant_id AND m.store_id=o.store_id AND m.id=o.delivery_type_id
          LEFT JOIN order_payments p
@@ -9592,10 +9609,12 @@ window.location.replace(${JSON.stringify(redirectUrl)});
                        OR LOWER(COALESCE(s.code, '')) IN ('canceled', 'cancelled')
                   THEN 1 ELSE 0 END
            )=?)
+           ${todayOnly ? "AND DATE(COALESCE(o.scheduled_at, DATE_ADD(o.created_at, INTERVAL ? MINUTE)))=?" : ""}
+           ${todayOnly && req.authGuest ? "AND o.customer_id IS NULL AND o.guest_session_hash=?" : ""}
          ORDER BY ${orderBy}
          LIMIT ?
          OFFSET ?`,
-        [tenantId, storeId, ...ownerParams, statusIsFinal, statusIsFinal, ...sortParams, fetchLimit, offset]
+        [tenantId, storeId, ...ownerParams, statusIsFinal, statusIsFinal, ...dayParams, ...sortParams, fetchLimit, offset]
       );
 
       const hasMore = rows.length > limit;
@@ -9616,6 +9635,11 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         data.push({
           id: Number(r.id),
           public_id: r.public_id || null,
+          ...(todayOnly && r.subscription_id ? { subscription_preview: {
+            photo: r.plan_photo, payment: r.plan_payment, to: r.slot_end,
+            place: r.pickup_store_id ? 'pickup' : r.plan_place || 'address',
+            address: r.pickup_store_id ? r.pickup_store_address : r.address_snapshot
+          }} : {}),
           created_at: helpers.utcToStoreDateTime(r.created_at_utc ?? r.created_at, storeTimezone),
           address: r.address || null,
           scheduled_at: r.scheduled_at || null,
@@ -9646,6 +9670,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         ok: true,
         data,
         ...(summary ? { summary } : {}),
+        ...(todayOnly ? { store_day: storeDay, offset_minutes: offsetMinutes } : {}),
         paging: {
           limit,
           offset,

@@ -3790,7 +3790,7 @@
         })
       : "\u2014";
     const list = options.context === "orders";
-    const view = list ? { ...deriveCustomerOrderProgress(order), number: String(order?.order_number || order?.public_number || order?.id || ""), timing: window.getShopOrderTiming(order) } : null;
+    const view = list ? { ...deriveCustomerOrderProgress(order), number: String(order?.order_number || order?.public_number || order?.id || ""), timing: window.getShopOrderTiming(order, false) } : null;
     const addressText = list && !view.delivery
       ? String(order?.pickup_store_address || "").trim()
       : formatCatalogActiveOrderAddress(order);
@@ -3799,7 +3799,7 @@
       if(item.photos?.length || item.product_photo || item.photo || !item.product_id)return item;
       return {...item,photos:state.productCache.get(Number(item.product_id))?.photos};
     }) : order?.items;
-    const previewPhotos = collectHomeActiveOrderPreviewPhotos(items, maxPhotos);
+    const previewPhotos = options.hidePhotos ? [] : collectHomeActiveOrderPreviewPhotos(items, maxPhotos);
     return `
         <div class="shop-order-summary-card__head">
           ${list ? `<strong>#${escapeHtml(view.number)} · ${escapeHtml(view.method)}${view.timing ? ` · ${escapeHtml(view.timing)}` : ""}</strong>` : `<strong>\u0417\u0430\u043a\u0430\u0437 #${escapeHtml(String(order?.id || ""))}</strong><span>${escapeHtml(dateText)}</span>`}
@@ -15482,6 +15482,22 @@ async function initAddresses() {
     if (!scroller || !scroller.addEventListener) return;
     const scrollTopButton = document.getElementById('shopScrollTopBtn');
     const getCatalogScrollTarget = () => window.matchMedia('(max-width: 768px)').matches ? window : (elProductsScroller || window);
+    const todayList = document.getElementById("shopTodayOrders");
+    const statusButton = document.getElementById("shopOrderStatusBtn");
+    const catalogHeader = document.querySelector("body > header, header .header-content");
+    const collapseStatus = () => {
+      if (statusButton?.getAttribute("aria-expanded") === "true") statusButton.setAttribute("aria-expanded", "false");
+    };
+    let lastTop = 0;
+    const updateOrderButton = (target, top, arrowVisible) => {
+      if (!statusButton) return;
+      const visible = Boolean(statusButton.dataset.id) && top > 0 && todayList.getBoundingClientRect().bottom <=
+        Math.max(catalogHeader?.getBoundingClientRect().bottom || 0, target === window ? 0 : target.getBoundingClientRect().top);
+      if (top !== lastTop || !visible) collapseStatus();
+      lastTop = top;
+      if (statusButton.hidden === visible) statusButton.hidden = !visible;
+      statusButton.classList.toggle("above-arrow", arrowVisible);
+    };
     const updateScrollTopButton = () => {
       if (!scrollTopButton) return;
       const target = getCatalogScrollTarget();
@@ -15489,7 +15505,95 @@ async function initAddresses() {
       const height = target === window ? window.innerHeight : target.clientHeight;
       const hidden = !(height > 0 && top >= height);
       if (scrollTopButton.hidden !== hidden) scrollTopButton.hidden = hidden;
+      updateOrderButton(target, top, !hidden);
     };
+    if (todayList && statusButton) {
+      const openTodayOrder = async (id) => {
+        collapseStatus();
+        const target = getCatalogScrollTarget();
+        const top = target === window ? window.scrollY : target.scrollTop;
+        const left = todayList.scrollLeft;
+        await window.openShopOrderDetailsFromPush(Number(id), {
+          sourceScreen: "today-orders",
+          onBack: () => {
+            setActiveNav("menu");
+            requestAnimationFrame(() => {
+              target.scrollTo({ top, behavior: "instant" });
+              todayList.scrollLeft = left;
+              updateScrollTopButton();
+            });
+          }
+        });
+      };
+      statusButton.onclick = () => {
+        if (statusButton.getAttribute("aria-expanded") === "true") void openTodayOrder(statusButton.dataset.id);
+        else statusButton.setAttribute("aria-expanded", "true");
+      };
+      document.addEventListener("pointerdown", event => {
+        if (!statusButton.contains(event.target)) collapseStatus();
+      }, true);
+      todayList.addEventListener("pointerdown", event => {
+        todayList.classList.toggle("is-touch-scroll", event.pointerType === "touch");
+      }, {passive:true});
+      todayList.addEventListener("wheel", () => todayList.classList.remove("is-touch-scroll"), {passive:true});
+      window.SharedOrderItems.orderTiming.bindCheckoutHorizontalWheelScroll(todayList);
+      const cards = new Map();
+      todayList.renderOrders = (orders) => {
+        const rows = orders.map(order => ({ order, progress: deriveCustomerOrderProgress(order) }))
+          .filter(row => !row.progress.isCancelled && !row.order.privacy_restricted);
+        const rank = ({progress}) => progress.isFinal ? 2 : ["cooking","courier","packed"].includes(progress.stage) ? 0 : 1;
+        const time = order => order.scheduled_at || order.created_at;
+        rows.sort((a,b) => rank(a)-rank(b) || (a.progress.isFinal ? -1 : 1) * time(a.order).localeCompare(time(b.order)) || a.order.id-b.order.id);
+        const ids = new Set(rows.map(row => row.order.id));
+        cards.forEach(({card}, id) => {
+          if (!ids.has(id)) { card.remove(); cards.delete(id); }
+        });
+        rows.forEach(({order,progress}, index) => {
+          const plan = order.subscription_preview;
+          const signature = JSON.stringify([progress.progressKey,progress.statusLabel,plan,order.address,order.pickup_store_address,
+            order.scheduled_at,order.method_code,order.time_option_title,order.total_price,order.is_paid,order.paymentSummary,order.refund_state]);
+          let entry = cards.get(order.id);
+          if (entry?.signature !== signature) {
+            let card;
+            if (plan) {
+              card = purchasedCard({plan:{...plan,title:order.subscription_title},delivery:{
+                ...plan, order:order.id, from:window.SharedOrderItems.orderTiming.extractTimeValue(order.scheduled_at),
+                completed:progress.isFinal, status:progress.statusLabel
+              }});
+              const route = document.createElement("div");
+              route.className = "shop-order-progress__route";
+              route.innerHTML = progress.steps.map(window.renderShopOrderStep).join("");
+              card.append(route);
+            } else {
+              card = document.createElement("button");
+              card.type = "button";
+              card.className = "shop-profile-card shop-order-summary-card shop-profile-order-summary-card";
+              card.innerHTML = buildShopOrderSummaryCardInnerHtml(order, {context:"orders", hidePhotos:true});
+            }
+            card.onclick = () => void openTodayOrder(order.id);
+            entry?.card.replaceWith(card);
+            entry = {card,signature};
+            cards.set(order.id,entry);
+          }
+          if (todayList.children[index] !== entry.card) todayList.insertBefore(entry.card, todayList.children[index] || null);
+        });
+        todayList.hidden = !rows.length;
+        const active = rows.find(row => !row.progress.isFinal);
+        if (active) {
+          const {order,progress} = active;
+          if (statusButton.dataset.id !== String(order.id)) collapseStatus();
+          statusButton.dataset.id = order.id;
+          const step = progress.steps.find(item => item.state === "current");
+          statusButton.firstElementChild.className = "fas " + (step?.icon || "fa-receipt");
+          const label = "#" + (order.order_number || order.public_number || order.id) + " · " + progress.statusLabel;
+          statusButton.querySelector("strong").textContent = label;
+          statusButton.setAttribute("aria-label", label + ". Подробнее");
+        } else {
+          delete statusButton.dataset.id;
+        }
+        updateScrollTopButton();
+      };
+    }
     scrollTopButton?.addEventListener('click', () => {
       getCatalogScrollTarget().scrollTo({ top: 0, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     });

@@ -452,15 +452,23 @@
     );
   }
 
-  function renderProductThumbHtml(item, opts) {
+  function getOrderProductPhoto(item, productCache) {
     var photos = cleanPhotos(item && item.photos, 4);
     if (!photos.length) {
       var snapshotPhoto = str(item && (item.photo || item.product_photo || item.image_url || item.photo_url)).trim();
       if (snapshotPhoto) photos = [snapshotPhoto];
     }
+    if (!photos.length && productCache && item && item.product_id) {
+      var product = productCache.get(Number(item.product_id));
+      photos = cleanPhotos(product && product.photos, 1);
+    }
     if (!photos.length) photos = getCurrentCatalogPhotos(item);
+    return photos[0] || "";
+  }
+
+  function renderProductThumbHtml(item, opts) {
     var placeholder = str(opts && opts.placeholderImage).trim() || "/static/img/placeholder.png";
-    var mainPhoto = photos[0] || placeholder;
+    var mainPhoto = getOrderProductPhoto(item, opts && opts.productCache) || placeholder;
     var badgeHtml = renderBuyXGetYBadgeHtml(item);
     var quickPrintHtml = "";
     if (opts && opts.showQuickLabelPrint) {
@@ -1420,6 +1428,7 @@ function openShopOrderTimeSelection(code, { timing, selection, openSheet, onSele
     isPaidAutoAddItem: isPaidAutoAddItem,
     getOrderItemDisplayPricing: getOrderItemDisplayPricing,
     buildReadonlyOrderDisplayPricingList: buildReadonlyOrderDisplayPricingList,
+    getOrderProductPhoto: getOrderProductPhoto,
     renderReadonlyOrderItem: renderReadonlyOrderItem,
     renderReadonlyOrderItems: renderReadonlyOrderItems
   });

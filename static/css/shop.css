@@ -30093,7 +30093,68 @@ body.shop-payment-choice-open #appModalBackdrop { z-index: 10055; }
 }
 
 /* My orders uses the existing details route without visible labels. */
-.shop-profile-order-summary-card { grid-template-rows: auto; }
+.shop-profile-orders-section [data-day] > .shop-order-section-title { text-align:center; }
+#shopTodayOrders.is-touch-scroll { scroll-snap-type:x mandatory; }
+#shopTodayOrders:not([hidden]) {
+  display:flex;
+  width:100%;
+  min-width:0;
+  flex-shrink:0;
+  gap:12px;
+  overflow-x:auto;
+  overscroll-behavior-x:contain;
+  margin:12px 0 16px;
+}
+#shopTodayOrders > button {
+  box-sizing:border-box;
+  flex:0 0 min(100%,400px);
+  height:168px;
+  scroll-snap-align:start;
+  cursor:pointer;
+  text-align:left;
+  font:inherit;
+  font-size:14px;
+  color:inherit;
+  border:1px solid var(--color-border);
+  border-radius:30px;
+  padding:10px 12px;
+  min-width:0;
+  overflow:hidden;
+  align-content:center;
+}
+#shopTodayOrders > button:not(:only-child) { flex-basis:min(94%,400px); }
+#shopTodayOrders .purchased-face { display:grid;grid-template-columns:auto minmax(0,1fr); }
+#shopTodayOrders .purchased-delivery { position:relative; }
+#shopTodayOrders .purchased-face .shop-order-progress__route { grid-column:1/-1; }
+#shopTodayOrders [data-order-step-label] { display:none; }
+#shopTodayOrders .shop-order-summary-card__head strong,
+#shopTodayOrders .shop-order-summary-card__address span { overflow:hidden;white-space:nowrap;text-overflow:ellipsis; }
+#shopTodayOrders .shop-order-progress__route { margin:6px 0; }
+#shopOrderStatusBtn { --status-size:52px; overflow:hidden; border-radius:40px; justify-content:flex-start; text-align:left; }
+#shopOrderStatusBtn > i:first-child { flex:0 0 var(--status-size);text-align:center;font-size:19px;color:var(--shop-buy); }
+#shopOrderStatusBtn > span { display:grid;gap:2px;white-space:nowrap;font-size:14px; }
+#shopOrderStatusBtn[aria-expanded="false"] > :not(:first-child) { visibility:hidden; }
+#shopOrderStatusBtn small { color:var(--color-text-muted); }
+#shopOrderStatusBtn > i:last-child { margin:0 16px 0 auto;font-size:12px; }
+#shopOrderStatusBtn.above-arrow { margin-bottom:calc(var(--status-size) + 10px); }
+#shopOrderStatusBtn[aria-expanded="true"] { width:246px;max-width:calc(100vw - 116px); }
+body:not(.shop-catalog-tab-active) #shopOrderStatusBtn,
+body:is(.shop-favorites-page-active,.shop-bonus-program-page-active,.shop-company-chat-open,.shop-address-page-active) #shopOrderStatusBtn { display:none; }
+@media(min-width:769px) { #shopOrderStatusBtn { --status-size:64px; } }
+@media(prefers-reduced-motion:no-preference) {
+  #shopOrderStatusBtn { transition:width .22s ease,margin-bottom .22s ease,transform .15s ease; }
+}
+.shop-profile-order-summary-card { grid-template-rows: auto; box-shadow: none; }
+.shop-profile-order-summary-card .shop-order-summary-card__price,
+.shop-profile-order-details-view .shop-order-details--variant-a > :is(.shop-order-progress, .shop-order-details-section, .shop-order-comment, .shop-order-customer) { box-shadow: none; }
+.shop-profile-order-details-view .is-viewing-products > :not([data-order-products]) { display: none; }
+.shop-profile-order-details-view [data-order-delivery] { cursor: default; }
+.shop-profile-order-details-view [data-order-delivery] .shop-order-accordion__titles span { font-size: 14px; color: inherit; }
+.shop-profile-order-details-view [data-order-preview] { width: 100%; font: inherit; color: inherit; cursor: pointer; }
+[data-order-preview] .shop-profile-order-photos { margin: 0; padding: 0 12px 14px; box-sizing: border-box; }
+[data-order-preview] .shop-profile-order-photos:empty { display: none; }
+[data-order-preview] .shop-profile-order-photo { border-radius: 50%; border: 0; }
+
 .shop-profile-order-summary-card .shop-order-summary-card__head strong {
   white-space: normal;
   overflow-wrap: anywhere;
