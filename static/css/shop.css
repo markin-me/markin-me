@@ -11952,7 +11952,7 @@ body.page-shop:not(.page-kso) .shop-products-panel .panel-body{background:transp
   to{ translate:0 0; }
 }
 @media(prefers-reduced-motion:no-preference){
-  .shop-catalog-cart:not([hidden]), .shop-scroll-top:not([hidden]){
+  .shop-catalog-cart:not([hidden]), .shop-scroll-top:not([hidden]):not(#shopOrderStatusBtn){
     animation:shop-catalog-action-enter .32s cubic-bezier(.2,.8,.25,1);
   }
 }
@@ -30136,13 +30136,14 @@ body.shop-payment-choice-open #appModalBackdrop { z-index: 10055; }
 #shopOrderStatusBtn[aria-expanded="false"] > :not(:first-child) { visibility:hidden; }
 #shopOrderStatusBtn small { color:var(--color-text-muted); }
 #shopOrderStatusBtn > i:last-child { margin:0 16px 0 auto;font-size:12px; }
-#shopOrderStatusBtn.above-arrow { margin-bottom:calc(var(--status-size) + 10px); }
+#shopOrderStatusBtn.above-arrow { translate:0 calc(-1 * var(--status-size) - 10px); }
+#shopOrderStatusBtn[inert] { translate:0 calc(100% + 28px + env(safe-area-inset-bottom,0px)); pointer-events:none; }
 #shopOrderStatusBtn[aria-expanded="true"] { width:246px;max-width:calc(100vw - 116px); }
 body:not(.shop-catalog-tab-active) #shopOrderStatusBtn,
 body:is(.shop-favorites-page-active,.shop-bonus-program-page-active,.shop-company-chat-open,.shop-address-page-active) #shopOrderStatusBtn { display:none; }
 @media(min-width:769px) { #shopOrderStatusBtn { --status-size:64px; } }
 @media(prefers-reduced-motion:no-preference) {
-  #shopOrderStatusBtn { transition:width .22s ease,margin-bottom .22s ease,transform .15s ease; }
+  #shopOrderStatusBtn { transition:width .22s ease,translate .32s cubic-bezier(.2,.8,.25,1),transform .15s ease; }
 }
 .shop-profile-order-summary-card { grid-template-rows: auto; box-shadow: none; }
 .shop-profile-order-summary-card .shop-order-summary-card__price,
@@ -31654,6 +31655,18 @@ body.shop-plan-address-active #shopBonusProgramPage[data-bonus-program-screen="m
 .plan-guide.is-preview{pointer-events:auto}
 .plan-guide.is-preview button:last-child{grid-column:1/-1}
 .plan-guide.is-ready section{pointer-events:auto}
+.plan-guide-pulse{
+  position:fixed;pointer-events:none;box-sizing:border-box;
+  color:#438d0b;outline:2px solid currentColor;outline-offset:2px;
+}
+.plan-guide.is-storefront .plan-guide-pulse{color:var(--shop-buy)}
+@media(prefers-reduced-motion:no-preference){
+  .plan-guide-pulse{animation:planGuidePulse 1.4s ease-out infinite}
+  @keyframes planGuidePulse{
+    from{outline-offset:1px;opacity:1}
+    to{outline-offset:10px;opacity:0}
+  }
+}
 .plan-guide [hidden],.plan-guide[hidden]{display:none}
 .is-guided .plan-dates button{height:var(--guide-cell,42px);grid-template-rows:1fr 1fr;gap:0;font-size:14px}
 .is-guided .plan-dates button span,.is-guided .plan-dates svg{height:14px}
@@ -31843,6 +31856,19 @@ body.page-shop:is(.shop-orders-page-active,.shop-details-page-active) #shopBonus
 .plan-receipt>section :is(h2,h3,h4,p){margin:0}
 .plan-receipt>section strong{background:#eef8df;color:#28580d;border-radius:18px;padding:14px}
 .plan-receipt>footer button{white-space:normal}
+.plan-receipt>footer{display:grid;gap:6px}
+.plan-receipt [data-receipt-home]{background:transparent;color:inherit;border:0;min-height:44px;cursor:pointer}
+.shop-checkout-receipt{display:flex;flex-direction:column;min-height:min(580px,calc(100dvh - 96px));min-width:0}
+.shop-checkout-receipt>section{grid-template-columns:minmax(0,1fr);min-width:0;overflow-wrap:anywhere}
+.shop-checkout-receipt .shop-profile-order-photos{justify-content:safe center;margin:0}
+.shop-checkout-receipt .shop-profile-order-photo{border-radius:50%}
+@media(max-width:768px){
+  .shop-checkout-receipt{min-height:calc(100dvh - 96px - env(safe-area-inset-top,0px))}
+}
+@media(prefers-reduced-motion:no-preference){
+  ::view-transition-group(catalog-order){animation-duration:.42s;animation-timing-function:cubic-bezier(.2,.8,.25,1);z-index:2;overflow:hidden;border-radius:28px}
+  ::view-transition-old(catalog-order),::view-transition-new(catalog-order){height:100%;width:100%;object-fit:cover;object-position:top}
+}
 .subscription-plan-step.plan-checkout{background:var(--color-bg,#fff)}
 .subscription-plan-step.plan-checkout .plan-options{gap:18px}
 .plan-checkout summary{cursor:pointer;font-weight:700}
@@ -31851,7 +31877,7 @@ body.page-shop:is(.shop-orders-page-active,.shop-details-page-active) #shopBonus
 .plan-review div{display:flex;align-items:center;gap:8px}
 .plan-review svg{width:18px;height:18px;color:#387913;flex:none}
 .plan-review p{margin:0;color:var(--color-text-muted)}
-.subscription-plan-detail>footer .shop-checkout-btn,.subscription-plan-step:is(.plan-check,.plan-review-step)>footer .shop-checkout-btn,.plan-guide .shop-checkout-btn{background:linear-gradient(155deg,#438d0b,#205909);border-color:transparent;color:white}
+.subscription-plan-detail>footer .shop-checkout-btn,.plan-receipt:not(.shop-checkout-receipt)>footer .shop-checkout-btn,.subscription-plan-step:is(.plan-check,.plan-review-step)>footer .shop-checkout-btn,.plan-guide:not(.is-storefront) .shop-checkout-btn{background:linear-gradient(155deg,#438d0b,#205909);border-color:transparent;color:white}
 .subscription-plan-detail>footer .shop-checkout-btn:disabled{opacity:.55}
 .plan-days-list{display:grid;gap:12px}
 .plan-days-list .plan-day{
@@ -31890,11 +31916,11 @@ body.page-shop:is(.shop-orders-page-active,.shop-details-page-active) #shopBonus
 .plan-thumbs img+img{margin-left:-16px}
 .plan-day>b{grid-column:2;grid-row:2;justify-self:end}
 .plan-options>button{background:white}
-:is(.subscription-plan-detail,.subscription-plan-step)>footer{
+:is(.subscription-plan-detail,.subscription-plan-step,.shop-checkout-receipt)>footer{
   position:sticky;bottom:0;z-index:3;margin-top:auto;background:var(--color-surface-2);
   padding:10px 12px calc(12px + env(safe-area-inset-bottom,0px));text-align:center;
 }
-:is(.subscription-plan-detail,.subscription-plan-step) .shop-checkout-btn{width:100%;gap:8px;min-height:50px}
+:is(.subscription-plan-detail,.subscription-plan-step,.shop-checkout-receipt) .shop-checkout-btn{width:100%;gap:8px;min-height:50px}
 .subscription-plan-detail [role=status]:not(:empty){padding:4px 0 10px;font-size:14px}
 .subscription-plan-step,.subscription-plan-detail .plan-message,.subscription-plan-detail.plan-message{
   padding-top:calc(78px + env(safe-area-inset-top,0px));

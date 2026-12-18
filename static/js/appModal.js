@@ -190,9 +190,39 @@
     let closing = false;
     let frame = 0;
     let timer = 0;
+    let reveal;
+    const pulse = guide?.pulseTarget ? document.createElement("span") : null;
+    if (pulse) {
+      pulse.className = "plan-guide-pulse";
+      pulse.setAttribute("aria-hidden","true");
+      pulse.style.borderRadius = getComputedStyle(guide.pulseTarget).borderRadius;
+      guide.element.append(pulse);
+    }
+    // ResizeObserver does not report translations of a target or its ancestors.
+    const motion = new Set();
+    const trackMotion = () => {
+      for (const node of new Set([target,lastElement])) {
+        for (let parent=node; parent; parent=parent.parentElement) {
+          for (const animation of parent.getAnimations()) {
+            if (animation.playState==="running" && Number.isFinite(animation.effect?.getComputedTiming().endTime))
+              motion.add(animation);
+          }
+        }
+      }
+    };
+    const motionStarted = event => {
+      if (event.target.contains(target) || event.target.contains(lastElement)) {
+        trackMotion();
+        if (motion.size) queueUpdate();
+      }
+    };
     const update = () => {
       frame = 0;
       if (guide) ({target,lastElement}=guide);
+      if (motion.size) {
+        for (const animation of motion) if (animation.playState!=="running") motion.delete(animation);
+        if (motion.size) queueUpdate();
+      }
       if (!target.isConnected || !target.getClientRects().length) { dismiss(); return; }
       if (guide && guide.layout()===false) return;
       const rect = guide?.bounds || target.getBoundingClientRect();
@@ -225,12 +255,25 @@
         }
         return `path(evenodd, "${outer} ${roundedRect(left,top,right,bottom,r)} ${extra}")`;
       };
-      overlay.style.clipPath=spotlight(left,top,right,bottom,r);
+      if (pulse) {
+        pulse.hidden=!guide.pulseTarget;
+        if (!pulse.hidden) {
+          const box=guide.pulseTarget===lastElement ? end : rect;
+          Object.assign(pulse.style,{left:box.left+"px",top:box.top+"px",width:box.width+"px",height:box.height+"px"});
+        }
+      }
+      const path=spotlight(left,top,right,bottom,r);
+      if (reveal && path!==reveal.destination) {
+        reveal.animation.cancel();
+        reveal=null;
+      }
+      overlay.style.clipPath=path;
       if (guide && !guide.element.classList.contains("is-ready")) {
         if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
           const inset=Math.min(18,r*.75);
-          overlay.animate([{clipPath:spotlight(left+inset,top+inset,right-inset,bottom-inset,r-inset)},{clipPath:overlay.style.clipPath}],
+          const animation=overlay.animate([{clipPath:spotlight(left+inset,top+inset,right-inset,bottom-inset,r-inset)},{clipPath:path}],
             {duration:230,easing:"ease-out"});
+          reveal={animation,destination:path};
         }
         guide.element.classList.add("is-ready");
       }
@@ -244,6 +287,9 @@
       document.removeEventListener("scroll", queueUpdate, true);
       window.removeEventListener("resize", queueUpdate);
       window.visualViewport?.removeEventListener("resize", queueUpdate);
+      window.visualViewport?.removeEventListener("scroll", queueUpdate);
+      document.removeEventListener("transitionrun",motionStarted,true);
+      document.removeEventListener("animationstart",motionStarted,true);
       document.removeEventListener("keydown", onKey, true);
     };
     const remove = () => {
@@ -274,7 +320,12 @@
     dismissHighlight = dismiss;
     document.body.appendChild(overlay);
     if (guide) {
+      document.addEventListener("transitionrun",motionStarted,true);
+      document.addEventListener("animationstart",motionStarted,true);
+      window.visualViewport?.addEventListener("scroll",queueUpdate);
+      trackMotion();
       guide.refresh = () => {
+        trackMotion();
         if (guide.pending) overlay.style.clipPath="none";
         observer.disconnect();
         observer.observe(guide.target);
