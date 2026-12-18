@@ -31449,6 +31449,23 @@ body.page-shop .shop-product-immersive:has(.subscription-plan-detail,.subscripti
   opacity:var(--product-header-progress);
   color:#1f2937;
 }
+.app-modal-confirmation[data-appearance="subscription-time"] .app-modal-confirmation-panel{
+  --color-surface:#fff;
+  --color-surface-2:#f2f3f5;
+  --color-text:#1f2937;
+  --color-border:#e5e7eb;
+  min-height:0;
+}
+.app-modal-confirmation[data-appearance="subscription-time"] .app-modal-confirmation-choices button{
+  background:#fff;
+  box-shadow:0 3px 9px rgba(31,41,55,.12);
+  --shine-color:#94a3b8;
+  --shine-opacity:.16;
+  --shine-width:40%;
+}
+.app-modal-confirmation[data-appearance="subscription-time"] .app-modal-confirmation-choices button:only-child{
+  grid-column:1/-1;
+}
 .subscription-plan-detail,.subscription-plan-step{
   --color-surface:#fff;
   --color-surface-2:#f2f3f5;
@@ -31595,7 +31612,20 @@ body.shop-plan-address-active #shopBonusProgramPage[data-bonus-program-screen="m
 .plan-selected-count{text-align:center;font-weight:850;font-size:clamp(19px,5.5cqw,24px);margin:6px 0 8px}
 .plan-dates{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:clamp(2px,1cqw,5px);text-align:center}
 .plan-dates>span{font-size:12px;font-weight:600;color:var(--color-text-muted);padding:4px 0}
-.plan-dates>div{min-width:0}
+.plan-dates>div{min-width:0;position:relative}
+.plan-subscription-icon{display:inline-grid;place-items:center;width:1em;height:1em;color:#418505;vertical-align:middle;pointer-events:none}
+.subscription-plan-detail .plan-subscription-icon :is(svg,img){width:100%;height:100%;object-fit:contain}
+.plan-dates>div>.plan-subscription-icon{position:absolute;top:4px;right:4px;font-size:10px}
+.plan-subscription-key:not([hidden]){display:block;margin-top:8px;text-align:center;color:var(--color-text-muted)}
+.plan-overlaps{margin:0 -12px 12px;background:var(--color-surface);border-radius:20px;padding:14px}
+.plan-overlaps summary{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;cursor:pointer;list-style:none}
+.plan-overlaps summary::-webkit-details-marker{display:none}
+.plan-overlaps summary strong{margin-left:auto;color:#418505}
+.plan-overlaps summary::after{content:"";width:7px;height:7px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg);flex:none}
+.plan-overlaps[open] summary::after{transform:rotate(225deg)}
+.plan-overlaps h3{margin:14px 0 0;font-size:14px}
+.plan-overlaps .purchased-face{height:auto}
+.plan-overlaps .purchased-delivery strong:first-child{overflow-wrap:anywhere;font-size:14px}
 .plan-dates button{width:100%;height:58px;grid-template-rows:24px 18px;align-content:center;gap:2px;border-radius:clamp(10px,3.7cqw,18px);font-weight:800;font-size:clamp(16px,4.6cqw,21px);background:var(--color-surface-2,#f2f3f5)}
 .plan-dates button span{display:grid;place-items:center;height:18px;font-weight:500;color:var(--color-text-muted)}
 .plan-dates :is([data-mode^="addr-"],[data-mode="pickup"]) button{background:hsl(var(--address-hue,100) 68% 94%);color:hsl(var(--address-hue,100) 72% 24%);box-shadow:inset 0 0 0 1.5px hsl(var(--address-hue,100) 55% 44%)}
@@ -31631,7 +31661,8 @@ body.shop-plan-address-active #shopBonusProgramPage[data-bonus-program-screen="m
 }
 .purchased-face>:is(img,i),.purchased-plan-title :is(img,i){width:54px;aspect-ratio:1;object-fit:cover;border-radius:12px;display:grid;place-items:center}
 .purchased-face>:is(img,i){width:84px;flex:none}
-.subscription-plan-step.purchased-details{padding:calc(80px + env(safe-area-inset-top,0px)) 14px 24px;gap:12px}
+.subscription-plan-step.purchased-details{padding:calc(80px + env(safe-area-inset-top,0px)) 0 24px;gap:12px}
+.subscription-plan-step.purchased-details>:is(h2,.purchased-day){margin-inline:14px}
 .shop-product-immersive:has(.purchased-details)>:is(.shop-details-page-header,.app-modal-header){
   background:var(--color-surface);--product-header-progress:1
 }
@@ -31641,20 +31672,32 @@ body.shop-plan-address-active #shopBonusProgramPage[data-bonus-program-screen="m
   display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;text-align:left;cursor:pointer;
   font:inherit;font-size:17px;font-weight:800;color:inherit;overflow-wrap:anywhere
 }
-.purchased-plan-title :is(img,i){flex:none}
+.purchased-plan-title :is(img,i){flex:none;width:64px}
+.purchased-plan-title{container-type:inline-size;gap:8px}
+.purchased-plan-title>span{display:flex;flex-wrap:wrap;gap:5px;min-width:0}
+.purchased-plan-title>span>span{flex-basis:100%}
+.purchased-plan-title small{background:#ffebd3;color:#914100}
+.purchased-plan-title small.paid{background:#1768b5;color:white}
+.purchased-plan-title b.draft{background:#c24c00}
+.purchased-plan-title b.paused{background:#ffe397;color:#664700}
+.purchased-history{margin:0 14px;border:0;border-radius:18px;padding:16px;background:white;color:inherit;font:inherit;font-weight:700;cursor:pointer;text-align:left}
+.purchased-days button b i{color:var(--color-primary)}
+.purchased-plan-title small:empty{display:none}
 .purchased-progress{
-  display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:center;
-  background:var(--color-surface-2);border-radius:18px;padding:12px
+  display:grid;grid-template-columns:auto minmax(0,1fr);gap:16px;align-items:center;padding-block:4px
 }
-.purchased-progress header,.purchased-details .plan-review footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.purchased-progress header{grid-column:1/-1;justify-content:space-between}
-.purchased-progress header b{padding:4px 10px;color:white;background:#636b78;border-radius:20px;font-size:12px}
-.purchased-progress header b.active,.purchased-days button.done b{background:#418505;border-color:#418505;color:white}
-.purchased-progress section>strong{display:block;font-size:clamp(21px,5vw,28px);line-height:1.25}
+.purchased-plan-title :is(b,small){padding:5px 6px;border-radius:20px;font-size:clamp(9px,3.1cqi,12px);font-weight:700;line-height:1.2;white-space:nowrap}
+.purchased-plan-title b{color:white;background:#636b78}
+@container (max-width:320px){
+  .purchased-plan-title :is(img,i){width:48px}
+  .purchased-plan-title :is(b,small){padding-inline:3px}
+}
+.purchased-plan-title b.active,.purchased-days button.done b{background:#418505;border-color:#418505;color:white}
+.purchased-progress section>strong{display:block;font-size:28px;line-height:1.25}
 .purchased-progress section+section{min-width:0;border-left:1px solid #d8dce1;padding-left:10px}
 .purchased-progress small{font-size:12px;color:var(--color-text-muted)}
 .purchased-details .purchased-days{
-  position:relative;overflow-x:auto;overscroll-behavior-x:contain;gap:5px;scroll-snap-type:x proximity;
+  position:relative;overflow-x:auto;overscroll-behavior-x:contain;gap:8px;justify-content:safe center;scroll-snap-type:x proximity;
   scrollbar-width:thin;scrollbar-color:#a2b19855 transparent;margin-bottom:4px
 }
 .purchased-days button{
@@ -31663,7 +31706,10 @@ body.shop-plan-address-active #shopBonusProgramPage[data-bonus-program-screen="m
 }
 .purchased-days button b{display:grid;place-items:center;width:32px;height:32px;border:2px solid #ccd1d8;border-radius:50%;font-size:14px}
 .purchased-days button[aria-current]:not(.done) b{border-color:var(--color-primary);color:var(--color-primary)}
-.purchased-details .plan-review footer{font-size:13px}
+.purchased-details .plan-review footer{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;
+  border-top:1px solid var(--color-border);padding-top:12px
+}
 .purchased-details .plan-review footer i{color:#418505;font-size:17px}
 .purchased-details .plan-review footer button{
   margin-left:auto;padding:9px 14px;background:var(--color-primary);color:white;border:0;

@@ -33032,6 +33032,45 @@ function setBottomNavActive(tab) {
     return (root && findSection(root)) || findSection(document);
   }
 
+  const resolveCheckoutToastAnchor = () => {
+    const candidates = [
+      document.getElementById("shopCheckoutSubmitBtn"),
+      document.getElementById("shopMobileCheckoutSubmitBtn"),
+      document.querySelector(".shop-checkout-submit-btn:not(.hidden)"),
+    ];
+    return candidates.find((node) => {
+      if (!node || typeof node.getBoundingClientRect !== "function") return false;
+      const rect = node.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    }) || null;
+  };
+  const showCheckoutToast = (message, footer = null) => {
+    const text = str(message || "").trim();
+    if (!text) return;
+    const existing = document.querySelector(".shop-toast");
+    if (existing) existing.remove();
+    const toast = document.createElement("div");
+    toast.className = "shop-toast";
+    toast.textContent = text;
+    const anchorEl = footer || resolveCheckoutToastAnchor();
+    if (anchorEl) {
+      const rect = anchorEl.getBoundingClientRect();
+      toast.classList.add("shop-toast--anchored");
+      toast.style.left = `${Math.round(rect.left + rect.width / 2)}px`;
+      toast.style.top = `${Math.round(footer ? rect.top - 12 : rect.top + rect.height / 2)}px`;
+    }
+    document.body.appendChild(toast);
+    requestAnimationFrame(() => {
+      toast.classList.add("is-visible");
+    });
+    setTimeout(() => {
+      toast.classList.remove("is-visible");
+      setTimeout(() => {
+        if (toast.parentNode) toast.remove();
+      }, 300);
+    }, 2200);
+  };
+
   function highlightRequiredShopSelection(section, { scrollEl, lastElement = section, scrollTop = null, isCurrent = () => true, onShow, onDismiss }) {
     let frame = 0;
     let dismissOverlay = null;
@@ -33059,10 +33098,15 @@ function setBottomNavActive(tab) {
       const rect = section.getBoundingClientRect();
       const end = lastElement.getBoundingClientRect();
       const scrollRect = scrollEl.getBoundingClientRect();
-      const header = section.closest("#shopCartPage, #shopCartPanel")?.querySelector(".shop-cart-page-header, .shop-cart-header");
+      const plan = section.closest(".plan-checkout");
+      const header = plan
+        ? plan.closest("#shopDetailsPage, #appModal")?.querySelector(".shop-details-page-header, .app-modal-header")
+        : section.closest("#shopCartPage, #shopCartPanel")?.querySelector(".shop-cart-page-header, .shop-cart-header");
+      const footer = plan?.querySelector(":scope > footer");
       const top = Math.max(0, scrollRect.top + scrollEl.clientTop,
         header && !header.contains(section) ? header.getBoundingClientRect().bottom : 0);
-      const bottom = Math.min(window.innerHeight, scrollRect.top + scrollEl.clientTop + scrollEl.clientHeight);
+      const bottom = Math.min(footer?.getBoundingClientRect().top ?? window.innerHeight, window.innerHeight,
+        scrollRect.top + scrollEl.clientTop + scrollEl.clientHeight);
       return { rect, end, top, bottom };
     };
     let targetTop = scrollTop;
@@ -33429,7 +33473,8 @@ function setBottomNavActive(tab) {
     let selected="",change=null,busy=false,done=false;
     const sheet=createCheckoutSelectionSheet({container:step,pageView:true,onOpenState:()=>{},
       historyState:{...window.history.state,shopCheckoutSelection:true}});
-    step.dispose=()=>{sheet.destroy();guidePayment(null);};
+    let dismissPaymentAttention=null;
+    step.dispose=()=>{dismissPaymentAttention?.({immediate:true});sheet.destroy();guidePayment(null);};
     function update(next,selecting=false) {
       quote=next;
       if (!selecting && selected==="cash") {
@@ -33457,6 +33502,7 @@ function setBottomNavActive(tab) {
       const card=createCheckoutCardOption({title,meta:code==="online"?"За весь период":"При первом получении",
         icon:getPaymentOptionIconElement(code,payment.icon),extraClass:"shop-checkout-card-option--payment",onClick:()=>{
           if (step.inert || busy || done || submit.disabled) return;
+          dismissPaymentAttention?.({immediate:true});
           if(code!=="cash" || !quote.total) return choose(null);
           sheet.open({title:"Сдача",description:"Укажите, с какой суммы нужна сдача при получении первого заказа. За всю подписку — "+subscriptionMoney(quote.total)+".",showApply:false,
             bodyClass:"shop-checkout-selection-sheet--cash",bodyBuilder:body=>buildShopCashChangeOptions(body,{
@@ -33479,7 +33525,24 @@ function setBottomNavActive(tab) {
     guidePayment({step,grid,submit,amount:quote.total});
     submit.onclick=async()=>{
       if(step.inert || busy || done || !current()) return;
-      if(!selected) {error.textContent="Выберите способ оплаты";grid.scrollIntoView({block:"center"});return;}
+      if(!selected) {
+        dismissPaymentAttention?.({immediate:true});
+        error.textContent="";
+        showCheckoutToast("Выберите способ оплаты",submit.closest("footer"));
+        dismissPaymentAttention=highlightRequiredShopSelection(section.root,{
+          scrollEl:step,lastElement:grid,isCurrent:current,
+          onShow(){
+            section.root.classList.add("is-invalid");
+            grid.classList.add("is-invalid");
+          },
+          onDismiss(){
+            section.root.classList.remove("is-invalid");
+            grid.classList.remove("is-invalid");
+            dismissPaymentAttention=null;
+          }
+        });
+        return;
+      }
       busy=true;
       submit.disabled=true;
       options.inert=true;
@@ -35011,44 +35074,6 @@ function setBottomNavActive(tab) {
       if (dismiss) stop?.({ immediate });
     };
     registerCheckoutCleanup(() => clearPaymentInvalidState({ immediate: true }));
-    const resolveCheckoutToastAnchor = () => {
-      const candidates = [
-        document.getElementById("shopCheckoutSubmitBtn"),
-        document.getElementById("shopMobileCheckoutSubmitBtn"),
-        document.querySelector(".shop-checkout-submit-btn:not(.hidden)"),
-      ];
-      return candidates.find((node) => {
-        if (!node || typeof node.getBoundingClientRect !== "function") return false;
-        const rect = node.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0;
-      }) || null;
-    };
-    const showCheckoutToast = (message) => {
-      const text = str(message || "").trim();
-      if (!text) return;
-      const existing = document.querySelector(".shop-toast");
-      if (existing) existing.remove();
-      const toast = document.createElement("div");
-      toast.className = "shop-toast";
-      toast.textContent = text;
-      const anchorEl = resolveCheckoutToastAnchor();
-      if (anchorEl) {
-        const rect = anchorEl.getBoundingClientRect();
-        toast.classList.add("shop-toast--anchored");
-        toast.style.left = `${Math.round(rect.left + rect.width / 2)}px`;
-        toast.style.top = `${Math.round(rect.top + rect.height / 2)}px`;
-      }
-      document.body.appendChild(toast);
-      requestAnimationFrame(() => {
-        toast.classList.add("is-visible");
-      });
-      setTimeout(() => {
-        toast.classList.remove("is-visible");
-        setTimeout(() => {
-          if (toast.parentNode) toast.remove();
-        }, 300);
-      }, 2200);
-    };
     const markPaymentInvalidState = () => {
       clearPaymentInvalidState({ immediate: true });
       const showInvalid = () => {

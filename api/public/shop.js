@@ -14322,8 +14322,11 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const customer=await getCustomerByToken(tenant,str(req.headers['x-customer-token']),{refreshSession:false});
       if(!customer)return res.status(401).json({ok:false,error:'UNAUTHORIZED'});
       const scope=[tenant,store,customer.id];
-      const visiblePlans="(b.status IN ('active','paused','draft') OR (b.status='completed' AND b.updated_at>=UTC_TIMESTAMP()-INTERVAL 30 DAY))";
+      const visiblePlans="b.status IN ('active','paused','draft','completed')";
       const [versions]=await db.query(`SELECT b.id,b.status,b.payment_status,b.delivery_completed,b.updated_at,t.address pickup_address,
+        (SELECT JSON_ARRAYAGG(JSON_ARRAY(d.order_id,o.status_id,d.status,d.scheduled_at,d.slot_end))
+         FROM mkt_subscription_deliveries d JOIN order_orders o ON o.tenant_id=d.tenant_id AND o.store_id=d.store_id AND o.id=d.order_id
+         WHERE d.tenant_id=b.tenant_id AND d.store_id=b.store_id AND d.subscription_id=b.id) delivery_versions,
         (SELECT MAX(e.id) FROM mkt_subscription_events e WHERE e.tenant_id=b.tenant_id AND e.store_id=b.store_id AND e.subscription_id=b.id) event_id
         FROM mkt_customer_subscriptions b JOIN ten_stores t ON t.tenant_id=b.tenant_id AND t.id=b.store_id
         WHERE b.tenant_id=? AND b.store_id=? AND b.customer_id=?
@@ -14337,7 +14340,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         JSON_UNQUOTE(JSON_EXTRACT(b.purchase_json,CONCAT('$.places[',d.sequence_no-1,']'))) place,
         d.sequence_no day_number,d.order_id,IF(o.pickup_store_id,ps.address,d.address_snapshot) address,d.status delivery_status,
         DATE_FORMAT(d.scheduled_at,'%Y-%m-%d') delivery_date,DATE_FORMAT(d.scheduled_at,'%H:%i') slot_start,
-        TIME_FORMAT(d.slot_end,'%H:%i') slot_end,o.pickup_store_id,o.public_id,s.customer_progress_title,s.title status_title,
+        TIME_FORMAT(d.slot_end,'%H:%i') slot_end,o.pickup_store_id,o.public_id,s.code status_code,s.customer_progress_title,s.title status_title,
         IF(d.sequence_no=1,o.public_id,NULL) payment_public_id,d.items_json,d.subtotal
         FROM mkt_customer_subscriptions b JOIN mkt_subscription_deliveries d
         ON d.tenant_id=b.tenant_id AND d.store_id=b.store_id AND d.subscription_id=b.id
@@ -14345,14 +14348,14 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         LEFT JOIN ten_stores ps ON ps.tenant_id=o.tenant_id AND ps.id=o.pickup_store_id
         JOIN order_statuses s ON s.tenant_id=o.tenant_id AND s.id=o.status_id
         WHERE b.tenant_id=? AND b.store_id=? AND b.customer_id=? AND ${visiblePlans}
-        ORDER BY b.id DESC,d.sequence_no`,scope);
+        ORDER BY IF(b.status='completed',b.updated_at,NULL) DESC,b.id DESC,d.sequence_no`,scope);
       const groups=new Map();
       for(const r of rows){
         if(!groups.has(r.id))groups.set(r.id,{id:r.id,title:r.title,total:r.total,done:r.done,status:r.status,
           payment:r.payment_status,photo:r.photo,publicId:r.payment_public_id,days:[]});
         groups.get(r.id).days.push({date:r.delivery_date,number:r.day_number,order:r.order_id,
           place:r.pickup_store_id?'pickup':r.place||'address',address:r.address,from:r.slot_start,to:r.slot_end,
-          completed:r.delivery_status==='completed',status:r.customer_progress_title||r.status_title,
+          completed:r.delivery_status==='completed',status_code:r.status_code,status:r.customer_progress_title||r.status_title,
           subtotal:r.subtotal,items:safeJsonArray(r.items_json).map(item=>({id:item.product_id||item.id,name:item.name||item.title,
             title:item.name||item.title,qty:item.qty,price:item.price,photo:item.photo||item.photos?.[0],variant_label:item.variant_label}))});
       }

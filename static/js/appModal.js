@@ -183,7 +183,7 @@
     overlay.className = "modal-backdrop shop-modal-spotlight is-active";
     overlay.setAttribute("aria-hidden", "true");
     const layers = [modal, backdrop, target.closest("#shopCartPage, #shopCartPanel"), document.querySelector(".shop-mobile-bottom-container")];
-    if (guide) layers.push(target.closest(".shop-details-page, #shopBonusProgramPage"));
+    if (guide || target.closest(".plan-checkout")) layers.push(target.closest(".shop-details-page, #shopBonusProgramPage"));
     if (guide?.interactive) overlay.style.pointerEvents="none";
     overlay.style.zIndex = String(Math.max(...layers.filter(Boolean).map(element => Number(getComputedStyle(element).zIndex) || 0)) + 1);
     let removed = false;
@@ -664,6 +664,7 @@
     let choiceBusy=false;
     const choiceButtons=choices.map(choice=>{
       const button=document.createElement('button');button.type='button';button.textContent=choice.label;button.disabled=Boolean(choice.disabled);
+      if(choice.shine)button.dataset.shine='';
       if(choice.icon){const icon=document.createElement('img');icon.src=choice.icon;icon.alt='';button.prepend(icon);}
       button.onclick=async()=>{
         if(choiceBusy)return;
