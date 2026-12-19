@@ -9674,7 +9674,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     const sheet = createCheckoutSelectionSheet({
       container: mobileSheet ? document.body : container, bottomSheet: true,
       hostClass: "shop-cart-delivery-conditions-host", destroyOnClose: true,
-      historyState: { shopCheckoutSelection: true },
+      historyState: mobileSheet ? { shopCheckoutSelection: true } : null,
       onOpenState: isOpen => {
         document.body.classList.toggle("shop-cart-delivery-conditions-open", isOpen);
         if (!isOpen) cartOrderTimeSheet = null;
@@ -18776,6 +18776,9 @@ function applySheetAddressTitle(backMode = "cart") {
 
   async function showSheetCheckout() {
     closeCartOrderTimeSelection();
+    if (!isKsoCatalogCache && window._deliveryMode !== "pickup" && !hasSelectedCheckoutAddress()) {
+      return showSheetCart();
+    }
     if(document.body.classList.contains('page-kso')){
       invalidateAddressSheetUiState();
       cleanupCheckoutViewSubscriptions();
@@ -21465,6 +21468,9 @@ function renderSheetAddressList() {
       return showSheetAddressList(openCartSheetCtx.addressBackMode);
     }
     if (openCartSheetCtx?.addressFormReturnScreen === "subscription") return finishAddressSelectionNavigation();
+    if (openCartSheetCtx?.addressBackMode === "checkout" && !hasSelectedCheckoutAddress()) {
+      return showSheetCart();
+    }
     if (openCartSheetCtx?.addressBackMode === "profile") {
       returnToProfileFromSheet();
       return;
@@ -33189,7 +33195,7 @@ function setBottomNavActive(tab) {
 
     if (!nativePage && !bottomSheet) container.style.position = "relative";
     const checkoutSelectionOverlayContainer = container.closest(".shop-checkout-overlay-panel") || container;
-    const usesCheckoutPageHistory = bottomSheet || nativePage || Boolean(
+    const usesCheckoutPageHistory = (bottomSheet && historyState !== null) || nativePage || Boolean(
       document.body?.classList.contains("shop-cart-page-active")
       && checkoutSelectionOverlayContainer.classList?.contains("shop-checkout-overlay-panel")
     );
@@ -33721,9 +33727,7 @@ function setBottomNavActive(tab) {
     const options = timing.getOptions();
     const availableCodes = new Set(selection.available.availableOptions.map(option => option.code));
     const isPickup = window._deliveryMode === "pickup";
-    const title = selection.code
-      ? (isPickup ? "\u0412\u0440\u0435\u043c\u044f \u043f\u043e\u043b\u0443\u0447\u0435\u043d\u0438\u044f" : "\u0412\u0440\u0435\u043c\u044f \u0434\u043e\u0441\u0442\u0430\u0432\u043a\u0438")
-      : (isPickup ? "\u041a\u043e\u0433\u0434\u0430 \u0437\u0430\u0431\u0440\u0430\u0442\u044c?" : "\u041a\u043e\u0433\u0434\u0430 \u0434\u043e\u0441\u0442\u0430\u0432\u0438\u0442\u044c?");
+    const title = isPickup ? (selection.code ? "Время получения" : "Когда забрать?") : "Когда доставить?";
     const snapshot = buildCartPricingSnapshot();
     const quote = isPickup ? null : (snapshot?.deliveryQuote || getCartPricingCachedDeliveryQuote(snapshot?.itemsTotal));
     const deliverySettings = snapshot?.defaultDeliverySettings || getCartPricingCachedDeliverySettings() || cfg.deliverySettings;
@@ -33738,17 +33742,21 @@ function setBottomNavActive(tab) {
       if (!rule) return money(deliveryState.cost);
       if (amount < rule.min_order_amount) return "Заказ от "+money(rule.min_order_amount);
       if (!rule.delivery_cost) return "Бесплатно";
-      return money(rule.delivery_cost)+(rule.free_delivery_from > amount ? " · Бесплатно от "+money(rule.free_delivery_from) : "");
+      return {
+        cost: money(rule.delivery_cost),
+        note: rule.free_delivery_from > amount ? "Бесплатно от " + money(rule.free_delivery_from) : ""
+      };
     });
     const eta = quote?.eta_minutes ?? cfg.deliverySettings?.eta_minutes;
     const etaLabel = eta != null && Number.isFinite(Number(eta))
       ? `${Number(eta)} \u043c\u0438\u043d` : "\u0411\u043b\u0438\u0436\u0430\u0439\u0448\u0435\u0435 \u0432\u0440\u0435\u043c\u044f";
     const error = selection.available.error || (!availableCodes.size ? "\u041d\u0435\u0442 \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e\u0433\u043e \u0432\u0440\u0435\u043c\u0435\u043d\u0438" : "");
-    const optionsKey = JSON.stringify(options.map(option => option.code));
+    const deliveryIcon = isPickup ? null : cfg.methods?.find(method => method.code === "delivery")?.icon;
+    const optionsKey = JSON.stringify([isPickup, deliveryIcon, options.map(option => [option.code, option.icon])]);
     const schedule = timing.getSchedule();
     const preorder = schedule.preorder;
     syncCartCheckoutSchedule(schedule, selection, availableCodes);
-    const renderKey = JSON.stringify([title, options, [...availableCodes], selection.code, selection.time, getDateString(selection.date), etaLabel, prices, error, preorder.products]);
+    const renderKey = JSON.stringify([title, optionsKey, options, [...availableCodes], selection.code, selection.time, getDateString(selection.date), etaLabel, prices, error, preorder.products]);
     for (const section of sections) {
       if (section._shopTimeRenderKey === renderKey) continue;
       section._shopTimeRenderKey = renderKey;
@@ -33767,6 +33775,7 @@ function setBottomNavActive(tab) {
       preorderNotice.textContent = "\u0412 \u0437\u0430\u043a\u0430\u0437\u0435 \u0435\u0441\u0442\u044c \u0442\u043e\u0432\u0430\u0440\u044b \u043f\u043e \u043f\u0440\u0435\u0434\u0437\u0430\u043a\u0430\u0437\u0443. \u0414\u043b\u044f \u043d\u0438\u0445 \u043d\u0443\u0436\u043d\u043e \u0432\u044b\u0431\u0440\u0430\u0442\u044c \u0434\u0430\u0442\u0443 \u0438 \u0432\u0440\u0435\u043c\u044f. \u041f\u043e\u043a\u0430\u0437\u0430\u0442\u044c \u0442\u043e\u0432\u0430\u0440\u044b \u203a";
       const list = section.querySelector(".shop-cart-time__options");
       list.setAttribute("aria-label", title);
+      list.classList.toggle("is-delivery", !isPickup);
       if (section._shopTimeOptionsKey !== optionsKey) {
         section._shopTimeOptionsKey = optionsKey;
         list.replaceChildren(...options.map(option => {
@@ -33774,7 +33783,19 @@ function setBottomNavActive(tab) {
           button.type = "button";
           button.className = "shop-cart-time__option";
           button.dataset.timeCode = option.code;
-          button.innerHTML = '<span class="shop-cart-time__option-title"></span><span class="shop-cart-time__option-meta"></span><span class="shop-cart-time__option-meta delivery-option-price"></span>';
+          button.innerHTML = '<span class="shop-cart-time__option-title"><span></span></span><span class="shop-cart-time__option-meta"></span><span class="shop-cart-time__option-meta delivery-option-price"><span></span></span>';
+          if (!isPickup) {
+            const icons = { asap: "fas fa-bolt", at_time: "fas fa-clock", on_date: "fas fa-calendar" };
+            const timeIcon = createOptionIconElement(option.icon, icons[option.code]);
+            const truck = createOptionIconElement(deliveryIcon, "fas fa-truck");
+            timeIcon.setAttribute("aria-hidden", "true");
+            truck.setAttribute("aria-hidden", "true");
+            button.firstElementChild.prepend(timeIcon);
+            button.lastElementChild.prepend(truck);
+            const note = document.createElement("span");
+            note.className = "shop-cart-time__option-meta delivery-option-note";
+            button.lastElementChild.before(note);
+          }
           button.addEventListener("click", () => selectCartOrderTime(option.code, button));
           return button;
         }));
@@ -33787,17 +33808,23 @@ function setBottomNavActive(tab) {
         button.disabled = !enabled;
         button.classList.toggle("is-active", active);
         button.setAttribute("aria-pressed", String(active));
-        button.querySelector(".shop-cart-time__option-title").textContent = timing.getTitle(option.code);
+        button.querySelector(".shop-cart-time__option-title span").textContent = timing.getTitle(option.code);
         const timeLabel = !enabled ? "\u041d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e"
           : option.code === "asap" ? etaLabel
           : active && option.code === "on_date" ? `${selection.date.toLocaleDateString("ru-RU", {day:"numeric", month:"short"})} \u00b7 ${selection.time}`
           : active ? `${"\u0421\u0435\u0433\u043e\u0434\u043d\u044f"} \u00b7 ${selection.time}`
           : option.code === "on_date" ? "\u0414\u0430\u0442\u0430 \u0438 \u0432\u0440\u0435\u043c\u044f" : "\u0412\u044b\u0431\u0440\u0430\u0442\u044c \u0432\u0440\u0435\u043c\u044f";
-        const deliveryCostLabel = prices[index];
+        const deliveryCostLabel = prices[index].cost ?? prices[index];
         button.querySelector(".shop-cart-time__option-meta").textContent = timeLabel;
-          const price=button.querySelector(".delivery-option-price");
+        const price = button.querySelector(".delivery-option-price");
         price.hidden=!enabled || !deliveryCostLabel;
-        price.textContent=deliveryCostLabel;
+        price.lastElementChild.textContent = deliveryCostLabel;
+        if (!isPickup) {
+          price.firstElementChild.hidden = deliveryCostLabel === "Укажите адрес" || deliveryCostLabel.startsWith("Заказ от ");
+          const note = price.previousElementSibling;
+          note.textContent = prices[index].note || "";
+          note.hidden = price.hidden || !note.textContent;
+        }
         price.classList.toggle("is-free",deliveryCostLabel==="Бесплатно");
       });
       const errorEl = section.querySelector(".shop-cart-time__error");
@@ -37237,7 +37264,7 @@ function setBottomNavActive(tab) {
       "touchstart",
       (e) => {
         if (
-          e.target.closest?.(".shop-profile-settings-redesign") ||
+          e.target.closest?.(".shop-profile-settings-redesign, .profile-crop-page, .shop-profile-photo-crop") ||
           document.body?.classList.contains("shop-orders-page-active")
           || document.body?.classList.contains("shop-favorites-page-active")
           || document.body?.classList.contains("shop-categories-page-active")

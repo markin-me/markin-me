@@ -17200,7 +17200,18 @@ async function initAddresses() {
   }
 
   function applyCompactShopCartRowLayout(options) {
-    if (isShopPage()) window.SharedOrderItems.mountCompactCartRow(options);
+    if (!isShopPage()) return;
+    window.SharedOrderItems.mountCompactCartRow(options);
+    if (isKsoPage() || !options.canOpen) return;
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "cart-open-item";
+    open.setAttribute("aria-label", "Открыть карточку «" + options.titleText + "»");
+    open.innerHTML = '<i class="fas fa-pen" aria-hidden="true"></i>';
+    // Outside the details element so clicks reach the existing row handler.
+    const mid = options.title.closest(".cart-mid");
+    mid.classList.add("has-cart-open-item");
+    mid.appendChild(open);
   }
 
   function syncCartRowMinusButton(btnMinus, qty) {
@@ -17744,6 +17755,7 @@ async function initAddresses() {
         row.appendChild(mid);
         row.appendChild(bottomRow);
         applyCompactShopCartRowLayout({ row, title: t, titleText: comboTitleText, badges: bottomBadges,
+          canOpen: !isUnavailable && comboId != null && Number.isFinite(Number(comboId)),
           center, qtyLabel: comboQtyLabel, priceGroup: comboPriceState.wrap, priceHost: bottomMain, qty });
 
         if (isShopPage() && !isKsoPage()) initSwipeGesture(swipeContainer, row, deleteBtn, swipeActions);
@@ -18226,6 +18238,7 @@ async function initAddresses() {
       row.appendChild(mid);
       row.appendChild(bottomRow);
       applyCompactShopCartRowLayout({ row, title: t, titleText, badges: bottomBadges,
+        canOpen: !isUnavailable,
         center, qtyLabel: regularQtyLabel, priceGroup: priceState.wrap, priceHost: bottomMain, qty });
       swipeContainer.appendChild(row);
 
@@ -22136,7 +22149,7 @@ function updateCartBadge() {
         const store=a.pickup && stores.find(s=>Number(s.id)===Number(a.storeId));
         const address=a.pickup ? null : destinations.find(d=>a.id ? Number(d.id)===Number(a.id) : !d.id && formatAddressLine(d)===a.localLine);
         row.address=store ? {...a,label:store.address || store.name} : address || null;
-        if (!row.address && i<saved.delivery.length) issues.push("День "+(i+1)+" · замените адрес");
+        if (a.pickup && !store) issues.push("День "+(i+1)+" · замените адрес");
       }
       if (!plan.flexible && (saved.limit ?? saved.delivery.length)!==deliveries.length) issues.push("Изменилось количество дней");
     }
@@ -22148,7 +22161,7 @@ function updateCartBadge() {
     const hasPublishedProducts=custom && saved && preparedCatalogId && Object.keys(preparedCatalogVersions).length>0;
     for (const [index,day] of deliveries.entries()) {
       const previous = saved?.delivery[index];
-      if (!previous) continue;
+      if (!previous?.address) continue;
       if (byDate.has(previous.date)) {
         if (lunch) Object.assign(day,byDate.get(previous.date));
         else day.date=previous.date;
@@ -22179,6 +22192,10 @@ function updateCartBadge() {
     const restored=deliveries.filter((day,i)=>{
       const previous=saved?.delivery[i];
       if (!previous) return false;
+      if (!previous.address) {
+        removedSelection=true;
+        return false;
+      }
       if (previous.address && !day.address) {
         issues.push(dayTitle(previous)+" · выберите адрес заново");
         return false;
@@ -25668,7 +25685,7 @@ function updateCartBadge() {
 
     document.addEventListener("touchstart", (event) => {
       cancelPull();
-      if (event.target.closest?.(".shop-profile-settings-redesign") || stateRef.refreshing || !isMobilePullRefreshAvailable()) return;
+      if (event.target.closest?.(".shop-profile-settings-redesign, .profile-crop-page, .shop-profile-photo-crop") || stateRef.refreshing || !isMobilePullRefreshAvailable()) return;
       const touch = event.touches && event.touches[0];
       if (!touch || event.touches.length !== 1) return;
       const scrollTarget = getShopPullRefreshScrollTarget(event.target);
