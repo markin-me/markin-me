@@ -1049,7 +1049,6 @@
     sharedOrderPayment?.prepare({
       order: buildRightPaymentModalOrder(active, cartSummary), paymentMethods: state.rightPaymentTypes,
       money: toMoney, formatDateTimeNumeric: formatRightPaymentModalDateTime,
-      allowDeferredPayment: activeMode === "edit",
     });
     scheduleRightDeliveryQuoteRefresh(activeOrderId);
     const cartItems = cartSummary.cartItems;
@@ -7785,8 +7784,7 @@
       formatDateTimeNumeric: formatRightPaymentModalDateTime,
       collectPayloadOnly: true,
       paymentMethods: state.rightPaymentTypes,
-      confirmText: String(order?.mode || "") === "edit" ? "Сохранить" : "Принять оплату",
-      allowDeferredAction: String(order?.mode || "") !== "edit",
+      allowDeferredAction: true,
       getOrderId: () => 0,
       isPaidOrder: () => false,
       onError: (err) => {

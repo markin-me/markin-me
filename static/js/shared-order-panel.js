@@ -1533,24 +1533,43 @@
       function snapshot(){return [...entries.values()].filter(entry=>entry.scope===options.scope()).map(entry=>({...entry,steps:entry.steps.slice()}));}
       var persistence=Promise.resolve();
       function persist(){var scope=options.storage(),data=snapshot();if(active)for(var entry of active.values()){if(entry.scope!==options.scope())continue;var next=data.find(item=>item.id===entry.id);if(next){next.retry={...entry};}else data.push({...entry});}persistence=persistence.catch(()=>{}).then(()=>scope?.set('pending',data));return persistence;}
-      function applyPending(entry){options.apply(entry.latest,true);options.onState(entry.id,'pending','Ожидает отправки',0);}
-      function schedule(){if(timer || flushing)return;timer=setTimeout(()=>{timer=null;void flush();},20000);}
+      function applyPending(entry){
+        options.apply(entry.latest,true);
+        if(flushing || navigator.onLine===false || entry.retry || entries.size>100){
+          options.onState(entry.id,'pending','Ожидает отправки',0);
+        }
+      }
+      function schedule(retry = false){
+        if(flushing)return;
+        if(timer !== null){
+          if(retry)return;
+          clearTimeout(timer);
+        }
+        timer=null;
+        if(retry)timer=setTimeout(()=>{timer=null;void flush();},20000);
+        else void flush();
+      }
       async function restore(){
         var scope=options.scope();if(restoredScope===scope)return;restoredScope=scope;
         var storage=options.storage();
         try{var saved=await storage?.get('pending');if(options.scope()!==scope)return;
-          for(var entry of saved || []){if(entries.has(entry.id))continue;entry.scope=scope;entry.visited_status_ids=entry.visited_status_ids || entry.steps.map(step=>step.status_id);entry.steps=entry.steps.slice(-1);if(entry.retry)entry.retry.scope=scope;entries.set(entry.id,entry);applyPending(entry);}
+          for(var entry of saved || []){if(entries.has(entry.id) || active?.get(entry.id)?.scope===scope)continue;entry.scope=scope;entry.visited_status_ids=entry.visited_status_ids || entry.steps.map(step=>step.status_id);entry.steps=entry.steps.slice(-1);if(entry.retry)entry.retry.scope=scope;entries.set(entry.id,entry);applyPending(entry);}
           if(entries.size)schedule();
         }catch(error){console.error('Status queue restore:',error);}
       }
       async function flush(){
         if(flushing)return;
         var scope=options.scope(),batch=snapshot().slice(0,100);if(!batch.length)return;
-        if(navigator.onLine===false){schedule();return;}
+        if(navigator.onLine===false){schedule(true);return;}
+        let retryLater=false;
         batch=batch.map(entry=>{if(!entry.retry){entries.delete(entry.id);return entry;}var retry=entry.retry,pending=entries.get(entry.id);delete pending.retry;pending.expected=Number(retry.latest.status_id);return retry;});
         flushing=true;active=new Map(batch.map(entry=>[entry.id,entry]));
         try{
-          var results=await options.saveBatch(batch.map(entry=>({order_id:entry.id,expected_status_id:entry.expected,steps:entry.steps,visited_status_ids:entry.visited_status_ids || []})));
+          const request=options.saveBatch(batch.map(entry=>({order_id:entry.id,expected_status_id:entry.expected,steps:entry.steps,visited_status_ids:entry.visited_status_ids || []})));
+          for(const item of batch){
+            if(!entries.has(item.id))options.onState(item.id,'syncing','Сохраняем…',0);
+          }
+          var results=await request;
           if(options.scope()!==scope)return;
           for(var entry of batch){
             var result=results.find(item=>Number(item.order_id)===entry.id),next=entries.get(entry.id);
@@ -1559,7 +1578,7 @@
               var priorGuard=confirmedGuards.get(entry.id),oldMutations=new Set(priorGuard?.scope===scope ? priorGuard.oldMutations : []);
               if(priorGuard?.scope===scope && priorGuard.order.status_mutation_id)oldMutations.add(priorGuard.order.status_mutation_id);
               confirmedGuards.set(entry.id,{scope:scope,order:result.data,oldMutations:oldMutations});
-              if(next){next.expected=Number(result.data.status_id);if(Number(next.latest.status_id)===next.expected){entries.delete(entry.id);options.apply(result.data,false);options.onState(entry.id,'saved','Сохранено',1200);}else applyPending(next);}
+              if(next){next.expected=Number(result.data.status_id);if(Number(next.latest.status_id)===next.expected){entries.delete(entry.id);options.apply(result.data,false);options.onState(entry.id,'saved','Сохранено',1200);}}
               else{options.apply(result.data,false);options.onState(entry.id,'saved','Сохранено',1200);}
             }else{
               try{
@@ -1570,7 +1589,6 @@
                   confirmedGuards.delete(entry.id);
                   if(newer && Number(confirmed.status_id)!==Number(newer.latest.status_id)){
                     newer.expected=Number(confirmed.status_id);
-                    applyPending(newer);
                     continue;
                   }
                   entries.delete(entry.id);
@@ -1582,12 +1600,15 @@
                   }
                   continue;
                 }
-                if(newer){newer.expected=Number(confirmed.status_id);applyPending(newer);}else options.apply(confirmed,false);
+                if(newer){newer.expected=Number(confirmed.status_id);}else options.apply(confirmed,false);
               }catch(error){console.error('Status recovery:',error);}
-              if(options.scope()===scope)options.onState(entry.id,'error','Не сохранено: '+(result?.error || 'STATUS_FAILED'),0);
+              if(options.scope()===scope)options.onState(entry.id,'error',result?.error==='SUBSCRIPTION_UNPAID'
+                ? 'Сначала проведите оплату подписки'
+                : 'Не сохранено: '+(result?.error || 'STATUS_FAILED'),0);
             }
           }
         }catch(error){
+          retryLater=true;
           if(options.scope()===scope)for(var entry of batch){
             var next=entries.get(entry.id);
             if(next)entry={...next,retry:entry};
@@ -1597,11 +1618,19 @@
         }finally{
           active=null;
           if(options.scope()===scope){await persist().catch(error=>console.error('Status persistence:',error));}
-          flushing=false;if(snapshot().length)schedule();
+          flushing=false;if(snapshot().length)schedule(retryLater && options.scope()===scope);
         }
       }
       return {
         restore:restore,flush:flush,
+        isOwnMutation(order){
+          const mutation=order?.status_mutation_id;
+          if(!mutation)return false;
+          const id=Number(order.id),scope=options.scope();
+          const sending=active?.get(id),confirmed=confirmedGuards.get(id);
+          return (sending?.scope===scope && sending.steps[0].mutation_id===mutation)
+            || (confirmed?.scope===scope && (confirmed.order.status_mutation_id===mutation || confirmed.oldMutations.has(mutation)));
+        },
         hasPendingChanges:()=>snapshot().length>0 || Boolean(active && [...active.values()].some(entry=>entry.scope===options.scope())),
         hasPending:id=>entries.get(Number(id))?.scope===options.scope() || active?.get(Number(id))?.scope===options.scope(),
         overlay:function(order){var id=Number(order?.id),entry=entries.get(id) || active?.get(id),guard=confirmedGuards.get(id);if(!entry || entry.scope!==options.scope()){if(!guard || guard.scope!==options.scope() || !guard.oldMutations.has(order?.status_mutation_id))return order;entry={latest:guard.order};}return {...order,status_id:entry.latest.status_id,status_title:entry.latest.status_title,status_code:entry.latest.status_code,status_color:entry.latest.status_color};},
@@ -1617,8 +1646,9 @@
             else{entries.set(id,entry);applyPending(entry);}
           }
           if(!changes.length)return Promise.resolve();
+          const saved=persist();
           schedule();
-          return persist().catch(error=>{for(var change of changes)options.onState(Number(change.previous.id),'error','Не удалось сохранить очередь на устройстве',0);console.error(error);throw error;});
+          return saved.catch(error=>{for(var change of changes)options.onState(Number(change.previous.id),'error','Не удалось сохранить очередь на устройстве',0);console.error(error);throw error;});
         }
       };
     }

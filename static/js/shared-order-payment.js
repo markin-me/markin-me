@@ -20,7 +20,7 @@
     var order = options.order || {};
     return JSON.stringify([paymentMethodsCacheKey(), order.id, order.public_id, order.order_heading,
       Number(order.id) > 0 ? order.created_at : null, order.customer_name, order.customer_phone,
-      order.total_price, order.payment_code, order.change_from, options.paymentMethods, !!options.allowDeferredPayment,
+      order.total_price, order.payment_code, order.change_from, options.paymentMethods, Number(options.requiredSubscription || 0),
       (options.getOrderNumber || getOrderNumber)(order)]);
   }
 
@@ -740,6 +740,9 @@
     if (code === 'BAD_CHANGE_FROM') return 'Сумма от клиента должна быть больше суммы заказа';
     if (code === 'BAD_IS_PAID') return 'Не удалось подтвердить оплату';
     if (code === 'NOT_FOUND') return 'Заказ не найден';
+    if (code === 'ORDER_ALREADY_PAID') return 'Заказ уже оплачен. Обновите карточку заказа.';
+    if (code === 'ORDER_PRICING_CHANGED') return 'Сумма заказа изменилась. Откройте оплату заново.';
+    if(code==='ONLINE_PAYMENT_UNRESOLVED')return 'Не удалось подтвердить отмену онлайн-платежа. Не принимайте деньги повторно. Обновите статус оплаты.';
     if(code==='ONLINE_PAYMENT_MANAGED_BY_GATEWAY')return 'Онлайн-оплата подтверждается платёжным сервисом. Используйте проверку статуса в карточке заказа.';
     if(code==='ONLINE_REFUND_REQUIRES_PAYMENT_SERVICE')return 'Возврат онлайн-оплаты будет доступен через платёжный сервис после подключения возвратов.';
     return code || 'Не удалось принять оплату';
@@ -760,7 +763,6 @@
         && prepared.options.money === options.money
         && prepared.options.formatDateTimeNumeric === options.formatDateTimeNumeric) {
       preparedCashPayment = null;
-      prepared.options.onDeferredChange = options.onDeferredChange;
       var subtitle = prepared.controller.host.querySelector('.cash-payment-order-subtitle');
       if (subtitle) subtitle.textContent = options.formatDateTimeNumeric(options.order.created_at) || '—';
       return prepared.controller;
@@ -780,8 +782,6 @@
     var draft = resolveCashPaymentDraft(order, paymentMethods);
     var host = document.createElement('div');
     var currentError = '';
-    var allowDeferredPayment = !!options.allowDeferredPayment;
-    var deferredPayment = allowDeferredPayment;
 
     function isChangeOptionDisabled(option) {
       if (!option || option.value === 'no_change' || option.value === 'other') return false;
@@ -821,7 +821,9 @@
       host.className = 'cash-payment-modal';
       host.innerHTML =
         '<div class="cash-payment-order-card">' +
-          '<div class="cash-payment-order-kicker">Принять оплату</div>' +
+          '<div class="cash-payment-order-kicker">' + (options.requiredSubscription
+            ? 'Для смены статуса сначала проведите оплату подписки №' + options.requiredSubscription + '.'
+            : 'Принять оплату') + '</div>' +
           '<div class="cash-payment-order-meta">' +
             '<div class="cash-payment-order-main">' +
               '<div class="cash-payment-order-number">' + escapeHtml(orderHeading || ('Заказ #' + getNumber(order))) + '</div>' +
@@ -855,9 +857,6 @@
             '<span class="cash-payment-method-spacer" aria-hidden="true"></span>' +
           '</div>' +
         '</div>' +
-        (allowDeferredPayment
-          ? '<label class="switch cash-payment-deferred"><input class="switch-input" type="checkbox" role="switch" data-cash-payment-deferred' + (deferredPayment ? ' checked' : '') + ' /><span class="switch-ui" aria-hidden="true"></span><span class="switch-text">Оплатить при получении</span></label>'
-          : '') +
         '<div class="cash-payment-amount-grid">' +
           '<div class="cash-payment-amount-card cash-payment-amount-card-primary"><span>К оплате</span><strong>' + escapeHtml(money(totalDue)) + '</strong></div>' +
           '<div class="cash-payment-amount-card hidden" data-cash-payment-received-card><span>Получено</span><strong data-cash-payment-received>—</strong></div>' +
@@ -918,13 +917,6 @@
       }
     });
 
-    host.addEventListener('change', function (event) {
-      if (!event.target.matches('[data-cash-payment-deferred]')) return;
-      deferredPayment = event.target.checked;
-      setError('');
-      if (typeof options.onDeferredChange === 'function') options.onDeferredChange(deferredPayment);
-    });
-
     host.addEventListener('input', function (event) {
       var input = event.target && event.target.closest('[data-cash-change-input]');
       if (!input) return;
@@ -946,7 +938,7 @@
         }
         setError('');
         return {
-          is_paid: deferredPayment ? 0 : 1,
+          is_paid: 1,
           payment_code: String(draft.paymentCode || '').trim(),
           change_from: resolveCashPaymentChangeFrom(draft),
         };
@@ -1326,7 +1318,6 @@
     var order = options.order || null;
     var apiJson = options.apiJson;
     var collectPayloadOnly = !!options.collectPayloadOnly;
-    var allowDeferredAction = collectPayloadOnly && options.allowDeferredAction === true;
     var cacheOnlyPaymentMethods = !!options.cacheOnlyPaymentMethods;
     var money = typeof options.money === 'function' ? options.money : function (value) { return String(value || 0); };
     var formatDateTimeNumeric = typeof options.formatDateTimeNumeric === 'function' ? options.formatDateTimeNumeric : function () { return ''; };
@@ -1346,9 +1337,12 @@
     if (typeof apiJson !== 'function') return Promise.resolve(null);
     if (!collectPayloadOnly && !(orderId > 0)) return Promise.resolve(null);
 
-    var latestOrderPromise = collectPayloadOnly || !(orderId > 0)
+    var requiredSubscription = Number(options.requiredSubscription || 0);
+    var completion = options.completion;
+    var latestOrderPromise = collectPayloadOnly || (completion && cacheOnlyPaymentMethods) || !(orderId > 0)
       ? Promise.resolve(order)
       : apiJson('/api/admin/orders/' + orderId).then(function (json) {
+          if ((completion || requiredSubscription) && !json?.data) throw new Error('ORDER_NOT_FOUND');
           return json && json.data ? json.data : order;
         });
 
@@ -1359,7 +1353,34 @@
       var refundableTotal = roundMoney(resolvedOrder && resolvedOrder.refundable_total != null ? resolvedOrder.refundable_total : 0);
       var mode = paid ? 'refund' : 'payment';
 
+      var switchOnline = completion && !requiredSubscription && !Number(resolvedOrder.subscription_id)
+        && Number(resolvedOrder.online_payment_required) === 1 && resolvedOrder.payment_code === 'online';
+      if (requiredSubscription || completion) {
+        if (Number(resolvedOrder.id) !== orderId || (requiredSubscription &&
+            (Number(resolvedOrder.subscription_id) !== requiredSubscription || Number(resolvedOrder.subscription_day) !== 1))) {
+          throw new Error('SUBSCRIPTION_PAYMENT_ORDER_MISMATCH');
+        }
+        if (completion && !requiredSubscription && Number(resolvedOrder.status_id) !== Number(order.status_id)) {
+          onSuccess(resolvedOrder);
+          return null;
+        }
+        if (Number(resolvedOrder.is_paid) === 1 || (!requiredSubscription && Number(resolvedOrder.total_price) === 0)) {
+          onSuccess(resolvedOrder);
+          return resolvedOrder;
+        }
+        if (completion?.canAccept && !completion.canAccept(resolvedOrder)) {
+          window.alert('Нет доступа к приёму оплаты этого заказа.');
+          return null;
+        }
+        if (paid || (!switchOnline && Number(resolvedOrder.online_payment_required) && !['cash','card'].includes(resolvedOrder.payment_code))) {
+          window.alert(translateOrderSettlementError(new Error('ONLINE_PAYMENT_MANAGED_BY_GATEWAY'), 'payment'));
+          return null;
+        }
+        if (!modal?.open) throw new Error('SUBSCRIPTION_PAYMENT_UNAVAILABLE');
+      }
       if (collectPayloadOnly && mode !== 'payment') return null;
+      var allowDeferredAction = mode === 'payment' && (!submitPayload || completion) && !requiredSubscription
+        && !Number(resolvedOrder.subscription_id) && options.allowDeferredAction !== false;
 
       if (mode === 'refund' && !(refundableTotal > 0)) {
         window.alert(refundState === 'full' ? '\u041e\u043f\u043b\u0430\u0442\u0430 \u0443\u0436\u0435 \u043f\u043e\u043b\u043d\u043e\u0441\u0442\u044c\u044e \u0432\u043e\u0437\u0432\u0440\u0430\u0449\u0435\u043d\u0430.' : '\u0412\u043e\u0437\u0432\u0440\u0430\u0442 \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u0435\u043d: \u043d\u0435\u0442 \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e\u0439 \u0441\u0443\u043c\u043c\u044b \u0434\u043b\u044f \u0432\u043e\u0437\u0432\u0440\u0430\u0442\u0430.');
@@ -1389,6 +1410,7 @@
       });
       return methodsPromise.then(function (paymentMethods) {
         var methods = Array.isArray(paymentMethods) && paymentMethods.length ? paymentMethods : getActivePaymentMethods(resolvedOrder);
+        if (switchOnline) methods = methods.filter(item => ['cash', 'card'].includes(item.code));
         var controller = mode === 'refund'
           ? createRefundModalController({
               order: resolvedOrder,
@@ -1398,11 +1420,7 @@
               getOrderNumber: getOrderNumberFn,
             })
           : createCashPaymentModalController({
-              allowDeferredPayment: !submitPayload && !allowDeferredAction,
-              onDeferredChange: function (deferred) {
-                var saveButton = document.getElementById('appModalSaveBtn');
-                if (saveButton) saveButton.textContent = options.confirmText || (deferred ? 'Сохранить без оплаты' : 'Принять оплату');
-              },
+              requiredSubscription: requiredSubscription,
               order: resolvedOrder,
               paymentMethods: methods,
               money: money,
@@ -1418,28 +1436,54 @@
             resolve(value == null ? null : value);
           }
 
+          var confirmedPayment = null;
           toggleCashPaymentModalSkin(true, allowDeferredAction);
           modal.open({
             presentationClass: 'cash-payment-app-modal',
-            title: mode === 'refund' ? 'Оформить возврат' : 'Принять оплату',
-            saveText: mode === 'refund' ? 'Оформить возврат' : (options.confirmText || (!submitPayload ? 'Сохранить без оплаты' : 'Принять оплату')),
+            title: mode === 'refund' ? 'Оформить возврат' : (completion?.title || 'Принять оплату'),
+            saveText: mode === 'refund' ? 'Оформить возврат' : (options.confirmText || 'Принять оплату'),
             cancelText: 'Отмена',
-            showCancel: !allowDeferredAction,
+            showCancel: mode === 'refund',
             secondarySaveText: allowDeferredAction ? (options.deferredActionText || 'При получении') : undefined,
             content: controller.host,
             onSave: function () {
-              var payload = controller.getPayload();
+              if (switchOnline && !methods.length) {
+                controller.setError('Нет доступных способов оплаты при получении.');
+                return false;
+              }
+              return submitPayment(controller.getPayload());
+            },
+            onSecondarySave: allowDeferredAction ? function () {
+              if (switchOnline || (completion && submitPayload)) {
+                confirmedPayment = resolvedOrder;
+                return true;
+              }
+              return submitPayment(controller.getDeferredPayload());
+            } : undefined,
+            onClose: function () {
+              toggleCashPaymentModalSkin(false);
+              onClose();
+              finish(confirmedPayment);
+            },
+          });
+          function submitPayment(payload) {
               if (!payload) return false;
               if (collectPayloadOnly) {
                 finish(payload);
                 return true;
+              }
+              if (mode === 'payment') {
+                if (payload.is_paid && (!submitPayload || completion)) payload.expected_total = Number(resolvedOrder.total_price);
+                else if (!payload.is_paid) payload.defer_payment = true;
               }
               var operationStarted = performance.now();
               var operationCompleted = false;
               function reportOperationTiming() {
                 console.info('[order-timing]', { stage: mode === 'refund' ? 'save-refund' : 'save-payment-dialog', orderId: orderId, durationMs: Math.round(performance.now() - operationStarted), completed: operationCompleted });
               }
-              if (submitPayload) {
+              // Switching from online requires a live provider check, never an offline payment snapshot.
+              if (switchOnline) payload.replace_online_payment = true;
+              if (submitPayload && !switchOnline) {
                 return Promise.resolve(submitPayload({
                   mode: mode,
                   order: resolvedOrder,
@@ -1451,7 +1495,8 @@
                     : result;
                   operationCompleted = true;
                   if (data) onSuccess(data);
-                  finish(data);
+                  if (completion) confirmedPayment = data;
+                  else finish(data);
                   return true;
                 }).catch(function (err) {
                   controller.setError(translateOrderSettlementError(err, mode));
@@ -1470,25 +1515,14 @@
                 var data = json && json.data || null;
                 operationCompleted = true;
                 onSuccess(data);
-                finish(data);
+                if (requiredSubscription || completion) confirmedPayment = data;
+                else finish(data);
                 return true;
               }).catch(function (err) {
                 controller.setError(translateOrderSettlementError(err, mode));
                 return false;
               }).finally(reportOperationTiming);
-            },
-            onSecondarySave: allowDeferredAction ? function () {
-              var payload = controller.getDeferredPayload();
-              if (!payload) return false;
-              finish(payload);
-              return true;
-            } : undefined,
-            onClose: function () {
-              toggleCashPaymentModalSkin(false);
-              onClose();
-              finish(null);
-            },
-          });
+          }
           onOpen();
           console.info('[order-timing]', { stage: 'open-payment-dialog', orderId: orderId, durationMs: Math.round(performance.now() - preparationStarted) });
         });
@@ -1531,13 +1565,25 @@
   }
 
   function mobilePageOptions(title) {
+    const back = document.getElementById('adminMobileHeaderBackBtn');
+    const icon = back?.querySelector('i');
+    let previousLabel;
     return {
       onOpen: function () {
         document.body.classList.add('admin-payment-page-open');
         mountMobilePaymentPage();
+        if (icon && document.getElementById('appModalCancelBtn')?.classList.contains('hidden')) {
+          previousLabel = back.getAttribute('aria-label');
+          icon.classList.replace('fa-arrow-left', 'fa-xmark');
+          back.setAttribute('aria-label', 'Отменить и закрыть');
+        }
         window.__adminMobilePages?.openSubview?.(title, function () { window.AppModal?.close?.('back'); }, { key: 'payment', element: document.getElementById('appModal') });
       },
       onClose: function () {
+        if (previousLabel !== undefined) {
+          icon.classList.replace('fa-xmark', 'fa-arrow-left');
+          back.setAttribute('aria-label', previousLabel || 'Назад');
+        }
         window.__adminMobilePages?.closeSubview?.();
         restoreMobilePaymentModal();
         document.body.classList.remove('admin-payment-page-open');

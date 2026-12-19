@@ -786,7 +786,7 @@
   const orderStatusQueue=sharedOrderPanel.createStatusQueue({
     scope:()=>orderStatusScopeRevision+':'+orderDetailsContext(0).runtimeKey,
     storage:()=>window.AdminPersistentCache?.scope({domain:'orders:status-outbox',version:1}),
-    saveBatch:async changes=>(await apiJson('/api/admin/orders/status-batch',{method:'PUT',body:{changes}})).data.results,
+    saveBatch:async changes=>(await apiJson('/api/admin/orders/status-batch',{method:'PUT',body:{changes},signal:AbortSignal.timeout(60000)})).data.results,
     apply:(order,localOnly)=>handleOrderEvent(order,{localOnly}),
     onState:setOrderStatusSyncState,
     save:async(id,statusId,mutationId)=>(await apiJson(`/api/admin/orders/${id}/status`,{method:'PUT',headers:{'Idempotency-Key':mutationId},body:{status_id:statusId}})).data,
@@ -1626,20 +1626,16 @@
     if(delivery)document.querySelectorAll('.subscription-delivery[data-order-id="'+id+'"]').forEach(node=>updateOrderRow(node,orderStatusQueue.overlay(delivery)));
   }
 
-  function setOrderStatusSyncState(orderId, mode, label, duration = 0) {
+  function setOrderStatusSyncState(orderId, mode, label) {
     const id = Number(orderId || 0);
     if (!(id > 0) || isCourierWorkspace) return;
-    const marker = { mode, label, token: `${Date.now()}:${Math.random()}` };
-    orderStatusSyncStates.set(id, marker);
     if (mode === 'saved' && !orderStatusQueue.hasPendingChanges()) scheduleStageCountersRefresh();
-    refreshOrderStatusSyncControl(id);
-    if (duration > 0) {
-      setTimeout(() => {
-        if (orderStatusSyncStates.get(id)?.token !== marker.token) return;
-        orderStatusSyncStates.delete(id);
-        refreshOrderStatusSyncControl(id);
-      }, duration);
+    if (mode === 'error') {
+      orderStatusSyncStates.set(id, { mode, label });
+    } else if (!orderStatusSyncStates.delete(id)) {
+      return;
     }
+    refreshOrderStatusSyncControl(id);
   }
 
   function normalizeApartmentToken(token) {
@@ -3500,7 +3496,7 @@
     return null;
   }
 
-  async function processCourierOfflineQueue({ force = false } = {}) {
+  async function processCourierOfflineQueue({ force = false, quiet = false } = {}) {
     if (!isCourierWorkspace) return { confirmedOrders: [] };
     if (!courierOfflineState.queue.length) {
       courierOfflineState.syncError = "";
@@ -3641,7 +3637,7 @@
         courierOfflineState.syncing = false;
         courierOfflineState.processingNamespace = "";
         refreshCourierOrderQueueButtons(courierOfflineState.queue.map((item) => item?.orderId));
-        if (processedAny && courierOfflineState.online
+        if (!quiet && processedAny && courierOfflineState.online
           && !courierOfflineState.syncError && !courierOfflineState.reconciling) {
           showCourierTransientBanner("online", "Связь восстановлена");
         } else {
@@ -5207,19 +5203,22 @@
 
   function canCourierAcceptPayment(order) {
     if (!isCourierWorkspace) return true;
+    if (!order || isPaidOrder(order)) return false;
     const context = window.AdminAccessContext;
-    const permissions = (context?.permissions || []).map((item) => typeof item === 'string' ? item : item.key);
-    return Boolean(order && !isPaidOrder(order)
-      && (permissions.includes('*') || permissions.includes('courier.orders.accept_payment'))
-      && Number(context?.user?.id) > 0
-      && Number(order.assigned_user_id) === Number(context.user.id));
+    const grant = context?.permissions?.find(item =>
+      item === '*' || (typeof item === 'string' ? item : item.key) === 'courier.orders.accept_payment');
+    if (!grant) return false;
+    const assigned = Number(order.assigned_user_id || 0);
+    return assigned === 0
+      ? grant === '*' || grant.access_rule === 'all'
+      : assigned === Number(context.user?.id);
   }
 
-  function getActiveOrderCapabilities() {
+  function getActiveOrderCapabilities(paymentOrder = null) {
     const activeTab = tabsState.tabs.find((tab) => tab.key === tabsState.activeKey) || null;
     const overrides = activeTab?.orderPassportContext?.capabilities;
     const editAllowed=!isOrderEditPaymentLocked(getActiveOrder());
-    const active=getActiveOrder();
+    const active=paymentOrder || getActiveOrder();
     const paymentAllowed = workspaceCapabilities.payment && canCourierAcceptPayment(active) && !(active?.subscription_day>1 || (active?.subscription_id && Number(active.is_paid)));
     if (!overrides || typeof overrides !== "object") return {...workspaceCapabilities,payment:paymentAllowed,edit:workspaceCapabilities.edit && editAllowed,
       status:workspaceCapabilities.status};
@@ -5312,6 +5311,17 @@
       applyCourierShadowOrdersToState();
       showCourierTransientBanner("error", "Изменение не сохранено", { duration: 3200 });
       throw err;
+    }
+  }
+
+  async function flushCourierMutation(mutationId) {
+    const scope = orderStatusScopeRevision;
+    await processCourierOfflineQueue({ quiet: true });
+    if (scope !== orderStatusScopeRevision) return;
+    const item = courierOfflineState.queue.find(entry => entry.id === mutationId);
+    if (item?.state === "failed" || item?.state === "blocked") {
+      await reconcileCourierAfterReconnect({ reason: "mutation-error" });
+      throwIfCourierMutationFailed(mutationId);
     }
   }
 
@@ -5443,14 +5453,14 @@
 
   let orderPaymentOpening = false;
   let orderPaymentPreparingId = 0;
-  async function openOrderPaymentDialog(order) {
+  async function openOrderPaymentDialog(order, requiredSubscription = 0, completion = null) {
     if(order?.subscription_day>1 || (order?.subscription_id && Number(order.is_paid)))return;
     if (orderPaymentOpening) return;
     orderPaymentOpening = true;
     orderPaymentPreparingId = Number(order?.id || 0);
     syncOrderPaymentFooter(getActiveOrder());
     try {
-      return await runOrderPaymentDialog(order);
+      return await runOrderPaymentDialog(order, requiredSubscription, completion);
     } finally {
       orderPaymentOpening = false;
       orderPaymentPreparingId = 0;
@@ -5458,9 +5468,9 @@
     }
   }
 
-  async function runOrderPaymentDialog(order) {
+  async function runOrderPaymentDialog(order, requiredSubscription, completion) {
     if (!workspaceCapabilities.payment || !canCourierAcceptPayment(order)) return;
-    if (!isCourierWorkspace && !getActiveOrderCapabilities().payment) return;
+    if (!isCourierWorkspace && !getActiveOrderCapabilities(requiredSubscription || completion ? order : null).payment) return;
     const orderId = Number(order?.id || 0);
     if (!(orderId > 0) || isOrderFullyRefunded(order)) return;
     if (isCourierWorkspace && !courierOfflineState.online && isPaidOrder(order)) {
@@ -5469,7 +5479,7 @@
     }
 
     if (!sharedOrderPayment || typeof sharedOrderPayment.open !== "function") {
-      if (isPaidOrder(order)) return;
+      if (completion || requiredSubscription || isPaidOrder(order)) return;
       try {
         if (isCourierWorkspace) {
           const payload = { is_paid: 1 };
@@ -5508,10 +5518,11 @@
     const useOfflineCollection = offlineCapable && !courierOfflineState.online;
     const useMobilePaymentPage = isMobile() && document.body.classList.contains("admin-mobile-pages");
     const mobilePaymentPageOptions = useMobilePaymentPage
-      ? sharedOrderPayment.mobilePageOptions(`\u041f\u0440\u0438\u043d\u044f\u0442\u044c \u043e\u043f\u043b\u0430\u0442\u0443 \u2116${String(getOrderNumber(order) || orderId).trim()}`)
+      ? sharedOrderPayment.mobilePageOptions(completion?.title || `\u041f\u0440\u0438\u043d\u044f\u0442\u044c \u043e\u043f\u043b\u0430\u0442\u0443 \u2116${String(getOrderNumber(order) || orderId).trim()}`)
       : {};
 
     const paymentPageOptions = {
+      requiredSubscription, completion,
       ...mobilePaymentPageOptions,
       onOpen() {
         orderPaymentPreparingId = 0;
@@ -5534,6 +5545,7 @@
         },
         onError(err) {
           console.error("orders payment modal error:", err);
+          if (requiredSubscription || completion) window.alert("Не удалось открыть оплату. Проверьте заказ.");
         },
         ...paymentPageOptions,
       });
@@ -5569,19 +5581,23 @@
         }, liveOrder);
         const appliedOrder = applyLocalCourierOrderSnapshot(optimisticOrder);
         if (courierOfflineState.online) {
-          await reconcileCourierAfterReconnect({ reason: "payment-mutation" });
-          throwIfCourierMutationFailed(queuedMutation?.id);
+          await flushCourierMutation(queuedMutation?.id);
         }
         refreshCourierConnectionBanner();
         return state.orders.find((row) => Number(row?.id || 0) === orderId) || appliedOrder || optimisticOrder;
       },
-      onSuccess() {},
+      onSuccess(updated) {
+        if (completion && updated && !isPaidOrder(order) && !isPaidOrder(state.orders.find(row => Number(row.id) === orderId))) {
+          handleOrderEvent(updated);
+        }
+      },
       onError(err) {
         if (String(err?.message || "") === "PAYMENT_METHODS_OFFLINE_UNAVAILABLE") {
           showCourierTransientBanner("error", "Способы оплаты недоступны офлайн", { duration: 3200 });
           return;
         }
         console.error("orders payment modal error:", err);
+        if (completion) showCourierTransientBanner("error", "Не удалось открыть оплату. Проверьте заказ.", {duration:3200});
       },
       ...paymentPageOptions,
     });
@@ -5646,7 +5662,7 @@
     closeInlineStatusMenus();
   }
 
-  async function updateOrderStatus(orderId, statusId) {
+  function prepareOrderStatusChange(orderId, statusId) {
     if (!getActiveOrderCapabilities().status) return;
     const id = Number(orderId || 0);
     const nextStatusId = Number(statusId || 0);
@@ -5661,32 +5677,141 @@
     const optimisticOrder = buildOptimisticOrderStatusSnapshot(prevOrder, nextStatusId);
     const targetStatusMeta = getStatusMetaById(nextStatusId) || null;
     if (isForbiddenStatusTransition(prevStatusMeta, targetStatusMeta)) return;
+    if (!optimisticOrder || prevStatusId === nextStatusId) return;
+    return { previous: prevOrder, optimistic: optimisticOrder };
+  }
+
+  async function saveStatusChanges(changes) {
+    if (!isCourierWorkspace) return orderStatusQueue.enqueueMany(changes);
+    for (const change of changes) await saveCourierStatusChange(change);
+  }
+
+  let statusPaymentSequence = false;
+  async function submitOrderStatusChanges(changes) {
+    if (statusPaymentSequence) return;
+    const ready = [];
+    const unpaid = new Map();
+    for (const change of changes) {
+      const { previous, optimistic } = change;
+      const target = getStatusMetaById(optimistic.status_id);
+      const subscriptionId = Number(previous.subscription_id);
+      const final = isCourierWorkspace
+        ? matchesCourierDeliveredStatus(target || getCourierConfiguredStatusMeta(optimistic.status_id, previous))
+        : isFinalStatusMeta(target) || isDeliveredStatusMeta(target);
+      if (!subscriptionId && final && !isCanceledStatusMeta(target) && !isPaidOrder(previous) && Number(previous.total_price) !== 0) {
+        unpaid.set('order-' + previous.id, [change]);
+        continue;
+      }
+      if (!subscriptionId || isPaidOrder(previous) || isCanceledStatusMeta(target)
+          || ['new','preorder'].includes(normalizeStatusCode(target))
+          || (Number(previous.subscription_day) === 1 && !previous.subscription_required_payment_order_id
+              && !final)) {
+        ready.push(change);
+        continue;
+      }
+      if (!unpaid.has(subscriptionId)) unpaid.set(subscriptionId, []);
+      unpaid.get(subscriptionId).push(change);
+    }
+    const scope = orderStatusScopeRevision;
+    if (!unpaid.size) return saveStatusChanges(ready);
+    statusPaymentSequence = true;
+    try {
+      await saveStatusChanges(ready);
+      let index = 0;
+      for (const group of unpaid.values()) {
+        if (scope !== orderStatusScopeRevision || orderPaymentOpening) return;
+        const first = group[0].previous;
+        const subscriptionId = Number(first.subscription_id);
+        index++;
+        const completion = {
+          title: 'Принять оплату' + (unpaid.size > 1 ? ' · ' + index + ' из ' + unpaid.size : ''),
+          canAccept: order => scope === orderStatusScopeRevision && canCourierAcceptPayment(order),
+        };
+        if (!subscriptionId) {
+          const current = prepareOrderStatusChange(first.id, group[0].optimistic.status_id);
+          if (!current || Number(current.previous.status_id) !== Number(first.status_id)) continue;
+          if (!isPaidOrder(current.previous) && Number(current.previous.total_price) !== 0) {
+            if (!getActiveOrderCapabilities(current.previous).payment) {
+              window.alert('Нет доступа к приёму оплаты заказа №' + first.id);
+              continue;
+            }
+            const result = await openOrderPaymentDialog(current.previous, 0, completion);
+            if (!result || Number(result.id) !== Number(first.id) || scope !== orderStatusScopeRevision) continue;
+          }
+          const confirmed = prepareOrderStatusChange(first.id, group[0].optimistic.status_id);
+          if (confirmed && Number(confirmed.previous.status_id) === Number(first.status_id)) await saveStatusChanges([confirmed]);
+          continue;
+        }
+        let paid;
+        let id = Number(first.subscription_day) === 1 ? Number(first.id) : Number(first.subscription_required_payment_order_id);
+        if (!id) {
+          const json = await apiJson(`/api/admin/orders/${first.id}`);
+          if (scope !== orderStatusScopeRevision || Number(json.data?.subscription_id) !== subscriptionId) return;
+          if (isPaidOrder(json.data)) {
+            paid = json.data;
+            handleOrderEvent(paid);
+          }
+          id = Number(json.data?.subscription_required_payment_order_id);
+        }
+        if (!paid) {
+          let paymentOrder = isCourierWorkspace ? state.orders.find(row => Number(row.id) === id)
+            : {id, subscription_id:subscriptionId, subscription_day:1};
+          if (isCourierWorkspace && id && !paymentOrder && courierOfflineState.online) {
+            paymentOrder = await ensureFullOrderById(id);
+            if (scope !== orderStatusScopeRevision) return;
+          }
+          if (!id || !paymentOrder || !getActiveOrderCapabilities(paymentOrder).payment || !sharedOrderPayment?.open) {
+            window.alert('Сначала проведите оплату подписки №' + subscriptionId + ' в первом заказе.');
+            continue;
+          }
+          paid = await openOrderPaymentDialog(paymentOrder, subscriptionId, completion);
+        }
+        if (scope !== orderStatusScopeRevision || !isPaidOrder(paid) || Number(paid.subscription_id) !== subscriptionId) continue;
+        const confirmed = [];
+        for (const {previous, optimistic} of group) {
+          const change = prepareOrderStatusChange(previous.id, optimistic.status_id);
+          if (change && Number(change.previous.status_id) === Number(previous.status_id) && isPaidOrder(change.previous)) confirmed.push(change);
+        }
+        await saveStatusChanges(confirmed);
+      }
+    } finally {
+      statusPaymentSequence = false;
+    }
+  }
+
+  async function updateOrderStatuses(orderIds, statusId) {
+    const changes = [...new Set(orderIds.map(Number))]
+      .map(id => prepareOrderStatusChange(id, statusId)).filter(Boolean);
+    return submitOrderStatusChanges(changes);
+  }
+
+  async function updateOrderStatus(orderId, statusId) {
+    const change = prepareOrderStatusChange(orderId, statusId);
+    if (!change) return;
+    return submitOrderStatusChanges([change]);
+  }
+
+  async function saveCourierStatusChange({previous: prevOrder, optimistic: optimisticOrder}) {
+    const id = Number(prevOrder.id);
+    const nextStatusId = Number(optimisticOrder.status_id);
     const request = {
       url: `/api/admin/orders/${id}/status`,
       method: "PUT",
       body: { status_id: nextStatusId },
     };
 
-    if (isCourierWorkspace) {
-      if (!optimisticOrder || prevStatusId === nextStatusId) return;
-      handleOrderEvent(optimisticOrder, { localOnly: true, persistList: false });
-      const queuedMutation = await queueCourierMutationOrRestore({
-        type: "status",
-        orderId: id,
-        request,
-        optimisticOrder,
-      }, prevOrder);
-      await persistOrdersListCache();
-      if (courierOfflineState.online) {
-        await reconcileCourierAfterReconnect({ reason: "status-mutation" });
-        throwIfCourierMutationFailed(queuedMutation?.id);
-      }
-      refreshCourierConnectionBanner();
-      return;
+    handleOrderEvent(optimisticOrder, { localOnly: true, persistList: false });
+    const queuedMutation = await queueCourierMutationOrRestore({
+      type: "status",
+      orderId: id,
+      request,
+      optimisticOrder,
+    }, prevOrder);
+    await persistOrdersListCache();
+    if (courierOfflineState.online) {
+      await flushCourierMutation(queuedMutation?.id);
     }
-
-    if (!optimisticOrder || prevStatusId === nextStatusId) return;
-    return orderStatusQueue.enqueue(prevOrder,optimisticOrder);
+    refreshCourierConnectionBanner();
   }
 
   async function cycleActiveOrderStatus() {
@@ -6462,13 +6587,18 @@
     `;
 
     btn.addEventListener("click", async () => {
-      if (!isCourierWorkspace && matchMedia('(max-width: 768px)').matches && state.selectedOrderIds.size > 0) {
+      const courierDelivery = isCourierWorkspace && id === 'delivered' && state.activeStatusId === 'in-transit';
+      if ((courierDelivery || (!isCourierWorkspace && isMobile())) && state.selectedOrderIds.size > 0) {
         if (ordersBulkLoading || !getActiveOrderCapabilities().status) return;
-        const statusId = Number(id);
+        const statusId = courierDelivery ? courierDeliveredStatusId : Number(id);
         if (!(statusId > 0)) return;
         const targetStatus = getStatusMetaById(statusId);
         const orderIds = getOrdersForActiveStage().filter(order => {
           if (!isOrderMultiSelected(order.id)) return false;
+          if (courierDelivery) {
+            const pickup = getCourierPickupState(order);
+            return pickup.canPickup && Number(pickup.transitStatus?.id) === statusId;
+          }
           const current = orderStatusQueue.overlay(order);
           return Number(current.status_id) !== statusId
             && !isForbiddenStatusTransition(getStatusMetaById(current.status_id), targetStatus);
@@ -6477,11 +6607,10 @@
         ordersBulkLoading = true;
         syncOrdersSelectionToolbar();
         try {
-          const results = await Promise.allSettled(orderIds.map(orderId => updateOrderStatus(orderId, statusId)));
-          results.forEach((result, index) => {
-            if (result.status === 'fulfilled') state.selectedOrderIds.delete(orderIds[index]);
-            else console.error(result.reason);
-          });
+          await updateOrderStatuses(orderIds, statusId);
+          orderIds.forEach(orderId => state.selectedOrderIds.delete(orderId));
+        } catch (error) {
+          console.error(error);
         } finally {
           ordersBulkLoading = false;
           renderOrders();
@@ -6656,8 +6785,7 @@
         if (active) { event.preventDefault(); suppressClickUntil = Date.now() + 500; }
         cleanup();
         if (!stage) return;
-        const results = await Promise.allSettled(ids.map(id => updateOrderStatus(id, Number(stage.dataset.statusId))));
-        results.forEach(result => { if (result.status === 'rejected') console.error(result.reason); });
+        await updateOrderStatuses(ids, Number(stage.dataset.statusId)).catch(console.error);
       }, { passive: false });
       elOrdersList.addEventListener('touchcancel', cleanup, { passive: true });
       elOrdersList.addEventListener('contextmenu', event => { if (gesture) event.preventDefault(); });
@@ -6692,8 +6820,7 @@
         if (!orderIds.length) return;
 
         orderIds.forEach(id=>state.selectedOrderIds.delete(Number(id)));
-        const results=await Promise.allSettled(orderIds.map(id=>updateOrderStatus(id,statusId)));
-        results.forEach(result=>{if(result.status==='rejected')console.error(result.reason);});
+        await updateOrderStatuses(orderIds, statusId).catch(console.error);
       });
     });
   }
@@ -7133,7 +7260,7 @@
     }
 
     if (sharedOrderPanel && typeof sharedOrderPanel.buildOrderListRowInnerHtml === "function") {
-      row.innerHTML = sharedOrderPanel.buildOrderListRowInnerHtml({
+      const rowHtml = sharedOrderPanel.buildOrderListRowInnerHtml({
         order,
         statuses: getActiveOrderCapabilities().status?getSortedStatuses().filter(status=>!isForbiddenStatusTransition(getStatusMetaById(Number(order.status_id)),status)):[],
         orderId,
@@ -7151,6 +7278,9 @@
         paymentHtml,
         useMobileControls: row.classList.contains('subscription-delivery') || shouldUseOrdersMobileCardLayout(),
       });
+      if (!isCourierWorkspace && row._orderHtml === rowHtml) return;
+      if (!isCourierWorkspace) row._orderHtml = rowHtml;
+      row.innerHTML = rowHtml;
       if(row.classList.contains('subscription-delivery')){
         bindSubscriptionClient(row,order);
         return;
@@ -7837,7 +7967,7 @@
     }, 100);
   }
 
-  function handleOrderEvent(order, { localOnly = false, skipStageRefresh = false, persistList = true, skipStatusNotification = false, updateStageCounters = true } = {}) {
+  function handleOrderEvent(order, { localOnly = false, skipStageRefresh = false, persistList = true, updateStageCounters = true } = {}) {
     if (!order || !order.id) return;
     if(!localOnly && !isCourierWorkspace)order=orderStatusQueue.overlay(order);
     for(const tab of tabsState.tabs){
@@ -7857,7 +7987,7 @@
       }
       for(const child of related.values()){
         const paymentSummary=child.paymentSummary && {...child.paymentSummary,state:'paid',paymentSatisfied:true,canChangeMethod:false,canPay:false};
-        handleOrderEvent({...child,is_paid:1,paymentSummary},{persistList:false,skipStatusNotification:true,updateStageCounters:false});
+        handleOrderEvent({...child,is_paid:1,paymentSummary},{persistList:false,updateStageCounters:false});
       }
     }
     const detailContext = orderDetailsContext(order.id);
@@ -7969,11 +8099,6 @@
     }
     reconcileOrderListDom(nextOrder, { prevVisible, nextVisible });
 
-    const statusCode = String(nextOrder.status_code || "").toLowerCase();
-    if (!skipStatusNotification && !isCourierWorkspace && (statusCode === "cancelled" || statusCode === "canceled")) {
-      const url = state.tenantSounds && state.tenantSounds.sound_order_cancelled_url;
-      if (url) playNotificationSound(url);
-    }
     emitOrderUpdated(nextOrder, { localOnly: !!localOnly });
     schedulePersistOrdersCache();
     if (persistList && (isCourierWorkspace || !localOnly)) void persistOrdersListCache();
@@ -7991,6 +8116,10 @@
     const createdOrders = [];
     rows.forEach((evt) => {
       if (!/^order\./.test(String(evt?.event || ""))) return;
+      if (!isCourierWorkspace && evt.event === 'order.updated' && orderStatusQueue.isOwnMutation(evt.data)) {
+        if (advanceCursor) state.lastEventId = evt.id || state.lastEventId;
+        return;
+      }
       if(evt.event==='order.schedule'||evt.data?.subscription_id)refreshSchedules();
       if(evt.event==='order.schedule'){
         if(advanceCursor)state.lastEventId=evt.id||state.lastEventId;
@@ -8003,7 +8132,7 @@
       if (evt.event === 'order.customer-name') {
         const existing = state.orders.find(order => Number(order.id) === eventOrderId)
           || tabsState.tabs.find(tab => Number(tab.orderId) === eventOrderId)?.order;
-        if (existing) handleOrderEvent({ ...existing, customer_name: evt.data.customer_name }, { persistList: false, skipStatusNotification: true });
+        if (existing) handleOrderEvent({ ...existing, customer_name: evt.data.customer_name }, { persistList: false });
         if (advanceCursor) state.lastEventId = evt.id || state.lastEventId;
         return;
       }
@@ -8584,7 +8713,16 @@
       if (!(orderId > 0) || !(targetStatusId > 0)) return;
       setStatusControlsDisabled(true);
       try {
-        await updateOrderStatus(orderId, targetStatusId);
+        if (isCourierWorkspace && targetStatusId === courierDeliveredStatusId && isOrderMultiSelected(orderId)) {
+          const ids = getOrdersForActiveStage().filter(order =>
+            isOrderMultiSelected(order.id) && getCourierBucketId(order) === 'in-transit'
+          ).map(order => Number(order.id));
+          await updateOrderStatuses(ids, targetStatusId);
+          ids.forEach(id => state.selectedOrderIds.delete(id));
+          renderOrders();
+        } else {
+          await updateOrderStatus(orderId, targetStatusId);
+        }
       } finally {
         setStatusControlsDisabled(false);
       }
@@ -9300,7 +9438,7 @@
           });
           // enqueueMany updates the UI synchronously; persistence and print preparation run independently.
           task.statusSaving=true;
-          void orderStatusQueue.enqueueMany(changes).catch(error=>{task.statusError='Не удалось сохранить очередь статусов на устройстве';}).finally(()=>{task.statusSaving=false;scheduleOrderPrintTaskCleanup(task);syncOrderPrintActivity();});
+          void submitOrderStatusChanges(changes).catch(error=>{task.statusError='Не удалось сохранить очередь статусов на устройстве';}).finally(()=>{task.statusSaving=false;scheduleOrderPrintTaskCleanup(task);syncOrderPrintActivity();});
         }
         try{
           const result=await apiJson('/api/admin/orders/print/documents',{method:'POST',body:{order_ids:task.orderIds,selections,request_id:submittedRequestId,destination,print_context:bulk?'bulk':'order'}});
@@ -10081,7 +10219,6 @@
         if (tenantRes && tenantRes.tenant) {
           state.tenantSounds = {
             sound_new_order_url: tenantRes.tenant.sound_new_order_url || null,
-            sound_order_cancelled_url: tenantRes.tenant.sound_order_cancelled_url || null,
             sound_new_message_url: tenantRes.tenant.sound_new_message_url || null
           };
         }

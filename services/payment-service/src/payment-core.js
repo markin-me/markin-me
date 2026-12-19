@@ -122,7 +122,9 @@ function createPaymentCore(db) {
     });
   }
   async function transitionPayment(input) {
-    return transaction(async conn => {
+    return transaction(conn => transitionLockedPayment(conn, input));
+  }
+  async function transitionLockedPayment(conn, input) {
       const { payment } = await paymentLock(conn, input);
       if(input.refreshLeaseToken && (payment.refresh_lease_token!==input.refreshLeaseToken || !payment.refresh_lease_active))d.fail("PAYMENT_OPERATION_IN_PROGRESS");
       if(input.expectedVersion!==undefined && Number(payment.version)!==Number(input.expectedVersion))d.fail('PAYMENT_OPERATION_IN_PROGRESS');
@@ -177,7 +179,6 @@ function createPaymentCore(db) {
         [payment.tenant_id, payment.store_id, payment.id]);
       await completeProviderOperation(conn,rows[0],input);
       return rows[0];
-    });
   }
   async function createRefund(input) {
     const value = d.amount(input.amount), curr = d.currency(input.currency), key = d.text(input.idempotencyKey);
@@ -319,7 +320,12 @@ function createPaymentCore(db) {
       AND status IN ('reserved','uncertain')`,[JSON.stringify(payment),payment.tenant_id,payment.store_id,payment.id,d.identifier(input.providerOperationId)]);
   }
   async function prepareAbandon(input) {
-    return transaction(async conn=>{
+    return transaction(conn => prepareLockedClosure(conn, input));
+  }
+  function closeForMethodChange(conn, input) {
+    return prepareLockedClosure(conn, {...input, changeMethod:true});
+  }
+  async function prepareLockedClosure(conn, input) {
       const args=[...scope(input),d.identifier(input.orderId)];await orderLock(conn,input,input.orderId);
       const [orders]=await conn.query(`SELECT o.id,o.payment_abandoned_at FROM order_orders o
         JOIN order_statuses s ON s.tenant_id=o.tenant_id AND s.id=o.status_id WHERE o.tenant_id=? AND o.store_id=? AND o.id=?
@@ -327,7 +333,16 @@ function createPaymentCore(db) {
         ${input.changeMethod?"AND s.code NOT IN ('canceled','cancelled')":"AND o.stock_deducted_at IS NULL AND o.payment_satisfied_at IS NULL AND (s.code='new' OR o.payment_abandoned_at IS NOT NULL)"}
         ${input.changeMethod?'':'AND o.created_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL ? HOUR)'} FOR UPDATE`,input.changeMethod?args:[...args,input.horizonHours]);
       if(!orders.length)d.fail('PAYMENT_INVALID_STATE');
-      const [payments]=await conn.query('SELECT id,status,captured_amount,reconciliation_state FROM payment_payments WHERE tenant_id=? AND store_id=? AND order_id=? FOR UPDATE',args);
+      const [payments]=await conn.query('SELECT id,status,captured_amount,reconciliation_state,provider_payment_id,confirmation_url FROM payment_payments WHERE tenant_id=? AND store_id=? AND order_id=? FOR UPDATE',args);
+      if (input.changeMethod) {
+        for (const attempt of payments) {
+          if (attempt.status !== 'created' || attempt.provider_payment_id || attempt.confirmation_url || d.minor(attempt.captured_amount,true)>0n) continue;
+          const [operations] = await conn.query('SELECT id FROM payment_provider_operations WHERE tenant_id=? AND store_id=? AND payment_id=? LIMIT 1 FOR UPDATE',[args[0],args[1],attempt.id]);
+          if (operations.length) d.fail('PAYMENT_PROVIDER_RECOVERY_REQUIRED');
+          const closed = await transitionLockedPayment(conn, {...input,paymentId:String(attempt.id),status:'cancelled',source:'reconciliation'});
+          Object.assign(attempt,closed);
+        }
+      }
       if(payments.some(p=>!['cancelled','failed'].includes(p.status) || d.minor(p.captured_amount,true)>0n || p.reconciliation_state==='manual_review'))d.fail('PAYMENT_PROVIDER_RECOVERY_REQUIRED');
       if(payments.length) {
         const [ops]=await conn.query("SELECT id FROM payment_provider_operations WHERE tenant_id=? AND store_id=? AND payment_id IN (?) AND status IN ('reserved','uncertain') LIMIT 1 FOR UPDATE",[args[0],args[1],payments.map(p=>p.id)]);
@@ -335,7 +350,6 @@ function createPaymentCore(db) {
       }
       if(!input.changeMethod)await conn.query('UPDATE payment_order_guards SET closed_at=COALESCE(closed_at,UTC_TIMESTAMP(6)) WHERE tenant_id=? AND store_id=? AND order_id=?',args);
       return {closed:true,orderId:String(input.orderId)};
-    });
   }
   async function refundAttention(input) {
     return transaction(async conn=>{
@@ -350,6 +364,6 @@ function createPaymentCore(db) {
         VALUES (?,?,?,?,?,?,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`,[randomUUID(),payment.tenant_id,payment.store_id,payment.order_id,payment.id,Number(payment.version)+1]);
     });
   }
-  return Object.freeze({ getPayment, getRefunds, createPayment, transitionPayment, createRefund, transitionRefund,reconciliationAttention,prepareAbandon,refundAttention });
+  return Object.freeze({ getPayment, getRefunds, createPayment, transitionPayment, createRefund, transitionRefund,reconciliationAttention,prepareAbandon,closeForMethodChange,refundAttention });
 }
 module.exports = { createPaymentCore };

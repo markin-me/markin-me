@@ -596,7 +596,7 @@ function siteMenuPlacement(item, defaults) {
   return {
     ...(defaults.key === 'catalog' ? { home_layout_version: 2 } : {}),
     show_home: toBool(item.show_home, home >= 0),
-    show_profile: toBool(item.show_profile, !['catalog', 'categories', 'my-subscription', 'profile', 'important-messages', 'promocodes', 'discounts', 'gifts'].includes(defaults.key)),
+    show_profile: toBool(item.show_profile, !['catalog', 'categories', 'profile', 'important-messages', 'promocodes', 'discounts', 'gifts'].includes(defaults.key)),
     home_order: order(item.home_order, home >= 0 ? home + 1 : defaults.sort_order + 5),
     profile_order: order(item.profile_order, defaults.sort_order + 1),
   };

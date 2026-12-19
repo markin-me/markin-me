@@ -263,6 +263,7 @@ function resolveAdminPermission({ path, method, headers = {}, query = {}, body =
   }
   if (route.startsWith('/tenant/list-icon')) return 'settings.system.update';
   if (route.startsWith('/tenant/delivery-zones') || route.startsWith('/tenant/delivery-settings')) return byAction('settings.delivery');
+  if (route === '/tenant/order-payments' && context === 'courier' && action === 'read') return 'courier.orders.accept_payment';
   if (route.startsWith('/tenant/order-')) {
     if (context === 'new-order' && action === 'read') return 'new_order.create';
     if (context === 'orders' && action === 'read') return 'orders.list.read';

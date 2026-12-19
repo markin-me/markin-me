@@ -1,5 +1,5 @@
 (function () {
-  window.cropProfilePhoto = async function (file, { container, saveButton, signal, aspectRatio = 1, cornerRadius = 30, outputWidth = 1600, rectangular = aspectRatio !== 1 }) {
+  window.cropProfilePhoto = async function (file, { container, saveButton, signal, fullPage = false, aspectRatio = 1, cornerRadius = 30, outputWidth = 1600, rectangular = aspectRatio !== 1 }) {
     if (signal.aborted) return null;
     const sourceUrl = URL.createObjectURL(file);
     const bitmap = new Image();
@@ -38,13 +38,25 @@
         canvas.height = Math.max(Math.ceil(canvas.width / aspectRatio), Math.round(canvas.width * container.clientHeight / Math.max(1,container.clientWidth)));
       }
       canvas.style.cssText = 'display:block;width:auto;height:auto;max-width:100%;max-height:58dvh;margin:auto;touch-action:none;cursor:move';
+      if (fullPage) {
+        if (mobile) {
+          const width = Math.max(1, container.clientWidth);
+          const height = Math.max(1, container.clientHeight);
+          const ratio = 1200 / Math.max(width, height);
+          canvas.width = Math.round(width * ratio);
+          canvas.height = Math.round(height * ratio);
+        }
+        canvas.style.width = '100%';
+        canvas.style.maxHeight = '100%';
+        canvas.style.maxWidth = 'calc(100cqh * ' + (canvas.width / canvas.height) + ')';
+      }
       if (rectangular) canvas.style.cssText = 'display:block;width:100%;height:auto;max-width:none;margin:auto;touch-action:none;cursor:move;flex-shrink:0';
       if (rectangular && aspectRatio < 1) canvas.style.cssText='display:block;width:auto;height:100%;max-width:100%;max-height:100%;margin:auto;touch-action:none;cursor:move;flex-shrink:0;object-fit:contain';
       canvas.setAttribute('aria-label', mobile ? 'Переместите фото одним или двумя пальцами. Разведите или сведите пальцы для изменения масштаба.' : 'Переместите рамку или потяните за угол для обрезки фото');
       if(rectangular)canvas.setAttribute('aria-label','Переместите фото. Измените масштаб колёсиком мыши или двумя пальцами.');
       const ctx = canvas.getContext('2d');
       const limit = Math.min(canvas.width, canvas.height);
-      let size = limit * 0.75;
+      let size = limit * (fullPage && mobile ? 0.9 : 0.75);
       let x = (canvas.width - size) / 2;
       let y = (canvas.height - size) / 2;
       if (rectangular) { size=canvas.width; x=0; y=(canvas.height-size/aspectRatio)/2; }
@@ -98,7 +110,7 @@
         ctx.stroke();
         ctx.fillStyle = '#fff';
         const radius = 4 * canvas.width / (canvas.getBoundingClientRect().width || canvas.width);
-        (rectangular ? [] : corners()).forEach(([cx, cy]) => {
+        (rectangular || (fullPage && mobile) ? [] : corners()).forEach(([cx, cy]) => {
           ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill();
         });
       }

@@ -332,7 +332,7 @@
       if(employee){onSuccess?.(result);return;}
       if(result.token){d.setCustomerToken(result.token);d.markCustomerTokenVerified(String(result.token));}
       if(result.customer)d.setCustomerCache(result.customer);
-      await onSessionCreated?.();
+      await onSessionCreated?.(result.customer);
       await d.refreshAddressState?.({force:true});
       if(typeof window.refreshShopHomeBonusConfigUi==='function'){
         await window.refreshShopHomeBonusConfigUi({skipPendingModal:true});

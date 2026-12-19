@@ -159,6 +159,7 @@
       ROLE_REQUIRED: 'Назначьте сотруднику хотя бы одну роль.',
       INVALID_START_ROUTE: 'Выберите стартовый раздел.',
       FORBIDDEN: 'Недостаточно прав для этого действия.',
+      INVALID_ACCESS_RULE: 'Проверьте область доступа выбранных прав роли.',
       PERMISSION_ESCALATION_FORBIDDEN: 'Нельзя назначить право, которого нет у вашей активной роли.',
       ACCESS_RULE_ESCALATION_FORBIDDEN: 'Нельзя назначить более широкую область доступа, чем у вашей активной роли.',
       ROLE_ESCALATION_FORBIDDEN: 'Нельзя назначить сотруднику роль с более широкими полномочиями.',
@@ -221,7 +222,7 @@
         return {
           permission_id: Number(permission.id),
           enabled: Boolean(current),
-          access_rule: current?.access_rule || 'all',
+          access_rule: current?.access_rule || (permission.allowed_access_rules?.length === 1 ? permission.allowed_access_rules[0] : 'all'),
         };
       }),
     };

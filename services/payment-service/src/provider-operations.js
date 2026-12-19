@@ -30,7 +30,8 @@ function createProviderOperations(db, config, core, connections, registry) {
     const conn=await db.getConnection();
     try {
       await conn.beginTransaction();
-      await conn.query("SELECT id FROM payment_payments WHERE tenant_id=? AND store_id=? AND id=? FOR UPDATE",[input.tenantId,input.storeId,payment.id]);
+      const [locked] = await conn.query("SELECT status FROM payment_payments WHERE tenant_id=? AND store_id=? AND id=? FOR UPDATE",[input.tenantId,input.storeId,payment.id]);
+      if (operation === 'create' && payment.status === 'created' && locked[0]?.status !== 'created') d.fail('PAYMENT_INVALID_STATE');
       const [rows]=await conn.query("SELECT *,lease_until>UTC_TIMESTAMP(6) AS in_flight,created_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 23 HOUR) AS expired FROM payment_provider_operations WHERE tenant_id=? AND operation=? AND idempotency_key=? FOR UPDATE",[input.tenantId,operation,key]);
       if (rows.length) {
         const row=rows[0];

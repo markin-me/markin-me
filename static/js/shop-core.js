@@ -3601,13 +3601,13 @@
       return;
     }
     const items = state.homeBonusConfig.site_menu_items || [];
-    const groups = [["addresses","my-orders","favorites"],["support"]];
+    const groups = [["addresses","my-orders","my-subscription","favorites"],["support"]];
     host.innerHTML = groups.map(keys => {
       const rows = keys.map(key => items.find(item => item.key === key && item.enabled && item.show_profile))
         .filter(Boolean).map(item => `
           <button type="button" class="shop-profile-settings-row shop-profile-settings-nav" data-shop-home-site-menu-key="${escapeHtml(item.key)}">
-            <span class="shop-profile-row-icon" aria-hidden="true">${buildSiteMenuIconHtml(item)}</span>
-            <span>${escapeHtml(item.title)}</span><i class="fas fa-chevron-right" aria-hidden="true"></i>
+            <span class="shop-profile-row-icon" aria-hidden="true"${item.key === "my-subscription" ? " data-shine" : ""}>${buildSiteMenuIconHtml(item)}</span>
+            <span>${item.key === "my-subscription" ? "Мои подписки" : escapeHtml(item.title)}</span><i class="fas fa-chevron-right" aria-hidden="true"></i>
           </button>`).join("");
       return rows ? '<div class="shop-profile-group">'+rows+'</div>' : "";
     }).join("");
@@ -3813,15 +3813,15 @@
             ${previewPhotos.map((src) => `<img class="shop-profile-order-photo" src="${escapeHtml(src)}" alt="" loading="lazy" decoding="async" />`).join("")}
           </div>
         ` : ""}
-        ${list ? `<div data-order-list-footer data-progress-key="${escapeHtml(view.progressKey)}">${buildProfileOrderFooter(order,options.subscription)}</div>` : `<div class="shop-order-summary-card__actions">
+        ${list ? `<div data-order-list-footer data-progress-key="${escapeHtml(view.progressKey)}">${buildProfileOrderFooter(order)}</div>` : `<div class="shop-order-summary-card__actions">
           <span class="shop-order-summary-card__pill shop-order-summary-card__status">${escapeHtml(deriveCustomerOrderProgress(order).statusLabel || "\u2014")}</span>
           <span class="shop-order-summary-card__pill shop-order-summary-card__price">${money(order?.total_price || 0)}</span>
         </div>`}
     `;
   }
 
-  function profileOrderPaymentStatus(order,subscription) {
-    if(subscription && order.subscription_day>1){
+  function profileOrderPaymentStatus(order) {
+    if(order.subscription_day>1){
       const payment=shopOrderPaymentPresentation(order);
       return {text:payment.title,paid:payment.tone==='paid',refunded:false};
     }
@@ -3836,29 +3836,32 @@
       paid:paid && !refunded,refunded};
   }
 
-  function buildProfileOrderFooter(order,subscription) {
+  function buildProfileOrderFooter(order) {
     const progress = deriveCustomerOrderProgress(order);
-    const payment=profileOrderPaymentStatus(order,subscription);
+    const payment=profileOrderPaymentStatus(order);
     const price = `<span class="shop-order-summary-card__pill shop-order-summary-card__price${payment.paid?' is-paid':payment.refunded?' is-refunded':''}">${escapeHtml(payment.text)}</span>`;
     return progress.isFinal
       ? `<div class="shop-order-summary-card__actions is-final"><span class="shop-order-summary-card__status is-${progress.isCancelled ? "cancelled" : "success"}"><i class="fas ${progress.isCancelled ? "fa-xmark" : "fa-check"}" aria-hidden="true"></i> ${escapeHtml(progress.statusLabel)}</span>${price}</div>`
       : `<div class="shop-order-progress__route" aria-label="${escapeHtml(progress.statusLabel)}">${progress.steps.map(window.renderShopOrderStep).join("")}</div><div class="shop-order-summary-card__actions">${price}</div>`;
   }
 
-  window.patchProfileOrderProgress = (card, order) => {
-    const subscription=card.dataset.subscriptionOrder==='1';
-    const footer = card.querySelector("[data-order-list-footer]");
-    const price=footer?.querySelector('.shop-order-summary-card__price');
+  function patchProfileOrderPayment(card, order) {
+    const price=card.querySelector('[data-order-list-footer] .shop-order-summary-card__price');
     if(price) {
-      const payment=profileOrderPaymentStatus(order,subscription);
+      const payment=profileOrderPaymentStatus(order);
       const label=payment.text;
       if(price.textContent!==label)price.textContent=label;
       price.classList.toggle('is-paid',payment.paid);
       price.classList.toggle('is-refunded',payment.refunded);
     }
+  }
+
+  window.patchProfileOrderProgress = (card, order) => {
+    const footer = card.querySelector("[data-order-list-footer]");
+    if (!footer) return;
     const key = deriveCustomerOrderProgress(order).progressKey;
-    if (!footer || footer.dataset.progressKey === key) return;
-    footer.innerHTML = buildProfileOrderFooter(order,subscription);
+    if (footer.dataset.progressKey === key) return patchProfileOrderPayment(card, order);
+    footer.innerHTML = buildProfileOrderFooter(order);
     footer.dataset.progressKey = key;
   };
 
@@ -4604,7 +4607,6 @@
       await ensureShopLateLoaded();
       if (normalizedKey === "profile") {
         if (returnToProfile) return;
-        if (isMobileViewport()) window.pushShopRootScreen("profile");
         await openProfileSheet({ sourceScreen: "home-site-menu" });
         return;
       }
@@ -4684,6 +4686,10 @@
     wrap.querySelectorAll("[data-shop-home-site-menu-key]").forEach((button) => {
       if (button.dataset.homeSiteMenuBound === "1") return;
       button.addEventListener("click", () => {
+        if (button.dataset.shopHomeSiteMenuKey === "my-subscription" && wrap.openProfileSubscriptions) {
+          wrap.openProfileSubscriptions();
+          return;
+        }
         void openHomeMainSiteMenuItem(button.dataset.shopHomeSiteMenuKey || "", options);
       });
       button.dataset.homeSiteMenuBound = "1";
@@ -7724,25 +7730,6 @@
     });
   }
 
-  function bindMobileHeaderCollapseOnScroll() {
-    if (isKsoCatalogCache) return;
-    if (bindMobileHeaderCollapseOnScroll._bound) return;
-    bindMobileHeaderCollapseOnScroll._bound = true;
-    const update = () => {
-      const collapsed = isMobileViewport()
-        && isShopPage()
-        && document.body.classList.contains("shop-main")
-        && !document.body.classList.contains("modal-open")
-        && !document.body.classList.contains("sheet-open")
-        && Number(window.scrollY || 0) > 44;
-      document.body.classList.toggle("shop-header-collapsed", collapsed);
-      updateStickySubcategoryRows();
-    };
-    window.addEventListener("scroll", update, { passive: true });
-    window.addEventListener("resize", update);
-    update();
-  }
-  
   function isMobileViewport() {
     return window.matchMedia("(max-width: 768px)").matches;
   }
@@ -10938,6 +10925,7 @@
 
       carryForward("benefits_promo_input_value");
       carryForward("benefits_applied_snapshot");
+      carryForward("cart_delivery_address_id");
       carryForward("time_selection_confirmed");
       carryForward("time_option_code");
       carryForward("scheduled_at");
@@ -12226,6 +12214,12 @@
         };
         placeHeader();
         desktop.addEventListener('change', placeHeader);
+        const headerSize = new ResizeObserver(() => {
+          const visibleHeader = desktop.matches ? header.closest("header") : elCatalogDeliveryWidget;
+          elCatChipsWrap.style.setProperty("--catalog-header-height", visibleHeader.offsetHeight + "px");
+        });
+        headerSize.observe(header.closest("header"));
+        headerSize.observe(elCatalogDeliveryWidget);
       }
       bindCartItemsSectionControls(elCatalogDeliveryWidget);
       elCatalogDeliveryWidget.dataset.bound = '1';
@@ -12680,13 +12674,16 @@
       .catch(() => {});
   }
 
-  function syncSelectedAddressToCheckoutDraft() {
+  function syncSelectedAddressToCheckoutDraft(draft) {
     const line = getSelectedAddressLine();
     const addressComment = (state.selectedAddress && state.selectedAddress.comment)
       ? String(state.selectedAddress.comment).trim()
       : null;
     try {
-      const d = loadCheckoutDraft();
+      const d = draft || loadCheckoutDraft();
+      if (d.cart_delivery_address_id && Number(d.cart_delivery_address_id) !== Number(state.selectedAddress?.id)) {
+        d.cart_delivery_address_id = null;
+      }
       d.delivery_address = line || "";
       d.address_comment = addressComment || null;
       saveCheckoutDraft(d);
@@ -12783,8 +12780,8 @@
   }
 
   async function openCartModeAddressSelector(triggerEl) {
-    const isSheetTrigger = !!(triggerEl && triggerEl.closest && triggerEl.closest(".shop-cart-sheet"));
-    await refreshAddressState();
+    const isSheetTrigger = !!triggerEl?.closest(".shop-cart-sheet, #shopCartPage");
+    if (!state._addressesInitialized) await refreshAddressState();
     const token = getCustomerToken();
     const hasList = token ? (state.addresses || []).length > 0 : !!loadAddressDraft();
     const isPickupMode = window._deliveryMode === "pickup";
@@ -12845,7 +12842,7 @@
     }
   }
 
-  function buildCartModeHeader({ catalog = false } = {}) {
+  function buildCartModeHeader({ catalog = false, addressOnly = false } = {}) {
     const section = document.createElement("section");
     section.className = "shop-cart-mode-header";
     if (catalog) section.classList.add('shop-cart-mode-header--catalog');
@@ -12866,7 +12863,10 @@
       </span>
       <i class="fas fa-chevron-right shop-cart-mode-header__address-arrow" aria-hidden="true"></i>
     `;
-    if (catalog) {
+    if (addressOnly) {
+      section.classList.add("shop-checkout-location");
+      section.append(addressBtn);
+    } else if (catalog) {
       const title = document.createElement("span");
       title.className = "shop-catalog-address-title";
       const text = addressBtn.querySelector(".shop-cart-mode-header__address-text");
@@ -12909,7 +12909,7 @@
       timing.innerHTML = '<div class="shop-cart-time__heading"><i class="far fa-calendar-check" aria-hidden="true"></i><span data-cart-time-title></span></div><div class="shop-cart-time__options" role="group"></div><p class="shop-cart-time__error hidden" role="status"></p>';
       section.append(toggle, addressBtn, timing);
     }
-    updateCartModeHeaderUi(section);
+    updateCartModeHeaderUi(section, !addressOnly);
     return section;
   }
 
@@ -13580,11 +13580,11 @@ function setSheetHeaderMode(
 
   window.setHeaderFavoritesButtonActive = setHeaderFavoritesButtonActive;
 
-  function setSelectedAddress(addr) {
+  function setSelectedAddress(addr, draft) {
     state.selectedAddress = addr || null;
+    syncSelectedAddressToCheckoutDraft(draft);
     updateAddressChip();
     updateHeaderAddressWidget();
-    syncSelectedAddressToCheckoutDraft();
     if (typeof window.warmCheckoutDeliveryConditions === "function") {
       Promise.resolve(window.warmCheckoutDeliveryConditions("selected-address")).catch(() => {});
     }
@@ -14051,7 +14051,9 @@ function showProductView() {
         if (syncedDraft) {
           await loadMeBootstrap({ force: true });
         }
-        const sel = pickDefaultAddress(state.addresses);
+        const selectedId = Number(loadCheckoutDraft().cart_delivery_address_id);
+        const sel = (selectedId > 0 && state.addresses.find(item => Number(item.id) === selectedId))
+          || pickDefaultAddress(state.addresses);
         state._addressesInitialized = true;
         setSelectedAddress(sel ? sel : null);
         return;
@@ -15275,6 +15277,11 @@ async function initAddresses() {
     if (!Number.isFinite(id)) return;
 
     const nextTitle = str(title || "Категория");
+    if (!isKsoCatalogCache && Number(state.activeCategoryId) !== id) {
+      elCatChipsWrap.querySelector(".shop-category-subcategory-row")?.remove();
+      const row = elProductsGrid.querySelector(`.shop-category-header[data-cat-id="${id}"]`)?.subcategoryRow;
+      if (row) elCatChipsWrap.append(row);
+    }
     state.activeCategoryId = id;
     state.activeCategoryTitle = nextTitle;
     if (elCategoryTitle) elCategoryTitle.textContent = nextTitle;
@@ -15303,10 +15310,11 @@ async function initAddresses() {
     isProgrammaticCategoryScroll = true;
     const runScroll = () => {
       const isMobile = window.matchMedia("(max-width: 768px)").matches;
-      if (isMobile && !isKsoCatalogCache) {
-        const headerHeight = document.body.classList.contains("shop-header-collapsed") ? 0
-          : parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--header-height")) || 0;
-        window.scrollTo({ top: Math.max(0, window.scrollY + header.getBoundingClientRect().top - headerHeight - 12), behavior: "smooth" });
+      if (!isKsoCatalogCache) {
+        const scroller = getCatalogScrollTarget();
+        const headerHeight = elCatChipsWrap.offsetHeight + (parseFloat(getComputedStyle(elCatChipsWrap).top) || 0);
+        const start = scroller === window ? window.scrollY : scroller.scrollTop - scroller.getBoundingClientRect().top;
+        scroller.scrollTo({ top: Math.max(0, start + header.getBoundingClientRect().top - headerHeight - 12), behavior: "smooth" });
         return;
       }
       const scrollTarget = isMobile ? targetEl : header;
@@ -15403,7 +15411,7 @@ async function initAddresses() {
 
     // Делаем так, чтобы активный чип оказывался у левого края (с небольшим отступом)
     const stopBeforeTrigger = window.matchMedia("(max-width: 768px)").matches && elCatSheetTriggerBtn
-      ? (elCatSheetTriggerBtn.offsetWidth || 40) + 12
+      ? (isKsoCatalogCache ? (elCatSheetTriggerBtn.offsetWidth || 40) + 12 : scroller.offsetLeft)
       : 12;
     let target = Math.max(0, chip.offsetLeft - stopBeforeTrigger);
 
@@ -15430,7 +15438,10 @@ async function initAddresses() {
     const isMobile = window.matchMedia("(max-width: 768px)").matches;
     let containerTop = 0;
     let offset = 0;
-    if (isMobile) {
+    if (!isKsoPage) {
+      if (!isMobile && elProductsScroller) containerTop = elProductsScroller.getBoundingClientRect().top;
+      offset = elCatChipsWrap.offsetHeight + (parseFloat(getComputedStyle(elCatChipsWrap).top) || 0) + 24;
+    } else if (isMobile) {
       const headerH = Number(getComputedStyle(document.documentElement).getPropertyValue("--header-height")) || 0;
       const chipsH = elCatChipsWrap?.getBoundingClientRect ? elCatChipsWrap.getBoundingClientRect().height : 0;
       offset = headerH + chipsH + 105;
@@ -15439,16 +15450,11 @@ async function initAddresses() {
       containerTop = elProductsScroller?.getBoundingClientRect
         ? elProductsScroller.getBoundingClientRect().top
         : 0;
-      const scroller = elProductsScroller;
-      const padTop = scroller ? Number.parseFloat(getComputedStyle(scroller).paddingTop || "0") : 0;
-      const baseOffset = Math.max(0, padTop || 0) + 105;
-      offset = isKsoPage
-        ? Math.max(0, (elProductsScroller?.clientHeight || 0) * 0.5)
-        : baseOffset;
+      offset = Math.max(0, (elProductsScroller?.clientHeight || 0) * 0.5);
     }
 
     let activeHeader = categoryHeaders[0];
-    if (!isMobile && elProductsScroller) {
+    if (isKsoPage && !isMobile && elProductsScroller) {
       const scrollTop = elProductsScroller.scrollTop || 0;
       for (const h of categoryHeaders) {
         const top = h.offsetTop - scrollTop;
@@ -15474,39 +15480,6 @@ async function initAddresses() {
   }
 
   const getCatalogScrollTarget = () => window.matchMedia('(max-width: 768px)').matches ? window : (elProductsScroller || window);
-  let returningToCatalog=false;
-  async function returnOrderToCatalog(source,destination,close) {
-    if(!destination || !source || returningToCatalog)return close();
-    returningToCatalog=true;
-    const list=document.getElementById("shopTodayOrders");
-    let target;
-    const update=async()=>{
-      source.style.viewTransitionName="";
-      await close();
-      if(!list || !document.body.classList.contains("shop-catalog-tab-active") || document.body.matches(".shop-details-page-active,.shop-bonus-program-page-active"))return;
-      const button=document.getElementById("shopOrderStatusBtn");
-      const card=list.querySelector('[data-today-id="'+destination.id+'"]');
-      if(destination.placed){
-        target=card || document.querySelector('#shopCatalogMenu [data-shop-home-site-menu-key="'+(destination.subscription?"my-subscription":"my-orders")+'"] .shop-bonus-site-menu-icon');
-        target?.scrollIntoView({block:"center",inline:"center",behavior:"instant"});
-      } else {
-        target=destination.circle && Number(button.dataset.id)===destination.id ? button : card;
-      }
-      if(target && target.getBoundingClientRect().bottom>0)target.style.viewTransitionName="catalog-order";
-    };
-    try{
-      if(document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches){
-        source.style.viewTransitionName="catalog-order";
-        const transition=document.startViewTransition(update);
-        await transition.finished;
-      } else await update();
-    } finally {
-      source.style.viewTransitionName="";
-      if(target)target.style.viewTransitionName="";
-      returningToCatalog=false;
-    }
-  }
-
   function bindCategoryScrollSpy() {
     if (bindCategoryScrollSpy._bound) return;
     bindCategoryScrollSpy._bound = true;
@@ -15573,6 +15546,24 @@ async function initAddresses() {
       todayList.addEventListener("wheel", () => todayList.classList.remove("is-touch-scroll"), {passive:true});
       window.SharedOrderItems.orderTiming.bindCheckoutHorizontalWheelScroll(todayList);
       const cards = new Map();
+      let deliveredId = null;
+      let deliveryTimer = null;
+      let nextActive = null;
+      function showOrderStatus(active) {
+        if (active) {
+          const {order,progress} = active;
+          if (statusButton.dataset.id !== String(order.id)) collapseStatus();
+          statusButton.dataset.id = order.id;
+          const step = progress.steps.find(item => item.state === "current" || item.state === "success");
+          statusButton.firstElementChild.className = "fas " + (step?.icon || "fa-receipt");
+          const label = "#" + (order.order_number || order.public_number || order.id) + " · " + progress.statusLabel;
+          statusButton.querySelector("strong").textContent = label;
+          statusButton.setAttribute("aria-label", label + ". Подробнее");
+        } else {
+          delete statusButton.dataset.id;
+        }
+        updateScrollTopButton();
+      }
       todayList.renderOrders = (orders) => {
         const rows = orders.map(order => ({ order, progress: deriveCustomerOrderProgress(order) }))
           .filter(row => !row.progress.isCancelled && !row.order.privacy_restricted);
@@ -15615,19 +15606,28 @@ async function initAddresses() {
         });
         todayList.hidden = !rows.length;
         const active = rows.find(row => !row.progress.isFinal);
-        if (active) {
-          const {order,progress} = active;
-          if (statusButton.dataset.id !== String(order.id)) collapseStatus();
-          statusButton.dataset.id = order.id;
-          const step = progress.steps.find(item => item.state === "current");
-          statusButton.firstElementChild.className = "fas " + (step?.icon || "fa-receipt");
-          const label = "#" + (order.order_number || order.public_number || order.id) + " · " + progress.statusLabel;
-          statusButton.querySelector("strong").textContent = label;
-          statusButton.setAttribute("aria-label", label + ". Подробнее");
-        } else {
-          delete statusButton.dataset.id;
+        nextActive = active;
+        const delivered = rows.find(({order, progress}) =>
+          String(order.id) === (deliveredId || statusButton.dataset.id)
+          && progress.delivery && progress.stage === "completed");
+        if (delivered && deliveredId) return;
+        clearTimeout(deliveryTimer);
+        deliveredId = null;
+        if (!delivered) {
+          showOrderStatus(active);
+          return;
         }
-        updateScrollTopButton();
+        deliveredId = String(delivered.order.id);
+        showOrderStatus(delivered);
+        statusButton.setAttribute("aria-expanded", "true");
+        deliveryTimer = setTimeout(() => {
+          showOrderStatus(null);
+          const delay = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 320;
+          deliveryTimer = setTimeout(() => {
+            deliveredId = null;
+            if (nextActive) showOrderStatus(nextActive);
+          }, delay);
+        }, 5000);
       };
     }
     scrollTopButton?.addEventListener('click', () => {
@@ -15658,7 +15658,7 @@ async function initAddresses() {
       }
     };
     if (isKsoCatalogCache && hasNativeScrollEnd) scroller.addEventListener('scrollend', settleKsoCategory, { passive: true });
-    scroller.addEventListener("scroll", () => {
+    const onCategoryScroll = () => {
         if (isKsoCatalogCache) { onKsoScroll(); return; }
         if (categoryScrollRaf) return;
         categoryScrollRaf = requestAnimationFrame(() => {
@@ -15666,9 +15666,11 @@ async function initAddresses() {
           updateStickySubcategoryRows();
           updateActiveCategoryFromScroll();
         });
-      });
-
-    // Desktop fallback: also listen on window in case scroll container changes
+    };
+    scroller.addEventListener("scroll", onCategoryScroll, { passive: true });
+    if (!isKsoCatalogCache && scroller === window) {
+      elProductsScroller?.addEventListener("scroll", onCategoryScroll, { passive: true });
+    }
     if (!isMobile && scroller !== window) {
       window.addEventListener("scroll", () => {
         if (isKsoCatalogCache) {
@@ -15988,7 +15990,7 @@ async function initAddresses() {
     });
 
     if (elCatChipsWrap) elCatChipsWrap.classList.remove("hidden");
-    bindMobileHeaderCollapseOnScroll();
+    if (!isKsoCatalogCache && elCatChipsWrap.nextElementSibling !== elProductsGrid) elProductsGrid.before(elCatChipsWrap);
     scrollChipsToCategory(state.activeCategoryId);
     bindCategoryChipsWheelScroll();
   }
@@ -16614,7 +16616,7 @@ async function initAddresses() {
     const parentId = Number(categoryId || 0);
     if (!(parentId > 0)) return;
     const activeId = getActiveSubcategoryId(parentId);
-    Array.from(elProductsGrid?.querySelectorAll?.(`.shop-subcategory-chip[data-parent-cat-id="${parentId}"]`) || [])
+    Array.from((!isKsoCatalogCache ? elCatChipsWrap : elProductsGrid)?.querySelectorAll?.(`.shop-subcategory-chip[data-parent-cat-id="${parentId}"]`) || [])
       .forEach((chip) => {
         const id = Number(chip.getAttribute("data-sub-cat-id") || 0);
         chip.classList.toggle("is-active", id === activeId);
@@ -16767,6 +16769,7 @@ async function initAddresses() {
     const allowCritical = !appendOnly;
     if (!appendOnly) {
       elProductsGrid.innerHTML = "";
+      if (!isKsoCatalogCache) elCatChipsWrap?.querySelector(".shop-category-subcategory-row")?.remove();
     }
 
     const categories = getVisibleCategories().filter(category => !opts.categoryIds || opts.categoryIds.includes(Number(category.id)));
@@ -16789,17 +16792,18 @@ async function initAddresses() {
       }
 
       const children = getCategoryChildren(c);
-      let subcategoryRow = elProductsGrid.querySelector(`.shop-category-subcategory-row[data-parent-cat-id="${cid}"]`);
+      let subcategoryRow = header.subcategoryRow;
       if (children.length) {
-        if (!subcategoryRow) {
-          subcategoryRow = document.createElement("div");
-          header.after(subcategoryRow);
+        if (!subcategoryRow || !appendOnly) {
+          subcategoryRow = header.subcategoryRow = document.createElement("div");
           renderCategorySubcategoryRow(subcategoryRow, c);
-        } else if (!appendOnly) {
-          renderCategorySubcategoryRow(subcategoryRow, c);
+          if (isKsoCatalogCache) header.after(subcategoryRow);
+          else if (cid === Number(state.activeCategoryId)) elCatChipsWrap.append(subcategoryRow);
         }
       } else if (subcategoryRow) {
         subcategoryRow.remove();
+        delete header.subcategoryRow;
+        subcategoryRow = null;
       }
 
       let insertBefore = null;
@@ -16899,7 +16903,7 @@ async function initAddresses() {
       if (appendOnly) {
         elProductsGrid.insertBefore(frag, insertBefore);
         if (reconcile) {
-          let anchor = (subcategoryRow || header).nextSibling;
+          let anchor = (isKsoCatalogCache && subcategoryRow ? subcategoryRow : header).nextSibling;
           for (const card of orderedCards) {
             if (card !== anchor) elProductsGrid.insertBefore(card, anchor);
             anchor = card.nextSibling;
@@ -21840,7 +21844,12 @@ function updateCartBadge() {
       const tab=tabs[active].getBoundingClientRect(),bounds=sheet.getBoundingClientRect();
       const viewport=strip.getBoundingClientRect();
       const visible=tab.right>viewport.left && tab.left<viewport.right;
-      const radius=gap=>visible?Math.min(30,Math.max(0,gap-30)):30;
+      const arrows=viewport.left>bounds.left+1;
+      const radius=gap=>visible && !arrows?Math.min(30,Math.max(0,gap-30)):30;
+      if(arrows){
+        navigation.style.setProperty("--join-left",visible && tab.left<=viewport.left+1?"1":"0");
+        navigation.style.setProperty("--join-right",visible && tab.right>=viewport.right-1?"1":"0");
+      }
       sheet.style.borderTopLeftRadius=radius(tab.left-bounds.left)+"px";
       sheet.style.borderTopRightRadius=radius(bounds.right-tab.right)+"px";
     }
@@ -23451,6 +23460,7 @@ function updateCartBadge() {
       if(!response.unchanged)void profileRecord(kind,record).catch(console.error);
     }catch(error){
       console.error('Subscription progress',error);
+      if(current() && !content.purchases)content.onPurchaseError?.();
       if(current() && (!error.httpStatus||error.httpStatus>=500))content.purchaseRetry=setTimeout(()=>{if(current())void refreshPurchasedPlans(content,true);},15000);
     }finally{
       if(content.purchaseLoad===request){
@@ -23541,7 +23551,7 @@ function updateCartBadge() {
     }
     primary.onclick=()=>leave(false);
     step.onCompletedBack=home.onclick=()=> {
-      if(!leaving)return returnOrderToCatalog(step.closest("#appModal,#shopDetailsPage") || step,destination,()=>leave(true));
+      if(!leaving)return leave(true);
     };
     if(recovered)await openProductDetails(null,{presentationContent:view,presentationTitle:title});
     void window.updateActiveOrdersBadge?.({force:true});
@@ -23588,7 +23598,8 @@ function updateCartBadge() {
   async function openPurchasedPlans(panel,selectedDate,archive=false,restoreTop=0){
     const view=document.createElement('div');
     view.className='subscription-plan-step purchased-details';
-    view.purchaseSource=panel.closest('[data-subscription-view]');
+    const inProfile=!!panel.showArchive;
+    view.purchaseSource=inProfile ? panel : panel.closest('[data-subscription-view]');
     view.dataset.subscriptionView='';
     const labels={active:'Активная подписка',draft:'Ожидает оплаты',paused:'Приостановлена',completed:'Завершена'};
     const format=date=>new Date(date).toLocaleDateString('ru-RU',{day:'numeric',month:'long',timeZone:'UTC'});
@@ -23597,7 +23608,11 @@ function updateCartBadge() {
     const history=document.createElement('button');
     history.type='button';
     history.className='purchased-history';
-    history.onclick=()=>openPurchasedPlans(panel,selectedDate,true,view.scrollTop);
+    history.onclick=()=>inProfile ? panel.showArchive() : openPurchasedPlans(panel,selectedDate,true,view.scrollTop);
+    const showOrders=(plan,orderId)=>window.openProfileOrdersSheet({
+      sourceScreen:inProfile?'profile-subscriptions':'my-subscription',
+      returnToProfile:inProfile,subscription:plan,orderId
+    });
     const groups=new Map(),cards=new Map();
     function deliveries(title,list){
       if(!list.length)return;
@@ -23608,12 +23623,28 @@ function updateCartBadge() {
       const heading=document.createElement("h2");
       heading.textContent=title;
       group.append(heading);
-      for(const row of list)group.append(purchasedCard(row));
+      for(const row of list){
+        const card=purchasedCard(row);
+        if(inProfile)card.onclick=()=>showOrders(row.plan,row.delivery.order);
+        group.append(card);
+      }
       groups.set(key,group);
       return group;
     }
     function update(plans,today,rows){
     const nodes=[];
+    if(inProfile && !plans.length && !archive){
+      const title=document.createElement('h2');
+      title.textContent='У вас ещё нет подписок';
+      const start=document.createElement('button');
+      start.type='button';
+      start.className='shop-checkout-btn';
+      start.dataset.shine='';
+      start.textContent='Оформить подписку';
+      start.onclick=panel.startSubscription;
+      view.replaceChildren(title,start);
+      return;
+    }
     const completed=plans.filter(p=>p.status==='completed');
     plans=plans.filter(p=>(p.status==='completed')===archive);
     if(!archive){
@@ -23660,7 +23691,7 @@ function updateCartBadge() {
     function buildPlan(plan,today){
       const card=document.createElement('article');
       card.className='plan-review';
-      const openOrders=orderId=>window.openProfileOrdersSheet({sourceScreen:'my-subscription',subscription:plan,orderId});
+      const openOrders=orderId=>showOrders(plan,orderId);
       const title=document.createElement('button');
       title.type='button';title.className='purchased-plan-title';
       const info=document.createElement('span');
@@ -23742,6 +23773,12 @@ function updateCartBadge() {
       };
       card.updatePlan(plan,today);
       return card;
+    }
+    if(inProfile){
+      panel.replaceChildren(view);
+      panel.updatePlans=update;
+      panel.drawPlans?.(update);
+      return;
     }
     panel.drawPlans(update);
     panel.updatePlans=(...args)=>{
@@ -24435,10 +24472,8 @@ function updateCartBadge() {
   function closeBonusProgramPageToProfile() {
     const page = document.getElementById("shopBonusProgramPage");
     if(page?.orderDestination && page.dataset.bonusProgramScreen==="my-subscription"){
-      const destination=page.orderDestination;
       delete page.orderDestination;
       page.dataset.fromCatalog="1";
-      return returnOrderToCatalog(page,destination,closeBonusProgramPageToProfile);
     }
     page?.releaseSubscriptionHeader?.();
     page?.classList.add("hidden");

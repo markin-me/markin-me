@@ -371,6 +371,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     return null;
   }
   const onlinePayments = createOrderOnlinePayment({db,client:paymentServiceClient});
+  const paymentCore = require('../../services/payment-service/src/payment-core').createPaymentCore(db);
   // Reuse the release actions below; this worker only resumes durable pending work.
   let releaseWorkerStarted=false;
   let abandonedCleanup=null;
@@ -379,22 +380,28 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     startSubscriptionRecovery();
     if(releaseWorkerStarted || process.env.PAYMENT_ORDER_RELEASE_WORKER_ENABLED!=='1')return;
     releaseWorkerStarted=true;
+    let afterExpiredOrderId=0;
     const tick=async()=>{
       try{
         await db.query("UPDATE order_payment_release_effects SET status='uncertain',error_code='ORDER_PAYMENT_EFFECT_INTERRUPTED',updated_at=UTC_TIMESTAMP(6) WHERE status='sending' AND updated_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 120 SECOND)");
         await onlinePayments.dispatchRefunds();
         if(abandonedCleanup)await abandonedCleanup();
-        const [expiredMethods]=await db.query(`SELECT o.* FROM order_orders o
+        const [expiredMethods]=await db.query(`SELECT o.*,EXISTS(
+          SELECT 1 FROM payment_payments p WHERE p.tenant_id=o.tenant_id AND p.store_id=o.store_id AND p.order_id=o.id
+          AND p.status IN ('pending','waiting_for_confirmation')) AS needs_refresh FROM order_orders o
           JOIN order_payments m ON m.tenant_id=o.tenant_id AND m.id=o.payment_id
           JOIN order_statuses s ON s.tenant_id=o.tenant_id AND s.id=o.status_id
           WHERE o.is_active=1 AND o.is_paid=0 AND m.code='online' AND s.code NOT IN ('canceled','cancelled')
           AND NOT EXISTS(SELECT 1 FROM payment_payments paid WHERE paid.tenant_id=o.tenant_id AND paid.store_id=o.store_id
-            AND paid.order_id=o.id AND (paid.captured_amount>0 OR paid.reconciliation_state='manual_review'))
+            AND paid.order_id=o.id AND (paid.captured_amount>0 OR (paid.reconciliation_state='manual_review'
+              AND (paid.status<>'created' OR paid.provider_payment_id IS NOT NULL OR paid.confirmation_url IS NOT NULL
+                OR EXISTS(SELECT 1 FROM payment_provider_operations op WHERE op.tenant_id=paid.tenant_id AND op.store_id=paid.store_id AND op.payment_id=paid.id)))))
           AND o.created_at<=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 10 MINUTE)
-          ORDER BY o.id LIMIT 10`);
+          AND o.id>? ORDER BY o.id LIMIT 10`,[afterExpiredOrderId]);
+        afterExpiredOrderId=expiredMethods.length===10 ? expiredMethods[9].id : 0;
         for(const order of expiredMethods) {
           try {
-            if(Number(order.online_payment_required)===1) {
+            if(Number(order.online_payment_required)===1 && Number(order.needs_refresh)) {
               const payment=await onlinePayments.state(order,{refresh:true});
               await synchronizeOnlinePayment(order,payment);
             }
@@ -445,7 +452,12 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         } else if(window.expired)throw paymentError('PAYMENT_METHOD_CHANGE_EXPIRED',409);
         const saved=storedProjection(current);
         if(['canceled','cancelled'].includes(current.status_code) || Number(current.is_paid) || saved?.paidAmount || saved?.anomalies?.length)throw paymentError('PAYMENT_INVALID_STATE',409);
-        const [attempts]=await conn.query("SELECT status,captured_amount,reconciliation_state FROM payment_payments WHERE tenant_id=? AND store_id=? AND order_id=? FOR UPDATE",[order.tenant_id,order.store_id,order.id]);
+        let [attempts]=await conn.query("SELECT status,captured_amount,reconciliation_state FROM payment_payments WHERE tenant_id=? AND store_id=? AND order_id=? FOR UPDATE",[order.tenant_id,order.store_id,order.id]);
+        if (automaticMethodChange && wasOnline && attempts.some(row => row.status === 'created')) {
+          // Only unsubmitted attempts can be closed locally. This also checks reserved/uncertain operations.
+          await paymentCore.closeForMethodChange(conn,{tenantId:order.tenant_id,storeId:order.store_id,orderId:order.id});
+          attempts = [];
+        }
         if(attempts.some(attempt=>Number(attempt.captured_amount)>0 || attempt.reconciliation_state==='manual_review')) {
           if(automaticMethodChange){await conn.commit();return;}
           throw paymentError('PAYMENT_PROVIDER_RECOVERY_REQUIRED',409);
@@ -502,6 +514,21 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         [order.tenant_id,order.store_id,order.id]);
       if(!preparationOnly && !offlineMethod)await conn.query("UPDATE order_orders SET payment_projection=?,online_payment_status=?,is_paid=? WHERE tenant_id=? AND store_id=? AND id=?",
         [JSON.stringify(projection),(manualPaid?Boolean(projection.paidAmount):summary.paymentSatisfied)?'paid':'pending',summary.paymentSatisfied?1:0,order.tenant_id,order.store_id,order.id]);
+      if (wasOnline && current.payment_code === 'online' && !Number(current.is_paid) && !summary.paymentSatisfied
+          && projection?.state === 'failed' && !projection.activePayment && !projection.paidAmount && !projection.anomalies?.length
+          && !['canceled','cancelled'].includes(current.status_code)) {
+        // The snapshot predates the order lock. A newer attempt or capture must win.
+        const [latest] = await conn.query(
+          "SELECT id,status,captured_amount,reconciliation_state FROM payment_payments WHERE tenant_id=? AND store_id=? AND order_id=? ORDER BY id DESC FOR UPDATE",
+          [order.tenant_id,order.store_id,order.id]);
+        if (latest[0]?.status === 'failed' && String(latest[0].id) === projection.currentPaymentId &&
+            latest.every(row => ['failed','cancelled'].includes(row.status) && !Number(row.captured_amount) && row.reconciliation_state !== 'manual_review')) {
+          const [changed] = await conn.query(
+            "UPDATE order_orders o JOIN order_payments m ON m.tenant_id=o.tenant_id AND m.store_id=o.store_id AND m.code='card' AND m.is_active=1 SET o.payment_id=m.id,o.online_payment_required=0,o.change_from=NULL WHERE o.tenant_id=? AND o.store_id=? AND o.id=? AND o.is_paid=0",
+            [order.tenant_id,order.store_id,order.id]);
+          if (changed.affectedRows) offlineMethod='card';
+        }
+      }
       if (current.subscription_id && !preparationOnly && !offlineMethod && summary.paymentSatisfied)
         await require('../helpers/orderFulfillment').paySubscription(conn,current,router.settleSubscriptionBonus);
       if (current.subscription_id && offlineMethod)

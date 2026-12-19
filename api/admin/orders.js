@@ -9,6 +9,7 @@ const { sendOrderToPrintBot, enqueueSingleLabelPrintJob } = require("../printPus
 const {isOrderEligibleForFulfillment} = require("../helpers/orderFulfillment");
 const {getOrderPaymentSummary}=require('../helpers/orderPaymentSummary');
 const {createOrderOnlinePayment}=require('../../data/order-online-payment');
+const {createPaymentCore}=require('../../services/payment-service/src/payment-core');
 const {paymentPermissions}=require('../middleware/auth');
 const {
   applyStockDeductionForOrderItems,
@@ -71,6 +72,13 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
   let refundTablesReady = false;
   let ensureRefundTablesPromise = null;
 
+  function canReceiveCourierPayment(req, order) {
+    const assigned = Number(order.assigned_user_id || 0);
+    return assigned === 0
+      ? req.permission?.key === "courier.orders.accept_payment" && req.permission.accessRule === "all"
+      : assigned === Number(req.user?.userId);
+  }
+
   router.param("id", async (req, res, next, rawId) => {
     try {
       const id = Number(rawId);
@@ -87,7 +95,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       if (!rows.length) return next();
       const permissionKey = String(req.permission?.key || "orders.list.read");
       if (req.rbacContext === "courier" && permissionKey === "courier.orders.accept_payment") {
-        if (Number(rows[0].assigned_user_id || 0) !== Number(req.user?.userId || 0)) {
+        if (!canReceiveCourierPayment(req, rows[0])) {
           return res.status(403).json({ ok: false, error: "RESOURCE_FORBIDDEN" });
         }
         const access = await can(req.user, permissionKey, rows[0]);
@@ -1776,6 +1784,11 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
     ) FROM mkt_customer_subscriptions b
     WHERE b.tenant_id=o.tenant_id AND b.store_id=o.store_id AND b.id=o.subscription_id AND b.payment_order_id=o.id
   ) END AS subscription_pricing`;
+  const subscriptionPaymentOrderSql = `CASE WHEN o.subscription_id IS NOT NULL AND o.is_paid=0 THEN (
+    SELECT b.payment_order_id FROM mkt_customer_subscriptions b
+    WHERE b.tenant_id=o.tenant_id AND b.store_id=o.store_id AND b.id=o.subscription_id
+      AND (o.subscription_day>1 OR b.status='draft')
+  ) END AS subscription_required_payment_order_id`;
   const subscriptionSlotEndSql = `CASE WHEN o.subscription_id IS NOT NULL THEN (
     SELECT TIME_FORMAT(d.slot_end,'%H:%i') FROM mkt_subscription_deliveries d
     WHERE d.tenant_id=o.tenant_id AND d.store_id=o.store_id AND d.order_id=o.id
@@ -1816,7 +1829,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         o.discount_amount,
         o.discounts_json,
         ${hasBenefitsMetaColumn ? "o.benefits_meta_json" : "NULL AS benefits_meta_json"},
-        o.items, o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title, ${subscriptionPricingSql}, o.sale_mode, o.preorder_snapshot_json,
+        o.items, o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title, ${subscriptionPaymentOrderSql}, ${subscriptionPricingSql}, o.sale_mode, o.preorder_snapshot_json,
         DATE_FORMAT(o.scheduled_at, '%Y-%m-%d %H:%i:%s') AS scheduled_at, ${subscriptionSlotEndSql},
         o.delivery_type_id,
         o.payment_id,
@@ -1950,7 +1963,9 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
 
     const basePayload = {
       id: r.id,
+      assigned_user_id: r.assigned_user_id,
       subscription_id:r.subscription_id,subscription_day:r.subscription_day,subscription_days:r.subscription_days,subscription_title:r.subscription_title,
+      subscription_required_payment_order_id:r.subscription_required_payment_order_id,
       sale_mode: r.sale_mode,
       preorder_snapshot_json: r.preorder_snapshot_json,
       store_id: r.store_id,
@@ -2235,6 +2250,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
           s.icon,
           s.color,
           s.sort,
+          s.is_final,
           COUNT(o.id) AS cnt
         FROM order_statuses s
         LEFT JOIN order_orders o
@@ -2362,7 +2378,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
             o.id,
             o.store_id,
             ${subscriptions ? "b.status,b.plan_id,DATE_FORMAT(b.starts_at,'%d.%m.%Y') starts,DATE_FORMAT(b.ends_at,'%d.%m.%Y') ends,b.delivery_completed,b.price_total,b.payment_status," : ''}
-            o.public_id, o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title, o.sale_mode,
+            o.public_id, o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title, ${subscriptionPaymentOrderSql}, o.sale_mode,
             DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at,
              o.customer_id,
              (SELECT owner.phone FROM cust_customers owner WHERE owner.tenant_id=o.tenant_id AND owner.id=o.customer_id) owner_phone,
@@ -2450,7 +2466,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         SELECT
           o.id,
           o.store_id,
-          o.public_id, o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title, ${subscriptionPricingSql},
+          o.public_id, o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title, ${subscriptionPaymentOrderSql}, ${subscriptionPricingSql},
           DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at,
            o.customer_id,
            (SELECT owner.phone FROM cust_customers owner WHERE owner.tenant_id=o.tenant_id AND owner.id=o.customer_id) owner_phone,
@@ -2971,7 +2987,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
   // change paid flag
   // ---------------------------
   // PUT /api/admin/orders/:id/paid
-  router.put("/:id/paid", async (req, res) => {
+  router.put("/:id/paid", async function savePayment(req, res, next, checkedAttempt = false) {
     let conn = null;
     let transactionStarted = false;
     try {
@@ -3042,6 +3058,13 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       }
 
       const existing = existingRows[0] || {};
+      if (!isPaidRaw && req.body?.defer_payment === true && Number(existing.is_paid) === 1) {
+        await conn.rollback();
+        transactionStarted = false;
+        conn.release();
+        conn = null;
+        return res.status(409).json({ ok: false, error: "ORDER_ALREADY_PAID" });
+      }
       if (existing.subscription_id && (existing.subscription_day>1 || !isPaidRaw)) {
         await conn.rollback();transactionStarted=false;
         conn.release();conn=null;
@@ -3053,12 +3076,20 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
           throw Object.assign(new Error("ORDER_PRICING_CHANGED"), { code: "ORDER_PRICING_CHANGED" });
         }
       }
-      if (req.rbacContext === "courier" && (Number(existing.assigned_user_id || 0) !== Number(req.user?.userId || 0) || Number(existing.is_paid) === 1)) {
+      if (req.rbacContext === "courier" && (!canReceiveCourierPayment(req, existing) || Number(existing.is_paid) === 1)) {
         await conn.rollback(); transactionStarted = false; conn.release(); conn = null;
         return res.status(Number(existing.is_paid) === 1 ? 409 : 403).json({ ok: false, error: Number(existing.is_paid) === 1 ? "ORDER_ALREADY_PAID" : "RESOURCE_FORBIDDEN" });
       }
       const [gatewayPaid]=await conn.query('SELECT id FROM payment_payments WHERE tenant_id=? AND store_id=? AND order_id=? AND captured_amount>0 LIMIT 1 FOR UPDATE',[tenantId,storeId,id]);
-      if(gatewayPaid.length || (Number(existing.online_payment_required) && !['cash','card'].includes(existing.payment_code))) {
+      const replaceOnline = req.body?.replace_online_payment === true;
+      if (replaceOnline && (Number(existing.is_paid) || Number(getOrderPaymentSummary(existing).paidAmount) > 0)) {
+        await conn.rollback(); transactionStarted=false; conn.release(); conn=null;
+        return res.status(409).json({ok:false,error:'ORDER_ALREADY_PAID'});
+      }
+      const canReplace = isPaidRaw === 1 && !existing.subscription_id && Number(existing.online_payment_required) === 1
+        && existing.payment_code === 'online' && ['cash','card'].includes(req.body.payment_code)
+        && req.body.expected_total != null && Number(req.body.expected_total) === Number(existing.total_price);
+      if(gatewayPaid.length || (replaceOnline ? !canReplace : (Number(existing.online_payment_required) && !['cash','card'].includes(existing.payment_code)))) {
         await conn.rollback();transactionStarted=false;conn.release();conn=null;
         return res.status(409).json({ok:false,error:'ONLINE_PAYMENT_MANAGED_BY_GATEWAY'});
       }
@@ -3126,6 +3157,38 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         }
       }
 
+      if (replaceOnline) {
+        const [attempts] = await conn.query(
+          "SELECT id,status,reconciliation_state FROM payment_payments WHERE tenant_id=? AND store_id=? AND order_id=? FOR UPDATE",
+          [tenantId,storeId,id]);
+        const active = attempts.filter(row => !['cancelled','failed'].includes(row.status));
+        const [uncertain] = attempts.length ? await conn.query(
+          "SELECT id FROM payment_provider_operations WHERE tenant_id=? AND store_id=? AND payment_id IN (?) AND status IN ('reserved','uncertain') LIMIT 1 FOR UPDATE",
+          [tenantId,storeId,attempts.map(row => row.id)]) : [[]];
+        if (active.length && active.every(row => row.status === 'created') && !uncertain.length) {
+          // Close only unsubmitted attempts, atomically with the manual payment.
+          await createPaymentCore(db).closeForMethodChange(conn, {tenantId,storeId,orderId:id});
+        } else if (active.length || uncertain.length || attempts.some(row => row.reconciliation_state === 'manual_review')) {
+          // Provider operations take the same order lock. Release it, then revalidate under lock.
+          await conn.rollback(); transactionStarted=false; conn.release(); conn=null;
+          const client = req.app.get('paymentServiceClient');
+          const cancellable = active.length === 1 && ['pending','waiting_for_confirmation'].includes(active[0].status)
+            && !attempts.some(row => row.reconciliation_state === 'manual_review');
+          if (!checkedAttempt && client && !uncertain.length && cancellable) {
+            const paymentId = active[0].id;
+            try {
+              await client.cancelPayment({tenantId,storeId,paymentId,idempotencyKey:'change-method:'+paymentId});
+              await client.closeForMethodChange({tenantId,storeId,idempotencyKey:'verify-change:'+paymentId},{orderId:String(id)});
+              return savePayment(req,res,next,true);
+            } catch (error) {
+              console.warn('Online payment method change failed',id,error.code);
+            }
+          }
+          return res.status(409).json({ok:false,error:'ONLINE_PAYMENT_UNRESOLVED'});
+        }
+        await conn.query('UPDATE order_orders SET online_payment_status=NULL,online_payment_total=NULL WHERE tenant_id=? AND store_id=? AND id=?',[tenantId,storeId,id]);
+      }
+
       const [result] = await conn.query(
         `UPDATE order_orders
          SET is_paid=?,
@@ -3171,6 +3234,9 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       }
       if (conn) conn.release();
       console.error(e);
+      if (e?.code === "PAYMENT_PROVIDER_RECOVERY_REQUIRED" || e?.code === "PAYMENT_INVALID_STATE") {
+        return res.status(409).json({ok:false,error:'ONLINE_PAYMENT_UNRESOLVED'});
+      }
       if (e?.code === "ORDER_PRICING_CHANGED") return res.status(409).json({ ok: false, error: e.code });
       if (e?.code === "IDEMPOTENCY_KEY_INVALID") {
         return res.status(400).json({ ok: false, error: e.code });

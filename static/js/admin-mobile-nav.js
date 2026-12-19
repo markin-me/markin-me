@@ -233,6 +233,7 @@
   function moveContextActions(level) {
     restoreContextActions();
     body.classList.remove('orders-mobile-selection');
+    if (mobileSubview?.key === 'payment') return;
     const showOrdersActionsOnRoot = activePage === "orders" && level === "left";
     const showCourierActionsOnRoot = activePage === "courier-screen" && level === "left";
     const showCashActionsOnRoot = activePage === "cash" && level === "left";
@@ -642,6 +643,7 @@
         beforeBack: typeof options?.beforeBack === "function" ? options.beforeBack : null,
       };
       body.dataset.adminMobileSubview = key;
+      if (key === 'payment') moveContextActions(currentLevel);
       const entry = { level: sourceLevel, title: mobileSubview.title, subview: mobileSubview };
       if (previousSubview?.key === key) Object.assign(viewStack[viewStack.length - 1], entry);
       else viewStack.push(entry);
