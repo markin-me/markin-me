@@ -1180,6 +1180,12 @@
     if (delays.length) storefrontScheduleTimer = setTimeout(syncStorefrontSchedules, Math.min(...delays));
   }
   window.addEventListener('shop:checkout-settings', syncStorefrontSchedules);
+  window.addEventListener('shop:checkout-settings',event=>{
+    const mode=event.detail?.deliverySettings?.subscription_rule?.mode;
+    document.querySelectorAll('.plan-delivery-hint').forEach(node=>{
+      node.textContent=mode==='free'?'Бесплатная доставка':'Доставка по условиям адреса';
+    });
+  });
   const resumeStorefrontSchedules = () => { if (!document.hidden) syncStorefrontSchedules(); };
   window.addEventListener('focus', resumeStorefrontSchedules);
   window.addEventListener('pageshow', resumeStorefrontSchedules);
@@ -22246,6 +22252,7 @@ function updateCartBadge() {
     let availabilityTimer,refreshTimePicker,availabilityDisposed=false;
     const limit=templates.length;
     let bonusLevel=getCartBonusAccountLevel(),planQuote=null;
+    let refreshPaymentTariff;
     let tariff=getCachedDeliverySettingsForCurrentScope() || getShopOrderConfigSnapshot()?.deliverySettings;
     function saveDraft() {
       if (!draftKey || token!==getCustomerToken() || planScope!==checkoutSettingsScope()) return;
@@ -22636,6 +22643,7 @@ function updateCartBadge() {
       planQuote=null;
       const complete=validDays();
       const ready=complete && deliveries.every(validItems);
+      for (const entry of dayRows.values()) entry.fee.textContent="";
       summaryBox.hidden=!ready;
       action.disabled=!complete;
       if (!ready) return;
@@ -22666,15 +22674,19 @@ function updateCartBadge() {
       const subtotals=distribute(total,deliveries.map(day=>Number(day.total || 0)));
       let shipping=0;
       for (const [i,day] of deliveries.entries()) {
-        if (day.address?.pickup) continue;
+        const fee=dayRows.get(day)?.fee;
+        if (day.address?.pickup) { if(fee)fee.textContent="Самовывоз"; continue; }
         if (!day.address || !Array.isArray(tariff?.zones)) {shipping=null;break;}
         const subtotal=subtotals[i];
-        const quote=buildLocalDeliveryQuoteForAddress(tariff,subtotal,normalizeAddressPayload(day.address));
+        const quote=buildLocalDeliveryQuoteForAddress(tariff,subtotal,normalizeAddressPayload(day.address),"subscription");
         if (!quote?.has_settings && !tariff.has_settings) {shipping=null;break;}
+        if (fee) fee.textContent=subtotal<quote.min_order_amount ? "Заказ от "+subscriptionMoney(quote.min_order_amount) :
+          quote.delivery_cost ? "Доставка "+subscriptionMoney(roundSubscriptionPrice(quote.delivery_cost)) : "Доставка бесплатно";
+        if (subtotal < quote.min_order_amount) { shipping=null; status.textContent="Минимум на день доставки — "+subscriptionMoney(quote.min_order_amount); break; }
         shipping+=roundSubscriptionPrice(resolveCartPricingDeliveryState(subtotal,"delivery",quote,tariff).cost);
       }
       rows.push(createCartPricingSummaryRow("Стоимость доставки",shipping==null ?
-        deliveries.some(d=>!d.address)?"Выберите адрес":"Тариф недоступен" : subscriptionMoney(shipping)));
+        deliveries.some(d=>!d.address)?"Выберите адрес":"Тариф недоступен" : shipping===0 ? "Бесплатно" : subscriptionMoney(shipping)));
       const final=createCartPricingSummaryRow(shipping==null?"Итого без доставки":"Итого",subscriptionMoney(total+(shipping || 0)),"shop-order-summary-total-row");
       rows.push(final);
       let accrual=0;
@@ -22865,7 +22877,7 @@ function updateCartBadge() {
       row.innerHTML = `<img class="plan-day-bg" alt="">
         <div class="shop-combo-detail-card__body"><div class="plan-day-title"><strong></strong>
         <button type="button" class="plan-day-edit"><i aria-hidden="true"></i></button></div>
-        <button type="button" class="plan-time"></button><button type="button" class="plan-address"></button></div>
+        <button type="button" class="plan-time"></button><button type="button" class="plan-address"></button><small class="plan-day-fee muted"></small></div>
         <button type="button" class="plan-thumbs"></button><b></b>`;
       const [edit,time,address,thumbs] = row.querySelectorAll("button");
       const image = row.firstElementChild;
@@ -23022,7 +23034,7 @@ function updateCartBadge() {
         });
       };
       refresh();
-      dayRows.set(day,{row,index,renderDelivery});
+      dayRows.set(day,{row,index,renderDelivery,fee:row.querySelector('.plan-day-fee')});
       return row;
     }
     function syncDays() {
@@ -23092,9 +23104,18 @@ function updateCartBadge() {
       scheduleAvailability();
       return removed;
     }
+    function refreshPlanTariff(event) {
+      const next=event.detail?.deliverySettings;
+      if (!next || planScope!==checkoutSettingsScope() || tariff?.delivery_revision===next.delivery_revision) return;
+      tariff=next;
+      updateTotal();
+      refreshPaymentTariff?.();
+    }
+    window.addEventListener("shop:checkout-settings",refreshPlanTariff);
     const disposeEntrance=view.dispose;
     view.dispose=()=>{
       availabilityDisposed=true;
+      window.removeEventListener("shop:checkout-settings",refreshPlanTariff);
       clearTimeout(availabilityTimer);
       window.removeEventListener("shop:storefront-schedules",refreshAvailability);
       window.removeEventListener("shop:subscription-versions",refreshConditions);
@@ -23272,7 +23293,7 @@ function updateCartBadge() {
           items:custom?day.items.map(({id,qty,variant_group_id,variant_value_index,option_items,option_item_ids,ingredients})=>
             ({id,qty,variant_group_id,variant_value_index,option_items,option_item_ids,ingredients})):undefined}))};
       const valid=()=>token===getCustomerToken() && planScope===checkoutSettingsScope();
-      const quote=planQuote;
+      let quote=planQuote;
       saveDraft();
       logSubscriptionView('checkout_started',plan.id);
       onSelect(structuredClone(deliveries));
@@ -23293,13 +23314,13 @@ function updateCartBadge() {
         review.className='plan-review';
         review.innerHTML='<strong></strong><div></div><p></p>';
         dayHeading(review.firstChild,day);
-        review.children[1].textContent=day.address.pickup?"Самовывоз · "+day.address.label:formatAddressLine(day.address);
+        review.children[1].textContent=day.address.pickup?"Самовывоз · "+day.address.label:formatAddressLine(day.address)+" · "+dayRows.get(day).fee.textContent;
         review.lastChild.textContent=day.items.map(item=>(item.qty>1?item.qty+" × ":"")+item.title).join(", ");
         details.append(review);
       }
       function totals(q) {
         const rows=[details,createCartPricingSummaryRow("Сумма товаров",subscriptionMoney(q.gross)),
-          createCartPricingSummaryRow("Стоимость доставки",subscriptionMoney(q.shipping))];
+          createCartPricingSummaryRow("Стоимость доставки",q.shipping ? subscriptionMoney(q.shipping) : "Бесплатно")];
         if(q.gross>q.subtotal) rows.push(createCartPricingSummaryRow("Ваша выгода","−"+subscriptionMoney(q.gross-q.subtotal)));
         if(q.redeem) rows.push(createCartPricingSummaryRow("Списано бонусов","−"+subscriptionMoney(q.redeem)));
         rows.push(createCartPricingSummaryRow("Итого за весь период",subscriptionMoney(q.total),"shop-order-summary-total-row"));
@@ -23331,6 +23352,20 @@ function updateCartBadge() {
           return showSubscriptionReceipt(result,{payload,summary:receipt},step.isConnected?step:null,view);
         },current,receipt);
         if(!update) return;
+        refreshPaymentTariff=()=>{
+          if(!current() || options.inert) return;
+          submit.disabled=!planQuote;
+          if(!planQuote){submit.textContent="Проверьте условия доставки";return;}
+          quote=planQuote;
+          deliveries.forEach((day,i)=>{
+            if (!day.address.pickup) details.children[i+1].children[1].textContent=formatAddressLine(day.address)+" · "+dayRows.get(day).fee.textContent;
+          });
+          const redeem=subscription.redeem?quote.available:0;
+          const accrual=redeem && !Number(state.homeBonusConfig?.settings?.allow_redeem_and_accrue)?0:quote.accrual;
+          const next={...quote,redeem,accrual,total:roundSubscriptionPrice(quote.total-redeem)};
+          totals(next);
+          update(next);
+        };
         const bonus=buildCartBonusRedeemSection(quote);
         if (!bonus) return;
         const toggle=bonus.querySelector('input');
@@ -24014,7 +24049,10 @@ function updateCartBadge() {
             action.className="plan-enroll";
             action.dataset.shine="";
             action.innerHTML=calendarIcon+"Оформить подписку"+arrowIcon;
-            bottom.after(action);
+            const shipping=document.createElement('small');
+          shipping.className='plan-delivery-hint muted';
+          shipping.textContent=getShopOrderConfigSnapshot()?.deliverySettings?.subscription_rule?.mode==='free'?'Бесплатная доставка':'Доставка по условиям адреса';
+          bottom.after(shipping,action);
             entry={card,action,center,reward};
             planCards.set(plan.id,entry);
           }

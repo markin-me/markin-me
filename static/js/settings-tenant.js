@@ -7700,7 +7700,7 @@
 
 
 
-    syncSettingsToolbarControls(initialSettingsSection);
+    if (initialSettingsSection !== "delivery") syncSettingsToolbarControls(initialSettingsSection);
 
 
 
@@ -42172,6 +42172,7 @@
 
 
 
+      document.getElementById('storeDeliveryRulesLink').dataset.storeId=store.id || '';
       resetStoreAddressSuggestState();
 
 
@@ -49134,6 +49135,7 @@
 
 
 
+        delivery_rules: {...structuredClone(source.delivery_rules || {}), inherit:source.delivery_rules?.inherit !== false},
         price_tiers: Array.isArray(source.price_tiers)
 
 
@@ -49210,6 +49212,7 @@
 
 
 
+        delivery_rules: structuredClone(normalized.delivery_rules || {}),
         price_tiers: Array.isArray(normalized.price_tiers) && normalized.price_tiers.length
 
 
@@ -49266,6 +49269,7 @@
 
 
 
+        delivery_rules: {inherit:true},
         price_tiers: [createEmptyDeliveryZoneTierDraft()],
 
 
@@ -49318,6 +49322,7 @@
 
 
 
+        delivery_rules: structuredClone(source.delivery_rules || {}),
         price_tiers: Array.isArray(source.price_tiers) && source.price_tiers.length
 
 
@@ -50704,7 +50709,8 @@
 
 
 
-    renderDeliveryCitySelector();
+    if (initialSettingsSection === "delivery") syncSettingsToolbarControls(initialSettingsSection);
+    else renderDeliveryCitySelector();
 
 
 
@@ -50920,6 +50926,7 @@
 
 
 
+        delivery_rules: structuredClone(source.delivery_rules || {}),
         price_tiers: priceTiers,
 
 
@@ -50980,6 +50987,7 @@
 
 
 
+        delivery_rules: structuredClone(normalized.delivery_rules || {}),
         price_tiers: Array.isArray(normalized.price_tiers) && normalized.price_tiers.length
 
 
@@ -51104,6 +51112,7 @@
 
 
 
+        delivery_rules: structuredClone(source.delivery_rules || {}),
         price_tiers: Array.isArray(source.price_tiers) && source.price_tiers.length
 
 
@@ -51464,6 +51473,7 @@
 
 
 
+      if (['asap','at_time','on_date','subscription'].some(key=>normalized.delivery_rules?.[key]?.mode && normalized.delivery_rules[key].mode!=='inherit')) return "Тарифы по времени получения";
       const tiers = Array.isArray(normalized.price_tiers) ? normalized.price_tiers : [];
 
 
@@ -52152,6 +52162,76 @@
 
 
 
+    function deliveryParentForStores(ids=[]) {
+      const currentStoreId=getActiveStoreIdFromStorage();
+      const storeId=ids.includes(currentStoreId)?currentStoreId:Math.min(...ids);
+      return deliverySettingsState.items.filter(item=>Number(item.is_active)===1 && item.store_ids.includes(storeId))
+        .sort((a,b)=>a.id-b.id)[0];
+    }
+
+    function mountDeliveryTariffs(draft, zone=false) {
+      const root = document.getElementById(zone?'zoneDeliveryRules':'generalDeliveryRules');
+      const tiers = zone ? settingsDeliveryZonePriceTiers : settingsDeliveryPriceTiers;
+      const titles = Object.fromEntries(settingsListsState['order-time-options'].items.map(row=>[row.code,row.title]));
+      window.SharedOrderItems.mountDeliveryRules(root,{
+        scope:zone?'zone':'general',value:draft.delivery_rules,titles,baseField:tiers.parentElement,
+        parentSetting:zone?deliveryParentForStores(draft.store_ids):null,zoneTiers:draft.price_tiers,
+        onZoneMode:(inherit,rules)=>{
+          let patch = {delivery_rules:{inherit:true,base_price:rules.base_price ?? null}};
+          if (!inherit) {
+            const ids = getSelectedDeliveryZoneStoreIds();
+            const parent = deliveryParentForStores(ids);
+            if (!parent) {
+              alert(ids.length ? "У филиала нет активной общей настройки доставки. Сначала настройте её." : "Сначала выберите филиал зоны.");
+              return false;
+            }
+            patch = {
+              delivery_rules:{...structuredClone(parent.delivery_rules),inherit:false,base_price:Object.hasOwn(rules,'base_price') ? rules.base_price : window.DeliveryPricing.basePrice(parent)},
+              price_tiers:parent.price_tiers.map(cloneDeliveryZoneTierDraft)
+            };
+          }
+          const next = updateActiveDeliveryZoneDraft(patch,{renderTiers:!inherit});
+          if (!next) return false;
+          mountDeliveryTariffs(next,true);
+          return true;
+        },
+        onChange:rules=>{
+          const update = zone ? updateActiveDeliveryZoneDraft : updateActiveDeliveryDraft;
+          update({delivery_rules:rules});
+        }
+      });
+    }
+
+    function prepareDeliveryTiers(draft,zone=false) {
+      const rules=draft.delivery_rules;
+      if (!window.DeliveryPricing.validRules(rules,zone?'zone':'general')) {
+        return {ok:false,error:'Проверьте стоимость и минимумы. Заполните пороги по возрастанию от нуля.'};
+      }
+      const normalize=zone?normalizeDeliveryZonePriceTiersForSave:normalizeDeliverySettingPriceTiersForSave;
+      const tiers=draft.price_tiers.map(cloneDeliveryZoneTierDraft);
+      if (zone && rules?.inherit !== false) {
+        const saved=normalize(tiers);
+        return saved.ok ? saved : {ok:true,items:[]};
+      }
+      if (zone) {
+        const price=window.DeliveryPricing.basePrice(deliveryParentForStores(draft.store_ids),draft);
+        if (price==null) return {ok:false,error:'Укажите базовую стоимость или выберите филиал с общей настройкой.'};
+        tiers[0]={min_order_amount:tiers[0]?.min_order_amount || '0',delivery_cost:String(price)};
+      }
+      if (!zone && !['fixed','free'].includes(rules?.base?.mode) && !tiers[0]?.delivery_cost?.trim()) {
+        return {ok:false,error:'Заполните базовую стоимость доставки. Для бесплатной доставки укажите 0.'};
+      }
+      if (tiers.slice(1).some(t=>t.min_order_amount!=='' && Number(t.min_order_amount)<=Number(tiers[0].min_order_amount))) {
+        return {ok:false,error:'Дополнительные пороги должны быть выше начальной суммы.'};
+      }
+      const rows=normalize(tiers);
+      if (['fixed','free'].includes(rules?.base?.mode)) {
+        const cost=rules.base.mode==='free'?0:rules.base.cost;
+        return {ok:true,items:[{min_order_amount:rules.base.minimum ?? rows.items?.[0]?.min_order_amount ?? 0,delivery_cost:cost,sort_order:0}]};
+      }
+      return rows;
+    }
+
     function readDeliveryFormDraft() {
 
 
@@ -52192,6 +52272,7 @@
 
 
 
+        delivery_rules: getActiveDeliveryTab()?.draft?.delivery_rules || {},
         price_tiers: readDeliverySettingPriceTiersFromDom()
 
 
@@ -52293,6 +52374,7 @@
 
 
       renderDeliverySettingPriceTiers(draft.price_tiers);
+      mountDeliveryTariffs(draft, false);
 
 
 
@@ -53360,6 +53442,9 @@
 
 
 
+      if (zone?.delivery_rules?.inherit !== false) return zone?.delivery_rules?.base_price == null
+        ? "По общим условиям доставки" : "Базовая стоимость " + zone.delivery_rules.base_price + " ₽ · Общие условия";
+      if (['asap','at_time','on_date','subscription'].some(key=>zone?.delivery_rules?.[key]?.mode && zone.delivery_rules[key].mode!=='inherit')) return "Свои тарифы по времени получения";
       const tiers = Array.isArray(zone && zone.price_tiers) ? zone.price_tiers : [];
 
 
@@ -54041,6 +54126,7 @@
 
 
       renderDeliveryZoneStoresCheckboxes(nextStoreIds);
+      mountDeliveryTariffs(getActiveDeliveryTab().draft,true);
 
 
 
@@ -54425,6 +54511,7 @@
 
 
           renderDeliveryZoneStoresCheckboxes(orderedIds);
+          mountDeliveryTariffs(getActiveDeliveryTab().draft,true);
 
 
 
@@ -54572,6 +54659,7 @@
 
 
 
+        if (index===0) row.classList.add('hidden');
         settingsDeliveryZonePriceTiers.appendChild(row);
 
 
@@ -54736,6 +54824,17 @@
 
 
 
+        if (index===0) {
+          const min=minField.querySelector('input');
+          if (!Number(min.value)) {
+            min.value='0';
+            minField.classList.add('hidden');
+            row.style.gridTemplateColumns='1fr';
+          } else minField.querySelector('label').textContent='Минимальная сумма заказа, ₽';
+          costField.querySelector('label').textContent='Базовая стоимость доставки, ₽';
+          costField.querySelector('input').step='0.01';
+          removeBtn.remove();
+        }
         settingsDeliveryPriceTiers.appendChild(row);
 
 
@@ -55788,6 +55887,7 @@
 
 
 
+        delivery_rules: getActiveDeliveryTab()?.draft?.delivery_rules || {},
         price_tiers: readDeliveryZonePriceTiersFromDom(),
 
 
@@ -55885,6 +55985,7 @@
 
 
       renderDeliveryZonePriceTiers(draft.price_tiers);
+      mountDeliveryTariffs(draft, true);
 
 
 
@@ -60890,6 +60991,7 @@
 
 
       renderDeliverySettingPriceTiers(normalized.price_tiers);
+      mountDeliveryTariffs(normalized, false);
 
 
 
@@ -61225,11 +61327,21 @@
 
 
 
+    function deliveryReference(zone,onUpdate) {
+      return window.AdminReferenceCache.getOrLoadReference(zone?'delivery-editor-zones':'delivery-editor-settings',{
+        load:zone?fetchDeliveryZones:fetchDeliverySettings,missingOnly:true,
+        validate:data=>data?.ok && Array.isArray(data.items),onUpdate
+      });
+    }
+
     async function loadDeliverySettings() {
 
 
 
-      const data = await fetchDeliverySettings();
+      applyDeliverySettings(await deliveryReference(false,applyDeliverySettings));
+    }
+
+    function applyDeliverySettings(data) {
 
 
 
@@ -61285,7 +61397,10 @@
 
 
 
-      const data = await fetchDeliveryZones();
+      applyDeliveryZones(await deliveryReference(true,applyDeliveryZones));
+    }
+
+    function applyDeliveryZones(data) {
 
 
 
@@ -61934,7 +62049,7 @@
       delivery: async () => {
         if (!storesState.loaded) await loadStores();
         if (!storesState.loaded) throw new Error("LOAD_STORES_FAILED");
-        await Promise.all([loadDeliverySettings(), loadDeliveryZones()]);
+        await Promise.all([loadDeliverySettings(), loadDeliveryZones(), settingsListsState["order-time-options"].loaded ? null : loadSettingsList("order-time-options")]);
         if (!deliverySettingsState.loaded || !deliveryZonesState.loaded) throw new Error("LOAD_DELIVERY_FAILED");
         await refreshDeliveryMapPreview(true);
       },
@@ -61991,6 +62106,16 @@
           return false;
         });
       return lifecycle.promise;
+    }
+
+    for (const id of ['storeDeliveryRulesLink','timeDeliveryRulesLink']) {
+      document.getElementById(id)?.addEventListener('click',async event=>{
+        const storeId=Number(event.currentTarget.dataset.storeId);
+        Array.from(settingsSectionButtons).find(button=>button!==document.body && button.dataset.settingsSection==='delivery')?.click();
+        if (!await ensureSettingsSection('delivery')) return;
+        const setting=deliverySettingsState.items.find(item=>Number(item.is_active) && item.store_ids.includes(storeId));
+        if (setting) openDeliverySettingTab(setting);
+      });
     }
 
     settingsSectionButtons.forEach((button) => {
@@ -62194,7 +62319,7 @@
 
 
 
-        const tiersResult = normalizeDeliverySettingPriceTiersForSave(draft.price_tiers);
+        const tiersResult = prepareDeliveryTiers(draft);
 
 
 
@@ -62250,6 +62375,7 @@
 
 
 
+          delivery_rules: draft.delivery_rules,
           price_tiers: tiersResult.items
 
 
@@ -62386,7 +62512,8 @@
 
 
 
-        await loadDeliverySettings();
+        upsertDeliverySettingInState(saveResult.item);
+        applyDeliverySettings({ok:true,items:deliverySettingsState.items});
 
 
 
@@ -62826,6 +62953,7 @@
 
 
 
+        await window.AdminReferenceCache.invalidateReference('delivery-editor-settings');
         await loadDeliverySettings();
 
 
@@ -68422,7 +68550,7 @@
 
 
 
-          delivery_cost: Math.round(deliveryCost),
+          delivery_cost: Number(deliveryCost.toFixed(2)),
 
 
 
@@ -68618,7 +68746,7 @@
 
 
 
-      const tiersResult = normalizeDeliveryZonePriceTiersForSave(draft.price_tiers);
+      const tiersResult = prepareDeliveryTiers(draft,true);
 
 
 
@@ -68758,6 +68886,7 @@
 
 
 
+          delivery_rules: draft.delivery_rules,
           price_tiers: tiersResult.items,
 
 

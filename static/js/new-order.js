@@ -873,6 +873,7 @@
       return false;
     }
     updateRightOrderFormField(orderId, "cookWhen", selection.code);
+    scheduleRightDeliveryQuoteRefresh(orderId, {immediate:true});
     updateRightOrderFormField(orderId, "scheduledDate", window.SharedOrderItems.orderTiming.getDateString(date));
     updateRightOrderFormField(orderId, "dateTime", selection.time || "");
     updateRightOrderFormField(orderId, "timingSelectionChanged", true);
@@ -932,6 +933,10 @@
       if (canRunNewOrderBackgroundWork()) queueRenderRightOrderTabs();
     }, Math.min(schedule.preorder.products.length ? 60000 : Infinity,
       window.SharedOrderItems.orderTiming.checkoutScheduleNextDelay(schedule, state.rightTimeOptions)));
+    const request = delivery ? buildRightOrderDeliveryQuoteRequest(order,summary) : null;
+    const settings = state.rightDeliverySettings;
+    const resolved = request && buildRightLocalDeliveryQuoteFromSettings(settings,request);
+    const zone = settings?.zones?.find(item=>Number(item.id)===resolved?.delivery_zone_id);
     return `<div class="new-order-fulfillment">
       <div class="new-order-fulfillment-row">
         <div class="new-order-fulfillment-methods" role="group" aria-label="Способ получения">${methods.map(method => `
@@ -950,9 +955,14 @@
           const label = option.code === "asap" ? (Number(summary.etaMinutes) > 0 ? `${summary.etaMinutes} мин` : "Ближайшее время")
             : active ? `${option.code === "on_date" ? selection.date.toLocaleDateString("ru-RU", { day: "numeric", month: "short" }) : "Сегодня"} · ${selection.time}`
             : option.code === "on_date" ? "Дата и время" : "Выбрать время";
+
+          const tariff = enabled && resolved && window.DeliveryPricing.resolveTariff(settings,zone,option.code,request.subtotal);
+          const price = !tariff ? "" : !address && state.rightDeliverySettings.zones?.some(z=>Number(z.is_active)) ? "Укажите адрес"
+            : request.subtotal < tariff.min_order_amount ? "Заказ от "+toMoney(tariff.min_order_amount)
+            : tariff.delivery_cost ? toMoney(tariff.delivery_cost) : "Бесплатно";
           return `<button type="button" class="shop-cart-time__option ${active ? "is-active" : ""}" data-action="right-time-select" data-order-id="${Number(order.id)}" data-code="${escapeHtml(option.code)}" ${enabled ? "" : "disabled"} aria-pressed="${active}">
             <span class="shop-cart-time__option-title">${escapeHtml(timing ? timing.getTitle(option.code) : option.title)}</span>
-            <span class="shop-cart-time__option-meta">${escapeHtml(!timing && !error ? "Загрузка…" : !enabled ? "Недоступно" : label + (delivery ? ` · ${toMoney(Number(summary.deliveryApplied || 0))}` : ""))}</span></button>`;
+            <span class="shop-cart-time__option-meta">${escapeHtml(!timing && !error ? "Загрузка…" : !enabled ? "Недоступно" : label)}</span>${price ? `<span class="shop-cart-time__option-meta ${price==="Бесплатно"?"is-free":""}">${escapeHtml(price)}</span>` : ""}</button>`;
         }).join("")}</div>
         ${error ? `<div class="shop-cart-time__error" role="alert">${escapeHtml(error)}</div>` : ""}
       </section>
@@ -1101,7 +1111,7 @@
     const deliveryProgressLabelHtml = cartSummary.deliveryProgressState === "reached"
       ? `Бесплатная доставка <i class="fas fa-check shop-delivery-check" aria-hidden="true"></i>`
       : cartSummary.deliveryProgressState === "neutral-no-threshold"
-        ? "Бесплатная доставка не настроена"
+        ? (cartSummary.deliveryApplied ? "Доставка "+escapeHtml(toMoney(cartSummary.deliveryApplied)) : "Бесплатная доставка")
         : `${cartSummary.deliveryCost > 0 ? `Доставка <strong>${escapeHtml(toMoney(cartSummary.deliveryCost))}</strong>. ` : ""}Ещё <strong>${escapeHtml(toMoney(cartSummary.leftForFree))}</strong> до бесплатной доставки`;
     const clearArmedUntil = Number(state.rightCartClearConfirmUntilByOrder.get(Number(active?.id || 0)) || 0);
     const clearActionEnabled = isEditCheckout || cartItems.length > 0;
@@ -2311,7 +2321,7 @@
       const minOrderAmount = Number(tier?.min_order_amount || 0);
       if (amount >= minOrderAmount) matchedTier = tier;
     });
-    const freeTier = tiers.find((tier) => Number(tier?.delivery_cost || 0) <= 0) || null;
+    const freeTier = window.DeliveryPricing.freeDeliveryTier(tiers);
     return {
       min_order_amount: Number(firstTier?.min_order_amount || 0),
       delivery_cost: Number(matchedTier?.delivery_cost || 0),
@@ -2487,10 +2497,11 @@
     const source = settings && typeof settings === "object" ? settings : null;
     if (!source) return null;
     const subtotal = roundPrice(Math.max(0, Number(request?.subtotal || 0) || 0));
-    const fallbackQuote = buildRightLocalDefaultDeliveryQuote(source, subtotal);
+    const fallbackQuote = {...buildRightLocalDefaultDeliveryQuote(source, subtotal),
+      ...window.DeliveryPricing.resolveTariff(source,null,request.timeOptionCode,subtotal)};
     const address = request?.address && typeof request.address === "object" ? request.address : null;
-    const lat = Number(address?.lat);
-    const lng = Number(address?.lng);
+    const lat = address?.lat == null ? NaN : Number(address.lat);
+    const lng = address?.lng == null ? NaN : Number(address.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
       return normalizeRightDeliveryQuote(fallbackQuote);
     }
@@ -2499,13 +2510,7 @@
       return normalizeRightDeliveryQuote(fallbackQuote);
     }
     const zones = Array.isArray(source?.zones) ? source.zones : [];
-    const explicitZoneId = Number(address?.delivery_zone_id || 0);
-    let matchedZone = explicitZoneId > 0
-      ? (zones.find((zone) => Number(zone?.id || 0) === explicitZoneId && Number(zone?.is_active) === 1) || null)
-      : null;
-    if (!matchedZone) {
-      matchedZone = findRightMatchingDeliveryZone(zones, { lat, lng });
-    }
+    const matchedZone = findRightMatchingDeliveryZone(zones, {lat,lng});
     if (!matchedZone) {
       return normalizeRightDeliveryQuote(fallbackQuote);
     }
@@ -2528,6 +2533,7 @@
       delivery_store_id: storeIds.length ? storeIds[0] : (fallbackQuote.delivery_store_id || null),
       default_store_id: fallbackQuote.default_store_id,
       price_tiers: normalizeRightDeliveryPriceTiers(matchedZone?.price_tiers),
+      ...window.DeliveryPricing.resolveTariff(source,matchedZone,request.timeOptionCode,subtotal),
       delivery_revision: String(source?.delivery_revision || "").trim() || null,
     });
   }
@@ -2779,15 +2785,16 @@
     const addressDraft = getRightOrderStoredAddressDraft(orderId, order);
     const address = buildRightOrderQuoteAddress(addressDraft);
     const storeId = getRightOrderQuoteStoreId(order);
+    const timeOptionCode = order.form?.cookWhen || "asap";
     const key = JSON.stringify({
       storeId: storeId > 0 ? storeId : 0,
-      methodCode,
+      methodCode, timeOptionCode,
       subtotal: deliverySubtotal,
       address,
     });
     return {
       orderId,
-      key,
+      key, timeOptionCode,
       address,
       subtotal: deliverySubtotal,
       headers: storeId > 0 ? { "x-store-id": String(storeId) } : undefined,
@@ -2868,6 +2875,7 @@
         method: "POST",
         headers: request.headers,
         body: JSON.stringify({
+          time_option_code: request.timeOptionCode,
           subtotal: request.subtotal,
           address: request.address,
         }),
@@ -5655,6 +5663,9 @@
           mode,
         });
         requestBody.customer_id = customerId > 0 ? customerId : null;
+        const address = getRightOrderStoredAddressDraft(id,order);
+        requestBody.time_option_code=order.form?.cookWhen;
+        requestBody.delivery_coordinates=address ? {lat:address.lat,lng:address.lng} : null;
         const json = await apiJson("/api/admin/orders/benefits/preview", {
           method: "POST",
           body: JSON.stringify(requestBody),
@@ -5909,7 +5920,7 @@
     const quoteFreeDeliveryFrom = Number.isFinite(Number(quote?.free_delivery_from)) && Number(quote?.free_delivery_from) > 0
       ? Number(quote.free_delivery_from)
       : null;
-    const freeDeliveryFrom = quoteFreeDeliveryFrom != null ? quoteFreeDeliveryFrom : settingsFreeDeliveryFrom;
+    const freeDeliveryFrom = quote ? quoteFreeDeliveryFrom : settingsFreeDeliveryFrom;
     const minOrderAmount = quote
       ? Math.max(0, Number(quote?.min_order_amount || 0))
       : settingsMinOrderAmount;
@@ -8162,6 +8173,8 @@
     const payloadDeliveryCost = isDeliveryMethod
       ? roundPrice(Number(summary?.deliveryApplied ?? summary?.deliveryCost ?? 0))
       : 0;
+    payload.expected_delivery_cost=payloadDeliveryCost;
+    if (isEditSubmit && getRightOrderActiveEditPricingSnapshot(order)) payload.preserve_delivery_cost=true;
     payload.use_client_pricing_snapshot = true;
     payload.pricing_snapshot = {
       version: 1,
@@ -8179,7 +8192,7 @@
       },
       summary: {
         subtotal: roundPrice(Number(discountSummary?.subtotalBeforeDiscount || payloadItemsTotal)),
-        items_total: payloadItemsTotal,
+        items_total: roundPrice(Number(summary?.subtotalAfterCustomerDiscountBeforeBonus ?? payloadItemsTotal)),
         delivery: payloadDeliveryCost,
         discount_total: roundPrice(Number(discountSummary?.totalDiscount || 0)),
         total: roundPrice(payloadItemsTotal + payloadDeliveryCost),
@@ -8333,6 +8346,13 @@
         state.rightPreorderAvailability.delete(id);
         queueRenderRightOrderTabs();
         showNewOrderAlert(getRightOrderBenefitsActionErrorMessage(e));
+        return;
+      }
+      if (e?.message === "DELIVERY_COST_CHANGED") {
+        state.rightDeliverySettingsReady=false;
+        await window.AdminReferenceCache.invalidateReference("delivery-settings");
+        await ensureRightDeliverySettingsLoaded();
+        showNewOrderAlert("Стоимость доставки изменилась. Проверьте итог и подтвердите заказ ещё раз.");
         return;
       }
       if (e?.message === "ORDER_PRICING_CHANGED") {

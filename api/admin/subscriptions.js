@@ -386,7 +386,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
 
   async function readSchedule(tenantId, storeId, knownRevision = null) {
     const [[row]] = await db.query(
-      'SELECT revision, IF(revision=?,NULL,menus_json) menus_json, IF(revision=?,NULL,intervals_json) intervals_json FROM mkt_subscription_menus WHERE tenant_id=? AND store_id=?',
+      'SELECT revision, delivery_rule, IF(revision=?,NULL,menus_json) menus_json, IF(revision=?,NULL,intervals_json) intervals_json FROM mkt_subscription_menus WHERE tenant_id=? AND store_id=?',
       [knownRevision, knownRevision, tenantId, storeId]
     );
     const [[{ timezone }]] = await db.query(
@@ -396,7 +396,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
     if (Number(row?.revision || 0) === knownRevision) return {revision:knownRevision, timezone, unchanged:true};
     if (!row) return { revision: 0, menus: [], intervals: [], timezone };
     const array = value => Array.isArray(value) ? value : JSON.parse(value);
-    return { revision: Number(row.revision), menus: array(row.menus_json), intervals: array(row.intervals_json), timezone };
+    return { revision: Number(row.revision), deliveryRule: require('../../data/delivery-price-tiers').readRules(row.delivery_rule), menus: array(row.menus_json), intervals: array(row.intervals_json), timezone };
   }
 
   function requireSchedule(condition, message) {
@@ -517,16 +517,24 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
         requireSchedule(Array.isArray(intervals) && intervals.every(slot => typeof slot?.from === 'string' && typeof slot.to === 'string' && time.test(slot.from) && time.test(slot.to) && slot.from < slot.to), 'Проверьте время начала и окончания');
         intervals.sort((a,b) => a.from.localeCompare(b.from));
         requireSchedule(intervals.every((slot,i) => !i || slot.from >= intervals[i-1].to), 'Интервалы пересекаются');
+        if (req.body.deliveryRule !== undefined) {
+          requireSchedule(require('../../data/delivery-price-tiers').validRules({subscription:req.body.deliveryRule},'plan'),'Проверьте тариф доставки');
+          data.deliveryRule = req.body.deliveryRule;
+        }
         data.intervals = intervals;
       }
-      const values = [JSON.stringify(data.menus), JSON.stringify(data.intervals), tenant, store];
+      const values = [JSON.stringify(data.menus), JSON.stringify(data.intervals), data.deliveryRule ? JSON.stringify(data.deliveryRule) : null, tenant, store];
       const result=await saveWithEvent(req,deleteId?'menu_deleted':intervals?'intervals_updated':'menu_updated',
         {menu:menu?.title,menu_id:menu?.id || deleteId || dayChange?.menuId,date:dayChange?.date,revision:revision+1},
         conn=>revision
-          ? conn.query('UPDATE mkt_subscription_menus SET menus_json=?, intervals_json=?, revision=revision+1 WHERE tenant_id=? AND store_id=? AND revision=?', [...values, revision])
-          : conn.query('INSERT INTO mkt_subscription_menus (menus_json, intervals_json, tenant_id, store_id) VALUES (?,?,?,?)', values));
+          ? conn.query('UPDATE mkt_subscription_menus SET menus_json=?, intervals_json=?, delivery_rule=?, revision=revision+1 WHERE tenant_id=? AND store_id=? AND revision=?', [...values, revision])
+          : conn.query('INSERT INTO mkt_subscription_menus (menus_json, intervals_json, delivery_rule, tenant_id, store_id) VALUES (?,?,?,?,?)', values));
       if (!result.affectedRows) return conflict();
       data.revision++;
+      if (intervals && req.body.deliveryRule !== undefined) {
+        ordersEvents.publish(tenant,0,'reference.changed',{names:['delivery-settings'],store_id:store});
+        await require('../../services/catalog-sync').recordTenantChange({db,tenantId:tenant,entityType:'checkout_settings',operation:'upsert'});
+      }
       ordersEvents.publish(tenant, store, 'subscription.schedule.changed', {revision:data.revision});
       res.json({ ok: true, data });
     } catch (err) {

@@ -8585,6 +8585,13 @@ body.page-orders .order-id-select-hit{cursor:inherit;}
   background:var(--color-surface-2);
   justify-content:center;
 }
+.delivery-rules{display:grid;gap:10px;min-width:0}
+.delivery-rules details{min-width:0;border:1px solid var(--border,#dce2e9);border-radius:16px;padding:12px}
+.delivery-rules summary{cursor:pointer;font-weight:600}
+.delivery-rules summary small{display:block;margin:4px 0 0 16px;font-weight:400}
+.delivery-rules details[open]>summary{margin-bottom:12px}
+.delivery-rules .control{display:block;min-width:0;width:100%}
+.delivery-rule-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:end;gap:8px}
 .settings-delivery-zone-tier-list{
   display:grid;
   gap:10px;

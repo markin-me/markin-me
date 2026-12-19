@@ -1420,7 +1420,155 @@ function openShopOrderTimeSelection(code, { timing, selection, openSheet, onSele
     else if (code === "on_date") openOnDateSelectionSheet();
   }
 
+  function mountDeliveryRules(root, {scope, value, titles={}, baseField, onChange, onZoneMode, parentSetting, zoneTiers}) {
+    const rules = structuredClone(value || {});
+    const zone = scope === 'zone', plan = scope === 'plan';
+    const modes = {inherit:plan?'По условиям доставки и зон':zone?'По условиям зоны':'По общим условиям',
+      parent:'Как в настройке доставки',fixed:'Фиксированная стоимость',tiers:'По сумме заказа',free:'Всегда бесплатно'};
+    const labels = {base:zone?'Общие условия зоны':'Общие условия',asap:'Стандарт',at_time:'Ко времени',on_date:'На дату',subscription:'Подписка'};
+    const keys = plan ? ['subscription'] : Object.keys(labels);
+    const el = (tag,parent,text,cls)=>{
+      const node=document.createElement(tag);
+      if (text!=null) node.textContent=text;
+      if (cls) node.className=cls;
+      parent.append(node);
+      return node;
+    };
+    const select = (parent,options,current,change)=>{
+      const input=el('select',parent,null,'control');
+      for (const [key,label] of Object.entries(options)) input.add(new Option(label,key));
+      input.value=current;
+      input.onchange=()=>change(input.value);
+      return input;
+    };
+    const amount = (parent,label,value,update,placeholder='')=>{
+      const field=el('label',parent,label,'field-label');
+      const input=el('input',field,null,'control');
+      Object.assign(input,{type:'number',min:'0',step:'0.01',max:'99999999',value:value??'',placeholder});
+      input.oninput=()=>update(input.value===''?null:input.valueAsNumber);
+    };
+    root.replaceChildren();
+    root.classList.add('delivery-rules');
+    el('strong',root,plan?'Стоимость одной доставки':'Условия доставки');
+    const cards=document.createElement('div');
+    cards.className='delivery-rules';
+    function syncBase() {
+      cards.classList.toggle('hidden',!!rules.inherit);
+      if (baseField) baseField.classList.toggle('hidden',!!rules.inherit || ['fixed','free'].includes(rules.base?.mode));
+    }
+    if (zone) {
+      rules.inherit = rules.inherit !== false;
+      const parentPrice=window.DeliveryPricing.basePrice(parentSetting);
+      const localPrice=rules.inherit ? rules.base_price : window.DeliveryPricing.basePrice(parentSetting,{delivery_rules:rules,price_tiers:zoneTiers});
+      const preview=document.createElement('div');
+      preview.className='delivery-rules muted';
+      const refreshPreview=()=>{
+        if (!rules.inherit || !parentSetting) return;
+        const zoneData={delivery_rules:rules};
+        preview.replaceChildren();
+        el('strong',preview,parentSetting.name || 'Общие условия');
+        for (const key of keys.slice(1)) {
+          const tariff=window.DeliveryPricing.resolveTariff(parentSetting,zoneData,key,0);
+          if (!tariff) continue;
+          const prices=tariff.price_tiers.map(row=>(row.min_order_amount ? 'от '+row.min_order_amount+' ₽ — ' : '')+
+            (row.delivery_cost ? row.delivery_cost+' ₽' : 'бесплатно'));
+          el('small',preview,(titles[key] || labels[key])+' · '+prices.join(' · '));
+        }
+        el('small',preview,'Для подписки приоритет имеет тариф в настройках подписки.');
+      };
+      amount(root,'Базовая стоимость доставки, ₽',Object.hasOwn(rules,'base_price')?rules.base_price:localPrice,v=>{
+        rules.base_price=v;
+        onChange(rules);
+        refreshPreview();
+      },parentPrice==null?'По общим условиям':'По общим условиям · '+parentPrice+' ₽');
+      el('small',root,'Пустое поле — общая цена. 0 ₽ — бесплатно.','muted');
+      const modeSelect = select(root,{parent:'Общие условия',local:'Индивидуальные условия'},rules.inherit?'parent':'local',mode=>{
+        if (!onZoneMode(mode==='parent',rules)) modeSelect.value=rules.inherit?'parent':'local';
+      });
+      modeSelect.setAttribute('aria-label','Условия доставки зоны');
+      if (rules.inherit) {
+        root.append(preview);
+        refreshPreview();
+      }
+    }
+    root.append(cards);
+    for (const key of keys) {
+      const base=key==='base';
+      const card=el('details',cards);
+      card.open=plan || base;
+      const summary=el('summary',card,titles[key] || labels[key]);
+      const note=el('small',summary,null,'muted');
+      const fields=el('div',card,null,'delivery-rules');
+      if (base && baseField) card.append(baseField);
+      const options={...modes};
+      if (key==='asap') options.base_price='По базовой стоимости доставки';
+      if (!zone || base) delete options.parent;
+      if (base) {
+        options.inherit='По сумме заказа';
+        delete options.tiers;
+      }
+      let rule=rules[key] || {mode:'inherit'};
+      const describe=()=>{
+        note.textContent=rule.mode==='fixed' ? (rule.cost==null?'Введите стоимость':rule.cost+' ₽')
+          : rule.mode==='tiers' ? rule.tiers.map(t=>'от '+(t.min_order_amount??'…')+' ₽ — '+(t.delivery_cost===0?'бесплатно':(t.delivery_cost??'…')+' ₽')).join(' · ')
+          : options[rule.mode];
+        if (rule.minimum!=null) note.textContent+=' · Заказ от '+rule.minimum+' ₽';
+      };
+      const changed=()=>{
+        rules[key]=rule;
+        describe();
+        onChange(rules);
+      };
+      const render=()=>{
+        fields.replaceChildren();
+        describe();
+        const picker=select(fields,options,rule.mode,mode=>{
+          rule={mode,minimum:mode==='parent'?null:rule.minimum};
+          if (mode==='tiers') rule.tiers=[{min_order_amount:0,delivery_cost:null}];
+          changed();
+          syncBase();
+          render();
+        });
+        picker.setAttribute('aria-label',labels[key]);
+        if (rule.mode==='base_price') el('small',fields,'Стоимость поездки в зону без скидок за сумму заказа.','muted');
+        if (!plan && key==='subscription') el('small',fields,'Применяется, если в настройках подписки выбрано «По условиям доставки и зон».','muted');
+        if (rule.mode==='parent') return;
+        if (plan && rule.mode==='inherit') {
+          el('small',fields,'Тариф и минимальная сумма определяются для каждого дня по адресу.','muted');
+          return;
+        }
+        if (rule.mode==='fixed') amount(fields,'Стоимость, ₽',rule.cost,v=>{rule.cost=v;changed();});
+        if (rule.mode==='tiers') {
+          rule.tiers.forEach((tier,index)=>{
+            const row=el('div',fields,null,'delivery-rule-row');
+            amount(row,'От суммы, ₽',tier.min_order_amount,v=>{tier.min_order_amount=v;changed();});
+            if (!index) row.querySelector('input').readOnly=true;
+            amount(row,'Доставка, ₽',tier.delivery_cost,v=>{tier.delivery_cost=v;changed();});
+            if (index) {
+              const remove=el('button',row,'×','btn btn-ghost');
+              remove.type='button';
+              remove.setAttribute('aria-label','Удалить порог');
+              remove.onclick=()=>{rule.tiers.splice(index,1);changed();render();};
+            }
+          });
+          if (rule.tiers.length<20) {
+            const add=el('button',fields,'+ Добавить порог','btn btn-secondary btn-sm');
+            add.type='button';
+            add.onclick=()=>{rule.tiers.push({min_order_amount:null,delivery_cost:null});changed();render();};
+          }
+        }
+        amount(fields,'Минимальная сумма заказа, ₽',rule.minimum,v=>{rule.minimum=v;changed();},
+          base?'По первому порогу':plan?'По условиям адреса':zone?'По условиям зоны':'По общим условиям');
+        if (plan) el('small',fields,'Для всех подписок филиала во всех зонах. Расчёт отдельно за каждый день.','muted');
+      };
+      render();
+    }
+    syncBase();
+    return rules;
+  }
+
   window.SharedOrderItems = Object.assign({}, window.SharedOrderItems, {
+    mountDeliveryRules,
     orderTiming: { checkoutScheduleIntervals, checkoutScheduleAllows, checkoutScheduleNextDelay, getStoreDateNow, getTodayDateString, getDateString, toShopDateKey, parseShopDateKey, extractTimeValue, parseTimeToMinutes, formatMinutesToTime, buildTimeSlots, checkoutPreorderAllows, getShopOrderTimeOptionTitle, buildCheckoutSelectionSlotButton, bindCheckoutHorizontalWheelScroll, createShopOrderTiming, openShopOrderTimeSelection },
     mountCompactCartRow,
     initCartSwipe,

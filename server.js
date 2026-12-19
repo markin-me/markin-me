@@ -763,6 +763,7 @@ app.use(['/static', '/uploads'], (req, res, next) => {
     return makeChatTempRouter.serveChatAttachment(req, res, next);
   });
 });
+app.get('/static/js/delivery-price-tiers.js', (req,res) => res.sendFile(require.resolve('./data/delivery-price-tiers')));
 app.use('/static', express.static(path.join(__dirname, 'static'), {
   setHeaders(res, filePath) {
     const isImage = /\.(avif|gif|jpe?g|png|webp|svg|ico)$/i.test(filePath);

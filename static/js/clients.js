@@ -25351,13 +25351,17 @@
   function renderMealDelivery(tab) {
     const center = right$('#subscriptionDelivery');
     const session = mealSession;
-    const intervalKey = ()=>session.data.intervals.map(slot=>slot.from+'-'+slot.to).join(',');
+    const intervalKey = ()=>session.data.intervals.map(slot=>slot.from+'-'+slot.to).join(',')+JSON.stringify(session.data.deliveryRule);
     const original = intervalKey();
     if (tab.intervalSession===session && tab.originalIntervals===original && !tab.dirtyIntervals) return;
     tab.intervalSession=session;
     tab.originalIntervals=original;
     tab.dirtyIntervals = false;
     center.oninput = ()=>{tab.dirtyIntervals=true;};
+    const deliveryRules = window.SharedOrderItems.mountDeliveryRules(right$('#mealDeliveryRules'),{
+      scope:'plan',value:{subscription:session.data.deliveryRule || {mode:'inherit'}},
+      onChange:()=>{tab.dirtyIntervals=true;}
+    });
     right$('#mealIntervals').replaceChildren();
     mealSession.data.intervals.forEach(addMealInterval);
     center.onclick = event=>{
@@ -25372,9 +25376,10 @@
         const [from,to] = $$('input',row);
         return {from:from.value,to:to.value};
       });
+      if (!window.DeliveryPricing.validRules(deliveryRules,'plan')) return alert('Проверьте стоимость и пороги доставки. Суммы должны идти по возрастанию от нуля.');
       center.inert = true;
       try {
-        if (await saveMealChanges({intervals}) && session===mealSession && tabsState.tabs.includes(tab)) renderMealDelivery(tab);
+        if (await saveMealChanges({intervals,deliveryRule:deliveryRules.subscription}) && session===mealSession && tabsState.tabs.includes(tab)) renderMealDelivery(tab);
       } catch (error) { alert(error.message); }
       finally { center.inert = false; }
     };

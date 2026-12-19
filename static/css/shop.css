@@ -14680,6 +14680,8 @@ body.page-shop:not(.page-kso) .shop-cart-mode-header{
   white-space: nowrap;
 }
 
+.shop-cart-time__option-meta.is-free{color:var(--color-success,#18834c);font-weight:600}
+
 :is(body.page-shop:not(.page-kso),.new-order-fulfillment) .shop-cart-time__option:disabled{
   background: var(--color-surface-2);
   color: var(--color-text-muted);
@@ -32154,9 +32156,10 @@ body.page-shop .shop-products-grid.meal-plans{grid-template-columns:repeat(4,min
 }
 body.page-shop .meal-plans.shop-products-grid > .sp-card{container-type:inline-size;min-width:0;cursor:pointer}
 body.page-shop .meal-plans.shop-products-grid > .sp-card > .sp-info{
-  grid-template-columns:minmax(0,1fr);grid-template-rows:2.3em 44px 44px;
+  grid-template-columns:minmax(0,1fr);grid-template-rows:2.3em 44px minmax(2.4em,auto) 44px;
   font-size:clamp(14px,7.6cqw,19px);padding:5cqw 4cqw 4cqw;gap:6px
 }
+.meal-plans .plan-delivery-hint{font-size:12px;line-height:1.2;align-self:center}
 body.page-shop .meal-plans.shop-products-grid .sp-card .sp-title{font-size:inherit;line-height:1.15;font-weight:800}
 .meal-plans .sp-info svg{width:1.25em;height:1.25em;flex:none}
 body.page-shop .meal-plans.shop-products-grid .sp-card .sp-bottom{align-items:center;justify-content:space-between;gap:3px}

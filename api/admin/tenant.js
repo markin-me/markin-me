@@ -1,3 +1,4 @@
+const deliveryPricing = require('../../data/delivery-price-tiers');
 const { validateToken: validateMaxToken } = require('../maxWebhook');
 ﻿const express = require('express');
 const printTemplateSamples = require('../helpers/printTemplateSamples');
@@ -66,7 +67,8 @@ module.exports = function makeAdminTenantRouter({ db, helpers, ordersEvents, can
       : /^\/order-delivery-types(?:\/|$)/.test(path) ? ['order-delivery-types', 'order-references']
       : /^\/order-time-options(?:\/|$)/.test(path) ? ['order-time-options', 'order-references']
       : /^\/order-statuses(?:\/|$)/.test(path) ? ['order-statuses', 'order-references']
-      : /^\/delivery-settings(?:\/|$)/.test(path) ? ['delivery-settings', 'checkout-address-mode']
+      : /^\/delivery-settings(?:\/|$)/.test(path) ? ['delivery-settings', 'checkout-address-mode', 'delivery-editor-settings']
+      : /^\/delivery-zones(?:\/|$)/.test(path) ? ['delivery-settings', 'checkout-address-mode', 'delivery-editor-zones']
       : /^\/stores(?:\/|$)/.test(path) ? ['stores', 'store-time', 'delivery-settings', 'checkout-address-mode']
       : /^\/map-provider-config(?:\/|$)/.test(path) ? ['checkout-address-mode']
       : path === '/' ? ['delivery-settings', 'checkout-address-mode', 'stores', 'store-time', 'payment-methods', 'order-references', 'order-delivery-types', 'order-time-options', 'order-statuses'] : [];
@@ -2391,7 +2393,8 @@ module.exports = function makeAdminTenantRouter({ db, helpers, ordersEvents, can
     const storeIdsResult = await sanitizeDeliveryZoneStoreIds(tenantId, source.store_ids);
     if (!storeIdsResult.ok) return storeIdsResult;
 
-    const tiersResult = sanitizeDeliveryZonePriceTiers(source.price_tiers);
+    const tiersResult = source.delivery_rules?.inherit !== false && Array.isArray(source.price_tiers) && !source.price_tiers.length
+      ? {ok:true,items:[]} : sanitizeDeliveryZonePriceTiers(source.price_tiers);
     if (!tiersResult.ok) return tiersResult;
 
     return {
@@ -2421,6 +2424,7 @@ module.exports = function makeAdminTenantRouter({ db, helpers, ordersEvents, can
       created_at: source.created_at || null,
       updated_at: source.updated_at || null,
       store_ids: Array.isArray(extras.store_ids) ? extras.store_ids.map((value) => Number(value)).filter((value) => Number.isFinite(value) && value > 0) : [],
+      delivery_rules: deliveryPricing.readRules(source.delivery_rules),
       price_tiers: Array.isArray(extras.price_tiers)
         ? extras.price_tiers.map((tier, index) => ({
           min_order_amount: normalizeDeliveryZoneMoney(tier && tier.min_order_amount) ?? 0,
@@ -2434,7 +2438,7 @@ module.exports = function makeAdminTenantRouter({ db, helpers, ordersEvents, can
   async function loadDeliveryZonesForTenant(tenantId) {
     await ensureDeliveryZoneTables();
     const [rows] = await db.query(
-      `SELECT id, tenant_id, name, color, eta_minutes, is_active, geometry_json, created_at, updated_at
+      `SELECT id, tenant_id, delivery_rules, name, color, eta_minutes, is_active, geometry_json, created_at, updated_at
        FROM \`${deliveryZoneTables.zones}\`
        WHERE tenant_id=?
        ORDER BY id ASC`,
@@ -3890,6 +3894,7 @@ async function fetchStoreWithHours(tenantId, storeId) {
       created_at: source.created_at || null,
       updated_at: source.updated_at || null,
       store_ids: storeIds,
+      delivery_rules: deliveryPricing.readRules(source.delivery_rules),
       price_tiers: priceTiers,
     };
   }
@@ -3906,7 +3911,7 @@ async function fetchStoreWithHours(tenantId, storeId) {
     let hasEtaColumn = true;
     try {
       const [settingsRows] = await db.query(
-        `SELECT id, tenant_id, name, eta_minutes, delivery_cost, min_order_amount, free_delivery_from, default_store_id, is_active, created_at, updated_at
+        `SELECT id, tenant_id, delivery_rules, name, eta_minutes, delivery_cost, min_order_amount, free_delivery_from, default_store_id, is_active, created_at, updated_at
          FROM ten_delivery_settings
          WHERE ${whereParts.join(' AND ')}
          ORDER BY id ASC`,
@@ -3917,7 +3922,7 @@ async function fetchStoreWithHours(tenantId, storeId) {
       if (String(error && error.code || '') !== 'ER_BAD_FIELD_ERROR') throw error;
       hasEtaColumn = false;
       const [settingsRows] = await db.query(
-        `SELECT id, tenant_id, name, delivery_cost, min_order_amount, free_delivery_from, default_store_id, is_active, created_at, updated_at
+        `SELECT id, tenant_id, delivery_rules, name, delivery_cost, min_order_amount, free_delivery_from, default_store_id, is_active, created_at, updated_at
          FROM ten_delivery_settings
          WHERE ${whereParts.join(' AND ')}
          ORDER BY id ASC`,
@@ -5433,10 +5438,12 @@ async function fetchStoreWithHours(tenantId, storeId) {
       }
 
       const nextZone = payload.item;
+      const rules = req.body.delivery_rules === undefined ? null : req.body.delivery_rules;
+      if (!deliveryPricing.validRules(rules,'zone')) return res.status(400).json({ok:false,error:'INVALID_DELIVERY_RULES'});
       await ensureDeliveryZoneTables();
       const [result] = await db.query(
-        `INSERT INTO \`${deliveryZoneTables.zones}\` (tenant_id, name, color, eta_minutes, is_active, geometry_json)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO \`${deliveryZoneTables.zones}\` (tenant_id, name, color, eta_minutes, is_active, geometry_json, delivery_rules)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
         [
           tenantId,
           nextZone.name,
@@ -5444,6 +5451,7 @@ async function fetchStoreWithHours(tenantId, storeId) {
           nextZone.eta_minutes,
           nextZone.is_active,
           JSON.stringify(nextZone.geometry),
+          rules == null ? null : JSON.stringify(rules),
         ]
       );
 
@@ -5499,6 +5507,7 @@ async function fetchStoreWithHours(tenantId, storeId) {
         is_active: Object.prototype.hasOwnProperty.call(req.body || {}, 'is_active') ? req.body.is_active : current.is_active,
         geometry: Object.prototype.hasOwnProperty.call(req.body || {}, 'geometry') ? req.body.geometry : current.geometry,
         store_ids: Object.prototype.hasOwnProperty.call(req.body || {}, 'store_ids') ? req.body.store_ids : current.store_ids,
+        delivery_rules: req.body.delivery_rules ?? current.delivery_rules,
         price_tiers: Object.prototype.hasOwnProperty.call(req.body || {}, 'price_tiers') ? req.body.price_tiers : current.price_tiers,
       };
       const payload = await sanitizeDeliveryZonePayload(tenantId, mergedPayload);
@@ -5507,10 +5516,12 @@ async function fetchStoreWithHours(tenantId, storeId) {
       }
 
       const nextZone = payload.item;
+      const rules = req.body.delivery_rules === undefined ? current.delivery_rules : req.body.delivery_rules;
+      if (!deliveryPricing.validRules(rules,'zone')) return res.status(400).json({ok:false,error:'INVALID_DELIVERY_RULES'});
       await ensureDeliveryZoneTables();
       await db.query(
         `UPDATE \`${deliveryZoneTables.zones}\`
-         SET name=?, color=?, eta_minutes=?, is_active=?, geometry_json=?, updated_at=NOW()
+         SET name=?, color=?, eta_minutes=?, is_active=?, geometry_json=?, delivery_rules=?, updated_at=NOW()
          WHERE tenant_id=? AND id=?`,
         [
           nextZone.name,
@@ -5518,6 +5529,7 @@ async function fetchStoreWithHours(tenantId, storeId) {
           nextZone.eta_minutes,
           nextZone.is_active,
           JSON.stringify(nextZone.geometry),
+          rules == null ? null : JSON.stringify(rules),
           tenantId,
           zoneId,
         ]
@@ -5665,10 +5677,12 @@ async function fetchStoreWithHours(tenantId, storeId) {
         return res.status(400).json({ ok: false, error: payloadResult.error });
       }
       const nextSetting = payloadResult.item;
+      const rules = req.body.delivery_rules === undefined ? null : req.body.delivery_rules;
+      if (!deliveryPricing.validRules(rules,'general')) return res.status(400).json({ok:false,error:'INVALID_DELIVERY_RULES'});
 
       const [insertedSettingResult] = await db.query(
-        `INSERT INTO ten_delivery_settings (tenant_id, name, eta_minutes, delivery_cost, min_order_amount, free_delivery_from, default_store_id, is_active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO ten_delivery_settings (tenant_id, name, eta_minutes, delivery_cost, min_order_amount, free_delivery_from, default_store_id, is_active, delivery_rules)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           tenantId,
           nextSetting.name,
@@ -5678,6 +5692,7 @@ async function fetchStoreWithHours(tenantId, storeId) {
           nextSetting.free_delivery_from,
           nextSetting.default_store_id,
           nextSetting.is_active,
+          rules == null ? null : JSON.stringify(rules),
         ]
       );
       const createdSettingId = Number(insertedSettingResult && insertedSettingResult.insertId || 0);
@@ -5755,10 +5770,12 @@ async function fetchStoreWithHours(tenantId, storeId) {
         return res.status(400).json({ ok: false, error: payloadResult.error });
       }
       const nextSetting = payloadResult.item;
+      const rules = req.body.delivery_rules === undefined ? current.delivery_rules : req.body.delivery_rules;
+      if (!deliveryPricing.validRules(rules,'general')) return res.status(400).json({ok:false,error:'INVALID_DELIVERY_RULES'});
 
       await db.query(
         `UPDATE ten_delivery_settings
-         SET name=?, eta_minutes=?, delivery_cost=?, min_order_amount=?, free_delivery_from=?, default_store_id=?, is_active=?, updated_at=NOW()
+         SET name=?, eta_minutes=?, delivery_cost=?, min_order_amount=?, free_delivery_from=?, default_store_id=?, is_active=?, delivery_rules=?, updated_at=NOW()
          WHERE tenant_id=? AND id=?`,
         [
           nextSetting.name,
@@ -5768,6 +5785,7 @@ async function fetchStoreWithHours(tenantId, storeId) {
           nextSetting.free_delivery_from,
           nextSetting.default_store_id,
           nextSetting.is_active,
+          rules == null ? null : JSON.stringify(rules),
           tenantId,
           id,
         ]

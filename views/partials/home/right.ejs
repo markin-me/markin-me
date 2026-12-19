@@ -191,6 +191,7 @@
                 <span class="switch-text">Одинаковое расписание для доставки</span>
               </label>
               <div class="store-hours-grid" id="settingsStoreDeliveryHoursContainer"></div>
+              <button type="button" class="btn btn-secondary btn-sm" id="storeDeliveryRulesLink">Условия доставки</button>
             </div>
           </div>
           <div class="settings-site-field" id="settingsStoreTelegramBlock">
@@ -1946,6 +1947,7 @@
         <div class="settings-list-header">
           <div class="settings-list-title">Интервалы времени</div>
           <div class="settings-list-subtitle">Перетащите строку, чтобы изменить порядок.</div>
+          <button type="button" class="btn btn-secondary btn-sm" id="timeDeliveryRulesLink">Настроить стоимость доставки</button>
         </div>
         <div class="settings-list" data-settings-list="order-time-options"></div>
       </div>
@@ -2280,6 +2282,7 @@
               </div>
               <div class="muted field-hint settings-delivery-setting-note">Заказы на доставку по этой настройке будут привязаны к выбранному филиалу</div>
             </div>
+            <div id="generalDeliveryRules"></div>
             <div class="settings-site-field">
               <div class="settings-delivery-zone-tier-head">
                 <label class="field-label">ТАРИФЫ ПО СУММЕ ЗАКАЗА</label>
@@ -2446,6 +2449,7 @@
                 <div class="settings-delivery-zone-stores-list" id="deliveryZoneStoresList"></div>
               </div>
             </div>
+            <div id="zoneDeliveryRules"></div>
             <div class="settings-site-field">
               <div class="settings-delivery-zone-tier-head">
                 <label class="field-label">ТАРИФЫ ПО СУММЕ ЗАКАЗА</label>

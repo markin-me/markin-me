@@ -1,3 +1,4 @@
+const {readRules, resolveTariff} = require('./delivery-price-tiers');
 const crypto = require('crypto');
 
 const {
@@ -134,6 +135,7 @@ function serializeDeliveryZoneRow(row, extras = {}) {
     created_at: source.created_at || null,
     updated_at: source.updated_at || null,
     store_ids: storeIds,
+    delivery_rules: readRules(source.delivery_rules),
     price_tiers: tiers,
   };
 }
@@ -144,7 +146,7 @@ async function loadDeliveryZonesForTenant(db, tenantId) {
 
   try {
     const [rows] = await db.query(
-      `SELECT id, tenant_id, name, color, eta_minutes, is_active, geometry_json, created_at, updated_at
+      `SELECT id, tenant_id, name, color, eta_minutes, is_active, delivery_rules, geometry_json, created_at, updated_at
        FROM \`${deliveryTables.zones}\`
        WHERE tenant_id=?
        ORDER BY id ASC`,
@@ -296,6 +298,7 @@ function normalizeDeliveryMapModeFlag(value, fallback = true) {
 function buildDeliverySettingsRevision({ tenantId, storeId, defaultSetting, zones, storeAddressMapEnabled = true }) {
   const useZones = normalizeDeliveryMapModeFlag(storeAddressMapEnabled, true);
   const payload = {
+    zone_rules_version: 3,
     tenant_id: Number(tenantId || 0) || 0,
     store_id: Number(storeId || 0) || 0,
     store_address_map_enabled: useZones ? 1 : 0,
@@ -314,6 +317,8 @@ function buildDeliverySettingsRevision({ tenantId, storeId, defaultSetting, zone
       default_store_id: defaultSetting && defaultSetting.default_store_id != null
         ? Number(defaultSetting.default_store_id)
         : null,
+      delivery_rules: defaultSetting?.delivery_rules,
+      subscription_rule: defaultSetting?.subscription_rule,
       price_tiers: normalizeDeliveryPriceTiersForOutput(defaultSetting && defaultSetting.price_tiers),
     },
     zones: (Array.isArray(zones) ? zones : [])
@@ -330,6 +335,7 @@ function buildDeliverySettingsRevision({ tenantId, storeId, defaultSetting, zone
             .filter((value) => Number.isFinite(value) && value > 0)
             .sort((left, right) => left - right)
           : [],
+        delivery_rules: zone.delivery_rules,
         price_tiers: normalizeDeliveryPriceTiersForOutput(zone && zone.price_tiers),
       }))
       .filter((zone) => zone.id > 0)
@@ -363,7 +369,7 @@ async function loadDefaultDeliverySettings(db, tenantId, storeId) {
   let hasEtaColumn = true;
   try {
     const [rows] = await db.query(
-      `SELECT ds.id, ds.name, ds.eta_minutes, ds.delivery_cost, ds.min_order_amount, ds.free_delivery_from, ds.default_store_id
+      `SELECT ds.id, ds.delivery_rules, ds.name, ds.eta_minutes, ds.delivery_cost, ds.min_order_amount, ds.free_delivery_from, ds.default_store_id
        FROM \`${deliveryTables.settings}\` ds
        JOIN \`${deliveryTables.settingStores}\` dss ON dss.delivery_setting_id = ds.id AND dss.tenant_id = ds.tenant_id
        WHERE ds.tenant_id=? AND dss.store_id=? AND ds.is_active=1
@@ -377,7 +383,7 @@ async function loadDefaultDeliverySettings(db, tenantId, storeId) {
     if (code !== 'ER_BAD_FIELD_ERROR') throw error;
     hasEtaColumn = false;
     const [rows] = await db.query(
-      `SELECT ds.id, ds.name, ds.delivery_cost, ds.min_order_amount, ds.free_delivery_from, ds.default_store_id
+      `SELECT ds.id, ds.delivery_rules, ds.name, ds.delivery_cost, ds.min_order_amount, ds.free_delivery_from, ds.default_store_id
        FROM \`${deliveryTables.settings}\` ds
        JOIN \`${deliveryTables.settingStores}\` dss ON dss.delivery_setting_id = ds.id AND dss.tenant_id = ds.tenant_id
        WHERE ds.tenant_id=? AND dss.store_id=? AND ds.is_active=1
@@ -388,8 +394,11 @@ async function loadDefaultDeliverySettings(db, tenantId, storeId) {
     setting = Array.isArray(rows) && rows[0] ? rows[0] : null;
   }
 
+  const [[plan]] = await db.query('SELECT delivery_rule FROM mkt_subscription_menus WHERE tenant_id=? AND store_id=?',[resolvedTenantId,resolvedStoreId]);
+  const subscription_rule = readRules(plan?.delivery_rule);
   if (!setting) {
     return {
+      subscription_rule,
       has_settings: false,
       delivery_cost: 0,
       min_order_amount: 0,
@@ -423,6 +432,7 @@ async function loadDefaultDeliverySettings(db, tenantId, storeId) {
 
   const legacySummary = summarizeDeliveryPriceTiers(priceTiers, 0);
   return {
+    subscription_rule, delivery_rules: readRules(setting.delivery_rules),
     has_settings: true,
     id: Number(setting.id || 0) || null,
     name: String(setting.name || '').trim() || null,
@@ -435,7 +445,7 @@ async function loadDefaultDeliverySettings(db, tenantId, storeId) {
   };
 }
 
-function buildDefaultQuote(setting, subtotal) {
+function buildDefaultQuote(setting, subtotal, code = "asap") {
   const source = setting && typeof setting === 'object' ? setting : {};
   const tiers = Array.isArray(source.price_tiers) && source.price_tiers.length
     ? source.price_tiers
@@ -453,16 +463,17 @@ function buildDefaultQuote(setting, subtotal) {
     delivery_store_id: source.default_store_id != null ? Number(source.default_store_id) : null,
     default_store_id: source.default_store_id != null ? Number(source.default_store_id) : null,
     price_tiers: tiers,
+    ...resolveTariff({...source,price_tiers:tiers}, null, code, subtotal),
   };
 }
 
-async function buildDeliveryQuote({ db, tenantId, storeId, subtotal, address, storeAddressMapEnabled = true }) {
+async function buildDeliveryQuote({ db, tenantId, storeId, subtotal, timeOptionCode = "asap", address, storeAddressMapEnabled = true }) {
   const resolvedStoreId = Number(storeId || 0);
   const defaultSetting = await loadDefaultDeliverySettings(db, tenantId, resolvedStoreId);
-  const lat = Number(address && address.lat);
-  const lng = Number(address && address.lng);
+  const lat = address?.lat == null ? NaN : Number(address.lat);
+  const lng = address?.lng == null ? NaN : Number(address.lng);
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-    return buildDefaultQuote(defaultSetting, subtotal);
+    return buildDefaultQuote(defaultSetting, subtotal, timeOptionCode);
   }
 
   const useZones = normalizeDeliveryMapModeFlag(storeAddressMapEnabled, true);
@@ -475,7 +486,7 @@ async function buildDeliveryQuote({ db, tenantId, storeId, subtotal, address, st
     storeAddressMapEnabled: useZones,
   });
   const fallbackQuote = {
-    ...buildDefaultQuote(defaultSetting, subtotal),
+    ...buildDefaultQuote(defaultSetting, subtotal, timeOptionCode),
     delivery_revision: deliveryRevision,
   };
 
@@ -508,6 +519,7 @@ async function buildDeliveryQuote({ db, tenantId, storeId, subtotal, address, st
     delivery_store_id: storeIds.length ? storeIds[0] : (fallbackQuote.delivery_store_id || null),
     default_store_id: fallbackQuote.default_store_id,
     price_tiers: Array.isArray(matchedZone.price_tiers) ? matchedZone.price_tiers : [],
+    ...resolveTariff(defaultSetting, matchedZone, timeOptionCode, subtotal),
     delivery_revision: deliveryRevision,
   };
 }

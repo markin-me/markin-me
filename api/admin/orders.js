@@ -1958,7 +1958,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       const diff = totalPrice - itemsTotal;
       const computed = diff > 0 ? diff : 0;
       const stored = r.delivery_cost != null ? Number(r.delivery_cost || 0) : null;
-      deliveryCost = stored && stored > 0 ? stored : computed;
+      deliveryCost = stored ?? computed;
     }
 
     const basePayload = {
@@ -2570,7 +2570,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
           const diff = totalPrice - itemsTotal;
           const computed = diff > 0 ? diff : 0;
           const stored = r.delivery_cost != null ? Number(r.delivery_cost || 0) : null;
-          deliveryCost = stored && stored > 0 ? stored : computed;
+          deliveryCost = stored ?? computed;
         }
 
         const effectiveAddressComment = (r.address_comment && String(r.address_comment).trim())
@@ -4178,7 +4178,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       const [existingRows] = await db.query(
         `SELECT id, subscription_id,public_id, customer_id, guest_session_hash, promo_code, address_comment, cutlery_qty, discounts_json, status_id, is_paid, online_payment_required, online_payment_status,
                 ${hasBenefitsMetaColumn ? "benefits_meta_json," : ""}
-                items,
+                items, address, delivery_address_id, delivery_type_id, time_option_id, delivery_cost, total_price,
                 stock_deducted_at
          FROM order_orders
          WHERE tenant_id=? AND store_id=? AND id=? AND is_active=1
@@ -4912,8 +4912,17 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
           ? roundMoney(Math.max(0, providedDiscountsJsonTotal))
           : roundMoney(itemLevelDiscountAmount + customerOrderDiscountAmount);
 
+      const deliverySubtotal = roundMoney(itemsTotalAfterDiscounts + items.reduce((sum,item) =>
+        sum + Math.max(0,Number(item.bonus_redeem_line_amount || 0)),0));
       let deliveryCost = 0;
-      if (isDeliveryMethod) {
+      const keepDeliveryCost = req.body.preserve_delivery_cost === true && existing.delivery_cost != null
+        && Number(existing.delivery_type_id) === deliveryTypeId && Number(existing.time_option_id) === timeOptionId
+        && Number(existing.delivery_address_id) === Number(deliveryAddressId)
+        && String(existing.address || '').trim() === deliveryAddress
+        && roundMoney(existing.total_price - existing.delivery_cost) === itemsTotalAfterDiscounts;
+      if (isDeliveryMethod && keepDeliveryCost) {
+        deliveryCost = roundMoney(existing.delivery_cost);
+      } else if (isDeliveryMethod) {
         let resolvedDeliveryAddress = null;
         if (deliveryAddressId && customerId) {
           resolvedDeliveryAddress = await loadCustomerAddressById({
@@ -5007,9 +5016,9 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
             && (inlineAddressResult.error === "STREET_REQUIRED" || inlineAddressResult.error === "HOUSE_REQUIRED")
           ) {
             const defaultSettings = await loadDefaultDeliverySettings(db, tenantId, storeId);
-            const fallbackQuote = buildDefaultQuote(defaultSettings, itemsTotalAfterDiscounts);
+            const fallbackQuote = buildDefaultQuote(defaultSettings, deliverySubtotal, timeOptionCode);
             const minOrderAmount = Number(fallbackQuote.min_order_amount || 0);
-            if (minOrderAmount > 0 && itemsTotalAfterDiscounts < minOrderAmount) {
+            if (minOrderAmount > 0 && deliverySubtotal < minOrderAmount) {
               return res.status(409).json({ ok: false, error: "MIN_ORDER", min_order_amount: minOrderAmount });
             }
             deliveryCost = roundMoney(Number(fallbackQuote.delivery_cost || 0));
@@ -5022,19 +5031,24 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
           const tenantMapConfig = await getTenantMapConfig(db, tenantId);
           const storeAddressMapEnabled = Boolean(tenantMapConfig?.store_address_map_enabled);
           const deliveryQuote = await buildDeliveryQuote({
+            timeOptionCode,
             db,
             tenantId,
             storeId,
-            subtotal: itemsTotalAfterDiscounts,
+            subtotal: deliverySubtotal,
             address: resolvedDeliveryAddress || inlineDeliveryAddress,
             storeAddressMapEnabled,
           });
           const minOrderAmount = Number(deliveryQuote.min_order_amount || 0);
-          if (minOrderAmount > 0 && itemsTotalAfterDiscounts < minOrderAmount) {
+          if (minOrderAmount > 0 && deliverySubtotal < minOrderAmount) {
             return res.status(409).json({ ok: false, error: "MIN_ORDER", min_order_amount: minOrderAmount });
           }
           deliveryCost = roundMoney(Number(deliveryQuote.delivery_cost || 0));
         }
+      }
+      const expectedDelivery = req.body?.pricing_snapshot?.summary?.delivery;
+      if (isDeliveryMethod && expectedDelivery != null && roundMoney(expectedDelivery) !== deliveryCost) {
+        return res.status(409).json({ok:false,error:"DELIVERY_COST_CHANGED",delivery_cost:deliveryCost});
       }
       const totalPrice = roundMoney(itemsTotalAfterDiscounts + deliveryCost);
 

@@ -9189,7 +9189,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       ? Number(tierSummary.free_delivery_from)
       : (deliveryQuote?.free_delivery_from != null
         ? Number(deliveryQuote.free_delivery_from)
-        : (defaultDeliverySettings?.free_delivery_from != null ? Number(defaultDeliverySettings.free_delivery_from) : null));
+        : (!deliveryQuote && defaultDeliverySettings?.free_delivery_from != null ? Number(defaultDeliverySettings.free_delivery_from) : null));
     const minOrderRaw = tierSummary?.min_order_amount != null
       ? Number(tierSummary.min_order_amount)
       : (deliveryQuote?.min_order_amount != null
@@ -9623,10 +9623,15 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     document.getElementById("shopCartPageFloatingCheckout")?.classList.add("hidden");
   }
 
+  function needsDeliveryAddress(settings) {
+    return !state.selectedAddress && settings?.store_address_map_enabled !== false &&
+      settings?.zones?.some(zone=>Number(zone.is_active)===1);
+  }
+
   function syncCartSummaryDeliveryProgress(card, actions, snapshot) {
     const hasSettings = snapshot?.deliveryQuote?.has_settings || snapshot?.defaultDeliverySettings?.has_settings;
     let progress = card.querySelector(".shop-cart-summary-delivery");
-    if (!snapshot?.isDelivery || !hasSettings) {
+    if (!snapshot?.isDelivery || !hasSettings || needsDeliveryAddress(snapshot.defaultDeliverySettings)) {
       progress?.remove();
       return;
     }
@@ -10465,7 +10470,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       ? Number(tierSummary.free_delivery_from)
       : (deliveryQuote?.free_delivery_from != null
         ? Number(deliveryQuote.free_delivery_from)
-        : (defaultDeliverySettings?.free_delivery_from != null ? Number(defaultDeliverySettings.free_delivery_from) : null));
+        : (!deliveryQuote && defaultDeliverySettings?.free_delivery_from != null ? Number(defaultDeliverySettings.free_delivery_from) : null));
     const minOrderRaw = tierSummary?.min_order_amount != null
       ? Number(tierSummary.min_order_amount)
       : (deliveryQuote?.min_order_amount != null
@@ -10682,8 +10687,9 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     }
 
     const storefront = !document.body.classList.contains("page-kso");
+    const pendingAddress = storefront && summaryState.isDelivery && needsDeliveryAddress(summaryState.defaultDeliverySettings);
     const renderKey = JSON.stringify([
-      summaryState.isDelivery, summaryState.deliveryCost, summaryState.deliveryFreeNote, summaryState.deliveryMinNote,
+      pendingAddress, summaryState.isDelivery, summaryState.deliveryCost, summaryState.deliveryFreeNote, summaryState.deliveryMinNote,
       summaryState.paymentTitle, summaryState.changeFrom, summaryState.changeAmount, summaryState.subtotalBeforeDiscount,
       summaryState.discountAmount, summaryState.discountDetailItems, summaryState.discountDetailNote, summaryState.total,
       summaryState.bonusAccrualAmount, summaryState.bonusAccrualRestricted, summaryState.bonusAccrualBlockedByRedeem,
@@ -10705,16 +10711,16 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     if (storefront) summary.appendChild(createCartPricingSummaryRow("\u0421\u0443\u043c\u043c\u0430 \u0442\u043e\u0432\u0430\u0440\u043e\u0432", money(summaryState.subtotalBeforeDiscount || 0)));
 
     if (summaryState.isDelivery) {
-      summary.appendChild(createCartPricingSummaryRow("Стоимость доставки", money(summaryState.deliveryCost || 0)));
+      summary.appendChild(createCartPricingSummaryRow("Стоимость доставки", pendingAddress ? "Укажите адрес" : summaryState.deliveryCost ? money(summaryState.deliveryCost) : "Бесплатно"));
 
-      if (summaryState.deliveryFreeNote) {
+      if (!pendingAddress && summaryState.deliveryFreeNote) {
         const freeNote = document.createElement("div");
         freeNote.className = "shop-cart-pricing-summary-note";
         freeNote.textContent = summaryState.deliveryFreeNote;
         summary.appendChild(freeNote);
       }
 
-      if (summaryState.deliveryMinNote) {
+      if (!pendingAddress && summaryState.deliveryMinNote) {
         const minNote = document.createElement("div");
         minNote.className = "shop-cart-pricing-summary-note";
         minNote.textContent = summaryState.deliveryMinNote;
@@ -10827,11 +10833,11 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
 
     const totalLabel = document.createElement("span");
     totalLabel.className = "shop-order-summary-total-label";
-    totalLabel.textContent = "Итого";
+    totalLabel.textContent = pendingAddress ? "Итого без доставки" : "Итого";
 
     const totalValue = document.createElement("span");
     totalValue.className = "shop-order-summary-total-value";
-    totalValue.textContent = money(summaryState.total || 0);
+    totalValue.textContent = money((summaryState.total || 0) - (pendingAddress ? Number(summaryState.deliveryCost || 0) : 0));
 
     totalRow.appendChild(totalLabel);
     totalRow.appendChild(totalValue);
@@ -11542,6 +11548,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       ]),
       tokenPresent: !!token,
       customerId: Number(customerCache?.id || 0) || 0,
+      deliveryTime: safeDraft.time_option_code || 'asap', deliveryRevision: getCartPricingCachedDeliverySettings()?.delivery_revision,
       methodCode: resolveCartPricingMethodCode(safeDraft),
       addressId,
       promoCode: normalizeCheckoutBenefitsPromoInputValue(safeDraft?.promo_code || "", { trim: true }),
@@ -11782,7 +11789,8 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       try {
         const res = await apiJson("/api/public/checkout/benefits/preview", {
           method: "POST",
-          body: previewRequest && typeof previewRequest === "object" ? previewRequest : {},
+          body: {...previewRequest, time_option_code:loadCheckoutDraft()?.time_option_code,
+              delivery_coordinates:state.selectedAddress ? {lat:state.selectedAddress.lat,lng:state.selectedAddress.lng} : null},
         });
         if (!res || res.ok === false) return null;
         const data = res.data && typeof res.data === "object" ? res.data : null;
@@ -30463,8 +30471,9 @@ function setBottomNavActive(tab) {
     if(!config)return;
     orderConfigCache=config;
     shopPaymentAvailabilityCache.clear();
-    if(config.deliverySettings)commitDeliverySettingsCache(config.deliverySettings,{validatedAt:Date.now()});
-    clearDeliveryQuoteMemoryCache();
+    if(config.deliverySettings && config.deliverySettings.delivery_revision !== getCachedDeliverySettingsForCurrentScope()?.delivery_revision)commitDeliverySettingsCache(config.deliverySettings,{validatedAt:Date.now()});
+    invalidateCartPricingSnapshotCache();
+    if(state.cart?.length) queueCartPricingSummaryUi("delivery-settings");
   });
 
   const DELIVERY_SETTINGS_PERSISTENT_CACHE_KEY = "shop_delivery_settings_cache_v1";
@@ -30486,6 +30495,14 @@ function setBottomNavActive(tab) {
   const deliveryQuoteInflightRequests = new Map();
   let deliveryQuoteConditionsPersistentCacheLoaded = false;
   let deliveryQuoteConditionsPersistentCache = new Map();
+
+  // Checkout settings may have arrived from IndexedDB before this deferred script.
+  queueMicrotask(()=>{
+    const initialTariffSettings = window.getShopOrderConfigSnapshot?.()?.deliverySettings;
+    if (initialTariffSettings && initialTariffSettings.delivery_revision !== getCachedDeliverySettingsForCurrentScope()?.delivery_revision) {
+      commitDeliverySettingsCache(initialTariffSettings,{validatedAt:Date.now()});
+    }
+  });
 
   async function getDeliverySettings() {
     const scopeKey = buildDeliveryCacheScopeKey();
@@ -30591,7 +30608,7 @@ function setBottomNavActive(tab) {
       }
     });
 
-    const freeTier = tiers.find((tier) => Number(tier?.delivery_cost || 0) <= 0);
+    const freeTier = window.DeliveryPricing.freeDeliveryTier(tiers);
     return {
       min_order_amount: Number(firstTier.min_order_amount || 0),
       delivery_cost: Number(matchedTier?.delivery_cost || 0),
@@ -30658,6 +30675,7 @@ function setBottomNavActive(tab) {
         ? (tierSummary.free_delivery_from != null ? Number(tierSummary.free_delivery_from) : null)
         : normalizeDeliveryCacheMoney(source.free_delivery_from),
       eta_minutes: normalizeDeliveryCacheEtaMinutes(source.eta_minutes),
+      delivery_rules: source.delivery_rules, subscription_rule: source.subscription_rule,
       price_tiers: priceTiers,
       default_store_id: normalizeDeliveryCacheId(source.default_store_id),
       delivery_revision: normalizeDeliveryRevisionValue(source.delivery_revision),
@@ -30726,8 +30744,8 @@ function setBottomNavActive(tab) {
     };
   }
 
-  function buildLocalDeliveryQuoteForAddress(settings,subtotal,address) {
-    const fallback=buildLocalDeliveryQuoteFromSettings(settings,subtotal);
+  function buildLocalDeliveryQuoteForAddress(settings,subtotal,address,code=loadCheckoutDraft()?.time_option_code || "asap") {
+    const fallback=buildLocalDeliveryQuoteFromSettings(settings,subtotal,code);
     const lat=Number(address?.lat),lng=Number(address?.lng);
     if(address?.lat==null || address?.lng==null || !Number.isFinite(lat) || !Number.isFinite(lng) || settings.store_address_map_enabled===false)return fallback;
     const inRing=ring=>{
@@ -30750,11 +30768,12 @@ function setBottomNavActive(tab) {
     const storeIds=(zone.store_ids || []).map(Number).filter(id=>id>0).sort((a,b)=>a-b);
     return buildLocalDeliveryQuoteFromCachedCondition({source:'zone',has_settings:true,
       delivery_zone_id:Number(zone.id),delivery_zone_name:zone.name,price_tiers:zone.price_tiers || [],
+      ...window.DeliveryPricing.resolveTariff(settings,zone,code,subtotal),
       eta_minutes:zone.eta_minutes,delivery_store_id:storeIds[0] || fallback.delivery_store_id,
       default_store_id:fallback.default_store_id,delivery_revision:settings.delivery_revision},subtotal);
   }
 
-  function buildLocalDeliveryQuoteFromSettings(rawSettings, subtotal) {
+  function buildLocalDeliveryQuoteFromSettings(rawSettings, subtotal, code=loadCheckoutDraft()?.time_option_code || "asap") {
     const settings = normalizeDeliverySettingsPayload(rawSettings);
     return buildLocalDeliveryQuoteFromCachedCondition({
       source: "default",
@@ -30766,6 +30785,7 @@ function setBottomNavActive(tab) {
       delivery_store_id: settings.default_store_id,
       default_store_id: settings.default_store_id,
       price_tiers: settings.price_tiers,
+      ...window.DeliveryPricing.resolveTariff(settings,null,code,subtotal),
       delivery_revision: settings.delivery_revision,
     }, subtotal);
   }
@@ -31197,6 +31217,7 @@ function setBottomNavActive(tab) {
     const settings = getCachedDeliverySettingsForCurrentScope();
     const addressMeta = getCurrentDeliveryAddressCacheMeta();
     return {
+      timeCode: loadCheckoutDraft()?.time_option_code || "asap",
       subtotal: effectiveSubtotal,
       scopeKey: buildDeliveryCacheScopeKey(),
       addressMeta,
@@ -31209,6 +31230,7 @@ function setBottomNavActive(tab) {
     try {
       return JSON.stringify({
         scope_key: normalizeDeliveryCacheString(cacheMeta?.scopeKey),
+        timeCode: cacheMeta.timeCode,
         subtotal: cacheMeta?.subtotal != null ? roundPrice(Number(cacheMeta.subtotal || 0)) : null,
         address_key: normalizeDeliveryCacheString(cacheMeta?.addressKey),
         delivery_revision: normalizeDeliveryRevisionValue(cacheMeta?.deliveryRevision) || "",
@@ -31242,6 +31264,7 @@ function setBottomNavActive(tab) {
   }
 
   function buildPersistentCachedDeliveryQuote(cacheMeta = null) {
+    if (Array.isArray(getCachedDeliverySettingsForCurrentScope()?.zones)) return null;
     const normalizedScopeKey = normalizeDeliveryCacheString(cacheMeta?.scopeKey);
     const normalizedAddressKey = normalizeDeliveryCacheString(cacheMeta?.addressKey);
     if (!normalizedScopeKey || !normalizedAddressKey) return null;
@@ -31263,6 +31286,7 @@ function setBottomNavActive(tab) {
     const scopeKey = normalizeDeliveryCacheString(options?.scopeKey || buildDeliveryCacheScopeKey());
     const validatedAt = Number(options?.validatedAt || Date.now()) || Date.now();
     const previousSettings = getCachedDeliverySettingsForCurrentScope();
+    if (settings?.delivery_revision && previousSettings?.delivery_revision === settings.delivery_revision && scopeKey === deliverySettingsCacheScopeKey) return previousSettings;
     const previousRevision = normalizeDeliveryRevisionValue(previousSettings?.delivery_revision);
     const previousQuoteRevision = normalizeDeliveryRevisionValue(deliveryQuoteCache?.data?.delivery_revision);
     const normalizedSettings = storePersistentDeliverySettingsEntry(scopeKey, settings, { validatedAt });
@@ -31628,14 +31652,14 @@ function setBottomNavActive(tab) {
 
     const requestCacheKey = JSON.stringify({
       scope_key: cacheMeta.scopeKey || "",
-      subtotal: amount,
+      timeCode:cacheMeta.timeCode, subtotal: amount,
       address_key: cacheMeta.addressKey || "",
     });
     if (deliveryQuoteInflightRequests.has(requestCacheKey)) {
       return deliveryQuoteInflightRequests.get(requestCacheKey);
     }
 
-    const body = { subtotal: amount };
+    const body = { time_option_code:cacheMeta.timeCode, subtotal: amount };
     if (state.selectedAddress?.id) {
       body.delivery_address_id = Number(state.selectedAddress.id);
     }
@@ -31711,7 +31735,7 @@ function setBottomNavActive(tab) {
   function formatCartHeaderDeliveryText(deliveryQuote, defaultDeliverySettings = null) {
     const freeFromRaw = deliveryQuote?.free_delivery_from != null
       ? Number(deliveryQuote.free_delivery_from)
-      : (defaultDeliverySettings?.free_delivery_from != null ? Number(defaultDeliverySettings.free_delivery_from) : null);
+      : (!deliveryQuote && defaultDeliverySettings?.free_delivery_from != null ? Number(defaultDeliverySettings.free_delivery_from) : null);
     if (Number.isFinite(freeFromRaw) && freeFromRaw > 0) {
       return `\u0411\u0435\u0441\u043f\u043b\u0430\u0442\u043d\u043e \u043e\u0442 ${money(freeFromRaw)}`;
     }
@@ -31821,6 +31845,7 @@ function setBottomNavActive(tab) {
   let lastKnownCartHeaderDeliveryProgressState = null;
 
   function buildCartHeaderDeliveryProgressState(cartTotal, deliveryQuote, defaultDeliverySettings = null) {
+    if (needsDeliveryAddress(defaultDeliverySettings)) return getHiddenCartHeaderDeliveryProgressState();
     const safeCartTotal = roundPrice(Number(cartTotal || 0));
     const tierSummary = resolveDeliveryTierSummaryForTotal(
       safeCartTotal,
@@ -31837,10 +31862,10 @@ function setBottomNavActive(tab) {
       ? Number(tierSummary.free_delivery_from)
       : (deliveryQuote?.free_delivery_from != null
         ? Number(deliveryQuote.free_delivery_from)
-        : (defaultDeliverySettings?.free_delivery_from != null ? Number(defaultDeliverySettings.free_delivery_from) : null));
+        : (!deliveryQuote && defaultDeliverySettings?.free_delivery_from != null ? Number(defaultDeliverySettings.free_delivery_from) : null));
 
     if (!Number.isFinite(freeFromRaw) || freeFromRaw <= 0) {
-      if (lastKnownCartHeaderDeliveryProgressState?.deliveryProgressVisible) {
+      if (!deliveryQuote && lastKnownCartHeaderDeliveryProgressState?.deliveryProgressVisible) {
         return {
           ...lastKnownCartHeaderDeliveryProgressState,
           deliveryProgressVisible: true,
@@ -32015,7 +32040,7 @@ function setBottomNavActive(tab) {
     if (!isDeliveryMode) return "pickup";
     const cacheMeta = buildCurrentDeliveryQuoteCacheMeta(cartTotal);
     return [
-      "delivery",
+      "delivery",cacheMeta.timeCode,
       normalizeDeliveryCacheString(cacheMeta?.scopeKey),
       normalizeDeliveryCacheString(cacheMeta?.addressKey),
       roundPrice(Number(cartTotal || 0)),
@@ -33131,7 +33156,12 @@ function setBottomNavActive(tab) {
     const timeConfirmed = !!code && (confirmed || draft.time_selection_confirmed === true);
     const changed = draft.time_option_code !== code || extractTimeValue(draft.scheduled_at) !== time
       || (draft.scheduled_date || null) !== date || draft.time_selection_confirmed !== timeConfirmed;
+    const tariffChanged = draft.time_option_code !== code;
     if (changed) saveCheckoutDraft({ ...draft, time_option_code: code, scheduled_at: time, scheduled_date: date, time_selection_confirmed: timeConfirmed });
+    if (tariffChanged) {
+      invalidateCartPricingSnapshotCache();
+      queueCartPricingSummaryUi("delivery-time");
+    }
     if ((state.autoAdd?.scheduledAt || null) !== date) {
       window.dispatchEvent(new CustomEvent("shop:auto-add-date", { detail: { date } }));
     }
@@ -33699,7 +33729,17 @@ function setBottomNavActive(tab) {
     const deliverySettings = snapshot?.defaultDeliverySettings || getCartPricingCachedDeliverySettings() || cfg.deliverySettings;
     const deliveryState = !isPickup && (quote?.has_settings || deliverySettings?.has_settings)
       ? resolveCartPricingDeliveryState(Number(snapshot?.itemsTotal || 0), "delivery", quote, deliverySettings) : null;
-    const deliveryCostLabel = deliveryState ? money(deliveryState.cost) : "";
+    const amount = Number(snapshot?.itemsTotal || 0);
+    const zone = deliverySettings?.zones?.find(row=>Number(row.id)===Number(quote?.delivery_zone_id));
+    const prices = options.map(option=>{
+      if (!deliveryState) return "";
+      if (needsDeliveryAddress(deliverySettings)) return "Укажите адрес";
+      const rule = window.DeliveryPricing.resolveTariff(deliverySettings,zone,option.code,amount);
+      if (!rule) return money(deliveryState.cost);
+      if (amount < rule.min_order_amount) return "Заказ от "+money(rule.min_order_amount);
+      if (!rule.delivery_cost) return "Бесплатно";
+      return money(rule.delivery_cost)+(rule.free_delivery_from > amount ? " · Бесплатно от "+money(rule.free_delivery_from) : "");
+    });
     const eta = quote?.eta_minutes ?? cfg.deliverySettings?.eta_minutes;
     const etaLabel = eta != null && Number.isFinite(Number(eta))
       ? `${Number(eta)} \u043c\u0438\u043d` : "\u0411\u043b\u0438\u0436\u0430\u0439\u0448\u0435\u0435 \u0432\u0440\u0435\u043c\u044f";
@@ -33708,7 +33748,7 @@ function setBottomNavActive(tab) {
     const schedule = timing.getSchedule();
     const preorder = schedule.preorder;
     syncCartCheckoutSchedule(schedule, selection, availableCodes);
-    const renderKey = JSON.stringify([title, options, [...availableCodes], selection.code, selection.time, getDateString(selection.date), etaLabel, deliveryCostLabel, error, preorder.products]);
+    const renderKey = JSON.stringify([title, options, [...availableCodes], selection.code, selection.time, getDateString(selection.date), etaLabel, prices, error, preorder.products]);
     for (const section of sections) {
       if (section._shopTimeRenderKey === renderKey) continue;
       section._shopTimeRenderKey = renderKey;
@@ -33734,7 +33774,7 @@ function setBottomNavActive(tab) {
           button.type = "button";
           button.className = "shop-cart-time__option";
           button.dataset.timeCode = option.code;
-          button.innerHTML = '<span class="shop-cart-time__option-title"></span><span class="shop-cart-time__option-meta"></span>';
+          button.innerHTML = '<span class="shop-cart-time__option-title"></span><span class="shop-cart-time__option-meta"></span><span class="shop-cart-time__option-meta delivery-option-price"></span>';
           button.addEventListener("click", () => selectCartOrderTime(option.code, button));
           return button;
         }));
@@ -33753,8 +33793,12 @@ function setBottomNavActive(tab) {
           : active && option.code === "on_date" ? `${selection.date.toLocaleDateString("ru-RU", {day:"numeric", month:"short"})} \u00b7 ${selection.time}`
           : active ? `${"\u0421\u0435\u0433\u043e\u0434\u043d\u044f"} \u00b7 ${selection.time}`
           : option.code === "on_date" ? "\u0414\u0430\u0442\u0430 \u0438 \u0432\u0440\u0435\u043c\u044f" : "\u0412\u044b\u0431\u0440\u0430\u0442\u044c \u0432\u0440\u0435\u043c\u044f";
-        button.querySelector(".shop-cart-time__option-meta").textContent = enabled && deliveryCostLabel
-          ? `${timeLabel} \u00b7 ${deliveryCostLabel}` : timeLabel;
+        const deliveryCostLabel = prices[index];
+        button.querySelector(".shop-cart-time__option-meta").textContent = timeLabel;
+          const price=button.querySelector(".delivery-option-price");
+        price.hidden=!enabled || !deliveryCostLabel;
+        price.textContent=deliveryCostLabel;
+        price.classList.toggle("is-free",deliveryCostLabel==="Бесплатно");
       });
       const errorEl = section.querySelector(".shop-cart-time__error");
       errorEl.classList.toggle("hidden", !error);
@@ -34035,7 +34079,7 @@ function setBottomNavActive(tab) {
           : Number(defaultDeliverySettings?.min_order_amount || 0),
         freeFrom: quote?.free_delivery_from != null
           ? Number(quote.free_delivery_from)
-          : (defaultDeliverySettings?.free_delivery_from != null ? Number(defaultDeliverySettings.free_delivery_from) : null),
+          : (!quote && defaultDeliverySettings?.free_delivery_from != null ? Number(defaultDeliverySettings.free_delivery_from) : null),
         hasSettings: quote?.has_settings != null
           ? Boolean(quote.has_settings)
           : Boolean(defaultDeliverySettings),
@@ -36030,7 +36074,7 @@ function setBottomNavActive(tab) {
       discountRow.style.display = nextDiscount > 0 ? "" : "none";
       if (totalValue) totalValue.textContent = money(nextTotal);
       if (deliveryInfoWrap) deliveryInfoWrap.style.display = nextIsDelivery ? "" : "none";
-      if (deliveryCostValue) deliveryCostValue.textContent = nextIsDelivery ? money(nextDelivery) : "—";
+      if (deliveryCostValue) deliveryCostValue.textContent = nextIsDelivery ? (needsDeliveryAddress(defaultDeliverySettings) ? "Укажите адрес" : nextDelivery ? money(nextDelivery) : "Бесплатно") : "—";
 
       if (deliveryFreeNote) {
         if (nextIsDelivery && snapshot.deliveryFreeNote) {
@@ -36741,6 +36785,7 @@ function setBottomNavActive(tab) {
           },
         },
         method_code: methodCode,
+        expected_delivery_cost: snapshotDeliveryCost,
         delivery_address: str(address.value).trim() || null,
         delivery_address_id: methodCode === "delivery" && state.selectedAddress?.id ? Number(state.selectedAddress.id) : null,
         delivery_address_city: methodCode === "delivery" ? str(state.selectedAddress?.city || "").trim() || null : null,
@@ -36995,6 +37040,7 @@ function setBottomNavActive(tab) {
       const orderTotalWithDelivery = roundPrice(Number(snapshotTotal || 0));
       const getCheckoutOrderErrorMessage = (err) => {
         switch (err?.message) {
+          case 'DELIVERY_COST_CHANGED': return 'Стоимость доставки изменилась. Проверьте итог и подтвердите заказ ещё раз.';
           case 'OUT_OF_STOCK': {
             const shortages = err?.payload?.data?.shortages || [];
             const names = [...new Set(shortages.map(row => str(row.productName || row.product_name || '').trim()).filter(Boolean))];
@@ -37125,6 +37171,9 @@ function setBottomNavActive(tab) {
         }
       } catch (e) {
         console.error(e);
+        if (e.message==="DELIVERY_COST_CHANGED") {
+          void window.ensureShopCheckoutSettings({refresh:true}).catch(error=>console.error("Не удалось обновить тариф",error));
+        }
         if (!(e.message === "MIN_ORDER" && deliveryRules.minOrder > 0)) {
           showCheckoutToast(getCheckoutOrderErrorMessage(e));
           setCheckoutSubmitting(false);

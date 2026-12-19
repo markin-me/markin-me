@@ -10,7 +10,9 @@
   const generations = new Map();
   let runtimeGeneration = 0;
   const definitions = {
-    "delivery-settings": { version: 1, ttlMs: 7 * 24 * 60 * 60 * 1000 },
+    "delivery-editor-settings": { version: 1, ttlMs: 7 * 24 * 60 * 60 * 1000 },
+    "delivery-editor-zones": { version: 2, ttlMs: 7 * 24 * 60 * 60 * 1000 },
+    "delivery-settings": { version: 2, ttlMs: 7 * 24 * 60 * 60 * 1000 },
     "checkout-address-mode": { version: 1, ttlMs: 7 * 24 * 60 * 60 * 1000 },
     "print-options": { version: 2, ttlMs: 7 * 24 * 60 * 60 * 1000 },
     "store-time": { version: 1, ttlMs: 24 * 60 * 60 * 1000 },

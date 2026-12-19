@@ -78,6 +78,7 @@ const { setMarketingConsent } = require('../messengerMarketingConsent');
 
 module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, presenceService, paymentServiceClient, telegramPollingReady }) {
   const router = express.Router();
+
   router.use(async(req,res,next)=>{
     const token=String(req.headers['x-customer-token'] || '');
     if(!token.startsWith('ma_'))return next();
@@ -6338,7 +6339,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       const diff = totalPrice - itemsTotal;
       const computed = diff > 0 ? diff : 0;
       const stored = r.delivery_cost != null ? Number(r.delivery_cost || 0) : null;
-      deliveryCost = stored && stored > 0 ? stored : computed;
+      deliveryCost = stored ?? computed;
     }
 
     const customerProgress = await getCustomerOrderProgress(tenantId, storeId, r.status_id);
@@ -8699,7 +8700,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         db,
         tenantId,
         storeId,
-        subtotal,
+        subtotal, timeOptionCode: ['at_time','on_date'].includes(req.body.time_option_code) ? req.body.time_option_code : 'asap',
         address,
         storeAddressMapEnabled,
       });
@@ -14259,7 +14260,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         allocated=target;
         day.cost=0;
         if (day.address) {
-          const quote=await buildDeliveryQuote({db,tenantId,storeId,subtotal:day.subtotal,address:day.address,storeAddressMapEnabled:cfg.storeAddressMapEnabled});
+          const quote=await buildDeliveryQuote({db,tenantId,storeId,timeOptionCode:'subscription',subtotal:day.subtotal,address:day.address,storeAddressMapEnabled:cfg.storeAddressMapEnabled});
           check(!quote.delivery_store_id || Number(quote.delivery_store_id)===Number(storeId),'Адрес обслуживает другой магазин');
           check(day.subtotal>=Number(quote.min_order_amount||0),'Не достигнута минимальная сумма доставки на '+day.scheduled.slice(0,10));
           day.cost=priceForPlan(quote.delivery_cost||0);
@@ -22933,6 +22934,9 @@ window.location.replace(${JSON.stringify(redirectUrl)});
 
   function resolveCheckoutPreviewDeliveryAmount(methodCode, itemsTotalAfterBenefits, deliveryRules = null) {
     if (publicDiscountText(methodCode).toLowerCase() !== 'delivery') return 0;
+    if (deliveryRules?.tiers?.length) {
+      return roundPromoMoney(require('../../data/delivery-price-tiers').summarizeDeliveryPriceTiers(deliveryRules.tiers,itemsTotalAfterBenefits).delivery_cost);
+    }
     const deliveryCost = Number(deliveryRules?.cost || 0);
     const freeFrom = deliveryRules?.freeFrom != null
       ? Number(deliveryRules.freeFrom)
@@ -24344,25 +24348,14 @@ window.location.replace(${JSON.stringify(redirectUrl)});
 
     let deliveryRules = null;
     if (methodCode === 'delivery') {
-      const [settings] = await db.query(
-        `SELECT ds.delivery_cost, ds.free_delivery_from
-           FROM ten_delivery_settings ds
-           JOIN ten_delivery_settings_stores dss
-             ON dss.delivery_setting_id = ds.id
-            AND dss.tenant_id = ds.tenant_id
-          WHERE ds.tenant_id = ?
-            AND dss.store_id = ?
-            AND ds.is_active = 1
-          LIMIT 1`,
-        [tenantId, storeId]
-      );
-      if (Array.isArray(settings) && settings.length) {
-        const current = settings[0];
-        deliveryRules = {
-          cost: Number(current?.delivery_cost || 0),
-          freeFrom: current?.free_delivery_from != null ? Number(current.free_delivery_from) : null,
-        };
-      }
+      const config = await getTenantMapConfig(db,tenantId);
+      const quote = await buildDeliveryQuote({
+        db,tenantId,storeId,subtotal:itemsTotalAfterBenefits,
+        address:normalizedDraft.delivery_coordinates,
+        timeOptionCode:['at_time','on_date'].includes(normalizedDraft.time_option_code) ? normalizedDraft.time_option_code : 'asap',
+        storeAddressMapEnabled:isStoreAddressMapModeEnabled(config),
+      });
+      deliveryRules = {cost:quote.delivery_cost,freeFrom:quote.free_delivery_from,tiers:quote.price_tiers};
     }
     const clientCalculationScopeKey = buildCheckoutBenefitsClientCalculationScopeKey({
       tenantId,
@@ -25776,13 +25769,14 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         code: methodCode,
       });
 
-      const timeOptionId = await pickIdByCodeOrFirstActive({
-        tenantId,
-        storeId,
-        table: 'order_time_options',
-        code: timeOptionCode,
-      });
-
+      const [[selectedTime]] = await db.query(
+        'SELECT id, code FROM order_time_options WHERE tenant_id=? AND store_id=? AND is_active=1 ORDER BY (code=?) DESC, sort, id LIMIT 1',
+        [tenantId,storeId,timeOptionCode || '']
+      );
+      const timeOptionId = selectedTime?.id ?? null;
+      if (methodCode === 'delivery' && timeOptionCode && selectedTime?.code !== timeOptionCode) {
+        return res.status(409).json({ok:false,error:'BAD_TIME_OPTION_CODE'});
+      }
       const [paymentRows]=await db.query("SELECT code,is_active FROM order_payments WHERE tenant_id=? AND id=?",[tenantId,paymentId]);
       if (isOnline && (paymentRows[0]?.code!=='online' || Number(paymentRows[0]?.is_active)!==1)) return res.status(409).json({ok:false,error:'ONLINE_PAYMENT_NOT_AVAILABLE'});
       if(paymentRows[0]?.code==='online') {
@@ -27596,7 +27590,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
 
       let itemsJson = JSON.stringify(normItems);
       if (useClientPricingSnapshotMode) {
-        total = roundPrice(Number(pricingSnapshotSummary?.items_total || total));
+        total = roundPrice(Number(pricingSnapshotSummary?.items_total ?? total));
       }
       let deliveryCost = 0;
       const isDeliveryMethod = str(methodCode).trim() === 'delivery';
@@ -27653,7 +27647,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           db,
           tenantId,
           storeId,
-          subtotal: total,
+          subtotal: total, timeOptionCode: selectedTime?.code || 'asap',
           address: resolvedDeliveryAddress || inlineAddressResult.data,
           storeAddressMapEnabled,
         });
@@ -27667,9 +27661,13 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         if (deliveryQuote.delivery_store_id != null && Number.isFinite(Number(deliveryQuote.delivery_store_id))) {
           orderStoreId = Number(deliveryQuote.delivery_store_id);
         }
+        const expectedDelivery = useClientPricingSnapshotMode ? pricingSnapshotSummary?.delivery : req.body.expected_delivery_cost;
+        if (expectedDelivery != null && roundPrice(Number(expectedDelivery)) !== roundPrice(deliveryQuote.delivery_cost)) {
+          return res.status(409).json({ok:false,error:'DELIVERY_COST_CHANGED',delivery_cost:deliveryQuote.delivery_cost});
+        }
         if (useClientPricingSnapshotMode) {
-          deliveryCost = roundPrice(Number(pricingSnapshotSummary?.delivery || 0));
-          total = roundPrice(Number(pricingSnapshotSummary?.total || (total + deliveryCost)));
+          deliveryCost = roundPrice(Number(deliveryQuote.delivery_cost || 0));
+          total = roundPrice(Number(pricingSnapshotSummary?.total ?? (total + deliveryCost)));
         } else {
           deliveryCost = Number(deliveryQuote.delivery_cost || 0);
           total = roundPrice(total + deliveryCost);
@@ -28329,6 +28327,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           min_order_amount: Number(defaultSettings.min_order_amount || 0),
           free_delivery_from: defaultSettings.free_delivery_from != null ? Number(defaultSettings.free_delivery_from) : null,
           eta_minutes: defaultSettings.eta_minutes != null ? Number(defaultSettings.eta_minutes) : null,
+          delivery_rules: defaultSettings.delivery_rules, subscription_rule: defaultSettings.subscription_rule,
           price_tiers: Array.isArray(defaultSettings.price_tiers) ? defaultSettings.price_tiers : [],
           default_store_id: defaultSettings.default_store_id != null ? Number(defaultSettings.default_store_id) : null,
           zones: Array.isArray(deliveryZones) ? deliveryZones : [],
