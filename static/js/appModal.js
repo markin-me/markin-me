@@ -697,6 +697,7 @@
       ?(isOpen()&&modal.contains(profileSettings)?Array.from(modal.children):[profileHost])
       :Array.from(document.body.children)).map(element=>({element,inert:element.inert}));
     const overlay=document.createElement('div');overlay.className='app-modal-confirmation';
+    if(options.topLayer && !overlay.showPopover)throw new Error("MODAL_TOP_LAYER_UNAVAILABLE");
     if(options.appearance)overlay.dataset.appearance=String(options.appearance);
     const panel=document.createElement('section');panel.className='app-modal-confirmation-panel';
     panel.setAttribute('role','alertdialog');panel.setAttribute('aria-modal','true');
@@ -771,6 +772,10 @@
     if(host)host.classList.add('app-modal-confirmation-host');
     if(hostNeedsPosition)host.style.position='relative';
     (host || document.body).append(overlay);
+    if(options.topLayer){
+      overlay.popover="manual";
+      overlay.showPopover();
+    }
     animateOpen(panel, { backdrop: overlay });
     async function handleConfirmationSave(){
       if(choiceBusy)return;
@@ -788,7 +793,8 @@
       if(event.key==='Escape'){event.preventDefault();event.stopImmediatePropagation();dismissConfirmation(false);}
       else if(event.key==='Tab'){
         event.preventDefault();event.stopImmediatePropagation();
-        const buttons=Array.from(panel.querySelectorAll('button:not(:disabled):not([hidden]), input:not(:disabled):not([type="hidden"])'));
+        const buttons=Array.from(panel.querySelectorAll('button:not(:disabled):not([hidden]), input:not(:disabled):not([type="hidden"])'))
+          .filter(button=>!options.topLayer || button.getClientRects().length);
         const index=buttons.indexOf(document.activeElement);
         buttons[(index+(event.shiftKey?-1:1)+buttons.length)%buttons.length]?.focus();
       }else if(!choiceButtons.length&&(event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();event.stopImmediatePropagation();void handleConfirmationSave();}
@@ -812,7 +818,8 @@
       overlay.onclick=event=>{event.stopPropagation();if(event.target===overlay)dismissConfirmation(false);};
     });
     document.addEventListener('keydown',onKey,true);
-    (choiceButtons.find(button=>!button.disabled)||(options.showCancel===false||options.initialFocus==='save'?accept:cancel)).focus();
+    if(options.topLayer)panel.querySelector('input:not([type="hidden"])')?.focus({preventScroll:true});
+    else (choiceButtons.find(button=>!button.disabled)||(options.showCancel===false||options.initialFocus==='save'?accept:cancel)).focus();
     return pendingConfirmation;
   }
 

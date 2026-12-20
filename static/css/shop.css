@@ -30932,6 +30932,20 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   }
 }
 .shop-product-immersive-content{height:100%;min-height:0}
+#appModal > .app-modal-confirmation[data-appearance="plan-login"]{
+  position:fixed;inset:0;width:100%;height:100%;margin:0;padding:12px;border:0;border-radius:0;
+}
+#appModal [data-appearance="plan-login"] > .app-modal-confirmation-panel{
+  --color-surface:#fff;
+  --color-surface-2:#f3f4f6;
+  --color-text:#1f2937;
+  --color-text-muted:#4b5563;
+  --color-text-faint:#6b7280;
+  --color-border:#e5e7eb;
+  width:min(400px,calc(100vw - 24px),calc(100dvh - 24px));aspect-ratio:1;min-height:0;
+  padding:20px 20px 16px;display:block;
+}
+#appModal [data-appearance="plan-login"] :is(#appModalConfirmationTitle,.app-modal-confirmation-actions){display:none}
 .shop-product-immersive .shop-pd--immersive{
   position: relative;
   isolation: isolate;

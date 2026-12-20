@@ -21380,7 +21380,7 @@ function renderSheetAddressList() {
     }
   }
 
-  function openLoginSheet({ onSuccess, fromCheckout = false, onCancel = null, phone, skipSheetHistory = false, overCheckout = false, activeNav = null, returnNav = null, requireAccount = false, openProfileOnSession = false } = {}) {
+  function openLoginSheet({ onSuccess, fromCheckout = false, onCancel = null, phone, skipSheetHistory = false, overCheckout = false, activeNav = null, returnNav = null, requireAccount = false, openProfileOnSession = false, planModal = null } = {}) {
     if (window.ShopMiniApp?.active) {
       if (fromCheckout || requireAccount) void authorizeMiniApp(fromCheckout ? 'checkout' : 'profile').then(customer => customer ? onSuccess?.(customer) : onCancel?.());
       else showToast('Для подтверждения номера откройте профиль.');
@@ -21389,6 +21389,21 @@ function renderSheetAddressList() {
     if (!window.AppModal) {
       if(requireAccount)throw new Error('LOGIN_MODAL_UNAVAILABLE');
       return;
+    }
+    if (planModal) {
+      let signedIn=false;
+      const card=buildLoginContent({phone,requireAccount,onSessionCreated:()=>{
+        signedIn=true;
+        window.AppModal.close("auth-success");
+        return closed;
+      }});
+      const closed=window.AppModal.confirm({
+        host:planModal,topLayer:true,appearance:"plan-login",title:"Войти",content:card
+      }).then(()=>{
+        card.dispose();
+        return signedIn ? onSuccess?.() : onCancel?.();
+      });
+      return closed;
     }
     const previousNav = activeNav ? returnNav || document.querySelector('.shop-nav-btn.is-active')?.dataset.tab || "menu" : null;
     const previousNavigation = overCheckout || activeNav ? { ...sheetNavigationState } : null;

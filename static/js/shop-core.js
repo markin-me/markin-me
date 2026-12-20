@@ -22186,14 +22186,15 @@ function updateCartBadge() {
     const planScope=checkoutSettingsScope();
     const draftName=planScope+":plan-draft:"+summary.id;
     const issues=[];
-    let draftKey;
-    try {
-      draftKey=token ? profileRecordKey(draftName) : "guest:"+draftName;
-      if (token && !draftKey && window.ShopMiniApp?.active) {
+    async function planDraftKey(session) {
+      try {
+        if (!session) return "guest:"+draftName;
+        if (!window.ShopMiniApp?.active) return profileRecordKey(draftName);
         const customer=(await loadMeBootstrap())?.customer;
-        if (customer?.id) draftKey="mini:"+customer.id+":"+draftName;
-      }
-    } catch(error) {console.error(error);}
+        if (customer?.id) return "mini:"+customer.id+":"+draftName;
+      } catch(error) {console.error(error);}
+    }
+    const draftKey=await planDraftKey(token);
     if (!draftKey) issues.push("Локальное сохранение недоступно");
     const planKey='plan:'+summary.id+':'+start;
     async function readPlan(){
@@ -22211,13 +22212,14 @@ function updateCartBadge() {
       return;
     }
     if (!view.isConnected) return;
-    const context={view,summary,start,onSelect,token,planScope,draftKey,planKey,readPlan};
+    const context={view,summary,start,onSelect,token,planScope,draftKey,planDraftKey,planKey,readPlan};
     await bindSubscriptionPlan(context,data,saved,"",issues);
   }
 
 
   async function bindSubscriptionPlan(context,data,saved,mode,issues,existingStep=null){
-    const {view,summary,start,onSelect,token,planScope,draftKey,planKey,readPlan}=context;
+    const {view,summary,start,onSelect,planScope,planKey,readPlan}=context;
+    let {token,draftKey}=context;
     const {plan,offer,deliveries,local,choices} = data;
     let availabilityData=data,intervals=data.intervals;
     if(!existingStep)logSubscriptionView('plan_viewed',plan.id);
@@ -22402,7 +22404,7 @@ function updateCartBadge() {
     view.innerHTML = `<img class="plan-hero" alt="">
       <div class="plan-body">
         <div class="plan-heading"><h1 class="shop-combo-detail-title"></h1><p class="shop-combo-detail-caption"></p></div>
-        <section class="plan-month">
+        <section class="plan-month needs-address">
           <div class="plan-destination-title">Куда доставлять?</div>
           <div class="plan-modes" role="group" aria-label="Куда доставлять"></div>
           <div class="plan-mode-info"><span></span><button type="button"></button></div>
@@ -22454,6 +22456,7 @@ function updateCartBadge() {
     let refreshPaymentTariff;
     let tariff=getCachedDeliverySettingsForCurrentScope() || getShopOrderConfigSnapshot()?.deliverySettings;
     function saveDraft() {
+      const {draftKey}=context;
       if (!draftKey || token!==getCustomerToken() || planScope!==checkoutSettingsScope()) return;
       const snapshot=day=>({
         date:day.date,slot:day.slot,
@@ -22634,14 +22637,16 @@ function updateCartBadge() {
       for (const tab of tabs.querySelectorAll("[data-mode]")) tab.setAttribute("aria-pressed",String(tab.dataset.mode===mode));
       const preset=presets.get(mode);
       const guest=!token || token.startsWith("g_");
-      settings.disabled=!placesReady;
-      settings.hidden=guest;
+      settings.disabled=!placesReady || loginPending;
+      settings.hidden=!guest && !placesReady;
+      tabs.hidden=guest;
       const first=placesReady && !guest && !preset && !deliveries.length;
-      calendar.classList.toggle("needs-address",first || !placesReady && !deliveries.length);
-      settings.classList.toggle("plan-first-address",first);
-      if (first) settings.innerHTML=buildSiteMenuIconHtml({icon_path:"M15 19l-5 3C7 19 2 14 2 9a8 8 0 1 1 16 0M13 9a3 3 0 1 1-6 0 3 3 0 1 1 6 0M18 12v10M13 17h10"})+"Первый адрес";
+      calendar.classList.toggle("needs-address",guest || first || !placesReady);
+      settings.classList.toggle("plan-first-address",guest || first);
+      if (guest) settings.textContent="Войти";
+      else if (first) settings.innerHTML=buildSiteMenuIconHtml({icon_path:"M15 19l-5 3C7 19 2 14 2 9a8 8 0 1 1 16 0M13 9a3 3 0 1 1-6 0 3 3 0 1 1 6 0M18 12v10M13 17h10"})+"Добавить адрес";
       else settings.textContent="+ Добавить адрес";
-      info.textContent=guest?"Войдите, чтобы добавить адрес":!placesReady?"Загружаем адреса…":"";
+      info.textContent=!guest && !placesReady?"Загружаем адреса…":"";
     }
     async function setListed(address,included) {
       if (token!==getCustomerToken() || planScope!==checkoutSettingsScope()) throw new Error("DELIVERY_SCOPE_CHANGED");
@@ -22651,7 +22656,52 @@ function updateCartBadge() {
       const stored=addresses?.find(a=>Number(a.id)===Number(address.id));
       if (stored) stored.in_subscription_list=included;
     }
-    settings.onclick=()=>chooseAddress(null);
+    let loginPending=false;
+    settings.onclick=async()=>{
+      if (loginPending || !placesReady) return;
+      if (token && !token.startsWith("g_")) return chooseAddress(null);
+      loginPending=true;
+      settings.disabled=true;
+      const current=()=>view.isConnected && !availabilityDisposed && planScope===checkoutSettingsScope();
+      const finish=async()=>{
+        loginPending=false;
+        view.inert=false;
+        document.body.classList.remove("shop-promo-login-open");
+        if (!current()) return;
+        const session=getCustomerToken();
+        if (!session || session.startsWith("g_")) return updateMode();
+        placesReady=false;
+        token=context.token=session;
+        draftKey=context.draftKey=null;
+        addresses=null;
+        updateMode();
+        const key=await context.planDraftKey(session);
+        if (!current() || session!==getCustomerToken()) return;
+        draftKey=context.draftKey=key;
+        if (!key) status.textContent="Локальное сохранение недоступно";
+        await refreshPlanPlaces();
+        if (current() && session===getCustomerToken()) refreshBonusLevel();
+      };
+      try {
+        await window.ensureShopLateLoaded();
+        if (!current()) return;
+        view.inert=true;
+        const planModal=view.closest("#appModal");
+        if (!planModal) document.body.classList.add("shop-promo-login-open");
+        window.openLoginSheet({
+          requireAccount:true,planModal,
+          phone:token?.startsWith("g_") ? getCustomerCache()?.phone : undefined,
+          onSuccess:finish,onCancel:finish
+        });
+      } catch(error) {
+        console.error(error);
+        loginPending=false;
+        view.inert=false;
+        document.body.classList.remove("shop-promo-login-open");
+        updateMode();
+        status.textContent="Не удалось открыть вход";
+      }
+    };
     updateMode();
     const [prev,next]=calendar.querySelectorAll(".plan-month-nav button");
     const keys=[...byDate.keys()].sort();
@@ -23373,19 +23423,26 @@ function updateCartBadge() {
     renderMonth();
     syncDays();
     scheduleAvailability();
-    void calendar.refreshPlaces().catch(error=>{
-      console.error(error);placesReady=true;updateMode();status.textContent="Не удалось загрузить адреса";
-    });
+    function refreshPlanPlaces(){
+      return calendar.refreshPlaces().catch(error=>{
+        console.error(error);placesReady=true;updateMode();status.textContent="Не удалось загрузить адреса";
+      });
+    }
+    void refreshPlanPlaces();
     if (!Array.isArray(tariff?.zones)) void getDeliverySettings().then(settings=>{
       if (planScope!==checkoutSettingsScope()) return;
       tariff=settings;
       updateTotal();
     }).catch(console.error);
-    void ensureCartBonusPreviewLevel().then(level=>{
-      if (token!==getCustomerToken() || planScope!==checkoutSettingsScope()) return;
-      bonusLevel=level;
-      updateTotal();
-    }).catch(console.error);
+    function refreshBonusLevel(){
+      const session=token;
+      void ensureCartBonusPreviewLevel().then(level=>{
+        if (session!==getCustomerToken() || planScope!==checkoutSettingsScope()) return;
+        bonusLevel=level;
+        updateTotal();
+      }).catch(console.error);
+    }
+    refreshBonusLevel();
     if(removedSelection){
       saveDraft();
       onSelect(null);
