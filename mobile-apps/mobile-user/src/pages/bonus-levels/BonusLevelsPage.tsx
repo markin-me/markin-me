@@ -65,43 +65,6 @@ function formatPeriod(value: unknown, unit: unknown) {
   return String(count);
 }
 
-function getBonusRanges(level: BonusLevel | null) {
-  return (Array.isArray(level?.order_bonus_ranges) ? level.order_bonus_ranges : [])
-    .map((row) => {
-      const source = row && typeof row === 'object' ? row as Record<string, unknown> : {};
-      return {
-        amount: Math.max(0, Number(source.amount || 0)),
-        percent: Math.max(0, Number(source.percent || 0)),
-      };
-    })
-    .filter((row) => row.amount > 0 && row.percent > 0)
-    .sort((a, b) => a.amount - b.amount);
-}
-
-function getBonusRangeSummary(level: BonusLevel | null) {
-  const rows = getBonusRanges(level);
-  if (!rows.length) return 'Не настроено';
-  const first = rows[0];
-  const percents = rows.map((row) => row.percent);
-  const minPercent = Math.min(...percents);
-  const maxPercent = Math.max(...percents);
-  const percentText = Math.abs(minPercent - maxPercent) < 0.0001
-    ? `+${formatPercent(minPercent)}`
-    : `от ${formatPercent(minPercent)} до ${formatPercent(maxPercent)}`;
-  return `от ${formatMoney(first.amount)} и выше / ${percentText}`;
-}
-
-function getBonusRangeDetails(level: BonusLevel | null) {
-  const rows = getBonusRanges(level);
-  return rows.map((row, index) => {
-    const next = rows[index + 1] || null;
-    const amountText = next
-      ? `от ${formatMoney(row.amount)} до ${formatMoney(Math.max(row.amount, next.amount - 1))}`
-      : `от ${formatMoney(row.amount)} и более`;
-    return `${index + 1}. ${amountText} / +${formatPercent(row.percent)}`;
-  });
-}
-
 function getConditionRows(level: BonusLevel | null) {
   const progress = level?.progress && typeof level.progress === 'object' ? level.progress as Record<string, unknown> : {};
   const rows = [
@@ -167,7 +130,6 @@ export function BonusLevelsPage() {
   const levelsScrollRef = useRef<ScrollView | null>(null);
   const [passport, setPassport] = useState<CustomerPassport | null>(null);
   const [selectedLevelId, setSelectedLevelId] = useState(0);
-  const [showRangesInfo, setShowRangesInfo] = useState(false);
 
   const levels = useMemo(() => Array.isArray(passport?.bonusConfig?.levels) ? passport.bonusConfig.levels : [], [passport]);
   const account = passport?.bonusConfig?.account && typeof passport.bonusConfig.account === 'object' ? passport.bonusConfig.account : null;
@@ -182,7 +144,6 @@ export function BonusLevelsPage() {
   const favoriteLimit = Math.max(0, Math.floor(Number(selectedLevel?.favorite_categories_limit || 0)));
   const coinLogo = resolveAssetUrl(String(settings.bonus_coin_logo || ''));
   const balance = Number(account?.balance || 0);
-  const rangeDetails = getBonusRangeDetails(selectedLevel);
   const baseLevel = currentLevel && Number(selectedLevel?.id || 0) !== Number(currentLevel?.id || 0) ? currentLevel : null;
 
   useFocusEffect(
@@ -231,7 +192,7 @@ export function BonusLevelsPage() {
               : hexToRgba(level?.title_background_color, level?.title_background_opacity, '#ffffff');
             const logo = getProgramLogo(settings, level);
             return (
-              <Pressable key={String(id)} onPress={() => { setSelectedLevelId(id); setShowRangesInfo(false); }} style={[styles.bonusCard, { backgroundColor: baseColor }, active ? styles.bonusCardActive : null]}>
+              <Pressable key={String(id)} onPress={() => { setSelectedLevelId(id); }} style={[styles.bonusCard, { backgroundColor: baseColor }, active ? styles.bonusCardActive : null]}>
                 <View style={[styles.bonusMain, { backgroundColor: mainColor }]}>
                   <View style={[styles.bonusTitleBadge, { backgroundColor: titleBackground }]}>
                     {logo ? <Image source={{ uri: logo }} style={styles.bonusProgramLogo} /> : null}
@@ -296,14 +257,7 @@ export function BonusLevelsPage() {
           <AdvantageRow index={3} label="Одновременно списывать и начислять" value={settings.allow_redeem_and_accrue ? 'Да' : 'Нет'} />
           <AdvantageRow index={4} label="Станут активны" value={formatPeriod(selectedLevel?.activation_delay_value, selectedLevel?.activation_delay_unit)} />
           <AdvantageRow index={5} label="Время жизни бонусов" value={formatPeriod(selectedLevel?.lifetime_value, selectedLevel?.lifetime_unit)} />
-          <AdvantageRow index={6} label="Дополнительные бонусы за сумму заказа" value={getBonusRangeSummary(selectedLevel)} info={rangeDetails.length > 0} onInfoPress={() => setShowRangesInfo((value) => !value)} />
-          {showRangesInfo ? (
-            <View style={styles.popover}>
-              <Text style={styles.popoverTitle}>Пороги начисления</Text>
-              {rangeDetails.map((row) => <Text key={row} style={styles.popoverText}>{row}</Text>)}
-            </View>
-          ) : null}
-          <AdvantageRow index={7} label="Доп. бонус за покупку любимых категорий" value={favoriteLimit > 0 ? `Количество категорий: ${favoriteLimit}` : 'Не настроено'} />
+          <AdvantageRow index={6} label="Доп. бонус за покупку любимых категорий" value={favoriteLimit > 0 ? `Количество категорий: ${favoriteLimit}` : 'Не настроено'} />
         </View>
       </ScrollView>
     </Screen>

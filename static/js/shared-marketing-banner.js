@@ -69,15 +69,11 @@
     if(preview)content.querySelector("[data-subscription-interest-action]")?.setAttribute("aria-disabled","true");
     return { content, notificationSlide };
   }
-  function promoScratchHtml(code,label='Промокод',retryId=0){
+  function promoScratchHtml(code,label='Промокод'){
     return `<div class="important-message-modal-promo scratch-promo">
       <div class="important-message-modal-promo-pill" tabindex="-1" aria-live="polite">
         <span>${escape(label)}</span><strong>${escape(code)}</strong>
-        ${retryId?fmtRetry(retryId):''}
       </div></div>`;
-    function fmtRetry(id){
-      return `<button type="button" class="shop-chip-btn" data-important-claim-id="${Number(id)}">Повторить</button>`;
-    }
   }
 
   // Adapted from Impeccable UI Scratch Me (MIT), https://impeccable-ui.com/docs/scratch-me
@@ -99,7 +95,7 @@
    * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
    * SOFTWARE.
    */
-  function ScratchPromoCode(root,onReveal,{demo=false}={}) {
+  function ScratchPromoCode(root,onReveal,{demo=false,locked=false,onLogin,canScratch}={}) {
     const pill=root.querySelector('.important-message-modal-promo-pill');
     if(!pill)return;
     const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -161,7 +157,7 @@
       }
       ctx.fillStyle='#303743';ctx.textAlign='center';ctx.textBaseline='middle';
       ctx.font='bold 17px '+getComputedStyle(pill).fontFamily;
-      if(!demo)ctx.fillText('Сотри и получи скидку',w/2,h/2,w-24);
+      if(!demo && !locked)ctx.fillText('Сотри и получи скидку',w/2,h/2,w-24);
       ctx.globalCompositeOperation='destination-out';
       cols=Math.ceil(w/step);
       covered=new Uint8Array(cols*Math.ceil(h/step));
@@ -278,7 +274,17 @@
       pointer=null;from=null;
       if(e.pointerType!=='mouse')coin.style.opacity=0;
     }
-    if(demo){
+    let login;
+    if(locked){
+      coin.hidden=true;
+      foil.classList.add('scratch-locked');
+      login=document.createElement('button');
+      login.type='button';
+      login.className='scratch-login';
+      login.innerHTML='<span>Войти <i class="fas fa-chevron-right" aria-hidden="true"></i></span>';
+      login.addEventListener('click',onLogin,options);
+      pill.append(login);
+    }else if(demo){
       let timer,stroke,start=0,lastX=0;
       const draw=time=>{
         if(!start)start=time;
@@ -304,6 +310,7 @@
     }else{
       foil.addEventListener('pointerdown',e=>{
         if(!e.isPrimary || e.button!==0 || pointer!==null)return;
+        if(canScratch && !canScratch()){onLogin();return;}
         e.preventDefault();pointer=e.pointerId;
         foil.setPointerCapture(pointer);
         if(e.pointerType==='touch' && !reduced)navigator.vibrate?.(8);
@@ -316,7 +323,7 @@
     }
     return ()=>{
       resize.disconnect();controls.abort();cancelAnimationFrame(frame);
-      foil.remove();dust.remove();coin.remove();
+      login?.remove();foil.remove();dust.remove();coin.remove();
       pill.classList.remove('scratch-host','scratch-active');
       code.removeAttribute('aria-hidden');
     };

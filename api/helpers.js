@@ -573,6 +573,10 @@ const siteMenuPaths = {
 };
 
 function upgradeSiteMenuHome(byKey) {
+  const benefits = byKey.get('benefits');
+  if (String(benefits?.title || '').trim().toLowerCase() === 'выгоды') {
+    byKey.set('benefits', { ...benefits, title: 'Промокоды' });
+  }
   const catalog = byKey.get('catalog');
   const categories = byKey.get('categories');
   if (catalog?.home_layout_version !== 2 && catalog?.show_home === true && catalog.home_order === 1

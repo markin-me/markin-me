@@ -847,7 +847,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       activation_delay_unit: row.activation_delay_unit || 'immediate',
       lifetime_value: Number(row.lifetime_value || 0),
       lifetime_unit: row.lifetime_unit || 'forever',
-      order_bonus_ranges: children.rangesByLevel?.get(levelId) || [],
+      order_bonus_ranges: [],
       qr_enabled: Number(row.qr_enabled || 0) === 1,
       show_title_on_card: Number(row.show_title_on_card || 0) === 1,
       design_color: row.design_color || null,
@@ -2844,7 +2844,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
   const defaultSiteMenuItems = Object.freeze([
     { key: 'my-orders', title: '\u041c\u043e\u0438 \u0437\u0430\u043a\u0430\u0437\u044b', icon_class: 'fas fa-receipt', enabled: true, sort_order: 0 },
     { key: 'favorites', title: '\u0418\u0437\u0431\u0440\u0430\u043d\u043d\u043e\u0435', icon_class: 'fas fa-heart', enabled: true, sort_order: 1 },
-    { key: 'benefits', title: '\u0412\u044b\u0433\u043e\u0434\u044b', icon_class: 'fas fa-tags', enabled: true, sort_order: 2 },
+    { key: 'benefits', title: 'Промокоды', icon_class: 'fas fa-tags', enabled: true, sort_order: 2 },
     { key: 'promocodes', title: '\u041f\u0440\u043e\u043c\u043e\u043a\u043e\u0434\u044b', icon_class: 'fas fa-ticket-alt', enabled: true, sort_order: 3 },
     { key: 'discounts', title: '\u0421\u043a\u0438\u0434\u043a\u0438', icon_class: 'fas fa-percent', enabled: true, sort_order: 4 },
     { key: 'gifts', title: '\u041f\u043e\u0434\u0430\u0440\u043a\u0438', icon_class: 'fas fa-gift', enabled: true, sort_order: 5 },
@@ -3968,23 +3968,6 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         [tenantId]
       );
       const activeFavoriteGroup = await loadActiveBonusCategoryGroup(tenantId);
-      const [rangeRows] = await db.query(
-        `SELECT level_id, amount, percent, sort_order
-         FROM mkt_bonus_level_order_ranges
-         WHERE tenant_id=?
-         ORDER BY level_id ASC, amount ASC, sort_order ASC, id ASC`,
-        [tenantId]
-      );
-      const rangesByLevel = new Map();
-      (Array.isArray(rangeRows) ? rangeRows : []).forEach((row) => {
-        const levelId = Number(row.level_id || 0);
-        if (!rangesByLevel.has(levelId)) rangesByLevel.set(levelId, []);
-        rangesByLevel.get(levelId).push({
-          amount: Number(row.amount || 0),
-          percent: Number(row.percent || 0),
-          sort_order: Number(row.sort_order || 0),
-        });
-      });
       const loadedAccount = await loadPublicBonusAccount(tenantId, customer);
       if(ksoPhone){
         const account=mapPublicBonusAccountRow(loadedAccount);
@@ -3994,7 +3977,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
           const selected=await customerBonus.favoriteSlots(db,tenantId,customer.id,level.favorite_categories_limit);
           for(const row of selected)favoritePercents.push([Number(row.category_id),Number(level.favorite_categories_bonus_percent)]);
         }
-        return res.json({ok:true,data:{enabled:Number(settingsRow?.bonus_program_enabled||0)===1,level:level?mapPublicBonusLevelRow(level,{rangesByLevel,activeFavoriteGroup}):null,favorite_percents:favoritePercents}});
+        return res.json({ok:true,data:{enabled:Number(settingsRow?.bonus_program_enabled||0)===1,level:level?mapPublicBonusLevelRow(level,{activeFavoriteGroup}):null,favorite_percents:favoritePercents}});
       }
       const {account: promotedAccount, progressByLevel} = await promotePublicBonusAccountIfEligible(db, tenantId, customer, loadedAccount, levelRows);
       let account = mapPublicBonusAccountRow(promotedAccount);
@@ -4102,7 +4085,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
             referral_card_title_background_opacity: Number(settingsRow?.referral_card_title_background_opacity || 90),
           },
           account,
-          levels: (Array.isArray(levelRows) ? levelRows : []).map((row) => mapPublicBonusLevelRow(row, { rangesByLevel, progressByLevel, activeFavoriteGroup })),
+          levels: (Array.isArray(levelRows) ? levelRows : []).map((row) => mapPublicBonusLevelRow(row, { progressByLevel, activeFavoriteGroup })),
           referral_levels: (Array.isArray(referralRows) ? referralRows : []).map((row) => ({
             id: Number(row.id || 0),
             code: row.code || '',
@@ -6266,6 +6249,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         o.discounts_json,
         ${hasBenefitsMetaColumn ? 'o.benefits_meta_json' : 'NULL AS benefits_meta_json'},
         o.items, o.sale_mode,o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title,
+        TIME_FORMAT(d.slot_end,'%H:%i') AS slot_end,
         DATE_FORMAT(o.scheduled_at, '%Y-%m-%d %H:%i:%s') AS scheduled_at,
         o.delivery_type_id,
         o.payment_id,
@@ -6276,7 +6260,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         o.time_option_id,
         o.status_id,
 
-        s.code AS statusCode,
+        s.code AS statusCode, s.icon AS status_icon,
         s.is_final AS status_is_final,
         COALESCE(NULLIF(TRIM(s.customer_progress_title), ''), s.title) AS statusTitle,
 
@@ -6291,6 +6275,8 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
 
         o.address_comment AS address_comment_snapshot
       FROM order_orders o
+      LEFT JOIN mkt_subscription_deliveries d ON d.tenant_id=o.tenant_id AND d.store_id=o.store_id
+        AND d.subscription_id=o.subscription_id AND d.order_id=o.id
       LEFT JOIN order_statuses s
         ON s.tenant_id=o.tenant_id AND s.store_id=o.store_id AND s.id=o.status_id
       LEFT JOIN order_payments p
@@ -6369,7 +6355,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       benefits_meta: benefitsMeta,
       items,
       subscription_id:r.subscription_id,subscription_day:r.subscription_day,subscription_days:r.subscription_days,subscription_title:r.subscription_title,
-      scheduled_at: r.scheduled_at,
+      scheduled_at: r.scheduled_at, slot_end: r.slot_end,
       delivery_type_id: r.delivery_type_id,
       payment_id: r.payment_id,
       is_paid: Number(r.is_paid || 0) === 1 ? 1 : 0,
@@ -6383,6 +6369,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       status_id: r.status_id,
 
       status_code: r.statusCode ?? null,
+      status_icon: r.status_icon ?? null,
       status_is_final: Number(r.status_is_final || 0),
       status_title: r.statusTitle ?? null,
 
@@ -7850,22 +7837,32 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const service=require('../../services/marketing-banners');
       const prepared=await service.readPreparedPromos(db,tenantId,storeId,audienceId);
       const stats=await service.readPromoStats(db,tenantId,storeId,promoViewer(req,res,customerId));
-      const [claims]=customerId?await db.query('SELECT message_id,discount_id,promo_code,promo_code_id FROM mkt_important_message_promo_claims WHERE tenant_id=? AND store_id=? AND customer_id=?',[tenantId,storeId,customerId]):[[]];
+      if(customerId)await ensureCustomerBenefitPromoStorage();
+      const [claims]=customerId?await db.query(
+        `SELECT c.message_id,c.discount_id,c.promo_code,c.promo_code_id,b.id AS benefit_id
+           FROM mkt_important_message_promo_claims c
+           LEFT JOIN mkt_customer_benefit_promos b
+             ON b.tenant_id=c.tenant_id AND b.store_id=c.store_id AND b.customer_id=c.customer_id
+            AND b.promo_code_id=c.promo_code_id AND b.discount_id=c.discount_id
+          WHERE c.tenant_id=? AND c.store_id=? AND c.customer_id=?`,[tenantId,storeId,customerId]):[[]];
       const known=req.body?.known || {};
       if(!known || typeof known!=='object' || Array.isArray(known))return res.status(400).json({ok:false,error:'INVALID_PROMO_VERSIONS'});
       const items=prepared.items.map(row=>{
-        const claim=claims.find(c=>Number(c.message_id)===Number(row.id) && Number(c.discount_id)===Number(row.promo_discount_id) && (row.promo_code_mode==='unique' || Number(c.promo_code_id)===Number(row.promo_code_id)));
         const unique=row.promo_code_mode==='unique';
+        const previous=claims.find(c=>Number(c.message_id)===Number(row.id)
+          && (Number(row.promo_discount_id) ? Number(c.discount_id)===Number(row.promo_discount_id) : !unique)
+          && (unique || (c.promo_code===row.promo_code && (!Number(row.promo_code_id) || Number(c.promo_code_id)===Number(row.promo_code_id)))));
+        const claim=previous?.benefit_id && previous.promo_code ? previous : null;
         const {recipient_mode,storefront_sort_order,...item}=row;
-        const personalRevision=require('crypto').createHash('sha256').update(JSON.stringify([row.passport_revision,claim || null])).digest('hex');
+        const personalRevision=require('crypto').createHash('sha256').update(JSON.stringify([row.passport_revision,previous || null,'account-promo'])).digest('hex');
         return {...item,id:Number(row.id),passport_revision:personalRevision,is_pinned:Number(row.is_pinned)===1,
-          product_ids:row.products.map(p=>p.id),promo_code:unique?(claim?.promo_code || ''):row.promo_code,
-          promo_code_id:unique?(claim?.promo_code_id || null):row.promo_code_id,promo_code_masked:unique&&!claim,
+          product_ids:row.products.map(p=>p.id),promo_code:claim?.promo_code || '',
+          promo_code_id:unique?(claim?.promo_code_id || null):row.promo_code_id,promo_code_masked:!claim && (unique || !!row.promo_code),
           promo_claimed:!!claim,promo_claimable:unique || !!row.promo_code};
       });
       res.set('Cache-Control','no-store');
       const allowedIds=new Set(items.map(item=>item.id));
-      res.json({ok:true,data:items.filter(item=>known[item.id]!==item.passport_revision),manifest:items.map(item=>({id:item.id,revision:item.passport_revision})),revision:prepared.revision,settings:prepared.settings,states:stats.filter(item=>allowedIds.has(item.id))});
+      res.json({ok:true,customer_id:customerId,data:items.filter(item=>known[item.id]!==item.passport_revision),manifest:items.map(item=>({id:item.id,revision:item.passport_revision})),revision:prepared.revision,settings:prepared.settings,states:stats.filter(item=>allowedIds.has(item.id))});
     }catch(error){console.error('PREPARED_PROMOS_READ_FAILED:',error);res.status(error.statusCode || 500).json({ok:false,error:error.statusCode?error.message:'PREPARED_PROMOS_READ_FAILED'});}
   });
   async function handlePromoEvent(req,res){
@@ -7877,6 +7874,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const [[tenant]]=await db.query('SELECT is_active,important_messages_enabled FROM ten_tenants WHERE id=?',[tenantId]);
       if(!tenant || !Number(tenant.is_active) || !isPublicImportantMessagesEnabled(tenant))return res.status(404).json({ok:false,error:'PROMO_UNAVAILABLE'});
       const audienceId=customerId || (token.startsWith('g_')?await customerAuth.marketingCustomerId(db,tenantId,token,storeId):0) || 0;
+      if(req.body?.event_type==='scratch' && !customerId)return res.status(401).json({ok:false,error:'UNAUTHORIZED'});
       const service=require('../../services/marketing-banners');
       const data=await service.recordPromoEvent(db,tenantId,storeId,audienceId,promoViewer(req,res,customerId),id,req.body?.event_type,ordersEvents,await promoEventContext(req,customer),str(req.headers['idempotency-key']) || null);
       res.json({ok:true,data});
@@ -8251,6 +8249,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
 
+      await ensureCustomerBenefitPromoStorage();
       conn = await db.getConnection();
       await conn.beginTransaction();
 
@@ -8283,6 +8282,20 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const mode = ['shared', 'unique'].includes(String(message.promo_code_mode || '').toLowerCase())
         ? String(message.promo_code_mode || '').toLowerCase()
         : (String(message.promo_code || '').trim() ? 'shared' : 'none');
+      async function confirmBenefit(codeId,discountId,code) {
+        if(!(Number(codeId)>0 && Number(discountId)>0 && String(code || '').trim()))return false;
+        const [[valid]]=await conn.query(
+          `SELECT pc.id FROM mkt_discount_promo_codes pc
+             JOIN mkt_discounts d ON d.id=pc.discount_id AND d.tenant_id=pc.tenant_id
+            WHERE pc.tenant_id=? AND (pc.store_id=? OR pc.store_id=0 OR pc.store_id IS NULL)
+              AND pc.id=? AND pc.discount_id=? AND pc.code=? AND pc.code_mode=?
+              AND (pc.code_mode='shared' OR pc.assigned_customer_id=?)
+              AND pc.is_active=1 AND d.is_active=1 AND d.is_deleted=0
+            FOR UPDATE`,[tenantId,storeId,codeId,discountId,code,mode,customerId]);
+        if(!valid)return false;
+        await saveCustomerBenefitPromoVisibility(conn,{tenantId,storeId,customerId,promoCodeId:codeId,discountId});
+        return true;
+      }
       const existingClaimMatchesCurrentPromo = Boolean(
         existingClaim
         && Number(message.promo_discount_id || 0) > 0
@@ -8296,15 +8309,10 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           )
         )
       );
-      if (existingClaimMatchesCurrentPromo && String(existingClaim.promo_code || '').trim()) {
-        if (Number(existingClaim.promo_code_id || 0) > 0 && Number(existingClaim.discount_id || 0) > 0) {
-          await saveCustomerBenefitPromoVisibility(conn, {
-            tenantId,
-            storeId,
-            customerId,
-            promoCodeId: Number(existingClaim.promo_code_id || 0),
-            discountId: Number(existingClaim.discount_id || 0),
-          });
+      if (existingClaimMatchesCurrentPromo && Number(existingClaim.promo_code_id)>0 && String(existingClaim.promo_code || '').trim()) {
+        if (!await confirmBenefit(existingClaim.promo_code_id, existingClaim.discount_id, existingClaim.promo_code)) {
+          await conn.rollback();
+          return res.status(409).json({ ok:false, error:'PROMO_NOT_AVAILABLE' });
         }
         await conn.commit();
         return res.json({
@@ -8385,15 +8393,10 @@ window.location.replace(${JSON.stringify(redirectUrl)});
             )
           )
         );
-        if (lockedClaimMatchesCurrentPromo && String(lockedClaim.promo_code || '').trim()) {
-          if (Number(lockedClaim.promo_code_id || 0) > 0 && Number(lockedClaim.discount_id || 0) > 0) {
-            await saveCustomerBenefitPromoVisibility(conn, {
-              tenantId,
-              storeId,
-              customerId,
-              promoCodeId: Number(lockedClaim.promo_code_id || 0),
-              discountId: Number(lockedClaim.discount_id || 0),
-            });
+        if (lockedClaimMatchesCurrentPromo && Number(lockedClaim.promo_code_id)>0 && String(lockedClaim.promo_code || '').trim()) {
+          if (!await confirmBenefit(lockedClaim.promo_code_id, lockedClaim.discount_id, lockedClaim.promo_code)) {
+            await conn.rollback();
+            return res.status(409).json({ ok:false, error:'PROMO_NOT_AVAILABLE' });
           }
           await conn.commit();
           return res.json({
@@ -8470,14 +8473,9 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         [tenantId, storeId, messageId, customerId, discountId, promoCodeId, promoCode]
       );
 
-      if (promoCodeId && discountId) {
-        await saveCustomerBenefitPromoVisibility(conn, {
-          tenantId,
-          storeId,
-          customerId,
-          promoCodeId,
-          discountId,
-        });
+      if (!await confirmBenefit(promoCodeId, discountId, promoCode)) {
+        await conn.rollback();
+        return res.status(409).json({ ok:false, error:'PROMO_NOT_AVAILABLE' });
       }
 
       const eventService=require('../../services/marketing-banners');
@@ -9440,7 +9438,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
            DATE_FORMAT(DATE_ADD(o.created_at, INTERVAL 10 MINUTE), '%Y-%m-%dT%H:%i:%sZ') AS payment_method_deadline,
            o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title,o.total_price,o.items, o.public_id, o.address,
            o.is_paid,o.online_payment_required,o.online_payment_status,o.online_payment_total,o.payment_projection,o.manual_paid_at,
-           COALESCE(NULLIF(TRIM(s.customer_progress_title), ''), s.title) AS status_title, s.code AS status_code,
+           COALESCE(NULLIF(TRIM(s.customer_progress_title), ''), s.title) AS status_title, s.code AS status_code, s.icon AS status_icon,
            CASE WHEN COALESCE(s.is_final, 0) = 1
                   OR LOWER(COALESCE(s.code, '')) IN ('canceled', 'cancelled')
                 THEN 1 ELSE 0 END AS status_is_final,
@@ -9487,6 +9485,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           total_price: Number(r.total_price || 0),
           status_title: r.status_title || null,
           status_code: r.status_code || null,
+          status_icon: r.status_icon || null,
           status_is_final: r.status_is_final ? Number(r.status_is_final) : 0,
           refund_state:r.refund_state,
           refunded_total:r.refunded_total,
@@ -9553,6 +9552,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const fetchLimit = limit + 1;
       const storeTimezone = await getStoreTimezone(tenantId, storeId);
       const todayOnly = req.query.today === '1';
+      const includeCard = todayOnly || req.query.sort === 'receipt';
       const storeDay = todayOnly ? require('../helpers/orderFulfillment').storeDay(storeTimezone, helpers) : null;
       const offsetMinutes = helpers.parseTimezoneOffsetToMinutes(storeTimezone);
       const dayParams = todayOnly ? [offsetMinutes, storeDay] : [];
@@ -9595,9 +9595,10 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const [rows] = await db.query(
         `SELECT
            o.id, o.customer_id, o.guest_session_hash,
-           ${todayOnly ? `b.payment_status plan_payment, JSON_UNQUOTE(JSON_EXTRACT(b.purchase_json,'$.settings.photos[0]')) plan_photo,
+           ${includeCard ? `b.payment_status plan_payment, JSON_UNQUOTE(JSON_EXTRACT(b.purchase_json,'$.settings.photos[0]')) plan_photo,
              JSON_UNQUOTE(JSON_EXTRACT(b.purchase_json,CONCAT('$.places[',d.sequence_no-1,']'))) plan_place,
-             TIME_FORMAT(d.slot_end,'%H:%i') slot_end, d.address_snapshot, o.pickup_store_id,` : ''}
+             d.address_snapshot, o.pickup_store_id, IF(o.pickup_store_id, ps.city, ca.city) AS address_city,` : ''}
+           TIME_FORMAT(d.slot_end,'%H:%i') slot_end,
            DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_utc,
            DATE_FORMAT(DATE_ADD(o.created_at, INTERVAL 10 MINUTE), '%Y-%m-%dT%H:%i:%sZ') AS payment_method_deadline,
            o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title,o.total_price,o.items, o.public_id, o.address,
@@ -9605,7 +9606,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
            DATE_FORMAT(o.scheduled_at, '%Y-%m-%d %H:%i:%s') AS scheduled_at,
            t.code AS time_option_code, t.title AS time_option_title,
            ps.address AS pickup_store_address,
-           COALESCE(NULLIF(TRIM(s.customer_progress_title), ''), s.title) AS status_title, s.code AS status_code,
+           COALESCE(NULLIF(TRIM(s.customer_progress_title), ''), s.title) AS status_title, s.code AS status_code, s.icon AS status_icon,
            CASE WHEN COALESCE(s.is_final, 0) = 1
                   OR LOWER(COALESCE(s.code, '')) IN ('canceled', 'cancelled')
                 THEN 1 ELSE 0 END AS status_is_final,
@@ -9617,10 +9618,10 @@ window.location.replace(${JSON.stringify(redirectUrl)});
          FROM order_orders o
          LEFT JOIN order_statuses s
            ON s.tenant_id=o.tenant_id AND s.store_id=o.store_id AND s.id=o.status_id
-         ${todayOnly ? `LEFT JOIN mkt_customer_subscriptions b ON b.tenant_id=o.tenant_id AND b.store_id=o.store_id
-           AND b.id=o.subscription_id AND b.customer_id=o.customer_id
-           LEFT JOIN mkt_subscription_deliveries d ON d.tenant_id=o.tenant_id AND d.store_id=o.store_id
-           AND d.subscription_id=b.id AND d.order_id=o.id` : ''}
+         ${includeCard ? `LEFT JOIN mkt_customer_subscriptions b ON b.tenant_id=o.tenant_id AND b.store_id=o.store_id
+           AND b.id=o.subscription_id AND b.customer_id=o.customer_id` : ''}
+         LEFT JOIN mkt_subscription_deliveries d ON d.tenant_id=o.tenant_id AND d.store_id=o.store_id
+           AND d.subscription_id=o.subscription_id AND d.order_id=o.id
          LEFT JOIN order_delivery_types m
            ON m.tenant_id=o.tenant_id AND m.store_id=o.store_id AND m.id=o.delivery_type_id
          LEFT JOIN order_payments p
@@ -9663,14 +9664,15 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         data.push({
           id: Number(r.id),
           public_id: r.public_id || null,
-          ...(todayOnly && r.subscription_id ? { subscription_preview: {
+          ...(includeCard ? { address_city: r.address_city } : {}),
+          ...(includeCard && r.subscription_id ? { subscription_preview: {
             photo: r.plan_photo, payment: r.plan_payment, to: r.slot_end,
             place: r.pickup_store_id ? 'pickup' : r.plan_place || 'address',
             address: r.pickup_store_id ? r.pickup_store_address : r.address_snapshot
           }} : {}),
           created_at: helpers.utcToStoreDateTime(r.created_at_utc ?? r.created_at, storeTimezone),
           address: r.address || null,
-          scheduled_at: r.scheduled_at || null,
+          scheduled_at: r.scheduled_at || null, slot_end: r.slot_end,
           time_option_code: r.time_option_code || null,
           time_option_title: r.time_option_title || null,
           pickup_store_address: r.pickup_store_address || null,
@@ -9680,6 +9682,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           total_price: Number(r.total_price || 0),
           status_title: r.status_title || null,
           status_code: r.status_code || null,
+          status_icon: r.status_icon || null,
           method_code: r.method_code || null,
           method_title: r.method_title || null,
           status_is_final: r.status_is_final ? Number(r.status_is_final) : 0,
@@ -14018,6 +14021,17 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     }
   });
 
+  function scheduledSubscriptionMenu(menus,key) {
+    const weekday=(new Date(key).getUTCDay()+6)%7;
+    const available=menus.filter(m=>m.active && m.start<=key && (!m.end || m.end>=key) && m.weekdays.includes(weekday));
+    const temporary=available.filter(m=>m.end);
+    if (temporary.length<2) return temporary[0] || available[0];
+    const signature=temporary.map(m=>m.id).sort((a,b)=>a-b).join(',');
+    const winner=temporary.find(m=>m.wins?.[key]===signature);
+    if (!winner) throw new Error('Unresolved subscription menu date '+key);
+    return winner;
+  }
+
   function subscriptionDay(menu, key) {
     if (!menu) return null;
     const date = new Date(key);
@@ -14173,7 +14187,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       check(plan && Number(plan.storefront_revision)===input.revision && Number(plan.schedule)===input.schedule,'Условия подписки изменились. Откройте план заново');
       const settings=typeof plan.settings_json==='string'?JSON.parse(plan.settings_json):plan.settings_json;
       const custom=settings.subscription_mode==='custom',lunch=settings.subscription_mode==='lunch';
-      const flexible=custom && settings.day_count_mode==='customer_select';
+      const flexible=(custom || settings.subscription_mode==='lunch') && settings.day_count_mode==='customer_select';
       check(flexible ? days.length>=(settings.min_days||1) && days.length<=(settings.max_days||Infinity) :
         days.length===Number(plan.delivery_count),'Проверьте количество дней');
       const cfg=await loadPublicOrderConfigPayload(req);
@@ -14196,7 +14210,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const deliveryPreferences=new Map(preferences.map(row=>[Number(row.address_id),row]));
       for (const [i,day] of days.entries()) {
         check(/^\d{4}-\d{2}-\d{2}$/.test(day.date) && Number.isFinite(Date.parse(day.date)) && new Date(day.date).toISOString().startsWith(day.date)
-          && day.date>=today && Date.parse(day.date)<=end.getTime() && (!i || day.date>days[i-1].date),'Проверьте даты подписки');
+          && day.date>=today && (flexible || Date.parse(day.date)<=end.getTime()) && (!i || day.date>days[i-1].date),'Проверьте даты подписки');
         if (!day.pickup_store_id) {
           const preference=deliveryPreferences.get(Number(day.address_id));
           check(preference && intervals.some(s=>s.from===preference.slot_from && s.to===preference.slot_to),
@@ -14213,7 +14227,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         check(pickup ? Number(day.pickup_store_id)===Number(storeId) : address,'Проверьте адрес или точку самовывоза');
         let source=day.items;
         if (lunch) {
-          const menu=menus.find(m=>m.active && m.start<=day.date && (!m.end || m.end>=day.date));
+          const menu=scheduledSubscriptionMenu(menus,day.date);
           check(menu && (settings.menu_id==='active'||menu.id===settings.menu_id),'Меню изменилось');
           source=subscriptionDay(menu,day.date)?.items;
         } else if (!custom) source=ready.filter(item=>Number(item.day_index||item.day||1)===i+1);
@@ -14249,13 +14263,16 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       }
       gross=money(gross);
       const discount=Number(settings.discount_reward_value||0);
-      const subtotal=priceForPlan(settings.special_price || (!lunch&&!custom) ? Number(plan.price_total) :
+      const fixedMeal=lunch && settings.pricing_mode==='fixed_meal';
+      const equalDays=fixedMeal || (lunch && settings.pricing_mode==='fixed_plan');
+      const subtotal=priceForPlan(fixedMeal ? priceForPlan(settings.meal_price)*deliveries.length :
+        settings.special_price || (!lunch&&!custom) ? Number(plan.price_total) :
         Math.max(0,gross-(settings.discount_reward_type==='percent'?gross*Math.min(100,discount)/100:settings.discount_reward_type==='fixed'?discount:0)));
       check(gross>0 && subtotal>=0 && Number.isFinite(subtotal),'Проверьте стоимость плана');
       let shipping=0,cumulative=0,allocated=0;
       for (const day of deliveries) {
-        cumulative+=day.gross;
-        const target=priceForPlan(subtotal*cumulative/gross);
+        cumulative+=equalDays ? 1 : day.gross;
+        const target=priceForPlan(subtotal*cumulative/(equalDays ? deliveries.length : gross));
         day.subtotal=money(target-allocated);
         allocated=target;
         day.cost=0;
@@ -14278,16 +14295,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const reward=Number(plan.bonus_reward_value||0);
       const gift=plan.bonus_reward_type==='fixed'?reward:plan.bonus_reward_type==='percent'?subtotal*reward/100:0;
       const accrual=account&&!blocked?money(gift+await customerBonus.calculateAccrual(db,{tenantId,customerId,levelId:account.level_id,
-        items:deliveries.flatMap(day=>{
-          let weight=0,distributed=0;
-          return day.items.map(item=>{
-            weight+=item.line_total;
-            const target=day.gross ? priceForPlan(day.subtotal*weight/day.gross) : 0;
-            const line_total=money(target-distributed);
-            distributed=target;
-            return {...item,line_total};
-          });
-        })})):0;
+        baseOnly:true,items:[{line_total:subtotal}]})):0;
       const quote={gross,subtotal,shipping:money(shipping),total,available,balance:Number(account?.balance||0),redeem,accrual};
       if (!submissionId) return res.json({ok:true,data:quote});
       check(total===input.total && redeem===input.redeemed,'Стоимость изменилась. Повторно откройте оформление');
@@ -14438,7 +14446,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         return res.status(409).json({ok:false,error:'PLAN_CHANGED'});
       const settings=typeof plan.settings_json==='string'?JSON.parse(plan.settings_json):plan.settings_json;
       const custom=settings.subscription_mode==='custom';
-      const flexible=custom && settings.day_count_mode==='customer_select';
+      const flexible=(custom || settings.subscription_mode==='lunch') && settings.day_count_mode==='customer_select';
       const min=flexible ? settings.min_days || 1 : Number(plan.delivery_count);
       const max=flexible ? settings.max_days || Infinity : min;
       const limited=custom && settings.limit_items!==false;
@@ -14458,13 +14466,18 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     try {
       const tenant=helpers.getTenantId(req),store=helpers.getStoreId(req);
       const type=req.body?.event_type;
-      if (!['page_opened','plan_viewed','configuration_started','checkout_started'].includes(type))
+      if (!['page_opened','personal_opened','plan_viewed','configuration_started','checkout_started'].includes(type))
         return res.status(400).json({ok:false,error:'INVALID_EVENT'});
       const token=str(req.headers['x-customer-token']);
       const customer=token && !token.startsWith('g_') ? await getCustomerByToken(tenant,token) : null;
       const customerId=customer?.id || (token.startsWith('g_') ? await customerAuth.marketingCustomerId(db,tenant,token,store) : null);
       const entry={tenant_id:tenant,store_id:store,customer_id:customerId || null,source:'storefront',event_type:type};
-      if (type!=='page_opened') {
+      if (type==='page_opened' || type==='personal_opened') {
+        const {origin,banner_id}=req.body;
+        if (['banner','profile','notification','catalog'].includes(origin)) {
+          entry.details_json=JSON.stringify({origin,...(origin==='banner' && typeof banner_id==='string' && banner_id.length<=128 ? {banner_id} : {})});
+        }
+      } else {
         const [[plan]]=await db.query('SELECT id,title FROM mkt_subscription_plans WHERE tenant_id=? AND store_id=? AND id=? AND is_active=1',[tenant,store,Number(req.body.plan_id)||0]);
         if (!plan) return res.status(404).json({ok:false,error:'PLAN_UNAVAILABLE'});
         entry.plan_id=plan.id;
@@ -14523,7 +14536,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         : helpers.utcToStoreDateTime(now, row.timezone);
       const today = local.slice(0,10);
       const detail = req.query.plan_id != null;
-      const activeOn = key => menus.find(menu => menu.active && menu.start <= key && (!menu.end || menu.end >= key));
+      const activeOn = key => scheduledSubscriptionMenu(menus,key);
       const current = activeOn(today);
       const [rows] = await db.query(`SELECT id,storefront_revision,title,description,icon_url,delivery_count,delivery_interval_days,settings_json,
         price_total,bonus_reward_type,bonus_reward_value,items_per_order,item_selection_mode ${detail?',items_json':''}
@@ -14542,12 +14555,14 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         if (!['lunch','ready','custom'].includes(mode)) return [];
         return [{ id:plan.id, title:plan.title, description:plan.description, mode,
           photo:settings.photos?.[0] || plan.icon_url, menuId:settings.menu_id,
-          flexible:settings.day_count_mode==='customer_select' && mode==='custom',
+          flexible:settings.day_count_mode==='customer_select' && mode!=='ready',
           minDays:settings.min_days || 1,maxDays:settings.max_days || null,
           minItems:settings.limit_items===false ? 1 : settings.min_items || (plan.item_selection_mode==='exact'?Number(plan.items_per_order):1),
           items:settings.limit_items===false ? null : settings.max_items || Number(plan.items_per_order),
           exact:plan.item_selection_mode==='exact',
-          special:!!settings.special_price, price:priceForPlan(plan.price_total), original:priceForPlan(settings.old_price_total || 0),
+          pricingMode:settings.pricing_mode,
+          special:!!settings.special_price, price:priceForPlan(mode==='lunch' && settings.pricing_mode==='fixed_meal'
+            ? priceForPlan(settings.meal_price)*Number(plan.delivery_count) : plan.price_total), original:priceForPlan(settings.old_price_total || 0),
           discountType:settings.discount_reward_type, discount:Number(settings.discount_reward_value || 0),
           bonusType:plan.bonus_reward_type, bonus:Number(plan.bonus_reward_value || 0),
           count:Number(plan.delivery_count), interval:Number(plan.delivery_interval_days) || 1 }];
@@ -14592,10 +14607,10 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         let total = 0, count = 0;
         const first = offset;
         while (count < plan.count) {
-          if (offset>=horizon) return null;
+          if (offset>=horizon && !plan.flexible) return null;
           const day = readDay(offset);
           if (!matches(plan,day) || !day.menuId) return null;
-          if (!day.available) { offset++; continue; }
+          if (!day.available) { if (plan.flexible) return null; offset++; continue; }
           if (day.total === null) return null;
           if (deliveries) deliveries.push({...day,photo:activeOn(day.date)?.photo_square || plan.photo});
           total += day.total;
@@ -14613,6 +14628,19 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         const plan = plans[0];
         const offset = (Date.parse(req.query.date)-start)/86400000;
         if (!plan || !Number.isInteger(offset) || offset<0 || offset>=horizon) return res.status(404).json({ok:false,error:'PLAN_UNAVAILABLE'});
+        const dateChoices=(first,length)=>Array.from({length},(_,i)=>plan.mode==='lunch' ? readDay(first+i) : {date:dateAt(first+i)})
+          .filter(day=>plan.mode!=='lunch' || (day.available && day.total!==null && matches(plan,day)))
+          .map(day=>({...day,photo:plan.mode==='lunch' ? activeOn(day.date)?.photo_square || plan.photo : plan.photo}));
+        if (req.query.month!=null) {
+          const key=String(req.query.month);
+          const first=Date.parse(key+'-01');
+          if (!plan.flexible || !/^\d{4}-(0[1-9]|1[012])$/.test(key) || !Number.isFinite(first) || key<today.slice(0,7))
+            return res.status(400).json({ok:false,error:'INVALID_MONTH'});
+          const next=new Date(first);
+          next.setUTCMonth(next.getUTCMonth()+1);
+          const from=Math.max(start,first);
+          return res.set('Cache-Control','no-store').json({ok:true,data:{versions,choices:dateChoices((from-start)/86400000,(next-from)/86400000)}});
+        }
         const deliveries = [];
         let offer = {total:plan.price,original:plan.original};
         if (plan.mode==='lunch') {
@@ -14625,15 +14653,18 @@ window.location.replace(${JSON.stringify(redirectUrl)});
             if (!byDay.has(key)) byDay.set(key,[]);
             byDay.get(key).push(item);
           }
-          if (plan.count>horizon) return res.status(409).json({ok:false,error:'PLAN_EXCEEDS_CALENDAR'});
+          if (!plan.flexible && plan.count>horizon) return res.status(409).json({ok:false,error:'PLAN_EXCEEDS_CALENDAR'});
           for (let i=0;i<plan.count;i++) deliveries.push({
             date:dateAt(offset+i*plan.interval),photo:plan.photo,...mealContents(byDay.get(i+1)||[])
           });
         }
         const intervals = Array.isArray(row.intervals_json) ? row.intervals_json : JSON.parse(row.intervals_json ?? '[]');
-        const choices = Array.from({length:horizon},(_,i)=>plan.mode==='lunch' ? readDay(i) : {date:dateAt(i)})
-          .filter(day=>plan.mode!=='lunch' || (day.available && day.total!==null && matches(plan,day)))
-          .map(day=>({...day,photo:plan.mode==='lunch' ? activeOn(day.date)?.photo_square || plan.photo : plan.photo}));
+        const choices=dateChoices(0,horizon);
+        if (plan.flexible) {
+          const last=new Date(end);
+          last.setUTCMonth(last.getUTCMonth()+1,0);
+          choices.push(...dateChoices(horizon,last.getUTCDate()-end.getUTCDate()));
+        }
         return res.set('Cache-Control','no-store').json({ok:true,data:{plan,offer,deliveries,intervals,local,choices,versions}});
       }
       const dates = Array.from({ length:horizon }, (_,offset) => {

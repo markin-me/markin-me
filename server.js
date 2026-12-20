@@ -2252,7 +2252,9 @@ function requireChatPermission(req, res, next) {
       const accountPreferences = req.path === '/push/preferences' && ['GET','PUT'].includes(req.method)
         && isTrustedAdminHost(getRequestRoutingHost(req)) && !isManagedTenantDomainRequest(req)
         && Boolean(String(req.headers['x-customer-token'] || '').trim());
-      if (!localTest && !tenantHost && !accountPreferences) return res.status(404).json({ok:false,error:'TENANT_NOT_FOUND'});
+      if (!localTest && !tenantHost && !accountPreferences && !isDirectTestStorefrontLan(req)) {
+        return res.status(404).json({ok:false,error:'TENANT_NOT_FOUND'});
+      }
       const tenantId = Number(req._resolvedTenant?.id || (accountPreferences ? req.headers['x-tenant-id'] : 1));
       if (!Number.isSafeInteger(tenantId) || tenantId <= 0) return res.status(400).json({ok:false,error:'INVALID_TENANT'});
       const requestedTenant = req.headers['x-tenant-id'] ?? req.query?.tenant_id;

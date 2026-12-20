@@ -183,7 +183,7 @@ export function BenefitsPage({ route }: BenefitsPageProps) {
       const passport = await readCachedCustomerPassport();
       if (!passport?.token) {
         setBenefits((current) => (isSameCachedValue(current, emptyBenefits) ? current : emptyBenefits));
-        setErrorText('Войдите в профиль, чтобы увидеть выгоды.');
+        setErrorText('Войдите в профиль, чтобы увидеть промокоды.');
         setLoading(false);
         return;
       }
@@ -198,7 +198,7 @@ export function BenefitsPage({ route }: BenefitsPageProps) {
       setBenefits((current) => (isSameCachedValue(current, freshBenefits) ? current : freshBenefits));
     } catch (error) {
       if (!hasCachedBenefits) {
-        setErrorText(error instanceof Error ? error.message : 'Не удалось загрузить выгоды.');
+        setErrorText(error instanceof Error ? error.message : 'Не удалось загрузить промокоды.');
       }
     } finally {
       setLoading(false);

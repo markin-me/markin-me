@@ -795,17 +795,8 @@ function getCartLineCategoryIds(line: CartLine, snapshot: Awaited<ReturnType<typ
   return ids;
 }
 
-function calculateCartBonusAccrual(lines: CartLine[], itemsTotal: number, level: Record<string, unknown>, favorites: BonusFavoriteCategories | null, snapshot: Awaited<ReturnType<typeof readCachedMobileCatalogSnapshot>> | null) {
-  const orderRangePercent = (Array.isArray(level.order_bonus_ranges) ? level.order_bonus_ranges : [])
-    .map((row) => row && typeof row === 'object' ? row as Record<string, unknown> : null)
-    .filter((row): row is Record<string, unknown> => !!row)
-    .map((row) => ({
-      amount: Math.max(0, Number(row.amount || 0)),
-      percent: Math.max(0, Number(row.percent || 0)),
-    }))
-    .filter((row) => row.amount > 0 && row.percent > 0 && itemsTotal >= row.amount)
-    .sort((left, right) => right.amount - left.amount)[0]?.percent || 0;
-  const cashbackPercent = Math.max(0, Number(level.cashback_percent || 0)) + orderRangePercent;
+function calculateCartBonusAccrual(lines: CartLine[], level: Record<string, unknown>, favorites: BonusFavoriteCategories | null, snapshot: Awaited<ReturnType<typeof readCachedMobileCatalogSnapshot>> | null) {
+  const cashbackPercent = Math.max(0, Number(level.cashback_percent || 0));
   const favoritePercents = getFavoriteCategoryPercents(favorites);
   let rawBonus = 0;
 
@@ -843,7 +834,7 @@ function buildCartBonusState(lines: CartLine[], config: BonusConfig | null, favo
   const isProgramEnabled = settings.bonus_program_enabled === true || Number(settings.bonus_program_enabled || 0) === 1;
   const isJoined = Boolean(level);
   return {
-    accrualAmount: level ? calculateCartBonusAccrual(activeLines, itemsTotal, level, favorites, snapshot) : 0,
+    accrualAmount: level ? calculateCartBonusAccrual(activeLines, level, favorites, snapshot) : 0,
     allowRedeemAndAccrue: Number(settings.allow_redeem_and_accrue || 0) === 1,
     balance,
     coinName,

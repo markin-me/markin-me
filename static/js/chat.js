@@ -10311,7 +10311,7 @@
 
   function patchMessageOrderCards() {
     if (!dom.center.messagesWrap) return;
-    dom.center.messagesWrap.querySelectorAll('[data-chat-order-card-id]').forEach(node => {
+    dom.center.messagesWrap.querySelectorAll('.chat-message-order-card[data-chat-order-card-id]').forEach(node => {
       const id = Number(node.getAttribute('data-chat-order-card-id'));
       const next = buildMessageOrderCardMarkup(buildMessageOrderCardModel(id));
       const template = document.createElement('template');
@@ -15189,9 +15189,10 @@
     const hasText = String(msg.text || "").trim().length > 0;
     const orderCardModels = buildMessageOrderCardModels(msg);
     const reply = msg.replyTo && typeof msg.replyTo === "object" ? msg.replyTo : null;
+    const orderRef = /^order:([1-9]\d*)$/.exec(reply?.id);
     const replyMarkup = reply
       ? `
-        <div class="chat-message-reply-snippet"${reply.story ? ` data-chat-story-message="${escapeHtml(msg.id)}" role="button" tabindex="0"` : reply.id ? ` data-chat-scroll-to-message="${escapeHtml(reply.id)}"` : ""}>${reply.story?`<img class="story-reply-thumb" src="${escapeHtml(reply.story.slides?.find(slide=>slide.id===reply.story.slideId)?.image_url || '')}" alt="">`:''}
+        <div class="chat-message-reply-snippet"${orderRef ? ` data-chat-order-card-id="${orderRef[1]}" role="button" tabindex="0"` : reply.story ? ` data-chat-story-message="${escapeHtml(msg.id)}" role="button" tabindex="0"` : reply.id ? ` data-chat-scroll-to-message="${escapeHtml(reply.id)}"` : ""}>${reply.story?`<img class="story-reply-thumb" src="${escapeHtml(reply.story.slides?.find(slide=>slide.id===reply.story.slideId)?.image_url || '')}" alt="">`:''}
           <div class="chat-message-reply-name">${escapeHtml(reply.sender || "Сообщение")}</div>
           <div class="chat-message-reply-line">${escapeHtml(getReplyPreviewText(reply.text || ""))}</div>
         </div>
@@ -16824,7 +16825,7 @@
     }, { passive: true, capture: true });
 
     dom.center.messages.addEventListener('keydown',event=>{
-      const quote=event.target.closest('[data-chat-story-message]');
+      const quote=event.target.closest('[data-chat-story-message], .chat-message-reply-snippet[data-chat-order-card-id]');
       if(quote && (event.key==='Enter'||event.key===' ')){event.preventDefault();quote.click();}
     });
     dom.center.messages.addEventListener("click", (event) => {

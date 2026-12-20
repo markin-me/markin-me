@@ -320,7 +320,7 @@
       mode: "customer",
       screen: "main",
       giftsOnly: false,
-      title: "Выгоды",
+      title: "Промокоды",
       payload: null,
       promoInputValue: "",
       busy: false,
@@ -3933,7 +3933,7 @@
       case "REWARD_NOT_APPLICABLE":
         return "Этот подарок пока нельзя получить.";
       default:
-        return "Не удалось обновить выгоды.";
+        return "Не удалось обновить промокоды.";
     }
   }
 
@@ -5182,7 +5182,7 @@
       }
     }
     if (!token) {
-      if (!opts?.silent) showNewOrderAlert("Не удалось вернуть подарок в выгоды");
+      if (!opts?.silent) showNewOrderAlert("Не удалось вернуть подарок в раздел «Промокоды»");
       return false;
     }
     try {
@@ -5196,7 +5196,7 @@
       if (String(error?.message || "").trim().toUpperCase() === "REWARD_INVALID") {
         return true;
       }
-      if (!opts?.silent) showNewOrderAlert("Не удалось вернуть подарок в выгоды");
+      if (!opts?.silent) showNewOrderAlert("Не удалось вернуть подарок в раздел «Промокоды»");
       return false;
     }
   }
@@ -5519,7 +5519,7 @@
     if (mainView.snapshot !== getRightBenefitsMainViewSnapshot(id, activeMode)) return false;
 
     window.AdminBenefitsModal?.show({
-      title: state.benefitsModal.giftsOnly ? "Подарки" : "Выгоды",
+      title: state.benefitsModal.giftsOnly ? "Подарки" : "Промокоды",
       showBack: false,
       showModeToggle: !state.benefitsModal.giftsOnly,
       mode: activeMode,
@@ -7052,7 +7052,7 @@
         <i class="fas fa-gift" aria-hidden="true"></i><span>Подарки</span>
       </button>
       <button class="new-order-right-benefits-open" type="button" data-action="right-order-benefits-open" data-order-id="${orderId}">
-        <i class="fas fa-tags" aria-hidden="true"></i><span>Выгоды</span>
+        <i class="fas fa-tags" aria-hidden="true"></i><span>Промокоды</span>
       </button>
       </div>
     `;
@@ -10585,7 +10585,7 @@
 
   function renderRightClientBenefitsCatalogOverlay() {
     window.AdminBenefitsModal?.show({
-      title: "Выгоды",
+      title: "Промокоды",
       showBack: false,
       showModeToggle: true,
       mode: "all",
@@ -10615,7 +10615,7 @@
     if (state.clientBenefitsCatalogModal.loading) {
       const loading = document.createElement("div");
       loading.className = "shop-checkout-benefits-loading";
-      loading.textContent = "Загрузка выгод...";
+      loading.textContent = "Загрузка промокодов...";
       shell.appendChild(loading);
       return;
     }
@@ -10623,7 +10623,7 @@
     if (state.clientBenefitsCatalogModal.error) {
       const errorCard = document.createElement("div");
       errorCard.className = "shop-profile-card shop-checkout-benefits-empty";
-      errorCard.textContent = "Не удалось загрузить выгоды.";
+      errorCard.textContent = "Не удалось загрузить промокоды.";
       shell.appendChild(errorCard);
       return;
     }
@@ -11428,8 +11428,8 @@
 
     const benefitsBadgeEl = document.createElement("span");
     benefitsBadgeEl.className = "discount-info-badge shop-checkout-benefit-badge shop-checkout-benefit-badge--icon shop-checkout-benefit-badge--accent";
-    benefitsBadgeEl.setAttribute("title", hideInBenefits ? "Скрыта в выгодах" : "Показывается в выгодах");
-    benefitsBadgeEl.setAttribute("aria-label", hideInBenefits ? "Скрыта в выгодах" : "Показывается в выгодах");
+    benefitsBadgeEl.setAttribute("title", hideInBenefits ? "Скрыта в разделе «Промокоды»" : "Показывается в разделе «Промокоды»");
+    benefitsBadgeEl.setAttribute("aria-label", hideInBenefits ? "Скрыта в разделе «Промокоды»" : "Показывается в разделе «Промокоды»");
     benefitsBadgeEl.innerHTML = `<i class="fas ${hideInBenefits ? "fa-eye-slash" : "fa-eye"}" aria-hidden="true"></i>`;
     badges.appendChild(benefitsBadgeEl);
 
@@ -12024,7 +12024,7 @@
       onClose: closeRightBenefitsOverlay,
       onBack: () => {
         state.benefitsModal.screen = "main";
-        state.benefitsModal.title = "Выгоды";
+        state.benefitsModal.title = "Промокоды";
         state.benefitsModal.payload = null;
         if (!restoreRightBenefitsMainView(Number(state.benefitsModal.orderId || 0))) {
           renderRightBenefitsOverlay(Number(state.benefitsModal.orderId || 0));
@@ -12097,7 +12097,7 @@
     }
     state.benefitsModal.mode = nextMode;
     state.benefitsModal.screen = "main";
-    state.benefitsModal.title = "Выгоды";
+    state.benefitsModal.title = "Промокоды";
     state.benefitsModal.payload = null;
     setRightBenefitsModeToggleState(nextMode);
     if (!(orderId > 0)) return;
@@ -12132,7 +12132,7 @@
     state.benefitsModal.orderId = 0;
     state.benefitsModal.mode = "customer";
     state.benefitsModal.screen = "main";
-    state.benefitsModal.title = "Выгоды";
+    state.benefitsModal.title = "Промокоды";
     state.benefitsModal.payload = null;
     state.benefitsModal.promoInputValue = "";
     state.benefitsModal.busy = false;
@@ -12447,17 +12447,7 @@
   function calculateRightOrderBonusAccrual(cartItems, lineStates, bonusData) {
     const level = getRightBonusActiveLevel(bonusData);
     if (!level) return 0;
-    const orderTotal = (Array.isArray(lineStates) ? lineStates : []).reduce((sum, row) => (
-      sum + roundPrice(Math.max(0, Number(row?.currentTotal || 0)))
-    ), 0);
-    const orderRangePercent = (Array.isArray(level?.order_bonus_ranges) ? level.order_bonus_ranges : [])
-      .map((row) => ({
-        amount: Math.max(0, Number(row?.amount || 0)),
-        percent: Math.max(0, Number(row?.percent || 0)),
-      }))
-      .filter((row) => row.amount > 0 && row.percent > 0 && orderTotal >= row.amount)
-      .sort((a, b) => b.amount - a.amount)[0]?.percent || 0;
-    const cashbackPercent = Math.max(0, Number(level?.cashback_percent || 0)) + orderRangePercent;
+    const cashbackPercent = Math.max(0, Number(level?.cashback_percent || 0));
     const selectedCategoryPercents = getRightBonusSelectedCategoryPercents(bonusData);
     let rawBonus = 0;
     (Array.isArray(cartItems) ? cartItems : []).forEach((item, index) => {
@@ -12720,7 +12710,7 @@
       body: JSON.stringify(body),
     });
     state.benefitsModal.screen = "main";
-    state.benefitsModal.title = "Выгоды";
+    state.benefitsModal.title = "Промокоды";
     state.benefitsModal.payload = null;
     await loadRightOrderBenefitsPreview(id, {
       force: true,
@@ -12976,7 +12966,7 @@
       onClose: closeRightBenefitsOverlay,
       onBack: () => {
         state.benefitsModal.screen = "main";
-        state.benefitsModal.title = "Выгоды";
+        state.benefitsModal.title = "Промокоды";
         state.benefitsModal.payload = null;
         if (!restoreRightBenefitsMainView(Number(state.benefitsModal.orderId || 0))) {
           renderRightBenefitsOverlay(Number(state.benefitsModal.orderId || 0));
@@ -13453,7 +13443,7 @@
   function renderRightBenefitsMainScreen(order) {
     const orderId = Number(order?.id || 0);
     window.AdminBenefitsModal?.show({
-      title: state.benefitsModal.giftsOnly ? "Подарки" : "Выгоды",
+      title: state.benefitsModal.giftsOnly ? "Подарки" : "Промокоды",
       showBack: false,
       showModeToggle: !state.benefitsModal.giftsOnly,
       mode: getActiveRightOrderBenefitsMode(),
@@ -13488,7 +13478,7 @@
       if (state.clientBenefitsCatalogModal.loading) {
         const loading = document.createElement("div");
         loading.className = "shop-checkout-benefits-loading";
-        loading.textContent = "Загрузка выгод...";
+        loading.textContent = "Загрузка промокодов...";
         shell.appendChild(loading);
         return;
       }
@@ -13497,7 +13487,7 @@
         errorCard.className = "shop-profile-card shop-checkout-benefits-empty";
         errorCard.textContent = String(state.clientBenefitsCatalogModal.error || "").trim() === "CLIENT_REQUIRED"
           ? "Сначала выберите клиента для заказа."
-          : "Не удалось загрузить выгоды.";
+          : "Не удалось загрузить промокоды.";
         shell.appendChild(errorCard);
         return;
       }
@@ -13550,7 +13540,7 @@
     if (!previewData && !state.benefitsModal.giftsOnly) {
       const loading = document.createElement("div");
       loading.className = "shop-checkout-benefits-loading";
-      loading.textContent = isLoading ? "Загрузка выгод..." : "Загружаем выгоды...";
+      loading.textContent = isLoading ? "Загрузка промокодов..." : "Загружаем промокоды...";
       shell.appendChild(loading);
       if (!isLoading) {
         void loadRightOrderBenefitsPreview(orderId, {
@@ -13571,7 +13561,7 @@
     const giftSection = createRightOrderBenefitsSection("Подарки", "Здесь появятся доступные подарки.", { horizontal: true });
     if (state.benefitsModal.giftsOnly) giftSection.list.classList.add("shop-checkout-benefits-list--gift-stack");
     const progressSection = createRightOrderBenefitsSection("Задания", "Здесь появится прогресс заданий.");
-    const completedSection = createRightOrderBenefitsSection("Завершенные", "Здесь появятся завершённые выгоды.");
+    const completedSection = createRightOrderBenefitsSection("Завершенные", "Здесь появятся завершённые промокоды.");
 
     if (!state.benefitsModal.giftsOnly) shell.appendChild(discountSection.section);
     if (!state.benefitsModal.giftsOnly) shell.appendChild(promoSection.section);
@@ -13705,7 +13695,7 @@
     state.benefitsModal.orderId = id;
     state.benefitsModal.mode = initialMode;
     state.benefitsModal.screen = "main";
-    state.benefitsModal.title = "Выгоды";
+    state.benefitsModal.title = "Промокоды";
     state.benefitsModal.payload = null;
     state.benefitsModal.promoInputValue = normalizeRightOrderBenefitsPromoCode(form.promo_code);
     if (restoreRightBenefitsMainView(id)) {

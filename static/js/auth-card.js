@@ -433,11 +433,11 @@
     const guestButton=document.createElement('button');guestButton.type='button';guestButton.className='btn shop-auth-guest';
     const guestTitle=document.createElement('span');guestTitle.textContent='Войти как гость';
     const guestHint=document.createElement('span');guestHint.className='shop-auth-guest-hint';guestHint.textContent='Без подтверждения номера';
-    guestButton.append(guestTitle,guestHint);if(!employee)methods.append(guestButton);
+    guestButton.append(guestTitle,guestHint);if(!employee && !options.requireAccount)methods.append(guestButton);
     guestButton.addEventListener('click',async()=>{if(busy)return;const run=customerRun;busy=true;guestButton.disabled=true;try{const result=await api('/api/public/auth/guest',{method:'POST',body:{phone:identity.value}});if(!disposed&&run===customerRun)await finish(result);}catch(e){if(!disposed&&run===customerRun)message.textContent=errorText(e.message);}finally{busy=false;guestButton.disabled=false;}});
     const resendButton=document.createElement('button'),switchButton=document.createElement('button');
     for(const b of [resendButton,switchButton]){b.type='button';b.className='btn hidden';if(!recovery)methods.append(b);}
-    if(!recovery)methods.insertBefore(switchButton,employee?alternative:guestButton);
+    if(!recovery)methods.insertBefore(switchButton,employee?alternative:options.requireAccount?null:guestButton);
     resendButton.classList.add('shop-auth-resend');
     resendButton.textContent='Повторить отправку';switchButton.textContent='Использовать другой канал';
     if (!recovery) root.append(otherMethodsButton,returnCodeButton);

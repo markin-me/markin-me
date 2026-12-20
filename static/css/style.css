@@ -29101,6 +29101,8 @@ body.page-chat .chat-main-panel > .chat-main-body > .chat-messages{
   text-overflow:ellipsis;
 }
 
+.chat-message-reply-snippet[data-chat-order-card-id] { cursor:pointer; }
+.chat-message-reply-snippet[data-chat-order-card-id] .chat-message-reply-line { white-space:normal; }
 .chat-message-reply-line{
   min-width:0;
   font-size:14px;
@@ -34698,9 +34700,25 @@ body.page-products #productInfoPanel > .product-tab-saving-overlay{
 #subscriptionPlanForm .subscription-number-input{min-width:0;max-width:none;flex:1}
 #mealMonthNav{flex:none;gap:4px}
 #mealMonthNav .date-popover-title{min-width:115px;text-align:center;font-size:14px}
-#subscriptionMenus .banners-placement-head,#mealMenusList button{justify-content:space-between;align-items:center;gap:12px}
-#mealMenusList .meal-summary,#mealDays>div,#mealForm .meal-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0}
-#mealMenusList .meal-summary{flex:1;gap:4px}
+#subscriptionMenus .banners-placement-head{justify-content:space-between;align-items:center;gap:12px}
+#mealDays>div,#mealForm .meal-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0}
+#mealMenusList,#subscriptionHistoryList{display:block;overflow-x:auto;min-width:0}
+:is(#mealMenusList,#subscriptionHistoryList) tbody tr{cursor:pointer}
+#mealMenusList tr.is-running{background:rgba(22,185,119,.08)}
+:is(#mealMenusList,#subscriptionHistoryList) tbody tr:hover{background:var(--primary-10)}
+:is(#mealMenusList,#subscriptionHistoryList) tr.is-active{box-shadow:inset 3px 0 var(--color-primary)}
+:is(#mealMenusList,#subscriptionHistoryList) .meal-cover-thumb{width:46px;height:46px;line-height:46px;border-radius:12px}
+#mealMenusList [data-allocate]{white-space:nowrap;color:var(--color-primary);padding:4px 8px}
+#mealAllocate[hidden]{display:none}
+#mealWeek[inert]{opacity:.75}
+.meal-allocation,.meal-bulk,.meal-allocation-row,#mealPricing:not(.hidden){display:grid;gap:10px;min-width:0}
+.meal-allocation-row{padding:10px 0;border-top:1px solid var(--color-border)}
+.meal-bulk{background:var(--color-surface);padding:10px 0;position:sticky;top:0;z-index:1}
+.meal-choices{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0}
+.meal-choices .btn{flex:1 1 auto;padding:8px 12px;border-radius:22px;border:1px solid transparent;background:var(--color-surface-2);color:var(--color-text);white-space:normal;overflow-wrap:anywhere;height:auto}
+.meal-choices [data-week]{padding:6px}
+.meal-choices .btn[aria-pressed=true]{color:var(--color-primary);border-color:var(--color-primary);background:var(--primary-10)}
+@media(max-height:600px){.meal-bulk{position:static}}
 #mealMenusList strong{white-space:normal;overflow-wrap:anywhere}
 #mealMenusList small,.meal-row span{color:var(--color-text-muted)}
 .meal-cover-thumb{width:64px;height:64px;object-fit:cover;border-radius:18px;background:var(--color-surface-2);text-align:center;line-height:64px}
@@ -34786,7 +34804,7 @@ body.page-clients #appModal.shared-product-presentation[data-mobile-page="1"]{in
   #mealCalendar.date-grid{gap:3px}
   #mealCalendar.date-grid .date-cell{font-size:11px;padding:4px 1px;overflow-wrap:anywhere;border-radius:10px}
   #mealCalendar.date-grid small{display:none}
-  #mealMenusList button{flex-wrap:wrap}
+  :is(#mealMenusList,#subscriptionHistoryList) td{min-width:72px}
   :is(#mealCovers,#planGallery) .icon-btn{width:27px;height:27px}
 }
 .subscription-mode-tabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:6px 0 10px;}

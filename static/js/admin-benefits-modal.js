@@ -26,12 +26,12 @@
             <button class="new-order-option-sheet-back hidden" type="button" id="${BACK_ID}" aria-label="Назад">
               <i class="fas fa-arrow-left"></i>
             </button>
-            <div class="new-order-option-sheet-title" id="${TITLE_ID}">Выгоды</div>
+            <div class="new-order-option-sheet-title" id="${TITLE_ID}">Промокоды</div>
             <button class="new-order-option-sheet-back" type="button" id="${CLOSE_ID}" aria-label="Закрыть">
               <i class="fas fa-times"></i>
             </button>
           </div>
-          <div class="shop-delivery-toggle new-order-benefits-mode-toggle" id="${TOGGLE_ID}" aria-label="Режим выгод">
+          <div class="shop-delivery-toggle new-order-benefits-mode-toggle" id="${TOGGLE_ID}" aria-label="Режим раздела «Промокоды»">
             <button class="shop-delivery-toggle-btn is-active" type="button" data-mode="customer" aria-pressed="true">Скидки клиента</button>
             <button class="shop-delivery-toggle-btn" type="button" data-mode="all" aria-pressed="false">Все акции</button>
           </div>
@@ -120,7 +120,7 @@
     const wasHidden=backdrop.classList.contains('hidden');
     backdrop.classList.remove("hidden");
     if(wasHidden || backdrop.classList.contains('shop-modal-closing'))window.AppModal?.animateOpen(backdrop.querySelector('.new-order-option-sheet'),{backdrop});
-    title.textContent = String(config.title || "Выгоды");
+    title.textContent = String(config.title || "Промокоды");
     backBtn.classList.toggle("hidden", config.showBack !== true);
     modeToggle.classList.toggle("hidden", config.showModeToggle === false);
     setModeToggleState(config.mode || "customer");
@@ -1136,14 +1136,14 @@
     card.className = "shop-profile-card shop-profile-discount-card shop-checkout-benefit-display-card";
     if (typeof options.onOpenDetails === "function") {
       bindCardActivation(card, () => options.onOpenDetails(item));
-      card.setAttribute("aria-label", `Открыть детали: ${String(item?.title || "Выгода").trim() || "Выгода"}`);
+      card.setAttribute("aria-label", `Открыть детали: ${String(item?.title || "Промокод").trim() || "Промокод"}`);
     }
 
     const header = document.createElement("div");
     header.className = "shop-profile-discount-header";
     const title = document.createElement("div");
     title.className = "shop-profile-discount-title";
-    title.textContent = String(item?.title || "Выгода");
+    title.textContent = String(item?.title || "Промокод");
     header.appendChild(title);
     const meta = document.createElement("div");
     meta.className = "shop-checkout-benefit-discount-meta";

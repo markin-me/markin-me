@@ -108,6 +108,7 @@
           <label class="switch"><input type="checkbox" name="enabled" class="switch-input"><span class="switch-ui"></span><span class="switch-text">Меню включено</span></label>
           <strong>Состав меню</strong>
         </fieldset>
+        <button type="button" class="btn" id="mealAllocate" hidden></button>
         <div id="mealDateDetails" hidden></div>
         <div class="subscription-info-list" id="mealDays"></div>
       </form>
@@ -183,6 +184,7 @@
               </div>
               <div class="hidden" id="planDaysRange">
                 <strong>Количество дней</strong>
+                <label class="switch"><input type="checkbox" class="switch-input" id="planUnlimitedDays"><span class="switch-ui"></span><span class="switch-text">Без верхнего ограничения</span></label>
                 <div class="subscription-inline-rewards-row">
                 <label class="subscription-inline-reward-field">
                   <span>От</span>
@@ -265,6 +267,19 @@
                     </span>
                   </span>
                 </label>
+              </div>
+              <div id="mealPricing" class="hidden">
+                <label class="subscription-inline-reward-field">Способ расчёта
+                  <select class="control" id="mealPricingMode">
+                    <option value="menu">По стоимости меню</option>
+                    <option value="fixed_meal">Фиксированная цена обеда</option>
+                    <option value="fixed_plan">Фиксированная цена подписки</option>
+                  </select>
+                </label>
+                <label class="subscription-inline-reward-field" id="mealPriceField">Цена одного обеда, ₽
+                  <input class="control" type="number" id="mealPrice" min="0.01" step="0.01" inputmode="decimal">
+                </label>
+                <small class="muted" id="mealPriceHint"></small>
               </div>
               <label class="switch hidden" id="planSpecialField">
                 <input type="checkbox" id="planSpecial" class="switch-input">
@@ -1586,7 +1601,7 @@
           <label class="switch">
             <input class="switch-input" type="checkbox" name="hide_in_benefits" id="de_hide_in_benefits" />
             <span class="switch-ui" aria-hidden="true"></span>
-            <span class="switch-text">Скрывать в выгодах</span>
+            <span class="switch-text">Скрывать в разделе «Промокоды»</span>
           </label>
           <label class="switch">
             <input class="switch-input" type="checkbox" name="is_active" id="de_is_active" checked />
@@ -1595,8 +1610,8 @@
           </label>
         </div>
         <div class="discount-switch-hint" id="de_hide_in_benefits_hint">
-          Скрытая выгода не показывается клиенту в списке выгод. Для промокода это сценарий ручного ввода, для скидки -
-          просто скрытие из выгод.
+          В разделе «Промокоды» клиент увидит скрытый промокод только после ручного ввода.
+          Скрытая скидка продолжит применяться автоматически.
         </div>
 
         <input type="hidden" id="de_id" name="id" value="" />
@@ -1653,7 +1668,7 @@
               </div>
               <div
                 class="shop-checkout-benefit-badge shop-checkout-benefit-badge--icon shop-checkout-benefit-badge--accent"
-                id="discountInfoBenefitsBadge" title="Показывается в выгодах" aria-label="Показывается в выгодах">
+                id="discountInfoBenefitsBadge" title="Показывается в разделе «Промокоды»" aria-label="Показывается в разделе «Промокоды»">
                 <i class="fas fa-eye" id="discountInfoBenefitsIcon" aria-hidden="true"></i>
               </div>
               <div
@@ -2078,7 +2093,7 @@
     </div>
   </div>
 
-  <!-- Footer для карточки клиента: кнопка выгод -->
+  <!-- Footer для карточки клиента: кнопка промокодов -->
   <div class="panel-footer hidden" id="bannerInfoFooter">
     <div class="product-footer-actions">
       <div class="product-footer-view">

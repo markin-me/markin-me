@@ -90,10 +90,10 @@ async function chooseFavorite(conn,tenantId,customerId,levelId,slot,categoryId,p
   return null;
 }
 
-async function calculateAccrual(db,{tenantId,items=[],customerId=null,levelId}={}){
+async function calculateAccrual(db,{tenantId,items=[],customerId=null,levelId,baseOnly=false}={}){
   const [[level]]=await db.query('SELECT id,cashback_percent,favorite_categories_limit,favorite_categories_bonus_percent FROM mkt_bonus_levels WHERE tenant_id=? AND id=? AND is_active=1',[tenantId,levelId]);
   if(!level)return 0;
-  const [ranges]=await db.query('SELECT amount,percent FROM mkt_bonus_level_order_ranges WHERE tenant_id=? AND level_id=?',[tenantId,levelId]);
+  if (baseOnly) return calculate({cashbackPercent:level.cashback_percent,lines:items});
   const favorites=await favoriteSlots(db,tenantId,customerId,level.favorite_categories_limit);
   const favoriteMap=new Map(favorites.map(row=>[Number(row.category_id),Math.max(0,Number(level.favorite_categories_bonus_percent)||0)]));
   const comboIds=[...new Set(items.map(item=>Number(item.combo_id||item.combo?.id||0)).filter(id=>id>0))];
@@ -106,7 +106,7 @@ async function calculateAccrual(db,{tenantId,items=[],customerId=null,levelId}={
     FROM prod_product_categories WHERE tenant_id=? AND product_id IN (?)`,[tenantId,productIds]):[[]];
   const productMap=new Map();
   for(const row of productCategories){const id=Number(row.product_id);if(!productMap.has(id))productMap.set(id,[]);productMap.get(id).push(Number(row.category_id));}
-  return calculate({cashbackPercent:level.cashback_percent,ranges,lines:items.map(item=>({...item,
+  return calculate({cashbackPercent:level.cashback_percent,lines:items.map(item=>({...item,
     line_total:Math.round(Math.max(0,Number(item.line_total)||0)*100)/100,
     favorite_percent:Math.max(0,...[...categories(item,comboCategories),...(productMap.get(Number(item.product_id||item.product?.id))||[])].map(id=>favoriteMap.get(id)||0))}))});
 }

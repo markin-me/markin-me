@@ -299,6 +299,10 @@
 .scratch-promo .scratch-active>strong,.scratch-promo .scratch-active>span{user-select:none}
 .scratch-promo .scratch-foil{position:absolute;inset:-2px;width:calc(100% + 4px);height:calc(100% + 4px);border-radius:inherit;background:#bbc2cb;cursor:none;touch-action:none;transition:opacity .42s}
 .scratch-promo .scratch-foil[width]{background:transparent}
+.scratch-promo .scratch-foil.scratch-locked{filter:blur(3px);clip-path:inset(0 round 24px)}
+.scratch-promo .scratch-login{position:absolute;inset:-2px;display:grid;place-items:center;padding:0;border:0;border-radius:inherit;background:transparent;cursor:pointer;touch-action:pan-y;color:#1f2937;font:inherit}
+.scratch-promo .scratch-login span{display:inline-flex;align-items:center;gap:8px;padding:0 18px;height:36px;border-radius:999px;background:#fff;box-shadow:0 2px 8px rgba(20,29,48,.16);font-size:14px;font-weight:700}
+.scratch-promo .scratch-login i{font-size:11px}
 .scratch-promo .scratch-finished{opacity:0;pointer-events:none}
 .scratch-promo .scratch-dust,.scratch-promo .scratch-coin{position:absolute;pointer-events:none;z-index:3}
 .scratch-promo .scratch-dust{inset:-86px;width:calc(100% + 172px);height:calc(100% + 172px);max-width:none}
@@ -347,7 +351,7 @@
 .marketing-banner-photo.has-photo-action>.marketing-promo-view{--banner-photo-dock:calc(88px + env(safe-area-inset-bottom,0px))}
 .marketing-banner-photo .important-message-modal-media{aspect-ratio:auto;height:auto}
 .marketing-banner-photo .important-message-modal-media>img{display:block;width:100%;height:auto;object-fit:contain;will-change:auto}
-.marketing-banner-photo .important-message-modal-sheet{min-height:0;padding-bottom:calc(24px + var(--banner-photo-dock) + env(safe-area-inset-bottom,0px))}
+.marketing-banner-photo .important-message-modal-sheet{min-height:0;overflow-x:clip;padding-bottom:calc(24px + var(--banner-photo-dock) + env(safe-area-inset-bottom,0px))}
 .marketing-banner-photo .important-message-modal-sheet:first-child{margin-top:0;padding-top:calc(80px + env(safe-area-inset-top,0px))}
 .marketing-banner-photo-actions{position:absolute;z-index:3;bottom:calc(12px + env(safe-area-inset-bottom,0px));left:16px;right:16px;display:flex;align-items:center;justify-content:center;min-height:64px;padding:8px 16px;pointer-events:none}
 .marketing-banner-photo-actions>:is(.marketing-banner-button,.shop-important-message-details__link-btn){margin-top:0;max-width:100%;box-shadow:0 6px 18px #00000040;pointer-events:auto}

@@ -3437,7 +3437,7 @@
       context: "benefits",
       mode: "customer",
       screen: "main",
-      title: "Выгоды",
+      title: "Промокоды",
       payload: null,
       loading: false,
       error: "",
@@ -5287,7 +5287,7 @@
       <div class="new-order-option-sheet new-order-benefits-sheet">
         <div class="new-order-option-sheet-head new-order-benefits-head">
           <div class="new-order-benefits-head-top">
-            <div class="new-order-option-sheet-title" id="clientBenefitsTitle">Выгоды</div>
+            <div class="new-order-option-sheet-title" id="clientBenefitsTitle">Промокоды</div>
             <button
               class="new-order-option-sheet-back"
               style="left:auto;right:14px;"
@@ -5298,7 +5298,7 @@
               <i class="fas fa-times"></i>
             </button>
           </div>
-          <div class="shop-delivery-toggle new-order-benefits-mode-toggle" id="clientBenefitsModeToggle" aria-label="Режим выгод">
+          <div class="shop-delivery-toggle new-order-benefits-mode-toggle" id="clientBenefitsModeToggle" aria-label="Режим раздела «Промокоды»">
             <button class="shop-delivery-toggle-btn is-active" type="button" aria-pressed="true" data-mode="customer">Скидки клиента</button>
             <button class="shop-delivery-toggle-btn" type="button" aria-pressed="false" data-mode="all">Все акции</button>
           </div>
@@ -5346,7 +5346,7 @@
     const { backdrop } = getClientBenefitsOverlayElements();
     if (backdrop) backdrop.classList.add("admin-benefits-page");
     document.body.classList.add("admin-benefits-page-open");
-    window.__adminMobilePages.openSubview(String(title || "Выгоды"), closeClientBenefitsOverlay, {
+    window.__adminMobilePages.openSubview(String(title || "Промокоды"), closeClientBenefitsOverlay, {
       key: 'benefits',
       element: backdrop,
       beforeBack: () => {
@@ -5376,7 +5376,7 @@
     state.clientBenefitsModal.context = "benefits";
     state.clientBenefitsModal.mode = "customer";
     state.clientBenefitsModal.screen = "main";
-    state.clientBenefitsModal.title = "Выгоды";
+    state.clientBenefitsModal.title = "Промокоды";
     state.clientBenefitsModal.payload = null;
     state.clientBenefitsModal.loading = false;
     state.clientBenefitsModal.error = "";
@@ -5675,7 +5675,7 @@
     if (mainView.renderedData !== state.clientBenefitsModal.data) return false;
 
     window.AdminBenefitsModal?.show({
-      title: "Выгоды",
+      title: "Промокоды",
       showBack: false,
       showModeToggle: true,
       mode: activeMode,
@@ -5732,12 +5732,12 @@
       case "BENEFITS_GIFT_SHEET_UNSUPPORTED":
         return "Для этой награды нужен выбор товаров, доступно в заказе.";
       case "BENEFIT_ALREADY_ISSUED":
-        return "Выгода уже выдана клиенту.";
+        return "Клиент уже получил это предложение.";
       case "BENEFIT_ISSUE_INVALID":
       case "BENEFIT_ISSUE_UNSUPPORTED":
         return "Эту акцию нельзя выдать из вкладки «Все акции».";
       default:
-        return "Не удалось обновить выгоды.";
+        return "Не удалось обновить промокоды.";
     }
   }
 
@@ -6008,7 +6008,7 @@
       onClose: closeClientBenefitsOverlay,
       onBack: () => {
         state.clientBenefitsModal.screen = "main";
-        state.clientBenefitsModal.title = "Выгоды";
+        state.clientBenefitsModal.title = "Промокоды";
         state.clientBenefitsModal.payload = null;
         if (!restoreClientBenefitsMainView()) {
           renderClientBenefitsOverlay();
@@ -6266,7 +6266,7 @@
       onClose: closeClientBenefitsOverlay,
       onBack: () => {
         state.clientBenefitsModal.screen = "main";
-        state.clientBenefitsModal.title = "Выгоды";
+        state.clientBenefitsModal.title = "Промокоды";
         state.clientBenefitsModal.payload = null;
         renderClientBenefitsOverlay();
       },
@@ -6748,7 +6748,7 @@
     header.className = "shop-profile-discount-header";
     const title = document.createElement("div");
     title.className = "shop-profile-discount-title";
-    title.textContent = String(item?.title || "Выгода");
+    title.textContent = String(item?.title || "Промокод");
     header.appendChild(title);
     const meta = document.createElement("div");
     meta.className = "shop-checkout-benefit-discount-meta";
@@ -7142,7 +7142,7 @@
       const { closeBtn } = getClientBenefitsOverlayElements();
       if (closeBtn) closeBtn.classList.remove("hidden");
       window.AdminBenefitsModal?.show({
-        title: "Выгоды",
+        title: "Промокоды",
         showBack: false,
         showModeToggle: true,
         mode: state.clientBenefitsModal.mode,
@@ -7182,7 +7182,7 @@
       if (state.clientBenefitsModal.loading) {
         const loading = document.createElement("div");
         loading.className = "shop-checkout-benefits-loading";
-        loading.textContent = "Загрузка выгод...";
+        loading.textContent = "Загрузка промокодов...";
         shell.appendChild(loading);
         return;
       }
@@ -7212,7 +7212,7 @@
         shell.appendChild(promosSection.section);
         const giftsSection = createClientBenefitsSection("Подарки", "Здесь появятся доступные подарки.", { horizontal: true });
         const progressSection = createClientBenefitsSection("Задания", "Здесь появится прогресс заданий.");
-        const completedSection = createClientBenefitsSection("Завершенные", "Здесь появятся завершенные выгоды.");
+        const completedSection = createClientBenefitsSection("Завершенные", "Здесь появятся завершенные промокоды.");
         shell.appendChild(giftsSection.section);
         shell.appendChild(progressSection.section);
         shell.appendChild(completedSection.section);
@@ -7229,7 +7229,7 @@
     const { backdrop, title, body } = getClientBenefitsOverlayElements();
     if (!backdrop || !title || !body) return;
     backdrop.classList.remove("hidden");
-    title.textContent = "Выгоды";
+    title.textContent = "Промокоды";
     setClientBenefitsModeToggleState(state.clientBenefitsModal.mode);
     body.innerHTML = "";
 
@@ -7245,7 +7245,7 @@
     if (state.clientBenefitsModal.loading) {
       const loading = document.createElement("div");
       loading.className = "shop-checkout-benefits-loading";
-      loading.textContent = "Загрузка выгод...";
+      loading.textContent = "Загрузка промокодов...";
       shell.appendChild(loading);
       return;
     }
@@ -7264,7 +7264,7 @@
     const promosSection = createClientBenefitsSection("Промокоды", "Для этого клиента доступных промокодов нет.");
     const giftsSection = createClientBenefitsSection("Подарки", "Здесь появятся доступные подарки.", { horizontal: true });
     const progressSection = createClientBenefitsSection("Задания", "Здесь появится прогресс заданий.");
-    const completedSection = createClientBenefitsSection("Завершенные", "Здесь появятся завершенные выгоды.");
+    const completedSection = createClientBenefitsSection("Завершенные", "Здесь появятся завершенные промокоды.");
 
     shell.appendChild(discountsSection.section);
     shell.appendChild(promosSection.section);
@@ -7357,7 +7357,7 @@
     }
     state.clientBenefitsModal.mode = nextMode;
     state.clientBenefitsModal.screen = "main";
-    state.clientBenefitsModal.title = "Выгоды";
+    state.clientBenefitsModal.title = "Промокоды";
     state.clientBenefitsModal.payload = null;
     state.clientBenefitsModal.data = null;
     state.clientBenefitsModal.loading = false;
@@ -7397,11 +7397,11 @@
       };
     }
     state.clientBenefitsModal.screen = "main";
-    state.clientBenefitsModal.title = "Выгоды";
+    state.clientBenefitsModal.title = "Промокоды";
     state.clientBenefitsModal.payload = null;
     state.clientBenefitsModal.error = "";
     state.clientBenefitsModal.busyActionKey = "";
-    openClientBenefitsMobilePage("Выгоды");
+    openClientBenefitsMobilePage("Промокоды");
     if (restoreClientBenefitsMainView()) {
       return;
     }
@@ -20033,7 +20033,7 @@
         <div class="discount-row-info">
           <div class="discount-row-title-wrap">
             <div class="discount-row-title">${escapeHtml(discount.title)}</div>
-            ${discount.hide_in_benefits ? '<span class="discount-row-badge">Скрыта в выгодах</span>' : ''}
+            ${discount.hide_in_benefits ? '<span class="discount-row-badge">Скрыта в разделе «Промокоды»</span>' : ''}
           </div>
           <div class="discount-row-meta">${metaBits.join(' • ')}</div>
         </div>
@@ -20158,8 +20158,8 @@
     const simpleVariant = normalizeSimpleVariant(elDeSimpleVariant?.value || 'percent');
     const isPromoSimple = mechanicType === 'simple_discount' && simpleVariant === 'promo_code';
     elDeHideInBenefitsHint.textContent = isPromoSimple
-      ? 'Промокод не показывается сразу и станет доступен клиенту только после ручного ввода на странице выгод.'
-      : 'Скидка не будет показана клиенту в выгодах. Автоматическая механика акции при этом сохраняется.';
+      ? 'Промокод не показывается сразу и станет доступен клиенту только после ручного ввода в разделе «Промокоды».'
+      : 'Скидка не будет показана клиенту в разделе «Промокоды». Автоматическая механика акции при этом сохраняется.';
   }
 
   function updateDiscountPromoUi() {
@@ -21499,7 +21499,7 @@
       </span>
     `);
 
-    const benefitsLabel = discount.hide_in_benefits ? 'Скрыта в выгодах' : 'Показывается в выгодах';
+    const benefitsLabel = discount.hide_in_benefits ? 'Скрыта в разделе «Промокоды»' : 'Показывается в разделе «Промокоды»';
     parts.push(`
       <span
         class="shop-checkout-benefit-badge shop-checkout-benefit-badge--icon shop-checkout-benefit-badge--accent"
@@ -21777,7 +21777,7 @@
       const isHiddenInBenefits = !!discount.hide_in_benefits;
       benefitsBadgeEl.classList.remove('shop-checkout-benefit-badge--neutral');
       benefitsBadgeEl.classList.add('shop-checkout-benefit-badge--accent');
-      const label = isHiddenInBenefits ? 'Скрыта в выгодах' : 'Показывается в выгодах';
+      const label = isHiddenInBenefits ? 'Скрыта в разделе «Промокоды»' : 'Показывается в разделе «Промокоды»';
       benefitsBadgeEl.setAttribute('title', label);
       benefitsBadgeEl.setAttribute('aria-label', label);
     }
@@ -24819,15 +24819,15 @@
       }
       if (state.subscriptionPlanDraft !== draft || draft.subscription_mode!=='lunch') return;
       select.replaceChildren(new Option(data.menus.length ? 'Выберите меню' : 'Сначала создайте меню', ''));
-      const active = data.menus.find(menu => menu.active);
-      if (active) select.add(new Option('По расписанию календаря', 'active'));
+      const active = data.menus.find(menu => menu.active && !menu.end && menu.weekdays.length===7);
+      select.add(new Option(active?'По расписанию календаря':'По расписанию · требуется основное меню', 'active'));
       for (const menu of data.menus) {
         const complete = menu.days.every(day => day.items.length);
         const option = new Option(menu.title + (complete ? ' · Закрепить' : ' · Не заполнено'), menu.id);
         option.disabled = !complete;
         select.add(option);
       }
-      select.value=String(draft.menu_id || (active?'active':''));
+      select.value=String(draft.menu_id || (data.menus.length?'active':''));
       if (select.selectedOptions[0]?.disabled) select.value='';
       const hint = () => {
         right$('#subscriptionMenuHint').textContent = !select.value ? 'Выберите действующее меню' : select.value==='active'
@@ -24911,6 +24911,36 @@
           <strong>${money(subscriptionDayTotal(1,day.items))}</strong>`;
   }
 
+  function mealCandidates(date) {
+    const weekday=(parseDateKey(date).getDay()+6)%7;
+    const available=mealSession.data.menus.filter(m=>m.active && m.start<=date && (!m.end || m.end>=date) && m.weekdays.includes(weekday));
+    const temporary=available.filter(m=>m.end);
+    return temporary.length ? temporary : available;
+  }
+
+  function scheduledMeal(date) {
+    const menus=mealCandidates(date);
+    if (menus.length<2) return menus[0];
+    const signature=menus.map(m=>m.id).sort((a,b)=>a-b).join(',');
+    return menus.find(m=>m.wins?.[date]===signature);
+  }
+
+  const mealAssignmentCache=new WeakMap();
+  function mealAssignments() {
+    const cached=mealAssignmentCache.get(mealSession.data);
+    if (cached) return cached;
+    const rows=[];
+    for (const menu of mealSession.data.menus) {
+      if (!menu.active || !menu.end) continue;
+      for (const date of Object.keys(menu.wins || {})) {
+        const ids=mealCandidates(date).map(m=>m.id);
+        if (ids.length>1 && scheduledMeal(date)===menu) rows.push({date,ids,selected:menu.id});
+      }
+    }
+    mealAssignmentCache.set(mealSession.data,rows);
+    return rows;
+  }
+
   function renderMealCalendar() {
     const {month,expanded,data} = mealSession;
     const today = mealToday();
@@ -24928,7 +24958,7 @@
     for(let n=1;n<=count;n++){
       const date = new Date(year,m,n);
       const key = toDateKey(date);
-      const menu = data.menus.find(entry=>entry.active && entry.start<=key && (!entry.end || key<=entry.end));
+      const menu = scheduledMeal(key);
       const index = menu ? mealIndex(menu,date) : -1;
       const day = index>=0 ? menu.dayOverrides?.[key] || menu.days[index] : null;
       cells.push(`<button type="button" class="date-cell ${key===today?'is-today':''}"
@@ -24942,18 +24972,84 @@
     if (!expanded) calendar.scrollLeft = current ? current.offsetLeft - calendar.clientWidth/2 + current.offsetWidth/2 : 0;
   }
 
-  function renderMealOverview() {
+  const mealFilters={query:'',sort:'default'};
+  const journalFilters={};
+  const tableFilter=$('#subscriptionTableFilter');
+  tableFilter?.addEventListener('click',()=>{
+    const journal=state.currentView==='subscription-history';
+    const filters=journal?journalFilters:mealFilters;
+    const panel=document.createElement('div');
+    panel.className='meal-allocation';
+    function field(key,title,options) {
+      const label=document.createElement('label');
+      label.className='subscription-inline-reward-field';
+      label.textContent=title;
+      const input=document.createElement(options?'select':'input');
+      input.className='control';
+      input.name=key;
+      if (options) {
+        input.add(new Option('Все',''));
+        for (const option of options) if (option) input.add(new Option(option,option));
+      } else input.type='date';
+      input.value=filters[key] || '';
+      label.append(input);
+      panel.append(label);
+    }
+    if (journal) {
+      field('from','С даты');
+      field('to','По дату');
+      field('event','Событие',new Set(state.subscriptionHistory.map(row=>row.event_type?row.status:'Подписка оформлена')));
+      field('plan','Подписка',new Set(state.subscriptionHistory.map(row=>row.plan_title)));
+      field('source','Источник',new Set(state.subscriptionHistory.map(subscriptionEventSource)));
+    } else {
+      field('period','Период',['Бессрочно','Временное']);
+      field('status','Статус',['Основное','Действует','Запланировано','Завершено','Выключено','Не заполнено']);
+      field('weekday','День недели',mealWeek);
+    }
+    const apply=reset=>{
+      for (const input of $$('[name]',panel)) filters[input.name]=reset?'':input.value;
+      if (journal) renderSubscriptionHistory();
+      else if (mealSession?.data) renderMealTable();
+    };
+    window.AppModal.open({title:'Фильтры',content:panel,saveText:'Применить',secondarySaveText:'Сбросить',
+      onSave:()=>apply(false),onSecondarySave:()=>apply(true)});
+  });
+
+  function renderMealTable() {
     const today = mealToday();
     const list = $('#mealMenusList');
-    list.innerHTML = mealSession.data.menus.map(menu=>{
-      const status = !menu.active?'Выключено':menu.start>today?'Запланировано':menu.end && menu.end<today?'Завершено':'Действует';
-      return `<button type="button" class="order-row subscription-info-list-item ${activeMealTab()?.id===menu.id?'is-active':''}" data-menu="${menu.id}">
-        ${menu.photo_square?`<img class="meal-cover-thumb" src="${escapeHtml(menu.photo_square)}" alt="">`:'<i class="fas fa-utensils meal-cover-thumb"></i>'}
-        <span class="meal-summary"><strong>${escapeHtml(menu.title)}</strong>
-        <small>${menu.end || menu.start>today ? formatDiscountPeriodSummary(menu.start,menu.end) : 'Бессрочно'} · ${menu.weekdays.map(i=>mealWeek[i]).join(', ')}</small>
-        <small>${menu.mode==='month'?'По числам месяца':'Цикл'} · Заполнено ${menu.days.filter(day=>day.items.length).length}/${menu.days.length}</small></span>
-        <span class="meal-status" data-enabled="${menu.active && menu.start<=today && (!menu.end || menu.end>=today)}">${status}</span></button>`;
-    }).join('') || '<div class="empty-hint">Пока нет меню. Нажмите «+» для создания.</div>';
+    const assignments=mealAssignments();
+    const tab=activeMealTab();
+    const menus=mealSession.data.menus.slice();
+    if (mealFilters.sort==='name') menus.sort((a,b)=>a.title.localeCompare(b.title,'ru'));
+    if (mealFilters.sort==='start') menus.sort((a,b)=>b.start.localeCompare(a.start));
+    if (mealFilters.sort==='active') menus.sort((a,b)=>Number(b.active)-Number(a.active));
+    const rows=menus.map(menu=>{
+      if (mealFilters.query && !menu.title.toLowerCase().includes(mealFilters.query.toLowerCase())) return '';
+      if (mealFilters.period && (menu.end?'Временное':'Бессрочно')!==mealFilters.period) return '';
+      if (mealFilters.weekday && !menu.weekdays.includes(mealWeek.indexOf(mealFilters.weekday))) return '';
+      const filled=menu.days.filter(day=>day.items.length).length;
+      const status=filled<menu.days.length?'Не заполнено':!menu.active?'Выключено':menu.start>today?'Запланировано':
+        !menu.end?'Основное':menu.end<today?'Завершено':'Действует';
+      if (mealFilters.status && mealFilters.status!==status) return '';
+      const count=assignments.filter(row=>row.ids.includes(menu.id)).length;
+      const enabled=menu.active && menu.start<=today && (!menu.end || today<=menu.end);
+      return `<tr tabindex="0" data-menu="${menu.id}" class="${enabled?'is-running':''} ${(tab?.menuId || tab?.id)===menu.id?'is-active':''}">
+        <td>${menu.photo_square?`<img class="meal-cover-thumb" src="${escapeHtml(menu.photo_square)}" alt="">`:'<i class="fas fa-utensils meal-cover-thumb"></i>'}</td>
+        <td><strong>${escapeHtml(menu.title)}</strong><br><small>${menu.mode==='month'?'По числам месяца':'Цикл · '+menu.days.length+' дн.'}</small></td>
+        <td>${menu.end ? formatDiscountPeriodSummary(menu.start,menu.end) : 'Бессрочно'}</td>
+        <td>${menu.weekdays.length===7?'Ежедневно':menu.weekdays.map(i=>mealWeek[i]).join(', ')}</td>
+        <td>${filled}/${menu.days.length}</td>
+        <td>${count?`<button type="button" class="btn" data-allocate="${menu.id}" title="Изменить распределение">${count} дн. ⇄</button>`:'—'}</td>
+        <td>${status}</td><td><label class="switch"><input type="checkbox" class="switch-input" aria-label="${escapeHtml(menu.title)}" ${menu.active?'checked':''}><span class="switch-ui"></span></label></td></tr>`;
+    }).join('');
+    list.innerHTML=rows?`<table class="settings-print-api-table"><thead><tr><th>Превью</th><th>Название</th><th>Период</th><th>Дни</th><th>Состав</th><th>Распределение</th><th>Статус</th><th>Вкл</th></tr></thead><tbody>${rows}</tbody></table>`
+      : menus.length?'<div class="empty-hint">Нет совпадений</div>':'<div class="empty-hint">Пока нет меню. Нажмите «+» для создания.</div>';
+  }
+
+  function renderMealOverview() {
+    renderMealTable();
+    renderMealAllocationButton();
     renderMealCalendar();
     clearTimeout(mealSession.timer);
     const localTime = formatImportantScheduleLocal(new Date(),mealSession.data.timezone);
@@ -24973,8 +25069,10 @@
     renderMealCalendar();
   });
   mealCenter?.addEventListener('click',event=>{
-    const btn = event.target.closest('button');
+    if (event.target.closest('.switch')) return;
+    const btn = event.target.closest('button,tr[data-menu]');
     if (!btn || !mealSession?.data) return;
+    if (btn.dataset.allocate) return editMealAssignments(Number(btn.dataset.allocate));
     if (btn.id==='mealExpand') {
       mealSession.expanded = !mealSession.expanded;
       renderMealCalendar();
@@ -24983,6 +25081,42 @@
       if (menu) openMealTab(menu,btn.dataset.date);
     }
   });
+
+  $('#mealMenusList')?.addEventListener('keydown',event=>{
+    if (event.target.matches('tr') && ['Enter',' '].includes(event.key)) {
+      event.preventDefault();
+      event.target.click();
+    }
+  });
+
+  $('#mealMenusList')?.addEventListener('change',async event=>{
+    const field=event.target;
+    const id=Number(field.closest('tr').dataset.menu);
+    const active=field.checked;
+    field.checked=!active;
+    field.disabled=true;
+    try {
+      if (!await saveMealChanges({toggle:{id,active}})) return;
+      renderMealOverview();
+    } catch (error) { alert(error.message); }
+    finally { field.disabled=false; }
+  });
+
+  function renderMealAllocationButton() {
+    const tab=activeMealTab(), button=right$('#mealAllocate');
+    if (!button) return;
+    const rows=tab?.draft?.id && !tab.date && mealSession?.data ? mealAssignments().filter(r=>r.ids.includes(tab.id)) : [];
+    button.hidden=!rows.length;
+    button.textContent=`Распределение · выбрано ${rows.filter(r=>r.selected===tab?.id).length} из ${rows.length} дн. ⇄`;
+    button.onclick=()=>editMealAssignments(tab.id);
+  }
+
+  async function editMealAssignments(id) {
+    try {
+      const rows=mealAssignments().filter(row=>row.ids.includes(id));
+      if (rows.length && await saveMealChanges({},rows)) renderMealOverview();
+    } catch (error) { alert(error.message); }
+  }
 
   function renderMealCover(node,menu) {
     const key = node.dataset.cover;
@@ -25073,7 +25207,8 @@
     right$('#mealDelete').classList.toggle('hidden',!!tab.date);
     right$('#mealSave').textContent = 'Сохранить';
     if (tab.date) {
-      details.innerHTML = `<strong>${escapeHtml(tab.menuTitle)}</strong><small>${tab.title} · День ${tab.cycleIndex+1} цикла</small>`;
+      const candidates=mealCandidates(tab.date);
+      details.innerHTML = `${candidates.length>1?`<div class="meal-choices">${mealChoiceTabs(candidates,tab.menuId)}</div>`:''}<strong>${escapeHtml(tab.menuTitle)}</strong><small>${tab.title} · День ${tab.cycleIndex+1} цикла</small>`;
     } else {
       $$('[data-cover]',mealForm).forEach(node=>renderMealCover(node,menu));
       const fields = mealForm.elements;
@@ -25093,14 +25228,21 @@
         if (mealPeriodContext) closeDiscountPeriodPopover();
         tab.validity = event.detail.value;
         period.hidden = tab.validity==='unlimited';
-        if (period.hidden) fields.enabled.checked = menu.active = true;
+        if (period.hidden) {
+          menu.weekdays=[0,1,2,3,4,5,6];
+          $$('input[name=weekday]',mealForm).forEach(field=>field.checked=true);
+        }
+        $('#mealWeek',mealForm).inert=period.hidden;
       });
       const mode = $('#mealMode',mealForm);
       mode.innerHTML = createCustomSelect([{value:'cycle',label:'По выбранным дням недели'},{value:'month',label:'С первого числа каждого месяца'}],menu.mode,'banner-editor-select');
       initCustomSelects(mode);
       $('.custom-select',mode).addEventListener('cs-change',event=>{tab.draft.mode=event.detail.value;});
+      if (period.hidden) menu.weekdays=[0,1,2,3,4,5,6];
+      $('#mealWeek',mealForm).inert=period.hidden;
       $('#mealWeek',mealForm).innerHTML = mealWeek.map((name,i)=>`<label class="weekday-checkbox"><input type="checkbox" name="weekday" value="${i}" ${menu.weekdays.includes(i)?'checked':''}><span>${name}</span></label>`).join('');
     }
+    renderMealAllocationButton();
     renderMealDays(tab);
     mealForm.scrollTop = 0;
     resetTwoStepButton(right$('#mealDelete'));
@@ -25110,6 +25252,21 @@
       if (activeMealTab()===tab) $('#mealDays',mealForm).children[tab.index]?.scrollIntoView({block:'nearest'});
     });
   }
+
+  right$('#mealDateDetails')?.addEventListener('click',event=>{
+    const tab=activeMealTab();
+    const id=Number(event.target.closest('[data-pick]')?.dataset.pick);
+    if (!tab?.date || tab.busy || !id || tab.menuId===id) return;
+    if (tab.scheduleRevision!==mealSession.data.revision) return alert('Расписание изменилось. Откройте дату заново.');
+    const menu=mealCandidates(tab.date).find(m=>m.id===id);
+    const cycleIndex=mealIndex(menu,parseDateKey(tab.date));
+    const override=menu.dayOverrides?.[tab.date];
+    tab.edits ||= new Map();
+    tab.edits.set(tab.menuId,tab.draft);
+    Object.assign(tab,{menuId:id,menuTitle:menu.title,cycleIndex,originalRevision:menu.revision,dayRevision:override?.revision,
+      draft:tab.edits.get(id) || {days:[structuredClone(override || menu.days[cycleIndex])]}});
+    showMealTab(tab);
+  });
 
   async function openMealTab(menu,date) {
     if (!mealSession?.data && mealSession?.loading) {
@@ -25124,6 +25281,8 @@
       onActivate:()=>{
         const tab = activeMealTab();
         if (!tab.draft && date) {
+          tab.scheduledId=menu.id;
+          tab.scheduleRevision=mealSession.data.revision;
           const cycleIndex = mealIndex(menu,parseDateKey(date));
           const override = menu.dayOverrides?.[date];
           Object.assign(tab,{date,cycleIndex,menuId:menu.id,menuTitle:menu.title,index:0,
@@ -25220,15 +25379,110 @@
     catch (error) {closeSubscriptionItemPicker();alert(error.message);}
   });
 
-  async function saveMealChanges(changes) {
+  function mealChoiceTabs(menus,selected) {
+    return menus.map(menu=>`<button type="button" class="btn" data-pick="${menu.id}" aria-pressed="${menu.id===selected}">${escapeHtml(menu.title)}</button>`).join('');
+  }
+
+  function chooseMealDates(rows,menu) {
+    const menus=new Map(mealSession.data.menus.map(m=>[m.id,m]));
+    if (menu) menus.set(menu.id || 0,{...menu,id:menu.id || 0});
+    const options=[...new Set(rows.flatMap(r=>r.ids))].map(id=>menus.get(id));
+    const duplicates=new Set(options.filter((m,i)=>options.some((other,j)=>i!==j && other.title===m.title)).map(m=>m.title));
+    for (const [i,m] of options.entries()) {
+      if (!duplicates.has(m.title)) continue;
+      options[i]={...m,title:`${m.title} (${i+1})`};
+      menus.set(m.id,options[i]);
+    }
+    const content=document.createElement('div');
+    content.className='meal-allocation';
+    rows.sort((a,b)=>a.date.localeCompare(b.date));
+    const selected=new Map(rows.filter(r=>r.selected!=null).map(r=>[r.date,r.selected]));
+    content.innerHTML=`<div>Выберите одно меню на каждую дату пересечения.</div>
+      ${options.map(m=>`<div class="banner-event-person">${m.photo_square?`<img class="meal-cover-thumb" src="${escapeHtml(m.photo_square)}" alt="">`:''}
+        <div><strong>${escapeHtml(m.title)}</strong><br><small>${formatDiscountPeriodSummary(m.start,m.end)} · ${m.weekdays.map(i=>mealWeek[i]).join(', ')}</small></div></div>`).join('')}
+      <div class="meal-bulk"><strong>Быстрое распределение</strong>
+        <div class="meal-choices">${['Все даты',...mealWeek].map((name,i)=>`<button type="button" class="btn" data-week="${i-1}" aria-pressed="${i===0}">${name}</button>`).join('')}</div>
+        <div class="meal-choices">${mealChoiceTabs(options)}</div>
+        <strong data-progress></strong>
+      </div>
+      ${rows.map(row=>{
+        const date=parseDateKey(row.date);
+        row.week=(date.getDay()+6)%7;
+        return `<div class="meal-allocation-row" data-day="${row.date}"><b>${date.toLocaleDateString('ru-RU')} · ${mealWeek[row.week]}</b>
+          <div class="meal-choices">${mealChoiceTabs(row.ids.map(id=>menus.get(id)),row.selected)}</div></div>`;
+      }).join('')}`;
+    const elements=$$('[data-day]',content);
+    let week=-1;
+    const progress=()=>{
+      $('[data-progress]',content).textContent=`Распределено ${selected.size} из ${rows.length}`;
+      $('#appModalSaveBtn').disabled=selected.size!==rows.length;
+    };
+    content.onclick=event=>{
+      const button=event.target.closest('button');
+      if (!button) return;
+      if (button.hasAttribute('data-week')) {
+        week=Number(button.dataset.week);
+        $$('[data-week]',content).forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
+        return;
+      }
+      const date=button.closest('[data-day]')?.dataset.day, id=Number(button.dataset.pick);
+      rows.forEach((row,i)=>{
+        if (date ? date!==row.date : week!==-1 && week!==row.week) return;
+        if (!row.ids.includes(id) || selected.get(row.date)===id) return;
+        selected.set(row.date,id);
+        $$('[data-pick]',elements[i]).forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.pick)===id)));
+      });
+      progress();
+    };
+    return new Promise(resolve=>{
+      window.AppModal.open({title:'Распределение меню',content,saveText:'Сохранить распределение',cancelText:'Отмена',
+        onSave:()=>{
+          if (selected.size!==rows.length) return false;
+          resolve(Object.fromEntries(selected));
+        },onClose:()=>resolve(null)});
+      progress();
+    });
+  }
+
+  async function saveMealChanges(changes,rows) {
     const session = mealSession;
     if (session.store!==mealStore()) throw new Error('Магазин изменился. Откройте раздел заново.');
     if (session.saving) throw new Error('Дождитесь сохранения расписания');
     session.saving = true;
     try {
-      const {data} = await apiJson(scheduleUrl,{method:'PUT',body:{revision:session.data.revision,...changes}});
+      const {revision,menus}=session.data;
+      const menu=changes.toggle ? {...menus.find(m=>m.id===changes.toggle.id),active:changes.toggle.active} : changes.menu;
+      const previous=menu?.active && !menu.end && menus.find(m=>m.active && !m.end && m.id!==menu.id);
+      if (previous) {
+        if (!await window.AppModal.confirm({title:'Смена основного меню',message:`Заменить «${previous.title}» на «${menu.title}»? Временные меню сохранятся.`,saveText:'Сменить меню',cancelText:'Отмена'})) return;
+        changes.replaceId=previous.id;
+      }
+      const submit=()=>{
+        if (session!==mealSession || session.store!==mealStore()) throw new Error('Магазин изменился');
+        return apiJson(scheduleUrl,{method:'PUT',body:{revision,...changes}});
+      };
+      let response=rows ? {conflicts:rows} : await submit();
+      if (response.conflicts) {
+        if (session!==mealSession || session.store!==mealStore()) return;
+        const choices=await chooseMealDates(response.conflicts,menu);
+        if (!choices) return;
+        changes.choices={...changes.choices,...choices};
+        response=await submit();
+      }
+      const {data}=response;
+      if (!data) throw new Error('Проверьте распределение меню');
       if (session!==mealSession) return;
       storeMealSchedule(session,data);
+      if (changes.toggle || changes.replaceId) {
+        for (const tab of tabsState.tabs.filter(t=>t.type==='subscription-menu' && t.draft && !t.date)) {
+          const before=menus.find(m=>m.id===tab.id);
+          const after=data.menus.find(m=>m.id===tab.id);
+          if (!before || !after || before.active===after.active || tab.originalRevision!==before.revision) continue;
+          tab.draft.active=after.active;
+          tab.originalRevision=after.revision;
+          if (activeMealTab()===tab) mealForm.elements.enabled.checked=after.active;
+        }
+      }
       return data;
     } catch (error) {
       if (error.status===409) session.pending = true;
@@ -25245,20 +25499,27 @@
     if (tab.date) {
       if (remove) return;
       const current = mealSession.data.menus.find(entry=>entry.id===tab.menuId);
-      if (!current || current.revision!==tab.originalRevision || current.dayOverrides?.[tab.date]?.revision!==tab.dayRevision) {
+      if (scheduledMeal(tab.date)?.id!==tab.scheduledId || !current || current.revision!==tab.originalRevision || current.dayOverrides?.[tab.date]?.revision!==tab.dayRevision) {
         return alert('Меню или обед на эту дату изменён. Закройте вкладку и откройте дату заново.');
       }
       const items = tab.draft.days[0].items;
       if (!items.length) return alert('Добавьте хотя бы одно блюдо.');
       setMealBusy(tab,true);
       try {
-        const data = await saveMealChanges({dayChange:{menuId:tab.menuId,date:tab.date,items}});
+        const switched=tab.scheduledId!==tab.menuId;
+        const changes=switched ? {choices:{[tab.date]:tab.menuId}} : {};
+        const source=current.dayOverrides?.[tab.date] || current.days[tab.cycleIndex];
+        if (!switched || JSON.stringify(items)!==JSON.stringify(source.items)) changes.dayChange={menuId:tab.menuId,date:tab.date,items};
+        const data = await saveMealChanges(changes);
         if (!data) return;
         const saved = data.menus.find(entry=>entry.id===tab.menuId);
-        const day = saved.dayOverrides[tab.date];
-        tab.dayRevision = day.revision;
+        const day = saved.dayOverrides?.[tab.date] || saved.days[tab.cycleIndex];
+        tab.scheduledId=tab.menuId;
+        tab.scheduleRevision=data.revision;
+        if (switched && state.currentView==='subscription-menus') renderMealOverview();
+        tab.dayRevision = saved.dayOverrides?.[tab.date]?.revision;
         const cell = $('#mealCalendar [data-date="'+tab.date+'"]',mealCenter);
-        if (cell && state.currentView==='subscription-menus') {
+        if (!switched && cell && state.currentView==='subscription-menus') {
           const heading = $('b',cell);
           cell.replaceChildren(heading);
           cell.insertAdjacentHTML('beforeend',mealDaySummary(day,saved,tab.cycleIndex));
@@ -25279,11 +25540,13 @@
     if (mealPeriodContext) closeDiscountPeriodPopover();
     const menu = {...tab.draft};
     delete menu.dayOverrides;
+    delete menu.wins;
     if (!remove && tab.validity==='unlimited') {
       const today = mealToday();
       // Keep the cycle anchor when editing an existing open-ended menu.
       menu.start = savedMenu && !savedMenu.end && savedMenu.start<=today ? savedMenu.start : today;
       menu.end = null;
+      menu.weekdays=[0,1,2,3,4,5,6];
     } else if (!remove && !menu.end && !(savedMenu && !savedMenu.end && savedMenu.start===menu.start && menu.start>mealToday())) {
       return alert('Выберите дату окончания периода или режим «Бессрочно».');
     }
@@ -25300,6 +25563,7 @@
         tab.draft.id = saved.id;
         tab.draft.start = saved.start;
         tab.draft.end = saved.end;
+        tab.draft.weekdays=saved.weekdays.slice();
         if (activeMealTab()===tab) renderMealPeriod(tab.draft);
         tab.originalRevision = saved.revision;
         tab.id = saved.id;
@@ -25552,7 +25816,7 @@
   }
 
   const subscriptionEvents={
-    page_opened:'Открыта страница подписок',plan_viewed:'Просмотр плана',configuration_started:'Начата настройка',
+    page_opened:'Открыта страница подписок',personal_opened:'Открыты «Мои подписки»',plan_viewed:'Просмотр плана',configuration_started:'Начата настройка',
     checkout_started:'Переход к оформлению',subscription_created:'Подписка оформлена',subscription_paid:'Подписка оплачена',
     plan_created:'План создан',plan_updated:'План изменён',plan_status_changed:'Изменён статус плана',
     menu_updated:'Меню изменено',menu_deleted:'Меню удалено',intervals_updated:'Изменены интервалы',
@@ -25560,20 +25824,33 @@
     delivery_status_changed:'Изменён этап доставки',payment_failed:'Ошибка оплаты',payment_reopened:'Повторное открытие оплаты',delivery_reopened:'Доставка возобновлена',item_replaced:'Замена товара',delivery_rescheduled:'Перенос доставки',subscription_paused:'Подписка приостановлена',
     subscription_resumed:'Подписка возобновлена',subscription_cancelled:'Подписка отменена',subscription_completed:'Подписка завершена'
   };
+  function journalEntries(events) {
+    return events.data.map(event=>({...event,id:-Number(event.id),
+      status:subscriptionEvents[event.event_type] || event.event_type,plan_title:event.title,
+      customer_name:event.source==='admin'?'Сотрудник '+(event.employee_id || ''):event.customer_name || 'Гость'}));
+  }
   async function loadSubscriptionHistory(force = false,before=null) {
     if (state.subscriptionHistoryLoading) return;
     if (state.subscriptionHistoryLoaded && !force) return;
     state.subscriptionHistoryLoading = true;
+    if (!state.subscriptionHistory.length) {
+      elSubscriptionHistoryEmptyHint.textContent='Загрузка событий…';
+      elSubscriptionHistoryEmptyHint.classList.remove('hidden');
+    }
     clearTimeout(state.journalRetry);
     const store=mealStore();
     try {
-      const cache=window.AdminPersistentCache.scope({domain:'marketing:subscription-events',version:1});
+      const cache=window.AdminPersistentCache.scope({domain:'marketing:subscription-events',version:2});
       const key='events:'+ (before || 'latest');
       const saved=await cache.getEntry(key,{allowStale:true}).catch(error=>console.error('Journal cache',error));
       if (store!==mealStore()) return;
       const query=new URLSearchParams();
       if (before) query.set('before',before);
       if (saved) query.set('latest',saved.data.data[0]?.id || 0);
+      if (!before && !state.subscriptionHistory.length && saved?.data.data.length) {
+        state.subscriptionHistory=journalEntries(saved.data);
+        renderSubscriptionHistory();
+      }
       const [history,response]=await Promise.all([
         before ? null : apiJson('/api/admin/subscriptions/history'),
         apiJson('/api/admin/subscriptions/history/events?'+query)
@@ -25581,10 +25858,11 @@
       const events=response.unchanged?saved.data:response;
       if (!response.unchanged) void cache.set(key,events).catch(error=>console.error('Journal cache',error));
       if (store!==mealStore()) return;
-      const entries=events.data.map(event=>({...event,id:-Number(event.id),
-        status:subscriptionEvents[event.event_type] || event.event_type,plan_title:event.title,
-        customer_name:event.source==='admin'?'Сотрудник '+(event.employee_id || ''):event.customer_name || 'Гость'}));
-      state.subscriptionHistory=[...(before?state.subscriptionHistory:history.data),...entries];
+      const entries=journalEntries(events);
+      const previous=before?state.subscriptionHistory:history.data;
+      // The subscription row already opens full details for the creation event.
+      const subscriptions=new Set(previous.filter(row=>!row.event_type).map(row=>row.id));
+      state.subscriptionHistory=[...previous,...entries.filter(row=>row.event_type!=='subscription_created' || !subscriptions.has(Number(row.subscription_id)))];
       state.journalBefore=events.more?events.data.at(-1).id:null;
       state.subscriptionHistoryLoaded = true;
     } catch (error) {
@@ -25647,9 +25925,23 @@
     }
   }
 
+  function subscriptionEventSource(item) {
+    const details=typeof item.details_json==='string'?JSON.parse(item.details_json):item.details_json;
+    const origin={banner:'Баннер',profile:'Профиль',catalog:'Витрина',notification:'Уведомление'}[details?.origin];
+    return origin || (item.source==='admin'?'Админка':item.source==='system'?'Система':'Витрина');
+  }
+
   function filteredSubscriptionHistory() {
     const query = String(state.subscriptionSearchQuery || '').trim().toLowerCase();
+    const f=journalFilters;
     const rows = state.subscriptionHistory.filter((item) => {
+      if (f.from || f.to) {
+        const date=toDateKey(new Date(item.created_at));
+        if ((f.from && date<f.from) || (f.to && date>f.to)) return false;
+      }
+      if (f.event && f.event!==(item.event_type?item.status:'Подписка оформлена')) return false;
+      if (f.source && f.source!==subscriptionEventSource(item)) return false;
+      if (f.plan && f.plan!==item.plan_title) return false;
       if (!query) return true;
       return [
         item.id,
@@ -25657,6 +25949,7 @@
         item.customer_name,
         item.customer_phone,
         item.plan_title,
+        subscriptionEventSource(item),
         item.event_type ? '' : 'Подписка оформлена',
         subscriptionProgressText(item),
       ].some((value) => String(value || '').toLowerCase().includes(query));
@@ -25689,35 +25982,26 @@
     }
     more.classList.toggle('hidden',!state.journalBefore);
     if (!rows.length) {
-      if (elSubscriptionHistoryEmptyHint) elSubscriptionHistoryEmptyHint.classList.remove('hidden');
+      elSubscriptionHistoryEmptyHint.textContent=state.subscriptionHistoryLoading?'Загрузка событий…':
+        !state.subscriptionHistoryLoaded?'Не удалось загрузить журнал':state.subscriptionSearchQuery?'Нет совпадений':'Пока нет событий.';
+      elSubscriptionHistoryEmptyHint.classList.remove('hidden');
       return;
     }
     if (elSubscriptionHistoryEmptyHint) elSubscriptionHistoryEmptyHint.classList.add('hidden');
-    rows.forEach((item) => {
-      const row = document.createElement('div');
-      const tabKey = buildTabKey('subscription-history', item.id);
-      row.className = `order-row ${tabsState.activeKey === tabKey ? 'is-active' : ''}`;
-      row.setAttribute('role', 'button');
-      row.setAttribute('tabindex', '0');
-      row.innerHTML = item.event_type ? `
-        <div class="order-left">${escapeHtml(new Date(item.created_at).toLocaleString('ru-RU'))}</div>
-        <div class="order-mid"><strong>${escapeHtml(item.status)}</strong>
-        <div>${escapeHtml(item.customer_name)}</div><div>${escapeHtml(item.plan_title || '')}</div></div>
-        <div class="order-actions"><span class="pill">${item.source==='admin'?'Админка':'Витрина'}</span></div>` : `
-        <div class="order-left">
-          <div>${escapeHtml(new Date(item.created_at).toLocaleString('ru-RU'))}</div>
-          <span>Подписка оформлена · №${Number(item.id)}</span>
-        </div>
-        <div class="order-mid">
-          <strong class="customer-name-with-photo">${window.SharedOrderPanel.buildCustomerPhotoHtml(item.customer_photo)}${escapeHtml(item.customer_name || 'Клиент')}</strong>
-          <div><i class="fas fa-phone"></i> ${escapeHtml(item.customer_phone || '')}</div>
-          <div>${escapeHtml(item.plan_title || 'Подписка')}</div>
-          <div>${escapeHtml(subscriptionProgressText(item))}</div>
-        </div>
-        <div class="order-actions">
-          <span class="pill">${escapeHtml(subscriptionStatusText(item.status))}</span>
-        </div>
-      `;
+    elSubscriptionHistoryList.innerHTML='<table class="settings-print-api-table"><thead><tr><th>Клиент</th><th>Событие</th><th>Подписка</th><th>Источник</th><th>Время</th></tr></thead><tbody></tbody></table>';
+    const body=$('tbody',elSubscriptionHistoryList);
+    rows.forEach(item=>{
+      const row=document.createElement('tr');
+      row.classList.toggle('is-active',tabsState.activeKey===buildTabKey('subscription-history',item.id));
+      row.tabIndex=0;
+      const photo=item.plan_settings?.photos?.[0] || item.plan_photo;
+      row.innerHTML=`<td><div class="banner-event-person"><span class="client-avatar banner-event-avatar">${item.customer_photo?`<img src="${escapeHtml(item.customer_photo)}" alt="">`:'<i class="fas fa-user"></i>'}</span>
+        <span>${escapeHtml(item.customer_name || 'Гость')}<br><span class="muted">${escapeHtml(item.customer_phone || '')}</span></span></div></td>
+        <td>${escapeHtml(item.event_type?item.status:'Подписка оформлена · №'+item.id)}
+        ${item.event_type?'':`<br><span class="muted">${escapeHtml(subscriptionStatusText(item.status))} · ${escapeHtml(subscriptionProgressText(item))}</span>`}</td>
+        <td><div class="banner-event-person">${photo?`<img class="meal-cover-thumb" src="${escapeHtml(photo)}" alt="">`:''}
+          <span>${escapeHtml(item.plan_title || '—')}${item.event_type?'':'<br>'+money(item.price_total)}</span></div></td>
+        <td>${escapeHtml(subscriptionEventSource(item))}</td><td>${escapeHtml(new Date(item.created_at).toLocaleString('ru-RU'))}</td>`;
       row.addEventListener('click', () => openSubscriptionHistoryTab(item.id));
       row.addEventListener('keydown', (event) => {
         if (event.key === 'Enter' || event.key === ' ') {
@@ -25725,7 +26009,7 @@
           openSubscriptionHistoryTab(item.id);
         }
       });
-      elSubscriptionHistoryList.appendChild(row);
+      body.appendChild(row);
     });
   }
 
@@ -25784,8 +26068,8 @@
       const special = plan.settings?.special_price;
       const ready = plan.settings?.subscription_mode === 'ready';
       const days = plan.settings?.day_count_mode !== 'customer_select' ? plan.delivery_count :
-        plan.settings.max_days ? plan.settings.min_days+'–'+plan.settings.max_days : 'На выбор';
-      const benefits = [special ? 'Спеццена' : subscriptionPlanDiscountBadge(plan),subscriptionPlanBonusBadge(plan)].filter(Boolean);
+        plan.settings.max_days ? plan.settings.min_days+'–'+plan.settings.max_days : 'от '+plan.settings.min_days;
+      const benefits = [special ? (plan.settings?.pricing_mode?'':'Спеццена') : subscriptionPlanDiscountBadge(plan),subscriptionPlanBonusBadge(plan)].filter(Boolean);
       row.className = `order-row subscription-plan-list-row ${tabsState.activeKey === tabKey ? 'is-active' : ''}`;
       row.setAttribute('role','button');
       row.tabIndex = 0;
@@ -25794,7 +26078,7 @@
         <strong>${escapeHtml(plan.title)} <small class="stage-count" title="Действующие подписки">${Number(plan.active_count||0)}</small></strong>
         <span>${escapeHtml(ready ? 'Готовая' : plan.settings?.subscription_mode === 'lunch' ? 'Обед дня' : 'Клиент выбирает сам')}</span>
         <span>${escapeHtml(String(days))}</span>
-        <span>${ready || special ? money(plan.price_total) : plan.settings?.subscription_mode==='lunch' ? 'По меню' : 'По составу'}</span>
+        <span>${plan.settings?.pricing_mode==='fixed_meal'?money(plan.settings.meal_price)+'/обед<br>':''}${ready || special ? (plan.settings?.day_count_mode==='customer_select'?'от ':'')+money(plan.price_total) : plan.settings?.subscription_mode==='lunch' ? 'По меню' : 'По составу'}</span>
         <span>${escapeHtml(benefits.join(' · ') || '—')}</span>
         <label class="switch subscription-plan-list-status" title="${plan.is_active ? 'Активна' : 'Неактивна'}">
           <input class="switch-input" type="checkbox" data-subscription-plan-status="${Number(plan.id || 0)}" ${plan.is_active ? 'checked' : ''} />
@@ -25842,11 +26126,14 @@
   function createSubscriptionPlanDraft(plan = null) {
     return {
       minDays: plan?.settings?.min_days ?? (plan ? 1 : 3),
-      maxDays: plan?.settings?.max_days ?? (plan?.settings?.day_count_mode==='customer_select' ? '' : 30),
+      maxDays:plan?.settings?.max_days ?? 30,
+      unlimitedDays:plan?.settings?.day_count_mode==='customer_select' && !plan.settings.max_days,
       limited: plan?.settings?.limit_items ?? (plan?.settings?.subscription_mode==='custom'),
       minItems: plan?.settings?.min_items ?? (plan?.item_selection_mode==='exact' ? plan.items_per_order : 1),
       photo_square: plan?.settings?.photos?.[0] || '',
       special_price: !!plan?.settings?.special_price,
+      pricing_mode:plan?.settings?.pricing_mode || (plan?.settings?.special_price?'fixed_plan':'menu'),
+      meal_price:plan?.settings?.meal_price ?? '',
       id: plan?.id || null,
       title: plan?.title || '',
       description: plan?.description || '',
@@ -25914,10 +26201,10 @@
     if (detail.event) {
       const e=detail.event;
       const info=typeof e.details_json==='string'?JSON.parse(e.details_json):e.details_json;
-      const labels={mode:'Тип плана',enabled:'Включено',menu:'Меню',menu_id:'Номер меню',date:'Дата',revision:'Версия',before:'До',after:'После'};
-      const fields=[['Время',new Date(e.created_at).toLocaleString('ru-RU')],['Источник',e.source==='admin'?'Админка':'Витрина'],
+      const labels={assigned_dates:'Распределено дат',banner_id:'Баннер',amount:'Сумма',days:'Обедов',mode:'Тип плана',enabled:'Включено',menu:'Меню',menu_id:'Номер меню',date:'Дата',revision:'Версия',before:'До',after:'После'};
+      const fields=[['Время',new Date(e.created_at).toLocaleString('ru-RU')],['Источник',subscriptionEventSource(e)],
         ['Участник',e.customer_name],['Телефон',e.customer_phone],['План',e.plan_title || e.plan_id],['Подписка',e.subscription_id],['Доставка',e.delivery_id],
-        ...Object.entries(info || {}).map(([key,val])=>[labels[key] || key,typeof val==='boolean'?(val?'Да':'Нет'):typeof val==='object'?JSON.stringify(val):val])];
+        ...Object.entries(info || {}).filter(([key])=>key!=='origin').map(([key,val])=>[labels[key] || key,typeof val==='boolean'?(val?'Да':'Нет'):typeof val==='object'?JSON.stringify(val):val])];
       subscriptionHistoryInfoContent.innerHTML='<h3>'+escapeHtml(e.status)+'</h3>'+fields.filter(([,v])=>v!=null).map(([label,v])=>'<p>'+escapeHtml(label)+' · '+escapeHtml(String(v))+'</p>').join('');
       return;
     }
@@ -26294,6 +26581,8 @@
 
 
   const planGallery = right$('#planGallery');
+  const mealPricingMode=right$('#mealPricingMode');
+  const mealPrice=right$('#mealPrice');
   const planSpecial = right$('#planSpecial');
   planGallery?.addEventListener('change',event=>{
     const file = event.target.files?.[0];
@@ -26304,10 +26593,13 @@
     const draft = state.subscriptionPlanDraft || createSubscriptionPlanDraft();
     renderMealCover(planGallery,draft);
     planSpecial.checked = draft.special_price;
+    mealPricingMode.value=draft.pricing_mode;
+    mealPrice.value=draft.meal_price;
     if (subscriptionPlanTitleInput) subscriptionPlanTitleInput.value = draft.title || '';
     if (subscriptionPlanDescriptionInput) subscriptionPlanDescriptionInput.value = draft.description || '';
     right$('#planMinDays').value=draft.minDays;
     right$('#planMaxDays').value=draft.maxDays;
+    right$('#planUnlimitedDays').checked=draft.unlimitedDays;
     right$('#planMinItems').value=draft.minItems;
     if (subscriptionPlanActiveSwitch) subscriptionPlanActiveSwitch.checked = draft.is_active !== false;
     if (subscriptionPlanDeliveryCountInput) subscriptionPlanDeliveryCountInput.value = String(draft.delivery_count || 1);
@@ -26335,17 +26627,28 @@
     const lunch = mode === 'lunch';
     right$('#subscriptionMenuField')?.classList.toggle('hidden', !lunch);
     right$('#planItemsRange').classList.toggle('hidden',mode!=='custom' || !subscriptionPlanExactItemsSwitch.checked);
-    right$('#planDaysRange').classList.toggle('hidden',mode!=='custom' || !subscriptionPlanCustomerSelectDaysSwitch.checked);
-    right$('#planSpecialField').classList.toggle('hidden',mode==='custom');
+    const flexible=mode!=='ready' && subscriptionPlanCustomerSelectDaysSwitch.checked;
+    right$('#planDaysRange').classList.toggle('hidden',!flexible);
+    const max=right$('#planMaxDays');
+    max.disabled=!flexible || right$('#planUnlimitedDays').checked;
+    max.closest('label').classList.toggle('hidden',max.disabled);
+    right$('#planMinDays').disabled=!flexible;
+    mealPricingMode.querySelector('[value="fixed_plan"]').disabled=flexible;
+    if (flexible && lunch && mealPricingMode.value==='fixed_plan') {
+      mealPricingMode.value='menu';
+      state.subscriptionPlanDraft.pricing_mode='menu';
+    }
+    right$('#planSpecialField').classList.toggle('hidden',mode!=='ready');
+    right$('#mealPricing').classList.toggle('hidden',!lunch);
     if (lunch) loadPlanMenuOptions(state.subscriptionPlanDraft);
     $$('[data-subscription-mode]', subscriptionPlanModeTabs || document).forEach((button) => {
       button.classList.toggle('is-active', button.dataset.subscriptionMode === mode);
     });
     subscriptionItemsSection.classList.toggle('hidden',mode!=='ready');
-    if (subscriptionDayCountModeField) subscriptionDayCountModeField.classList.toggle('hidden', mode !== 'custom');
+    if (subscriptionDayCountModeField) subscriptionDayCountModeField.classList.toggle('hidden', mode === 'ready');
     if (subscriptionPlanExactItemsField) subscriptionPlanExactItemsField.classList.toggle('hidden', mode !== 'custom');
     if (subscriptionPlanDeliveryCountField) {
-      const hideDaysInput = mode === 'custom' && subscriptionPlanCustomerSelectDaysSwitch?.checked === true;
+      const hideDaysInput = flexible;
       right$('#subscriptionPlanLimitsRow').classList.toggle('hidden',hideDaysInput);
     }
     syncPlanPricingFields();
@@ -26435,11 +26738,25 @@
     return items.reduce((sum, item) => sum + roundSubscriptionPrice(subscriptionItemOldPrice(item)) * Math.max(1, Number(item?.qty || 1)), 0);
   }
 
+  function updateMealPriceHint() {
+    const flexible=subscriptionPlanCustomerSelectDaysSwitch.checked;
+    const count=Number(flexible?right$('#planMinDays').value:subscriptionPlanDeliveryCountInput.value);
+    const perMeal=mealPricingMode.value==='fixed_meal';
+    const total=perMeal ? roundSubscriptionPrice(mealPrice.value)*count : Number(subscriptionPlanPriceTotalInput.value);
+    right$('#mealPriceHint').textContent=mealPricingMode.value==='menu' || !count || !total ? '' :
+      perMeal ? `${flexible?'Минимум · ':''}${count} × ${money(total/count)} = ${money(roundSubscriptionPrice(total))}` : `В среднем за обед · ${money(total/count)}`;
+  }
+
+  mealPricingMode?.addEventListener('change',syncPlanPricingFields);
   function syncPlanPricingFields() {
     const mode = state.subscriptionPlanDraft.subscription_mode;
-    const special = mode!=='custom' && planSpecial.checked;
+    const perMeal=mode==='lunch' && mealPricingMode.value==='fixed_meal';
+    mealPrice.disabled=!perMeal;
+    right$('#mealPriceField').classList.toggle('hidden',!perMeal);
+    if (mode==='lunch') updateMealPriceHint();
+    const special = mode==='lunch' ? mealPricingMode.value!=='menu' : mode==='ready' && planSpecial.checked;
     subscriptionPlanDiscountRewardValueInput.closest('label').classList.toggle('hidden',special);
-    subscriptionPlanPriceRow.classList.toggle('hidden',mode!=='ready' && !special);
+    subscriptionPlanPriceRow.classList.toggle('hidden',perMeal || (mode!=='ready' && !special));
     subscriptionPlanOldPriceTotalInput.closest('label').classList.toggle('hidden',mode!=='ready');
     subscriptionPlanPriceTotalInput.readOnly = !special;
     subscriptionPlanPriceTotalInput.closest('label').firstElementChild.textContent = special ? 'Спеццена' : 'Цена';
@@ -27801,20 +28118,22 @@
   async function saveSubscriptionPlan() {
     const draft = state.subscriptionPlanDraft;
     if (draft.uploading) return alert('Дождитесь загрузки фото');
-    const special = draft.subscription_mode!=='custom' && planSpecial.checked;
+    const perMeal=draft.subscription_mode==='lunch' && mealPricingMode.value==='fixed_meal';
+    const special=draft.subscription_mode==='lunch' ? mealPricingMode.value!=='menu' : draft.subscription_mode==='ready' && planSpecial.checked;
     const custom=draft.subscription_mode==='custom';
-    const flexible=custom && subscriptionPlanCustomerSelectDaysSwitch.checked;
+    const flexible=draft.subscription_mode!=='ready' && subscriptionPlanCustomerSelectDaysSwitch.checked;
     const limited=custom && subscriptionPlanExactItemsSwitch.checked;
     const limits={};
-    if (flexible) Object.assign(limits,{min_days:Number(right$('#planMinDays').value),max_days:Number(right$('#planMaxDays').value)});
+    if (flexible) Object.assign(limits,{min_days:Number(right$('#planMinDays').value),max_days:right$('#planUnlimitedDays').checked?null:Number(right$('#planMaxDays').value)});
     if (custom) limits.limit_items=limited;
     if (limited) Object.assign(limits,{min_items:Number(right$('#planMinItems').value),max_items:Number(subscriptionPlanItemsPerOrderInput.value)});
     const validRange=(min,max)=>Number.isSafeInteger(min)&&min>0&&Number.isSafeInteger(max)&&max>=min;
-    if (flexible && !validRange(limits.min_days,limits.max_days)) return alert('Проверьте количество дней от и до');
+    if (flexible && !validRange(limits.min_days,limits.max_days ?? limits.min_days)) return alert('Проверьте количество дней от и до');
     if (limited && !validRange(limits.min_items,limits.max_items)) return alert('Проверьте количество товаров от и до');
     if (!flexible && !validRange(1,Number(subscriptionPlanDeliveryCountInput.value))) return alert('Укажите количество дней');
     if (draft.subscription_mode==='ready') renderSubscriptionItemsGrid();
-    const planPrice=special || draft.subscription_mode==='ready' ? roundSubscriptionPrice(subscriptionPlanPriceTotalInput.value || 0) : 0;
+    if (perMeal && !(roundSubscriptionPrice(mealPrice.value)>0)) return alert('Укажите цену обеда');
+    const planPrice=perMeal ? roundSubscriptionPrice(roundSubscriptionPrice(mealPrice.value)*(flexible?limits.min_days:Number(subscriptionPlanDeliveryCountInput.value))) : special || draft.subscription_mode==='ready' ? roundSubscriptionPrice(subscriptionPlanPriceTotalInput.value || 0) : 0;
     if (special && !(planPrice>0)) return alert('Укажите спеццену за весь план');
     if (draft.subscription_mode==='ready' && subscriptionPlanActiveSwitch.checked && draft.days.some(day=>!day.items.length)) return alert('Добавьте товары во все дни подписки');
     const lunch = state.subscriptionPlanDraft?.subscription_mode === 'lunch';
@@ -27839,8 +28158,8 @@
         ...limits,
         subscription_mode: state.subscriptionPlanDraft?.subscription_mode || 'custom',
         photos:draft.photo_square ? [draft.photo_square] : [], special_price:special,
-        ...(lunch ? {menu_id: menuId} : {}),
-        day_count_mode: draft.subscription_mode==='custom' && subscriptionPlanCustomerSelectDaysSwitch?.checked === true ? 'customer_select' : 'fixed',
+        ...(lunch ? {menu_id:menuId,pricing_mode:mealPricingMode.value,meal_price:perMeal?roundSubscriptionPrice(mealPrice.value):undefined} : {}),
+        day_count_mode: flexible ? 'customer_select' : 'fixed',
         discount_reward_type: special ? 'none' : getSubscriptionRewardPayloadType('discount', subscriptionPlanDiscountRewardValueInput?.value),
         discount_reward_value: special ? 0 : subscriptionPlanDiscountRewardValueInput?.value || 0,
         discount_reward_percent_value: state.subscriptionPlanDraft?.discount_reward_percent_value ?? null,
@@ -28007,13 +28326,18 @@
     }
 
     const isSubscriptionHistoryView = viewName === 'subscription-history';
-    if (elSearchWrap) elSearchWrap.style.display = (viewName === 'clients' || isSubscriptionHistoryView) ? '' : 'none';
+    const menuView=viewName==='subscription-menus';
+    tableFilter?.classList.toggle('hidden',!menuView && !isSubscriptionHistoryView);
+    if (elSearchWrap) elSearchWrap.style.display = (viewName === 'clients' || menuView || isSubscriptionHistoryView) ? '' : 'none';
     if (elSearch) {
-      elSearch.placeholder = isSubscriptionHistoryView ? 'Поиск по журналу' : 'Поиск клиентов';
-      elSearch.value = isSubscriptionHistoryView ? state.subscriptionSearchQuery : state.q;
+      elSearch.placeholder = menuView?'Поиск меню':isSubscriptionHistoryView ? 'Поиск по журналу' : 'Поиск клиентов';
+      elSearch.value = menuView?mealFilters.query:isSubscriptionHistoryView ? state.subscriptionSearchQuery : state.q;
     }
-    if (elSortWrap) elSortWrap.style.display = (viewName === 'clients' || isSubscriptionHistoryView) ? '' : 'none';
-    if (elSortDropdown && isSubscriptionHistoryView) {
+    if (elSortWrap) elSortWrap.style.display = (viewName === 'clients' || menuView || isSubscriptionHistoryView) ? '' : 'none';
+    if (elSortDropdown && menuView) {
+      elSortDropdown.innerHTML=Object.entries({default:'По порядку',name:'По названию',active:'Сначала включённые',start:'По дате начала'}).map(([key,title])=>
+        `<button type="button" class="cl-sort-option ${mealFilters.sort===key?'is-active':''}" data-sort-val="${key}">${title}</button>`).join('');
+    } else if (elSortDropdown && isSubscriptionHistoryView) {
       elSortDropdown.innerHTML = SUBSCRIPTION_SORT_OPTIONS.map((option) => (
         `<button type="button" class="cl-sort-option ${state.subscriptionSort === option.value ? 'is-active' : ''}" data-sort-val="${option.value}">${escapeHtml(option.label)}</button>`
       )).join('');
@@ -30972,6 +31296,11 @@
   }
 
   const onSearch = debounce(() => {
+    if (state.currentView==='subscription-menus') {
+      mealFilters.query=elSearch.value.trim();
+      if (mealSession?.data) renderMealTable();
+      return;
+    }
     if (state.currentView === 'subscription-history') {
       state.subscriptionSearchQuery = elSearch ? elSearch.value.trim() : "";
       renderSubscriptionHistory();
@@ -31079,12 +31408,20 @@
   // -----------------------------
   function openSearch() {
     if (elSearchWrap) elSearchWrap.classList.add("is-open");
-    if (elSearch) { elSearch.value = state.q || ""; elSearch.focus(); }
+    if (elSearch) {
+      elSearch.value=state.currentView==='subscription-menus'?mealFilters.query:state.currentView==='subscription-history'?state.subscriptionSearchQuery:state.q || '';
+      elSearch.focus();
+    }
   }
 
   function closeSearch() {
     if (elSearchWrap) elSearchWrap.classList.remove("is-open");
     if (elSearch) elSearch.value = "";
+    if (state.currentView==='subscription-menus') {
+      mealFilters.query='';
+      if (mealSession?.data) renderMealTable();
+      return;
+    }
     if (state.currentView === 'subscription-history') {
       if (state.subscriptionSearchQuery) {
         state.subscriptionSearchQuery = "";
@@ -31147,6 +31484,13 @@
         });
         closeSortDropdown();
         renderSubscriptionHistory();
+        return;
+      }
+      if (state.currentView==='subscription-menus') {
+        mealFilters.sort=btn.dataset.sortVal;
+        $$('[data-sort-val]',elSortDropdown).forEach(b=>b.classList.toggle('is-active',b===btn));
+        closeSortDropdown();
+        if (mealSession?.data) renderMealTable();
         return;
       }
       state.sort = btn.dataset.sortVal || "last_desc";
@@ -31571,6 +31915,7 @@
   }
   if (subscriptionPlanCustomerSelectDaysSwitch) {
     subscriptionPlanCustomerSelectDaysSwitch.addEventListener('change', syncSubscriptionPlanModeUi);
+    right$('#planUnlimitedDays').addEventListener('change',syncSubscriptionPlanModeUi);
   }
   subscriptionPlanExactItemsSwitch?.addEventListener('change',syncSubscriptionPlanModeUi);
   function rememberPlanFields() {
@@ -31579,14 +31924,16 @@
     Object.assign(draft,{
       title:subscriptionPlanTitleInput.value,description:subscriptionPlanDescriptionInput.value,
       is_active:subscriptionPlanActiveSwitch.checked,special_price:planSpecial.checked,
+      pricing_mode:mealPricingMode.value,meal_price:mealPrice.value,
       delivery_count:subscriptionPlanDeliveryCountInput.value,items_per_order:subscriptionPlanItemsPerOrderInput.value,
       limited:subscriptionPlanExactItemsSwitch.checked,minItems:right$('#planMinItems').value,
-      minDays:right$('#planMinDays').value,maxDays:right$('#planMaxDays').value,
+      minDays:right$('#planMinDays').value,maxDays:right$('#planMaxDays').value,unlimitedDays:right$('#planUnlimitedDays').checked,
       day_count_mode:subscriptionPlanCustomerSelectDaysSwitch.checked?'customer_select':'fixed',
       price_total:subscriptionPlanPriceTotalInput.value,bonus_reward_value:subscriptionPlanBonusRewardValueInput.value,
       discount_reward_value:subscriptionPlanDiscountRewardValueInput.value
     });
     if (draft.subscription_mode==='ready') showPlanSavings();
+    if (draft.subscription_mode==='lunch') updateMealPriceHint();
   }
   subscriptionPlanForm?.addEventListener('input',rememberPlanFields);
   subscriptionPlanForm?.addEventListener('change',rememberPlanFields);

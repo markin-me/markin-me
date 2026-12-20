@@ -6296,7 +6296,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     if (normalized === "promos") return "Промокоды";
     if (normalized === "gifts") return "Подарки";
     if (normalized === "progress") return "Задания";
-    return "Выгоды";
+    return "Промокоды";
   }
 
   function calculateAvailableDiscountBenefitsCount(previewData) {
@@ -9475,7 +9475,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
         .map((entry) => [str(entry.key).trim(), roundLine(Math.max(0, Number(entry?.currentTotal || 0)))])
     );
     const selectedCategoryPercents = favoritePercents ?? (getCustomerToken().startsWith('g_') ? new Map() : getCartBonusFavoriteCategoryPercents(level));
-    return window.ShopBonusAccrual.calculate({cashbackPercent:level?.cashback_percent,ranges:level?.order_bonus_ranges,
+    return window.ShopBonusAccrual.calculate({cashbackPercent:level?.cashback_percent,
       lines:safeItems.filter(item=>str(item?.key||'').trim()).map(item=>({
         line_total:lineTotalsByKey.get(str(item.key).trim())||0,
         is_gift_reward:item.is_gift_reward,
@@ -11936,7 +11936,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
 
     const note = document.createElement("div");
     note.className = "muted shop-favorites-empty";
-    note.textContent = "Войдите в профиль, чтобы увидеть выгоды.";
+    note.textContent = "Войдите в профиль, чтобы увидеть промокоды.";
     box.appendChild(note);
 
     const authBtn = document.createElement("button");
@@ -12658,7 +12658,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     if (typeof onOpenDetails === "function") {
       card.tabIndex = 0;
       card.setAttribute("role", "button");
-      card.setAttribute("aria-label", `Открыть детали: ${str(item?.title || "Выгода").trim() || "Выгода"}`);
+      card.setAttribute("aria-label", `Открыть детали: ${str(item?.title || "Промокод").trim() || "Промокод"}`);
     }
 
     const header = document.createElement("div");
@@ -12666,7 +12666,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
 
     const title = document.createElement("div");
     title.className = "shop-profile-discount-title";
-    title.textContent = item?.title || "\u0412\u044b\u0433\u043e\u0434\u0430";
+    title.textContent = item?.title || "Промокод";
     header.appendChild(title);
 
     const meta = document.createElement("div");
@@ -15349,7 +15349,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       case "REWARD_NOT_APPLICABLE":
         return "\u042d\u0442\u043e\u0442 \u043f\u043e\u0434\u0430\u0440\u043e\u043a \u043f\u043e\u043a\u0430 \u043d\u0435\u043b\u044c\u0437\u044f \u043f\u043e\u043b\u0443\u0447\u0438\u0442\u044c.";
       default:
-        return "\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043e\u0431\u043d\u043e\u0432\u0438\u0442\u044c \u0432\u044b\u0433\u043e\u0434\u044b.";
+        return "Не удалось обновить промокоды.";
     }
   }
 
@@ -15740,7 +15740,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       const loading = document.createElement("div");
     loading.className = "shop-checkout-benefits-loading";
     loading.textContent = "Р—Р°РіСЂСѓР·РєР° РІС‹РіРѕРґ...";
-    loading.textContent = "\u0417\u0430\u0433\u0440\u0443\u0437\u043a\u0430 \u0432\u044b\u0433\u043e\u0434...";
+    loading.textContent = "Загрузка промокодов...";
     shell.appendChild(loading);
 
       const nextSnapshot = await ensureBenefitsStoreHydrated({
@@ -16552,7 +16552,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       const detailScreen = openCheckoutBenefitDetailScreen({
         sheetTitle: "Детали акции",
         showContentTitle: false,
-        title: completedItem?.title || "Выгода",
+        title: completedItem?.title || "Промокод",
         onBack: handleDetailBack,
       });
       detailScreen.appendChild(buildCheckoutBenefitDiscountDetailContent(completedItem));
@@ -17030,7 +17030,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     if (!previewData || needsPreviewHydration) {
       const loading = document.createElement("div");
     loading.className = "shop-checkout-benefits-loading";
-    loading.textContent = "Загрузка выгод…";
+    loading.textContent = "Загрузка промокодов…";
     shell.appendChild(loading);
 
       const nextPreviewData = await fetchCheckoutBenefitsPreview(previewRequest);
@@ -18242,6 +18242,7 @@ function openCartSheet({ fromProfile = false, subscription = null } = {}) {
     if (!selectedItem) return;
     const city = str(formGet("city")?.dataset?.value || "").trim();
     if (selectedItem.__current_address_hint === true) {
+      formGet("comment")?.updateRequiredAddress?.();
       closeSheetAddressLookupPopover();
       return;
     }
@@ -18272,6 +18273,7 @@ function openCartSheet({ fromProfile = false, subscription = null } = {}) {
         }),
         _lookup_prefix: null,
       };
+      formGet("comment")?.updateRequiredAddress?.();
       closeSheetAddressLookupPopover();
       return;
     }
@@ -18297,6 +18299,7 @@ function openCartSheet({ fromProfile = false, subscription = null } = {}) {
       }
       if (formGet("house")) formGet("house").value = "";
       sheetAddressFormResolved = nextState;
+      formGet("comment")?.updateRequiredAddress?.();
       closeSheetAddressLookupPopover();
       return;
     }
@@ -18341,6 +18344,7 @@ function openCartSheet({ fromProfile = false, subscription = null } = {}) {
         }),
         _lookup_prefix: str(data.address_normalized_display || buildAddressLookupDisplay(data)).trim() || null,
       };
+      formGet("comment")?.updateRequiredAddress?.();
       closeSheetAddressLookupPopover();
       if (typeof updateMobileDeliveryProgress === "function") {
         Promise.resolve(updateMobileDeliveryProgress()).catch(() => {});
@@ -18469,7 +18473,7 @@ function openCartSheet({ fromProfile = false, subscription = null } = {}) {
     benefitsBtn.type = "button";
     benefitsBtn.className = "shop-cart-benefits-button";
     benefitsBtn.dataset.cartBenefitsOpen = "";
-    benefitsBtn.setAttribute("aria-label", "\u0412\u044b\u0433\u043e\u0434\u044b");
+    benefitsBtn.setAttribute("aria-label", "Промокоды");
     benefitsBtn.innerHTML = '<i class="fas fa-percent" aria-hidden="true"></i><span class="shop-cart-benefits-count hidden" data-cart-benefits-count>0</span>';
     cartActions.appendChild(benefitsBtn);
   }
@@ -20323,6 +20327,7 @@ function applySheetAddressTitle(backMode = "cart") {
     setVal("floor", prefill?.floor);
     setVal("apartment", prefill?.apartment);
     setVal("comment", prefill?.comment);
+    formGet("comment")?.updateRequiredAddress?.();
 
     setSheetCheckoutOverlayActive(false);
     checkoutWrap.classList.add("hidden");
@@ -21378,6 +21383,11 @@ function renderSheetAddressList() {
     sheetLookupInput.addEventListener("input", () => {
       if (!isAddressMapModeEnabled()) return;
       syncSheetAddressLookupResolutionFromInputValue(sheetLookupInput.value);
+      if (formGet("comment")?.updateRequiredAddress) {
+        formGet("street").value="";
+        formGet("house").value="";
+        formGet("comment").updateRequiredAddress();
+      }
       scheduleSheetAddressLookupSuggestions();
     });
     sheetLookupInput.addEventListener("focus", () => {
@@ -21427,6 +21437,7 @@ function renderSheetAddressList() {
       if (formGet("lookup")) formGet("lookup").value = "";
       if (formGet("street")) formGet("street").value = "";
       if (formGet("house")) formGet("house").value = "";
+      formGet("comment")?.updateRequiredAddress?.();
     });
   }
 
@@ -21434,6 +21445,7 @@ function renderSheetAddressList() {
     const input = formGet(key);
     if (!input) return;
     input.addEventListener("input", () => {
+      formGet("comment")?.updateRequiredAddress?.();
       if (!isAddressMapModeEnabled()) return;
       const resolved = sheetAddressFormResolved || {};
       if (
@@ -21921,9 +21933,9 @@ function renderSheetAddressList() {
     })[code] || "Не удалось отправить код";
   }
 
-  function buildLoginContent({ onSuccess, onSessionCreated, phone, initialPhone, onPhoneSave }) {
+  function buildLoginContent({ onSuccess, onSessionCreated, phone, initialPhone, onPhoneSave, requireAccount }) {
     return window.AuthCard.create({
-      context: "customer", onSuccess, onSessionCreated, phone: phone || initialPhone, onPhoneSave,
+      context: "customer", onSuccess, onSessionCreated, requireAccount, phone: phone || initialPhone, onPhoneSave,
       dependencies: {
         apiJson, normalizePhone, enforcePhonePrefix, normalizeCompletedCustomerName,
         handleBirthdayInput, isValidBirthday, str, getGuestChatClientIdForAuth,
@@ -21962,13 +21974,16 @@ function renderSheetAddressList() {
     }
   }
 
-  function openLoginSheet({ onSuccess, fromCheckout = false, onCancel = null, phone, skipSheetHistory = false, overCheckout = false, activeNav = null, returnNav = null, openProfileOnSession = false } = {}) {
+  function openLoginSheet({ onSuccess, fromCheckout = false, onCancel = null, phone, skipSheetHistory = false, overCheckout = false, activeNav = null, returnNav = null, requireAccount = false, openProfileOnSession = false } = {}) {
     if (window.ShopMiniApp?.active) {
-      if (fromCheckout) void authorizeMiniApp('checkout').then(customer => customer ? onSuccess?.(customer) : onCancel?.());
+      if (fromCheckout || requireAccount) void authorizeMiniApp(fromCheckout ? 'checkout' : 'profile').then(customer => customer ? onSuccess?.(customer) : onCancel?.());
       else showToast('Для подтверждения номера откройте профиль.');
       return;
     }
-    if (!window.AppModal) return;
+    if (!window.AppModal) {
+      if(requireAccount)throw new Error('LOGIN_MODAL_UNAVAILABLE');
+      return;
+    }
     const previousNav = activeNav ? returnNav || document.querySelector('.shop-nav-btn.is-active')?.dataset.tab || "menu" : null;
     const previousNavigation = overCheckout || activeNav ? { ...sheetNavigationState } : null;
     if (overCheckout) {
@@ -21987,13 +22002,13 @@ function renderSheetAddressList() {
       }
       return undefined;
     };
-    const wrap = buildLoginContent({ onSuccess: wrappedOnSuccess, phone, onSessionCreated: async (customer) => {
+    const wrap = buildLoginContent({ onSuccess: wrappedOnSuccess, phone, requireAccount, onSessionCreated: async (customer) => {
       completedSuccessfully = true;
       successNavigationGeneration = shopNavigationGeneration;
       if (window.AppModal?.body?.contains(wrap)) await window.AppModal.close('auth-success');
       if (openProfileOnSession && successNavigationGeneration !== shopNavigationGeneration) return;
       successNavigationGeneration = shopNavigationGeneration;
-      if (openProfileOnSession && customer) {
+      if ((openProfileOnSession || requireAccount) && customer) {
         profileOpened = true;
         await onSuccess(customer);
       }
@@ -22074,6 +22089,8 @@ function renderSheetAddressList() {
     });
     if (activeNav) setActiveNav(activeNav);
   }
+
+  window.openLoginSheet = openLoginSheet;
 
   function getOrderItemLineTotal(item) {
     if (Number(item?.is_gift_reward || 0) === 1) return 0;
@@ -22280,6 +22297,11 @@ function renderSheetAddressList() {
     const scheduled = String(order?.scheduled_at || "");
     const date = scheduled.match(/^(\d{4})-(\d{2})-(\d{2})/);
     const time = scheduled.match(/(?:[ T]|^)(\d{2}:\d{2})/);
+    const end = order?.slot_end || order?.subscription_preview?.to;
+    if (time && end) {
+      const interval = time[1] + " – " + end;
+      return includeDate && date ? date[3] + "." + date[2] + " · " + interval : interval;
+    }
     return [timeLabel, includeDate && date && timeCode === "on_date" ? `${date[3]}.${date[2]}` : "", time && ["at_time", "on_date"].includes(timeCode) ? time[1] : ""].filter(Boolean).join(" · ");
   }
   window.getShopOrderTiming = getShopOrderTiming;
@@ -22294,6 +22316,15 @@ function renderSheetAddressList() {
     const weekday = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"][date.getUTCDay()];
     const month = ["Января", "Февраля", "Марта", "Апреля", "Мая", "Июня", "Июля", "Августа", "Сентября", "Октября", "Ноября", "Декабря"][date.getUTCMonth()];
     return [weekday, date.getUTCDate(), month].join(" ");
+  }
+
+  function orderReceiptTime(order) {
+    return order.slot_end || order.subscription_preview?.to
+      ? getShopOrderTiming(order, false)
+      : extractTimeValue(order.scheduled_at) || getShopOrderTiming(order, false);
+  }
+  function orderReceiptWhen(order) {
+    return [shopOrderDayTitle(shopOrderDay(order)), orderReceiptTime(order)].filter(Boolean).join(" · ");
   }
 
   // One model for the existing profile and active-order detail shells.
@@ -22319,7 +22350,7 @@ function renderSheetAddressList() {
       }
     }
     document.querySelectorAll(`[data-delivery-subscription="${id}"]`).forEach(card => {
-      patchProfileOrderPayment(card, {subscription_day: Number(card.dataset.subscriptionDay), is_paid: 1});
+      window.patchProfileOrderPayment(card, {subscription_day: Number(card.dataset.subscriptionDay), is_paid: 1});
     });
   }
 
@@ -22339,6 +22370,7 @@ function renderSheetAddressList() {
       tone:paid?'paid':processing?'processing':'unpaid',
       method:code==='cash'?'Наличными при получении':code==='card'?'Картой при получении':code==='online'?'Онлайн':String(order.payment_title || 'Не указан')};
   }
+  window.shopOrderPaymentPresentation = shopOrderPaymentPresentation;
   function deriveCustomerOrderView(order) {
     const progress = window.deriveCustomerOrderProgress(order);
     const { methodCode, delivery, method, stage, isFinal, isCancelled, steps } = progress;
@@ -22540,24 +22572,63 @@ function renderSheetAddressList() {
   }
 
   function renderProfileOrderReceipt(view, order) {
-    const when = [shopOrderDayTitle(shopOrderDay(order)), extractTimeValue(order.scheduled_at) || view.timing].filter(Boolean).join(" · ");
-    return `<span class="shop-order-accordion__icon"><i class="fas fa-location-dot" aria-hidden="true"></i></span>
-      <span class="shop-order-accordion__titles">
-        <strong>${escapeHtml(view.method)}</strong>
-        <span>${escapeHtml(when)}</span>
-        ${view.receiptLines.map(value => `<span>${escapeHtml(value)}</span>`).join("")}
-      </span>`;
+    const when = orderReceiptWhen(order);
+    return `<strong class="shop-order-receipt__when">${escapeHtml(when)}</strong>
+      <span class="shop-order-receipt__method">${escapeHtml(view.method)}</span>
+      ${view.receiptLines.map(value => `<strong>${escapeHtml(value)}</strong>`).join("")}`;
   }
+
+  function renderProfileOrderStatus(view) {
+    const index = view.steps.findIndex(step => step.code === view.stage);
+    const step = view.steps[index];
+    const percent = (index + 1) * 100 / view.steps.length;
+    return `<span class="shop-order-receipt__ring${view.isCancelled ? " is-cancelled" : view.stage === "completed" ? " is-delivered" : ""}" aria-hidden="true">
+      <svg viewBox="0 0 60 60" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round">
+        <circle cx="30" cy="30" r="27" pathLength="100" stroke-dasharray="0.5 4.5"/>
+        <circle cx="30" cy="30" r="27" pathLength="100" stroke-dasharray="${percent} 100" transform="rotate(-90 30 30)"/>
+      </svg>
+      ${step ? '<i class="fas ' + step.icon + '"></i>' : ""}
+    </span>${escapeHtml(view.statusLabel)}`;
+  }
+
+  window.renderProfileOrderStatus = renderProfileOrderStatus;
+  window.renderTodayOrderContent = (order, progress) => {
+    const plan = order.subscription_preview;
+    let address = plan?.address || (progress.delivery ? order.address : order.pickup_store_address || order.pickup_store_name);
+    const comma = address?.indexOf(",") ?? -1;
+    if (comma > 0) {
+      const city = address.slice(0, comma).trim().replace(/^г\.?\s+/i, "").toLowerCase();
+      const rest = address.slice(comma + 1).trim();
+      const street = str(order.delivery_address_street).trim();
+      if (rest && (city === str(order.address_city).trim().toLowerCase()
+        || (street && rest.startsWith(street))
+        || (progress.delivery && state.addresses?.some(item => str(item.city).trim().toLowerCase() === city)))) {
+        address = rest;
+      }
+    }
+    const number = order.order_number || order.public_number || order.id;
+    return `<span class="shop-today-order__info">
+        <strong>Заказ #${escapeHtml(String(number))}</strong>
+        <span>${escapeHtml(shopOrderDayTitle(shopOrderDay(order)))}</span>
+        <strong>${escapeHtml(orderReceiptTime(order))}</strong>
+      </span>
+      <span class="shop-order-receipt__status">${renderProfileOrderStatus(progress)}</span>
+      <span class="shop-today-order__address">${escapeHtml(progress.method)}
+        ${address ? `<strong>${escapeHtml(address)}</strong>` : ""}
+      </span>`;
+  };
 
   function renderShopOrderDetails(order, profile = false) {
     const view = deriveCustomerOrderView(order);
     shopOrderSnapshots.set(view.id, order);
     if (!view.isCached) { shopOrderDetailsLoaded.add(view.id); persistShopOrderSnapshot(order); }
     renderShopOrderAccordion.orderId = `${view.id}-${++renderShopOrderDetails.sequence}`;
-    return `<div class="shop-order-details shop-order-details--variant-a${order?.privacy_restricted ? " is-restricted-order" : ""}" data-order-details-id="${view.id}"><section class="shop-order-progress" data-order-progress>${profile ? "" : `<div class="shop-order-progress__head"><strong data-order-method>${escapeHtml(view.method)}</strong><span data-order-timing>${escapeHtml(view.timing)}</span></div>`}<div class="shop-order-progress__route">${view.steps.map(renderShopOrderStep).join("")}</div><span class="shop-order-progress__announcement" role="status" data-order-status-announcement>${escapeHtml(view.statusLabel)}</span></section>${view.comment ? `<section class="shop-order-comment" data-order-comment>${renderShopOrderComment(view.comment)}</section>` : ""}${profile ? `
-      <section class="shop-order-details-section shop-order-accordion" data-order-section="delivery">
-        <div class="shop-order-accordion__button" data-order-delivery>${renderProfileOrderReceipt(view, order)}</div>
-      </section>
+    return `<div class="shop-order-details shop-order-details--variant-a${order?.privacy_restricted ? " is-restricted-order" : ""}" data-order-details-id="${view.id}">
+      ${profile ? `<section class="shop-order-receipt" data-order-progress>
+        <div data-order-delivery>${renderProfileOrderReceipt(view, order)}</div>
+        <div class="shop-order-receipt__status" role="status" data-order-receipt-status>${renderProfileOrderStatus(view)}</div>
+        <button type="button" class="shop-order-receipt__support" data-order-support><i class="fas fa-comment-dots" aria-hidden="true"></i> Поддержка</button>
+      </section>` : `<section class="shop-order-progress" data-order-progress><div class="shop-order-progress__head"><strong data-order-method>${escapeHtml(view.method)}</strong><span data-order-timing>${escapeHtml(view.timing)}</span></div><div class="shop-order-progress__route">${view.steps.map(renderShopOrderStep).join("")}</div><span class="shop-order-progress__announcement" role="status" data-order-status-announcement>${escapeHtml(view.statusLabel)}</span></section>`}${view.comment ? `<section class="shop-order-comment" data-order-comment>${renderShopOrderComment(view.comment)}</section>` : ""}${profile ? `
       <button type="button" class="shop-order-details-section shop-order-accordion" data-order-preview>
         <span class="shop-order-accordion__button">
           <span class="shop-order-accordion__titles"><strong>Ваш заказ</strong></span>
@@ -23006,7 +23077,12 @@ function renderSheetAddressList() {
     if (!next.isCached) { shopOrderDetailsLoaded.add(next.id); persistShopOrderSnapshot(order); }
     document.querySelectorAll(`[data-order-details-id="${next.id}"]`).forEach((root) => {
       const text = (selector, value) => { const node = root.querySelector(selector); if (node && node.textContent !== value) node.textContent = value; };
-      if (previous.progressKey !== next.progressKey) {
+      const receiptStatus = root.querySelector("[data-order-receipt-status]");
+      if (receiptStatus) {
+        if (previous.progressKey !== next.progressKey || previous.statusLabel !== next.statusLabel) {
+          receiptStatus.innerHTML = renderProfileOrderStatus(next);
+        }
+      } else if (previous.progressKey !== next.progressKey) {
         next.steps.forEach((step, index) => {
           if (JSON.stringify(previous.steps[index]) === JSON.stringify(step)) return;
           const node = root.querySelector(`[data-order-progress-step="${index}"]`);
@@ -28159,7 +28235,7 @@ function renderSheetAddressList() {
                   },
                 });
               } else if (typeof showToast === "function") {
-                showToast("\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u043f\u043e\u0434\u0430\u0440\u043e\u043a \u0432 \u044d\u043a\u0440\u0430\u043d\u0435 \u00ab\u0412\u044b\u0433\u043e\u0434\u044b\u00bb");
+                showToast("Выберите подарок в разделе «Промокоды»");
               }
               return;
             }
@@ -28537,6 +28613,34 @@ function renderSheetAddressList() {
       const bindItems = (items) => bindRepeatOrderItemRows(detailView, items, { onBack: reopenProfileOrderDetails, enableSwipeActions: false });
       const root = detailView.querySelector("[data-order-details-id]");
       root.__shopBindItems = snapshot => bindItems(sortRepeatOrderItemsForDisplay(snapshot.items));
+      const support = root.querySelector("[data-order-support]");
+      const supportScope = shopOrderScopeKey();
+      support.hidden = !!order.privacy_restricted;
+      support.onclick = async () => {
+        if (support.disabled) return;
+        support.disabled = true;
+        try {
+          await window.ensureShopChatLoaded();
+          await window.__shopChatReady;
+          if (!support.isConnected || support.closest(".hidden") || supportScope !== shopOrderScopeKey()) return;
+          const snapshot = shopOrderSnapshots.get(view.id);
+          if (!snapshot || snapshot.privacy_restricted) throw new Error("ORDER_UNAVAILABLE");
+          const progress = window.deriveCustomerOrderProgress(snapshot);
+          await window.openShopSupportChat({
+            inProfile: !!root.closest("#appModal") && !window.matchMedia("(max-width: 768px)").matches,
+            orderReply: {
+              id: "order:" + view.id,
+              sender: shopOrderDetailsTitle(view),
+              text: [orderReceiptWhen(snapshot), progress.statusLabel].filter(Boolean).join(" · ")
+            }
+          });
+        } catch (error) {
+          console.error("ORDER_SUPPORT_FAILED", error);
+          showToast(error.message === "SHOP_CHAT_UNAVAILABLE" ? "Поддержка сейчас недоступна" : "Не удалось подключиться к чату. Проверьте соединение.");
+        } finally {
+          support.disabled = false;
+        }
+      };
       const preview = root.querySelector("[data-order-preview]");
       const photos = preview.querySelector(".shop-profile-order-photos");
       bindCheckoutHorizontalWheelScroll(photos);
@@ -28631,7 +28735,7 @@ function renderSheetAddressList() {
           : current.paymentPresentation.title;
         const {primary,home}=renderCheckoutReceipt(receipt,{
           title:"Заказ оформлен",name:shopOrderDetailsTitle(current),method:current.method,
-          when:[shopOrderDayTitle(shopOrderDay(snapshot)),extractTimeValue(snapshot.scheduled_at)||current.timing].filter(Boolean).join(" · "),
+          when:orderReceiptWhen(snapshot),
           address:current.receiptLines.join(" · "),payment:label+" — "+money(current.summary.orderTotal),
           photos:renderProfileOrderPhotos(current.items),action:"Перейти к деталям заказа"
         });
@@ -28759,16 +28863,14 @@ function renderSheetAddressList() {
     }
 
     function renderProfileOrderRow(o) {
-      const row = document.createElement("div");
-      row.className = "shop-profile-card shop-order-summary-card shop-profile-order-summary-card";
+      const row = window.createShopOrderCard(o);
+      row.classList.add("shop-profile-order-summary-card");
       row.classList.toggle("is-restricted-order", !!o?.privacy_restricted);
       row.dataset.orderId = String(Number(o?.id || 0));
-      row.style.cursor = "pointer";
       if(o.subscription_day>1 && o.subscription_id) {
         row.dataset.deliverySubscription = String(Number(o.subscription_id));
         row.dataset.subscriptionDay = String(o.subscription_day);
       }
-      row.innerHTML = window.buildShopOrderSummaryCardInnerHtml(o, { maxPhotos: 40, context: "orders", subscription:!!subscription });
 
       row.addEventListener("click", () => {
         showOrderDetails(o.id);
@@ -28795,9 +28897,9 @@ function renderSheetAddressList() {
       const updatedAt = str(order?.updated_at || order?.created_at || "");
       const statusId = Number(order?.status_id || 0);
       const statusTitle = str(order?.status_title || "");
-      const total = Number(order?.total || order?.total_amount || 0);
+      const total = Number(order?.total_price ?? order?.total ?? order?.total_amount ?? 0);
       const itemsLen = Array.isArray(order?.items) ? order.items.length : 0;
-      return `${oid}:${updatedAt}:${order.scheduled_at}:${statusId}:${statusTitle}:${total}:${itemsLen}:${order.is_paid}`;
+      return `${oid}:${updatedAt}:${order.scheduled_at}:${order.slot_end}:${order.subscription_preview?.photo}:${order.address}:${order.pickup_store_address}:${statusId}:${statusTitle}:${total}:${itemsLen}:${order.is_paid}`;
     }
 
     function getCachedOrderRow(sectionKey, order) {
@@ -33727,7 +33829,7 @@ function setBottomNavActive(tab) {
     const options = timing.getOptions();
     const availableCodes = new Set(selection.available.availableOptions.map(option => option.code));
     const isPickup = window._deliveryMode === "pickup";
-    const title = isPickup ? (selection.code ? "Время получения" : "Когда забрать?") : "Когда доставить?";
+    const title = isPickup ? "Когда забрать?" : "Когда доставить?";
     const snapshot = buildCartPricingSnapshot();
     const quote = isPickup ? null : (snapshot?.deliveryQuote || getCartPricingCachedDeliveryQuote(snapshot?.itemsTotal));
     const deliverySettings = snapshot?.defaultDeliverySettings || getCartPricingCachedDeliverySettings() || cfg.deliverySettings;
@@ -33736,6 +33838,7 @@ function setBottomNavActive(tab) {
     const amount = Number(snapshot?.itemsTotal || 0);
     const zone = deliverySettings?.zones?.find(row=>Number(row.id)===Number(quote?.delivery_zone_id));
     const prices = options.map(option=>{
+      if (isPickup) return "Бесплатно";
       if (!deliveryState) return "";
       if (needsDeliveryAddress(deliverySettings)) return "Укажите адрес";
       const rule = window.DeliveryPricing.resolveTariff(deliverySettings,zone,option.code,amount);
@@ -33751,8 +33854,8 @@ function setBottomNavActive(tab) {
     const etaLabel = eta != null && Number.isFinite(Number(eta))
       ? `${Number(eta)} \u043c\u0438\u043d` : "\u0411\u043b\u0438\u0436\u0430\u0439\u0448\u0435\u0435 \u0432\u0440\u0435\u043c\u044f";
     const error = selection.available.error || (!availableCodes.size ? "\u041d\u0435\u0442 \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e\u0433\u043e \u0432\u0440\u0435\u043c\u0435\u043d\u0438" : "");
-    const deliveryIcon = isPickup ? null : cfg.methods?.find(method => method.code === "delivery")?.icon;
-    const optionsKey = JSON.stringify([isPickup, deliveryIcon, options.map(option => [option.code, option.icon])]);
+    const methodIcon = cfg.methods?.find(method => method.code === (isPickup ? "pickup" : "delivery"))?.icon;
+    const optionsKey = JSON.stringify([isPickup, methodIcon, options.map(option => [option.code, option.icon])]);
     const schedule = timing.getSchedule();
     const preorder = schedule.preorder;
     syncCartCheckoutSchedule(schedule, selection, availableCodes);
@@ -33775,23 +33878,22 @@ function setBottomNavActive(tab) {
       preorderNotice.textContent = "\u0412 \u0437\u0430\u043a\u0430\u0437\u0435 \u0435\u0441\u0442\u044c \u0442\u043e\u0432\u0430\u0440\u044b \u043f\u043e \u043f\u0440\u0435\u0434\u0437\u0430\u043a\u0430\u0437\u0443. \u0414\u043b\u044f \u043d\u0438\u0445 \u043d\u0443\u0436\u043d\u043e \u0432\u044b\u0431\u0440\u0430\u0442\u044c \u0434\u0430\u0442\u0443 \u0438 \u0432\u0440\u0435\u043c\u044f. \u041f\u043e\u043a\u0430\u0437\u0430\u0442\u044c \u0442\u043e\u0432\u0430\u0440\u044b \u203a";
       const list = section.querySelector(".shop-cart-time__options");
       list.setAttribute("aria-label", title);
-      list.classList.toggle("is-delivery", !isPickup);
       if (section._shopTimeOptionsKey !== optionsKey) {
         section._shopTimeOptionsKey = optionsKey;
+        const icons = { asap: "fas fa-bolt", at_time: "fas fa-clock", on_date: "fas fa-calendar" };
         list.replaceChildren(...options.map(option => {
           const button = document.createElement("button");
           button.type = "button";
           button.className = "shop-cart-time__option";
           button.dataset.timeCode = option.code;
           button.innerHTML = '<span class="shop-cart-time__option-title"><span></span></span><span class="shop-cart-time__option-meta"></span><span class="shop-cart-time__option-meta delivery-option-price"><span></span></span>';
+          const timeIcon = createOptionIconElement(option.icon, icons[option.code]);
+          const priceIcon = createOptionIconElement(methodIcon, isPickup ? "fas fa-store" : "fas fa-truck");
+          timeIcon.setAttribute("aria-hidden", "true");
+          priceIcon.setAttribute("aria-hidden", "true");
+          button.firstElementChild.prepend(timeIcon);
+          button.lastElementChild.prepend(priceIcon);
           if (!isPickup) {
-            const icons = { asap: "fas fa-bolt", at_time: "fas fa-clock", on_date: "fas fa-calendar" };
-            const timeIcon = createOptionIconElement(option.icon, icons[option.code]);
-            const truck = createOptionIconElement(deliveryIcon, "fas fa-truck");
-            timeIcon.setAttribute("aria-hidden", "true");
-            truck.setAttribute("aria-hidden", "true");
-            button.firstElementChild.prepend(timeIcon);
-            button.lastElementChild.prepend(truck);
             const note = document.createElement("span");
             note.className = "shop-cart-time__option-meta delivery-option-note";
             button.lastElementChild.before(note);

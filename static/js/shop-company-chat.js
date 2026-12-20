@@ -454,6 +454,7 @@
   let orderCardMouseDrag = null;
   let orderCardTouchPan = null;
   let replyDraft = null;
+  const orderQuestionText = "У меня вопрос по заказу";
   let replyUi = null;
   let attachPreviewItems = [];
   let attachPreviewActiveIndex = 0;
@@ -550,9 +551,11 @@
   let importantMessagesUnreadCount = 0;
   let activeImportantMessageId = 0;
   let detachImportantMessageScroll=null;
+  let detachPromoScratch=null;
   let importantMessageProducts = new Map();
-  let pendingImportantPromoClaimId = 0;
-  let pendingImportantPromoClaimStoreId = 0;
+  let verifiedPromoScope = '';
+  let promoLoginPending = false;
+  const promoErrors = new Map();
   let importantMessagesStoreId = getActiveStoreId();
   let importantMessagesClaimingIds = new Set();
   let suspendedMessageCenterScreen = "";
@@ -4060,8 +4063,17 @@
 
     if (selectedMessageIds.size > 0) selectedMessageIds.clear();
     cancelEditingMessage();
-    if (replyDraft) clearReplyDraft();
-    restorePersistedComposerDraft(nextProfile.id);
+    const pendingOrder = replyDraft?.orderIdentityGeneration === chatIdentityGeneration
+      && chatIdentity?.token === getCustomerToken() && isSupportChatOpen();
+    if (pendingOrder) {
+      delete replyDraft.orderIdentityGeneration;
+      if (input.value === orderQuestionText && readPersistedComposerDraft(nextProfile.id)) {
+        restorePersistedComposerDraft(nextProfile.id);
+      }
+    } else {
+      if (replyDraft) clearReplyDraft();
+      restorePersistedComposerDraft(nextProfile.id);
+    }
 
     liveEntries = [];
     visibleStart = baseEntries.length;
@@ -4413,7 +4425,7 @@
       await window.shopRealtime.waitUntilReady();
       if (token !== getCustomerToken() || storeId !== getActiveStoreId()) throw new Error("PROMO_SCOPE_CHANGED");
     }
-    return window.shopRealtime.request({type,request_id:crypto.randomUUID(),customer_token:token,viewer_token:promoViewerToken(),body:{message_id:Number(id),...body}});
+    return window.shopRealtime.request({type,request_id:newShopSubmissionId(),customer_token:token,viewer_token:promoViewerToken(),body:{message_id:Number(id),...body}});
   }
   async function importantMessagesApiJson(url, opts) {
     const options = opts || {};
@@ -7450,6 +7462,7 @@
   function ensureCompanyChatHistoryBinding() {
     if (companyChatHistoryBound) return;
     window.addEventListener("popstate", function (event) {
+      if (promoLoginPending) return;
       if (event.state && event.state.shopCompanyChatPage === true) {
         const targetScreen = isAdminClientChatMode
           ? "support"
@@ -7562,6 +7575,9 @@
     }
     if (importantMessagesCacheScopeKey === nextScopeKey) return false;
     importantMessagesCacheScopeKey = nextScopeKey;
+    verifiedPromoScope = '';
+    importantMessagesClaimingIds = new Set();
+    promoErrors.clear();
     importantMessagesRequestSeq += 1;
     importantMessagesLoadPromise = null;
     importantMessagesItems = [];
@@ -7730,9 +7746,9 @@
 
   let messageCenterOnClose = null;
   let profileChatHost = null;
-  window.openShopSupportChat = ({ onClose = null, inProfile = false } = {}) => {
+  window.openShopSupportChat = ({ onClose = null, inProfile = false, orderReply = null } = {}) => {
     const profile = window.AppModal?.body;
-    if (inProfile && !profileChatHost && window.AppModal.isOpen() && profile.classList.contains('shop-profile-sheet-body')) {
+    if (inProfile && !profileChatHost && window.AppModal.isOpen() && profile.matches('.shop-profile-sheet-body, .shop-profile-orders-sheet-body')) {
       const shell = profile.closest('#appModal');
       const parent = overlay.parentNode, next = overlay.nextSibling;
       const backdrop = document.getElementById('appModalBackdrop');
@@ -7762,6 +7778,7 @@
     }
     messageCenterOnClose = onClose;
     openCompanyChat();
+    if (orderReply && isSupportChatOpen()) return prepareOrderReply(orderReply);
   };
 
   function finishMessageCenterNavigation() {
@@ -7875,13 +7892,19 @@
       '</div>';
   }
 
+  function hasPromoAccount() {
+    const token=getCustomerToken(), customer=getCustomerCache();
+    return !!token && !token.startsWith('g_') && !customer?.is_guest && Number(customer?.id)>0
+      && verifiedPromoScope===getImportantMessagesCacheKey();
+  }
+
   function needsPromoScratch(item) {
     return getImportantMessageActionType(item)==='promo_code' && item.promo_claimable!==false
-      && !item.promo_claimed && !item.stats?.scratched && !importantMessagesClaimingIds.has(Number(item.id));
+      && (!hasPromoAccount() || (!item.promo_claimed && !importantMessagesClaimingIds.has(Number(item.id))));
   }
 
   function enablePromoCopy(host,item){
-    if(!host || !item?.promo_claimed || item.promo_code_masked || !item.promo_code || host.querySelector('[data-copy-promo]'))return;
+    if(!host || !hasPromoAccount() || !item?.promo_claimed || item.promo_code_masked || !item.promo_code || host.querySelector('[data-copy-promo]'))return;
     const button=document.createElement('button');
     button.type='button';
     button.dataset.copyPromo=String(item.id);
@@ -7892,7 +7915,7 @@
 
   function promoListCoupon(item){
     if(getImportantMessageActionType(item)!=='promo_code')return '';
-    if(item.promo_claimed && !item.promo_code_masked && item.promo_code){
+    if(hasPromoAccount() && item.promo_claimed && !item.promo_code_masked && item.promo_code){
       return '<div class="promo-list-coupon" data-received-promo="'+Number(item.id)+'"><strong>'+escapeImportantMessageHtml(item.promo_code)+'</strong></div>';
     }
     if(item.promo_claimable===false)return '<div class="promo-list-coupon">Промокод недоступен</div>';
@@ -8017,6 +8040,10 @@
     const request = importantMessagesApiJson(IMPORTANT_MESSAGES_API_BASE + '/prepared',{method:'POST',body:{known}})
       .then(function(json){
         if(requestSeq!==importantMessagesRequestSeq || requestScope!==getImportantMessagesCacheKey())return null;
+        const previousAccount=hasPromoAccount();
+        verifiedPromoScope=Number(json.customer_id)>0 && Number(json.customer_id)===Number(getCustomerCache()?.id) ? requestScope : '';
+        const accountChanged=previousAccount!==hasPromoAccount();
+        if(accountChanged)importantMessagesListRenderKey=null;
         const byId=new Map(importantMessagesItems.map(item=>[Number(item.id),item]));
         const scratched=new Set(importantMessagesItems.filter(item=>item.stats?.scratched).map(item=>Number(item.id)));
         for(const item of json.data || [])byId.set(Number(item.id),item);
@@ -8030,12 +8057,11 @@
         });
         promoSettings=json.settings || promoSettings;
         const content=rows=>JSON.stringify(rows.map(({stats,...item})=>item));
-        const changed=content(items)!==content(importantMessagesItems)
-          || items.some(item=>item.id===activeImportantMessageId && item.stats.scratched && !scratched.has(item.id));
+        const changed=accountChanged || content(items)!==content(importantMessagesItems);
         applyImportantMessagesItems(items,{revision:json.revision,count:items.length});
         saveImportantMessagesCache();
         if(!changed && messageCenterScreen==='important-details')syncPromoEngagement(activeImportantMessageId);
-        if(changed && messageCenterScreen==='important-details'){
+        if(changed && !promoLoginPending && messageCenterScreen==='important-details'){
           if(items.some(item=>Number(item.id)===activeImportantMessageId))renderImportantMessageDetails(activeImportantMessageId);
           else leaveImportantMessageDetailsAfterScopeChange();
         }
@@ -8196,13 +8222,15 @@
     const actionType = getImportantMessageActionType(item);
     if (actionType === "promo_code") {
       const hasPromo = item.promo_claimable === true || !!String(item.promo_code || "").trim() || item.promo_code_masked === true;
-      if (!hasPromo) return "";
-      const code = item.promo_code_masked ? "*****" : String(item.promo_code || "").trim();
+      if (!hasPromo && item.promo_claimable!==false) return "";
+      const account=hasPromoAccount();
+      const received=account && item.promo_claimed && !item.promo_code_masked && item.promo_code;
+      const code=received ? item.promo_code : '';
       const busy=importantMessagesClaimingIds.has(itemId);
-      const retry=!item.promo_claimed && item.promo_claimable!==false && item.stats?.scratched && !busy;
-      const label=item.promo_claimed?'Промокод получен':item.promo_claimable===false?'Промокод недоступен':
-        busy?'Получаем промокод…':retry?'Получение не подтверждено':'Промокод';
-      return window.SharedMarketingBanner.promoScratchHtml(code,label,retry?itemId:0);
+      const error=promoErrors.get(itemId);
+      const label=received?'Добавлено в «Промокоды»':item.promo_claimable===false?(error || 'Промокод недоступен'):
+        !account?'':busy?'Получаем промокод…':'Сотри и получи скидку';
+      return window.SharedMarketingBanner.promoScratchHtml(code,label);
     }
     const productId = actionType === "product" ? Number(item.product_id || 0) : 0;
     if (productId > 0) {
@@ -8263,7 +8291,7 @@
       controls.replaceChildren(...updated.childNodes);controls.dataset.engagementSettings=settingsKey;
     }else window.SharedMarketingBanner.syncEngagement(controls,stats);
   }
-  function renderImportantMessageDetails(itemId) {
+  function renderImportantMessageDetails(itemId, initialScrollTop) {
     const safeId = Math.trunc(Number(itemId || 0));
     const item = importantMessagesItems.find(function (entry) {
       return Number(entry && entry.id || 0) === safeId;
@@ -8276,21 +8304,47 @@
     const linkUrl = resolveImportantMessageLinkUrl(item.link_url);
     const previous=detachImportantMessageScroll && importantMessageDetails.dataset.promoId===String(safeId)
       ?importantMessageDetails.querySelector('.marketing-promo-view'):null;
+    const actionHtml=buildImportantMessageDetailsActionHtml(item);
+    const contentKey=JSON.stringify([imageUrl,item.title,item.body,item.button,linkUrl]);
+    const coupon=previous?.querySelector('.important-message-modal-promo.scratch-promo');
+    const couponKey=JSON.stringify([actionHtml,getImportantMessagesCacheKey()]);
+    if(coupon && getImportantMessageActionType(item)==='promo_code' && actionHtml
+      && importantMessageDetails.contentKey===contentKey){
+      if(importantMessageDetails.couponKey!==couponKey){
+        const login=coupon.querySelector('.scratch-login');
+        detachPromoScratch?.();
+        coupon.outerHTML=actionHtml;
+        importantMessageDetails.couponKey=couponKey;
+        bindImportantPromoCoupon(item,safeId);
+        if(login && hasPromoAccount() && !matchMedia('(prefers-reduced-motion: reduce)').matches){
+          const foil=previous.querySelector('.scratch-foil');
+          if(foil){
+            login.disabled=true;
+            foil.after(login);
+            login.animate([{opacity:1},{opacity:0}],{duration:250,easing:'ease-out'}).onfinish=()=>login.remove();
+            foil.animate([{filter:'blur(3px)'},{filter:'blur(0)'}],{duration:250,easing:'ease-out'});
+          }
+        }
+      }
+      syncPromoEngagement(safeId);
+      return;
+    }
     const html=window.SharedMarketingBanner.buildPromoContent(item,{
       imageUrl,
-      actionHtml:buildImportantMessageDetailsActionHtml(item),
+      actionHtml,
       productsHtml:item.button?'':buildImportantMessageProductsHtml(item),
       linkHtml:!item.button && linkUrl?'<button class="shop-important-message-details__link-btn" type="button" data-important-link-url="'+escapeImportantMessageHtml(linkUrl)+'"><span>\u041e\u0442\u043a\u0440\u044b\u0442\u044c</span><i class="fas fa-arrow-right" aria-hidden="true"></i></button>':'',
     });
-    const key=JSON.stringify([html,item.button,item.promo_claimed,item.stats?.scratched]);
+    const key=JSON.stringify([html,item.button,item.promo_claimed,getImportantMessagesCacheKey()]);
     if(previous && importantMessageDetails.promoKey===key){syncPromoEngagement(safeId);return;}
-    const offset=previous?.scrollTop;
+    const offset=initialScrollTop ?? previous?.scrollTop;
     detachImportantMessageScroll?.();detachImportantMessageScroll=null;
     importantMessageDetails.classList.add('marketing-banner-photo');
     importantMessageDetails.dataset.promoId=String(safeId);
     importantMessageDetails.promoKey=key;
+    importantMessageDetails.contentKey=contentKey;
+    importantMessageDetails.couponKey=couponKey;
     importantMessageDetails.innerHTML=html;
-    enablePromoCopy(importantMessageDetails.querySelector('.scratch-promo .important-message-modal-promo-pill'),item);
     const sheet=importantMessageDetails.querySelector('[data-promo-sheet]') || importantMessageDetails;
     if(item.button?.enabled){
       const button=window.SharedMarketingBanner.createActionButton(item.button,action=>{
@@ -8305,17 +8359,35 @@
     sheet.append(controls);
     controls.addEventListener('click',event=>{const button=event.target.closest('[data-banner-reaction]');if(button)void sendPromoEvent(safeId,getImportantMessageById(safeId)?.stats?.reaction===button.dataset.bannerReaction?'none':button.dataset.bannerReaction);});
     const detachScroll=window.SharedMarketingBanner.bindPromoScroll(importantMessageDetails.querySelector('.marketing-promo-view'),modal,{initialScrollTop:offset});
+    bindImportantPromoCoupon(item,safeId);
+    detachImportantMessageScroll=()=>{
+      detachPromoScratch?.();
+      detachPromoScratch=null;
+      detachScroll?.();
+    };
+  }
+
+  function bindImportantPromoCoupon(item,safeId){
+    enablePromoCopy(importantMessageDetails.querySelector('.scratch-promo .important-message-modal-promo-pill'),item);
     const scope=getImportantMessagesCacheKey();
-    const scratch=needsPromoScratch(item) && window.SharedMarketingBanner.ScratchPromoCode(importantMessageDetails,()=>{
-      if(scope!==getImportantMessagesCacheKey())return;
+    if(!needsPromoScratch(item)){detachPromoScratch=null;return;}
+    detachPromoScratch=window.SharedMarketingBanner.ScratchPromoCode(importantMessageDetails,()=>{
+      if(scope!==getImportantMessagesCacheKey() || !hasPromoAccount()){
+        renderImportantMessageDetails(safeId);
+        return;
+      }
       const current=getImportantMessageById(safeId);
       if(!current)return;
+      importantMessageDetails.couponKey=null;
       current.stats={...current.stats,scratched:true};
       saveImportantMessagesCache();
       void sendPromoEvent(safeId,'scratch');
       void claimImportantMessagePromo(safeId);
+    },{
+      locked:!hasPromoAccount(),
+      canScratch:()=>scope===getImportantMessagesCacheKey() && hasPromoAccount(),
+      onLogin:()=>requestImportantPromoLogin(safeId)
     });
-    detachImportantMessageScroll=()=>{if(scratch)scratch();detachScroll?.();};
   }
 
   function syncImportantMessageHeroParallax() {
@@ -8414,70 +8486,77 @@
     return importantMessagesItems.find(function (item) { return Number(item && item.id || 0) === safeId; }) || null;
   }
 
-  function setImportantMessageClaiming(itemId, active) {
-    overlay.querySelectorAll('[data-important-claim-id="' + Math.trunc(Number(itemId || 0)) + '"]').forEach(function (button) {
-      button.disabled = active === true;
-      button.classList.toggle("is-loading", active === true);
-      if (active === true) button.textContent = "...";
-    });
-  }
-
-  function persistPendingImportantPromoClaim(itemId) {
-    const nextId = Math.trunc(Number(itemId || 0));
-    const storageStoreId = pendingImportantPromoClaimStoreId || getActiveStoreId();
-    try {
-      if (nextId > 0) localStorage.setItem(getImportantMessagesPendingClaimKey(getActiveStoreId()), String(nextId));
-      else localStorage.removeItem(getImportantMessagesPendingClaimKey(storageStoreId));
-    } catch {}
-    pendingImportantPromoClaimId = nextId;
-    pendingImportantPromoClaimStoreId = nextId > 0 ? getActiveStoreId() : 0;
-  }
-
-  function requestImportantPromoLogin(itemId) {
-    persistPendingImportantPromoClaim(itemId);
-    suspendMessageCenterForExternalView();
-    const retry = function () {
-      if (!getCustomerToken() || pendingImportantPromoClaimId !== itemId || pendingImportantPromoClaimStoreId !== getActiveStoreId()) return;
-      claimImportantMessagePromo(itemId);
+  async function requestImportantPromoLogin(itemId) {
+    if(promoLoginPending)return;
+    promoLoginPending=true;
+    const store=getActiveStoreId();
+    const initialScope=getImportantMessagesCacheKey();
+    const restore=async (refresh)=>{
+      if(!promoLoginPending)return;
+      try{
+        if(!refresh && initialScope===getImportantMessagesCacheKey())return;
+        if(store!==getActiveStoreId())return;
+        syncImportantMessagesCacheScope();
+        const scope=getImportantMessagesCacheKey();
+        const items=await loadImportantMessages({force:true});
+        if(scope!==getImportantMessagesCacheKey() || activeImportantMessageId!==itemId
+          || messageCenterScreen!=='important-details' || !overlay.classList.contains('is-open'))return;
+        if(getImportantMessageById(itemId))renderImportantMessageDetails(itemId);
+        else if(items)leaveImportantMessageDetailsAfterScopeChange();
+        else showToast('Не удалось обновить промокод. Проверьте подключение к интернету.');
+      }finally{
+        promoLoginPending=false;
+        overlay.inert=false;
+        document.body.classList.remove('shop-promo-login-open');
+      }
     };
-    if (typeof openProfileSheet === "function") {
-      openProfileSheet({ onLoginSuccess: retry });
-      return;
+    try{
+      await window.ensureShopLateLoaded();
+      if(store!==getActiveStoreId() || itemId!==activeImportantMessageId || overlay.hidden){
+        promoLoginPending=false;
+        return;
+      }
+      overlay.inert=true;
+      document.body.classList.add('shop-promo-login-open');
+      window.openLoginSheet({
+        requireAccount:true,phone:getCustomerToken()?.startsWith('g_') ? getCustomerCache()?.phone : undefined,
+        onSuccess:()=>restore(true),onCancel:()=>restore(false)
+      });
+    }catch(error){
+      console.error('PROMO_LOGIN_FAILED',error);
+      await restore(false);
+      showToast('Не удалось открыть вход. Попробуйте ещё раз.');
     }
-    const profileButton = isCompanyChatPageMode()
-      ? document.querySelector('.shop-catalog-header-action[data-shop-home-site-menu-key="profile"]')
-      : document.getElementById("shopProfileBtn");
-    if (profileButton) profileButton.click();
   }
 
   function claimImportantMessagePromo(itemId) {
     const safeId = Math.trunc(Number(itemId || 0));
     const item = getImportantMessageById(safeId);
     if (!(safeId > 0) || importantMessagesClaimingIds.has(safeId)) return Promise.resolve();
-    if (item && (item.promo_claimable === false || item.promo_claimed === true)) {
-      persistPendingImportantPromoClaim(0);
+    if (!item || item.promo_claimable === false || item.promo_claimed === true) {
       return Promise.resolve();
     }
-    if (!getCustomerToken()) {
+    if (!hasPromoAccount()) {
       requestImportantPromoLogin(safeId);
       return Promise.resolve();
     }
-    persistPendingImportantPromoClaim(0);
+    promoErrors.delete(safeId);
+    const claiming=importantMessagesClaimingIds;
     const claimToken = getCustomerToken();
     const claimStore = getActiveStoreId();
-    const isCurrentClaim = () => getCustomerToken() === claimToken && getActiveStoreId() === claimStore;
+    const isCurrentClaim = () => claiming===importantMessagesClaimingIds && getCustomerToken() === claimToken && getActiveStoreId() === claimStore;
     importantMessagesClaimingIds.add(safeId);
-    setImportantMessageClaiming(safeId, true);
     return promoCommand('promo.claim',safeId,{context:{page:location.pathname,placement:importantMessageOrigin==='banner'?'banner':'promo'}}).then(function (json) {
       if (!isCurrentClaim()) return;
       const data = json && json.data && typeof json.data === "object" ? json.data : {};
-      if(data.promo_claimed!==true || !String(data.promo_code || '').trim())throw new Error('PROMO_CLAIM_NOT_CONFIRMED');
+      if(data.promo_claimed!==true || !(Number(data.promo_code_id)>0) || !String(data.promo_code || '').trim())throw new Error('PROMO_CLAIM_NOT_CONFIRMED');
       const current=getImportantMessageById(safeId);
       if (current) {
         current.promo_code = String(data.promo_code);
         current.promo_code_id = data.promo_code_id == null ? current.promo_code_id : data.promo_code_id;
         current.promo_code_masked = false;
         current.promo_claimed = true;
+        current.promo_claimable = true;
         saveImportantMessagesCache();
       } else {
         loadImportantMessages({ force: true }).catch(function () {});
@@ -8494,36 +8573,39 @@
     }).catch(function (err) {
       if (!isCurrentClaim()) return;
       if (String(err && err.message || "") === "UNAUTHORIZED") {
-        requestImportantPromoLogin(safeId);
+        verifiedPromoScope='';
+        importantMessagesListRenderKey=null;
         return;
       }
       const current=getImportantMessageById(safeId);
-      if(current && ['PROMO_NOT_AVAILABLE','PROMO_CLAIM_UNAVAILABLE'].includes(err?.message)){
+      const reason=err?.message;
+      if(current && ['PROMO_NOT_AVAILABLE','PROMO_CLAIM_UNAVAILABLE','NOT_FOUND'].includes(reason)){
         current.promo_claimable=false;
+        promoErrors.set(safeId,reason==='PROMO_CLAIM_UNAVAILABLE'?'Промокоды закончились':'Промокод недоступен');
       }else{
-        if (err?.message === "SHOP_WEBSOCKET_UNAVAILABLE") {
-          showToast("Не удалось получить промокод. Проверьте соединение и попробуйте ещё раз.");
+        if(messageCenterScreen==='important-details' && activeImportantMessageId===safeId){
+          showToast(['SHOP_WEBSOCKET_UNAVAILABLE','PROMO_SOCKET_UNAVAILABLE'].includes(reason)
+            ? 'Проверьте подключение к интернету' : 'Не удалось получить промокод. Сотрите слой заново.');
         }
         console.error('PROMO_CLAIM_FAILED',err);
       }
     }).finally(function () {
-      importantMessagesClaimingIds.delete(safeId);
-      setImportantMessageClaiming(safeId, false);
+      claiming.delete(safeId);
+      if(!isCurrentClaim())return;
       if (messageCenterScreen === "important-list") renderImportantMessagesList();
       if (messageCenterScreen === "important-details" && activeImportantMessageId === safeId) {
         const current=getImportantMessageById(safeId);
         const pill=importantMessageDetails.querySelector('.scratch-promo .important-message-modal-promo-pill');
         if(current?.promo_claimed && pill && !pill.classList.contains('scratch-active')){
-          pill.querySelector('span').textContent='Промокод получен';
+          pill.querySelector('span').textContent='Добавлено в «Промокоды»';
           pill.querySelector('strong').textContent=current.promo_code;
-          pill.querySelector('[data-important-claim-id]')?.remove();
           enablePromoCopy(pill,current);
         }else renderImportantMessageDetails(safeId);
       }
     });
   }
 
-  function setMessageCenterView(screen, { reuseDetails = false } = {}) {
+  function setMessageCenterView(screen, { reuseDetails = false, initialScrollTop } = {}) {
     const nextScreen = String(screen || "home");
     if(nextScreen==='important-list' && messageCenterScreen!==nextScreen)
       importantMessagesView.classList.toggle('is-restored',messageCenterScreen==='important-details');
@@ -8564,7 +8646,7 @@
       importantMessagesView.scrollTop=importantMessagesListScrollTop;
       syncPromoListHeader();
     }
-    if (isDetails && !reuseDetails) renderImportantMessageDetails(activeImportantMessageId);
+    if (isDetails && !reuseDetails) renderImportantMessageDetails(activeImportantMessageId,initialScrollTop);
     startImportantMessagesUpdates();
     if (isHome) scheduleMessageCenterChatPreload();
     else cancelMessageCenterChatPreload();
@@ -8672,7 +8754,7 @@
 
   const promoEventPending=new Set();
   async function sendPromoEvent(id,type,context={}) {
-    const pendingKey=type==='button_click'?crypto.randomUUID():id+':'+(type==='view'||type==='scratch'?type:'reaction');
+    const pendingKey=type==='button_click'?newShopSubmissionId():id+':'+(type==='view'||type==='scratch'?type:'reaction');
     if(isAdminClientChatMode || promoEventPending.has(pendingKey))return;
     const scope=getImportantMessagesCacheKey();
     promoEventPending.add(pendingKey);
@@ -9336,6 +9418,7 @@
       return;
     }
 
+    ui.root.classList.toggle("is-order-reply", replyDraft.id.startsWith("order:"));
     ui.name.textContent = String(replyDraft.sender || "\u0421\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u0435");
     renderEmojiMessageText(
       ui.text,
@@ -9357,12 +9440,28 @@
     const entry = findMessageEntry(messageId);
     if (!entry) return false;
 
-    cancelEditingMessage();
-    replyDraft = {
+    return setComposerReply({
       id: String(entry.id || ""),
       sender: getMessageSenderLabel(entry),
       text: getEntryPreviewText(entry),
-    };
+    });
+  }
+
+  async function prepareOrderReply(orderReply) {
+    const generation = supportChatOpenGeneration;
+    const token = getCustomerToken();
+    const identityReady = syncServerChatIdentity();
+    if (!chatIdentity?.id || chatIdentity.token !== token) orderReply.orderIdentityGeneration = chatIdentityGeneration;
+    if (!input.value.trim()) input.value = orderQuestionText;
+    setComposerReply(orderReply);
+    await identityReady;
+    if (generation !== supportChatOpenGeneration || !isSupportChatOpen() || token !== getCustomerToken()) return;
+    if (!chatIdentity?.id || chatIdentity.token !== token) throw new Error("CHAT_IDENTITY_UNAVAILABLE");
+  }
+
+  function setComposerReply(reply) {
+    cancelEditingMessage();
+    replyDraft = reply;
     renderReplyDraftUi();
     hideContextMenu();
     hideReactionBar();
@@ -11015,7 +11114,13 @@
         if(selected?.image_url){thumb.src=selected.image_url;thumb.alt='';snippet.append(thumb);}
       }
       if (reply.id && !reply.story) {
-        snippet.dataset.replyJumpId = String(reply.id);
+        const orderRef = /^order:([1-9]\d*)$/.exec(reply.id);
+        if (orderRef) {
+          snippet.dataset.chatOrderCardId = orderRef[1];
+          snippet.addEventListener("keydown", event => {
+            if (event.key === "Enter" || event.key === " ") { event.preventDefault(); snippet.click(); }
+          });
+        } else snippet.dataset.replyJumpId = String(reply.id);
         snippet.setAttribute("role", "button");
         snippet.tabIndex = 0;
       }
@@ -14983,7 +15088,7 @@
       event.preventDefault();
       event.stopPropagation();
       const item=getImportantMessageById(Number(copy.dataset.copyPromo));
-      if(!item?.promo_claimed || item.promo_code_masked || !item.promo_code)return;
+      if(!hasPromoAccount() || !item?.promo_claimed || item.promo_code_masked || !item.promo_code)return;
       const ok=await copyToClipboard(item.promo_code);
       if(!copy.isConnected)return;
       clearTimeout(copy.resetIcon);
@@ -14993,14 +15098,6 @@
         copy.firstElementChild.className='far fa-copy';
         copy.setAttribute('aria-label','Скопировать промокод '+item.promo_code);
       },1500);
-      return;
-    }
-    const claimButton = event.target.closest("[data-important-claim-id]");
-    if (claimButton) {
-      event.preventDefault();
-      event.stopPropagation();
-      trackPromoClick(claimButton,'claim',null,claimButton.dataset.importantClaimId);
-      claimImportantMessagePromo(claimButton.dataset.importantClaimId);
       return;
     }
     const productButton = event.target.closest("[data-important-product-id]");
@@ -15029,7 +15126,7 @@
     if (!usesImportantMessageParallaxCompositorScroll() || messageCenterScreen !== "important-details" || event.touches.length !== 1) return;
     const touch = event.touches[0];
     stopImportantMessageParallaxInertia();
-    if(event.target.closest('.scratch-foil')){
+    if(event.target.closest('.scratch-foil,.scratch-login')){
       importantMessageParallaxTouch=null;
       return;
     }
@@ -15090,7 +15187,7 @@
   });
 
   document.addEventListener("keydown", function (event) {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || promoLoginPending) return;
     if (isMessageImageViewerOpen()) {
       closeMessageImageViewer();
       return;
@@ -15240,7 +15337,7 @@
     refreshChatClientProfileIfNeeded({ pull: isSupportChatOpen() });
     if (!isAdminClientChatMode && (!key || key === customerTokenKey || key === customerCacheKey)) {
       const scopeChanged = syncImportantMessagesCacheScope();
-      if (scopeChanged) leaveImportantMessageDetailsAfterScopeChange();
+      if (scopeChanged && !promoLoginPending) leaveImportantMessageDetailsAfterScopeChange();
       const cachedImportantMessages = readImportantMessagesCache();
       if (cachedImportantMessages) applyImportantMessagesItems(cachedImportantMessages.items, cachedImportantMessages);
       else syncImportantMessagesUnread();
@@ -15259,8 +15356,6 @@
   document.addEventListener("tenantStoreChanged", function () {
     if (isAdminClientChatMode) return;
     try { localStorage.removeItem(getImportantMessagesPendingClaimKey(importantMessagesStoreId)); } catch {}
-    pendingImportantPromoClaimId = 0;
-    pendingImportantPromoClaimStoreId = 0;
     importantMessagesStoreId = getActiveStoreId();
     syncImportantMessagesCacheScope();
     leaveImportantMessageDetailsAfterScopeChange();
@@ -15277,7 +15372,7 @@
   // Same-tab customer auth/profile updates do not fire window.storage.
   let orderCardsCustomerToken=getCustomerToken();
   window.addEventListener("shop:customer-profile-changed", function () {
-    if (!orderCardsCustomerToken && getCustomerToken()
+    if (!promoLoginPending && !orderCardsCustomerToken && getCustomerToken()
       && overlay.classList.contains("is-open")
       && document.querySelector('#shopNavProfile.is-active, #shopNavOrders.is-active')
       && window.AppModal?.body?.querySelector('.shop-auth')) {
@@ -15301,24 +15396,11 @@
       return;
     }
     const scopeChanged = syncImportantMessagesCacheScope();
-    if (scopeChanged) leaveImportantMessageDetailsAfterScopeChange();
+    if (scopeChanged && !promoLoginPending) leaveImportantMessageDetailsAfterScopeChange();
     const cachedImportantMessages = readImportantMessagesCache();
     if (cachedImportantMessages) applyImportantMessagesItems(cachedImportantMessages.items, cachedImportantMessages);
-    const importantRefreshPromise = loadImportantMessages({ force: true }).catch(function () {});
-    let pendingClaimId = pendingImportantPromoClaimId;
-    if (!(pendingClaimId > 0)) {
-      try { pendingClaimId = Math.trunc(Number(localStorage.getItem(getImportantMessagesPendingClaimKey()) || 0)); } catch {}
-    }
-    if (pendingClaimId > 0 && getCustomerToken()) {
-      pendingImportantPromoClaimId = pendingClaimId;
-      pendingImportantPromoClaimStoreId = getActiveStoreId();
-      const pendingToken = getCustomerToken();
-      Promise.resolve(importantRefreshPromise).finally(function () {
-        if (pendingToken !== getCustomerToken() || pendingImportantPromoClaimId !== pendingClaimId
-          || pendingImportantPromoClaimStoreId !== getActiveStoreId()) return;
-        claimImportantMessagePromo(pendingClaimId);
-      });
-    }
+    try { localStorage.removeItem(getImportantMessagesPendingClaimKey()); } catch {}
+    if(!promoLoginPending)void loadImportantMessages({ force: true }).catch(console.error);
     queueWebPushSubscriptionSync({
       clientId: getActiveChatClientId(),
       force: true,

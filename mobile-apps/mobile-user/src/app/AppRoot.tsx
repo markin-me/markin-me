@@ -819,7 +819,7 @@ export function AppRoot() {
         <Stack.Screen name={routes.bonusFavoriteCategories} component={BonusFavoriteCategoriesPage} options={{ title: 'Выбрать категории' }} />
         <Stack.Screen name={routes.bonusLevels} component={BonusLevelsPage} options={{ title: 'Уровни' }} />
         <Stack.Screen name={routes.bonusReferrals} component={BonusReferralsPage} options={{ title: 'Рефералы' }} />
-        <Stack.Screen name={routes.benefits} component={BenefitsPage} options={{ title: 'Выгоды' }} />
+        <Stack.Screen name={routes.benefits} component={BenefitsPage} options={{ title: 'Промокоды' }} />
         <Stack.Screen name={routes.discounts} component={DiscountsPage} options={{ title: 'Скидки' }} />
         <Stack.Screen name={routes.gifts} component={GiftsPage} options={{ title: 'Подарки' }} />
         <Stack.Screen name={routes.promocodes} component={PromocodesPage} options={{ title: 'Промокоды' }} />

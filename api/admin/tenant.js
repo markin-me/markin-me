@@ -1879,7 +1879,7 @@ module.exports = function makeAdminTenantRouter({ db, helpers, ordersEvents, can
   const defaultSiteMenuItems = Object.freeze([
     { key: 'my-orders', title: 'РњРѕРё Р·Р°РєР°Р·С‹', icon_class: 'fas fa-receipt', enabled: true, sort_order: 0 },
     { key: 'favorites', title: 'РР·Р±СЂР°РЅРЅРѕРµ', icon_class: 'fas fa-heart', enabled: true, sort_order: 1 },
-    { key: 'benefits', title: 'Р’С‹РіРѕРґС‹', icon_class: 'fas fa-tags', enabled: true, sort_order: 2 },
+    { key: 'benefits', title: 'Промокоды', icon_class: 'fas fa-tags', enabled: true, sort_order: 2 },
     { key: 'promocodes', title: 'РџСЂРѕРјРѕРєРѕРґС‹', icon_class: 'fas fa-ticket-alt', enabled: true, sort_order: 3 },
     { key: 'discounts', title: 'РЎРєРёРґРєРё', icon_class: 'fas fa-percent', enabled: true, sort_order: 4 },
     { key: 'gifts', title: 'РџРѕРґР°СЂРєРё', icon_class: 'fas fa-gift', enabled: true, sort_order: 5 },
