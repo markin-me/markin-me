@@ -31817,12 +31817,14 @@ body.page-shop .shop-product-immersive:has(.subscription-plan-detail,.subscripti
 @media(min-width:769px){
   .subscription-plan-detail .plan-month{padding-inline:12px}
 }
-.plan-month-nav{display:grid;grid-template-columns:36px 1fr 36px;align-items:center;text-align:center;padding:0 6px 10px;font-size:17px}
+.plan-month-nav{display:grid;grid-template-columns:clamp(60px,20cqi,84px) 1fr clamp(60px,20cqi,84px);align-items:center;text-align:center;padding:0 0 10px;font-size:clamp(14px,4.6cqi,18px)}
 .plan-month-nav strong:first-letter{text-transform:uppercase}
 .plan-month button{display:grid;place-items:center;padding:0;border:0;color:inherit;background:transparent;cursor:pointer;font:inherit}
 .plan-month button:disabled{opacity:.32;cursor:default}
-.plan-month .plan-month-nav button{width:36px;height:36px;border-radius:50%;font-size:24px;line-height:1}
-.plan-month-nav button:enabled:hover{background:var(--color-surface-2,#f2f3f5)}
+.plan-month .plan-month-nav button{display:flex;align-items:center;justify-content:center;gap:6px;min-height:40px;border-radius:20px;background:var(--color-surface-2,#f2f3f5);font-size:14px;font-weight:700;line-height:1}
+.plan-month-nav button:first-child::before,.plan-month-nav button:last-child::after{content:"";width:7px;height:7px;border:solid currentColor;border-width:2px 2px 0 0;transform:rotate(45deg)}
+.plan-month-nav button:first-child::before{transform:rotate(-135deg)}
+.plan-month-nav button:enabled:is(:hover,:active){background:#e2e5ea}
 body.shop-plan-address-active #shopBonusProgramPage[data-bonus-program-screen="my-subscription"]{visibility:hidden}
 .plan-destination-title{display:flex;align-items:center;justify-content:center;font-weight:800;margin:0 0 8px}
 .shop-address-form-view .shop-address-form-sr-label{

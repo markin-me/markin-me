@@ -22329,7 +22329,7 @@ function updateCartBadge() {
           <div class="plan-modes" role="group" aria-label="Куда доставлять"></div>
           <div class="plan-mode-info"><span></span><button type="button"></button></div>
           <div class="plan-selected-count" aria-live="polite"></div>
-          <div class="plan-month-nav"><button type="button" aria-label="Предыдущий месяц">‹</button><strong></strong><button type="button" aria-label="Следующий месяц">›</button></div>
+          <div class="plan-month-nav"><button type="button"></button><strong aria-live="polite"></strong><button type="button"></button></div>
           <div class="plan-dates"></div>
           <small class="plan-subscription-key" hidden> Уже есть подписка. Можно оформить ещё одну на этот день.</small>
         </section>
@@ -22579,19 +22579,27 @@ function updateCartBadge() {
     const keys=[...byDate.keys()].sort();
     let month=(deliveries[0]?.date || start).slice(0,7);
     const months=[...new Set(keys.map(key=>key.slice(0,7)))];
+    function adjacentMonth(step) {
+      if (!plan.flexible) {
+        const target=months[months.indexOf(month)+step];
+        if (target) return target;
+      }
+      const date=new Date(month+'-01T00:00:00Z');
+      date.setUTCMonth(date.getUTCMonth()+step);
+      return date.toISOString().slice(0,7);
+    }
     function updateMonthButtons() {
       prev.disabled=plan.flexible ? month<=availabilityData.local.slice(0,7) : months.indexOf(month)<=0;
       next.disabled=!plan.flexible && (!months.length || month===months.at(-1));
     }
     async function moveMonth(step) {
+      const key=adjacentMonth(step);
       if (!plan.flexible) {
-        month=months[months.indexOf(month)+step];
+        month=key;
         renderMonth();
         return;
       }
-      const date=new Date(month+'-01T00:00:00Z');
-      date.setUTCMonth(date.getUTCMonth()+step);
-      const key=date.toISOString().slice(0,7), source=availabilityData;
+      const source=availabilityData;
       if (!loadedMonths.has(key)) {
         prev.disabled=next.disabled=true;
         try {
@@ -22614,7 +22622,14 @@ function updateCartBadge() {
     next.onclick=()=>moveMonth(1);
     function renderMonth() {
       const first=new Date(month+"-01T00:00:00Z");
-      monthLabel.textContent=first.toLocaleDateString("ru-RU",{month:"long",year:"numeric",timeZone:"UTC"});
+      const format={month:"long",year:"numeric",timeZone:"UTC"};
+      monthLabel.textContent=first.toLocaleDateString("ru-RU",format);
+      for (const [button,step] of [[prev,-1],[next,1]]) {
+        const date=new Date(adjacentMonth(step)+"-01T00:00:00Z");
+        const label=date.toLocaleDateString("ru-RU",format);
+        button.textContent=label[0].toUpperCase()+label.slice(1,3);
+        button.setAttribute("aria-label","Перейти на "+label);
+      }
       updateMonthButtons();
       const fragment=document.createDocumentFragment();
       for (const name of ["Пн","Вт","Ср","Чт","Пт","Сб","Вс"]) {
