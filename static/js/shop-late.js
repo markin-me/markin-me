@@ -2585,14 +2585,17 @@ async function mountProductDetails(options = {}) {
           return closeStandaloneDetailsPage;
         };
         standaloneDetailsPage.style.setProperty('--product-header-progress', '0');
-        presentationContent.addEventListener('scroll', () => {
+        const syncPresentationHeader = () => {
           standaloneDetailsPage.style.setProperty('--product-header-progress', String(presentationContent.headerProgress?.() ?? Math.min(1, presentationContent.scrollTop / 80)));
-        }, { passive: true });
+        };
+        presentationContent.addEventListener('scroll', syncPresentationHeader, { passive: true });
         const cleanupCollection = (presentationContent.classList.contains('subscription-plan-detail') || presentationContent.classList.contains('marketing-banner-collection') || presentationContent.classList.contains('marketing-banner-photo')
           || (mobileBanner && presentationContent.classList.contains('marketing-banner-content--stories')))
           ? window.SharedProductDetails.bindCollectionNavigation({collection:presentationContent,container:standaloneDetailsContent,
             shell:standaloneDetailsPage,title:presentationTitle,enterStep:mobileBanner?enterBannerStep:null,loadCombo:resolveComboDetails,renderCombo:renderComboDetailsInto,isCurrent:()=>loadSeq===standaloneComboLoadSeq && standaloneDetailsContent.isConnected}) : null;
         standaloneDetailsContent.__shopProductPresentationCleanup = () => {
+          standaloneDetailsContent.__shopProductPresentationCleanup = null;
+          presentationContent.removeEventListener('scroll', syncPresentationHeader);
           cleanupCollection?.();
           presentationContent.dispose?.();
           standaloneDetailsPage.style.removeProperty('--product-header-progress');
@@ -2669,14 +2672,20 @@ async function mountProductDetails(options = {}) {
         if(presentationContent.classList.contains('marketing-banner-content'))modal.classList.add('marketing-banner-presentation');
         content.replaceChildren(presentationContent);
         modal.style.setProperty('--product-header-progress', '0');
-        presentationContent.addEventListener('scroll', () => {
+        const syncPresentationHeader = () => {
           if (!content.contains(presentationContent) || !content.isConnected) return;
           modal.style.setProperty('--product-header-progress', String(presentationContent.headerProgress?.() ?? Math.min(1, presentationContent.scrollTop / 80)));
-        }, { passive: true });
+        };
+        presentationContent.addEventListener('scroll', syncPresentationHeader, { passive: true });
         const cleanupCollection = (presentationContent.classList.contains('subscription-plan-detail') || presentationContent.classList.contains('marketing-banner-collection') || presentationContent.classList.contains('marketing-banner-photo'))
           ? window.SharedProductDetails.bindCollectionNavigation({collection:presentationContent,container:content,
             shell:modal,title:presentationTitle,loadCombo:resolveComboDetails,renderCombo:renderComboDetailsInto,isCurrent:()=>loadSeq===standaloneComboLoadSeq && content.isConnected}) : null;
-        content.__shopProductPresentationCleanup = () => { cleanupCollection?.(); presentationContent.dispose?.(); modal.style.removeProperty('--product-header-progress'); };
+        content.__shopProductPresentationCleanup = () => {
+          presentationContent.removeEventListener('scroll', syncPresentationHeader);
+          cleanupCollection?.();
+          presentationContent.dispose?.();
+          modal.style.removeProperty('--product-header-progress');
+        };
         return;
       }
       if(onBack?.fromFavorites)content.classList.add('from-favorites');
@@ -26692,8 +26701,8 @@ function renderSheetAddressList() {
       edit.dataset.settingsScreen="edit";
       const username=document.createElement("input"), phone=document.createElement("input");
       username.maxLength=32;username.autocapitalize="none";username.spellcheck=false;
-      phone.type="tel";phone.autocomplete="tel";
-      const fields={name:nameInput,phone,username,birthday:birthdayInput};
+      phone.type="tel";phone.readOnly=true;
+      const fields={name:nameInput,username,birthday:birthdayInput};
       for(const [input,label,icon] of [[nameInput,"Имя","user"],[phone,"Номер телефона","phone"],[username,"Имя пользователя","at"],[birthdayInput,"День рождения","cake-candles"]]){
         const row=document.createElement("label");
         row.innerHTML='<i class="fas fa-'+icon+'" aria-hidden="true"></i><span>'+label+'</span>';
@@ -26704,21 +26713,18 @@ function renderSheetAddressList() {
       }
       const feedback=document.createElement("div");
       feedback.className="profile-feedback";feedback.setAttribute("role","status");
-      const providers=document.createElement('div');providers.className='profile-change-phone';
-      edit.append(providers,feedback);
+      edit.append(feedback);
       photoBtn.innerHTML='<i class="fas fa-pencil" aria-hidden="true"></i>';
       photoBtn.setAttribute("aria-label","Заменить фотографию");
       photoBtn.title="Заменить фотографию";
-      let original,proof,checkTimer,saving=false,editGeneration=0;
-      const normalizePhone=value=>value.replace(/\D/g,'').replace(/^8(?=\d{10}$)/,'7').replace(/^(?=\d{10}$)/,'7');
-      const values=()=>({name:nameInput.value.trim(),phone:normalizePhone(phone.value),username:username.value.trim(),birthday:birthdayInput.value.trim()});
+      let original,checkTimer,saving=false,editGeneration=0;
+      const values=()=>({name:nameInput.value.trim(),username:username.value.trim(),birthday:birthdayInput.value.trim()});
       const showFeedback=(message,success=false)=>{
         feedback.textContent=message;
         feedback.classList.toggle("success",success);
       };
       const resetDraft=()=>{
-        ++editGeneration;clearTimeout(checkTimer);proof=null;
-        providers.replaceChildren();showFeedback("");
+        ++editGeneration;clearTimeout(checkTimer);showFeedback("");
         if(previewUrl)URL.revokeObjectURL(previewUrl);
         previewUrl=null;draftPhoto=undefined;
         setProfilePhoto(me?.photo||"",true);
@@ -26742,33 +26748,6 @@ function renderSheetAddressList() {
               showFeedback(result.available?"Имя свободно":"Имя уже используется",result.available);
           }catch(error){if(generation===editGeneration&&value===username.value.trim())showFeedback("Не удалось проверить имя");}
         },400);
-      });
-      phone.addEventListener("input",()=>{
-        proof=null;providers.replaceChildren();showFeedback("");
-        if(values().phone===original.phone)return;
-        for(const [key,title,button] of [["tg","Telegram",tgLinkBtn],["max","MAX",maxLinkBtn]]){
-          if(button.dataset.linked!=="1")continue;
-          const link=document.createElement("button");
-          link.type="button";link.textContent="Подтвердить через "+title;
-          link.onclick=async()=>{
-            const number=values().phone,generation=editGeneration;
-            if(!/^\d{10,15}$/.test(number))return showFeedback("Проверьте номер телефона");
-            link.disabled=true;
-            try{
-              const response=await apiJson("/api/public/me/phone-change",{method:"POST",body:{phone:number,provider:key}});
-              if(generation!==editGeneration||number!==values().phone)return;
-              proof=response.request_id;
-              const bot=document.createElement("a");
-              bot.href=response.bot_link;bot.target="_blank";bot.rel="noopener noreferrer";bot.textContent="Открыть "+title;
-              providers.replaceChildren(bot);
-              showFeedback("Отправьте свой новый контакт боту и нажмите галочку в профиле.",true);
-              window.AuthCard.openProviderWindow(response.bot_link);
-            }catch(error){showFeedback("Не удалось начать подтверждение номера");}
-            finally{link.disabled=false;}
-          };
-          providers.append(link);
-        }
-        if(!providers.childElementCount)showFeedback("Для смены номера привяжите мессенджер в профиле.");
       });
       top.append(heroName,heroPhone,edit);
       photoActions.classList.add("hidden");
@@ -26878,10 +26857,7 @@ function renderSheetAddressList() {
           profileScroll=(host.closest(".app-modal-body")||host).scrollTop;
           if(mobileProfile())window.history.pushState({...window.history.state,shopProfileView:screen},"");
         }
-        if(screen==="messengers"||screen==="edit")void loadSettingsBootstrap().then(ok=>{
-          if(ok && screen==="edit" && currentSettingsScreen==="edit" && !proof && values().phone!==original.phone)
-            phone.dispatchEvent(new Event("input"));
-        });
+        if(screen==="messengers"||screen==="edit")void loadSettingsBootstrap();
         if (screen === 'notifications') {
           void loadMessengerMarketingConsents();
           if (window.shopCompanyChatNotifications) void loadPushPreferences();
@@ -26996,10 +26972,6 @@ function renderSheetAddressList() {
         if(changes.name==="")return showFeedback("Укажите имя");
         if(changes.username&&!validUsername(changes.username))return showFeedback(usernameHint);
         if(changes.birthday&&!isValidBirthday(changes.birthday))return showFeedback("Проверьте дату рождения");
-        if("phone" in changes){
-          if(!proof)return showFeedback("Сначала подтвердите новый номер через привязанный мессенджер");
-          changes.phone_request_id=proof;
-        }
         if(draftPhoto===null&&me.photo)changes.remove_photo=true;
         if(!draftPhoto&&!Object.keys(changes).length){backSettingsScreen();return;}
         saving=true;editButton.disabled=close.disabled=true;

@@ -4200,12 +4200,31 @@
           })});
         },
         onClose:()=>{if(window.matchMedia('(max-width:768px)').matches)closeStandaloneDetailsPage();else window.AppModal.close('back');},
-        onAction:action=>executeMarketingBannerAction(action,{navigate,banner,content,onBack:['subscription','bonus'].includes(action.type)?()=>openBanner(banner):undefined}),
+        onAction:action=>{
+          const returns=['subscription','bonus'].includes(action.type);
+          return executeMarketingBannerAction(action,{banner,content,onBack:returns?showBanner:undefined,
+            navigate:open=>{
+              if(returns)content.suspendBanner();
+              navigate(open);
+            }});
+        },
         onTrack:(slide,eventType)=>{if(banner.source?.type==='subscription_stories' || banner.source?.type==='subscription')void apiJson('/api/public/bonus/subscription-info-events',{method:'POST',body:{slide_id:slide.id,event_type:eventType}}).catch(console.error);},
       });
       if (isSubscriptionBanner(banner)) content.dataset.subscriptionView = '';
-      return await window.openProductDetails(null,{presentationContent:content,presentationTitle:banner.title,
-        onBack:()=>{if(pendingNavigation)void pendingNavigation().catch(error=>{console.error(error);showToast('Не удалось открыть выбранный раздел');});}});
+      async function showBanner(){
+        if(isSubscriptionBanner(banner) && !subscriptionVisible){
+          content.dispose({force:true});
+          return;
+        }
+        await window.openProductDetails(null,{presentationContent:content,presentationTitle:banner.title,
+          onBack:()=>{
+            const next=pendingNavigation;
+            pendingNavigation=null;
+            if(next)void next().catch(error=>{console.error(error);showToast('Не удалось открыть выбранный раздел');});
+          }});
+        content.resumeBanner();
+      }
+      return await showBanner();
       }finally{host.__setBannerOpening(false);}
     };
     host.querySelectorAll('[data-banner-id]').forEach(card => {
@@ -4781,8 +4800,10 @@
     const left=Math.max(0,Number(level.favorite_categories_limit)-rows.length);
     if(badge){badge.textContent=left;badge.classList.toggle('hidden',!left);}
     const host=wrap.querySelector('[data-bonus-favorite-categories-slot]');
-    wrap.querySelector('[data-favorite-row]').classList.toggle('hidden',!rows.length);
-    host.innerHTML=rows.map(row=>favoriteRow(row,data)).join('');
+    const canChoose=left>0 && data?.categories?.some(item=>!data.selected_ids.includes(Number(item.id)));
+    wrap.querySelector('[data-favorite-row]').classList.toggle('hidden',!rows.length && !canChoose);
+    host.innerHTML=rows.map(row=>favoriteRow(row,data)).join('')+
+      (canChoose?'<div class="bonus-choice-row"><b>+ Выбрать категорию</b></div>':'');
     watchFavoriteTimers(host,data,()=>wrap.syncFavoriteLevel(level,true));
   }
 
@@ -12590,6 +12611,8 @@
         if (getCustomerToken() !== token || state._homeBonusLoading !== request) return null;
         state.homeBonusConfig = json?.data && typeof json.data === "object" ? json.data : null;
         if (state.homeBonusConfig) {
+          elCatalogDeliveryWidget?.querySelector('[data-shop-home-site-menu-key="important-messages"]')
+            ?.classList.toggle("hidden", state.homeBonusConfig.important_messages_enabled !== true);
           const enabled = state.homeBonusConfig.subscription_enabled !== false;
           const visibilityChanged = enabled !== subscriptionVisible;
           subscriptionVisible = enabled;
@@ -12972,6 +12995,7 @@
         const button = document.createElement("button");
         button.type = "button";
         button.className = "shop-catalog-header-action";
+        if (key === "important-messages" && state.homeBonusConfig?.important_messages_enabled !== true) button.classList.add("hidden");
         button.dataset.shopHomeSiteMenuKey = key;
         button.setAttribute("aria-label", label);
         button.innerHTML = buildSiteMenuIconHtml({ icon_path: path });

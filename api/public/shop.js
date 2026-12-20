@@ -4029,7 +4029,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         [tenantId]
       );
       const [[tenantRow]] = await db.query(
-        `SELECT site_menu_items_json
+        `SELECT site_menu_items_json, important_messages_enabled
          FROM ten_tenants
          WHERE id=?
          LIMIT 1`,
@@ -4068,7 +4068,9 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         data: {
           ...(req.query.subscription === "lazy" ? {} : {subscription_storefront:publicSubscriptionInfo(subscriptionStorefrontRow)}),
           subscription_enabled: Number(subscriptionStorefrontRow?.storefront_enabled ?? 1) === 1,
+          important_messages_enabled: isPublicImportantMessagesEnabled(tenantRow),
           site_menu_items: normalizePublicSiteMenuItems(tenantRow?.site_menu_items_json)
+            .filter(item => item.key !== 'important-messages' || isPublicImportantMessagesEnabled(tenantRow))
             .filter(item => item.key !== 'my-subscription' || Number(subscriptionStorefrontRow?.storefront_enabled ?? 1) === 1),
           modal_settings: mapPublicBonusModalSettingsRows(modalRows),
           pending_modal_event: pendingModalEvent,
@@ -9415,7 +9417,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
 
       await conn.beginTransaction();
 
-      if (!await setDefaultCustomerAddress(conn,tenantId,customer.id,addressId)) {
+      if (!await setDefaultCustomerAddress(conn,tenantId,customer,addressId)) {
         await conn.rollback();
         return res.status(404).json({ ok: false, error: 'ADDRESS_NOT_FOUND' });
       }

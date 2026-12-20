@@ -504,6 +504,24 @@
   function createContent(banner, options={}) {
     const root=el('article','marketing-banner-content');
     const cleanups=[];
+    let suspended=false,scrollTop=0,photoScroll,detachPhoto,bindPhoto,storyVisibility,photoFrame;
+    root.suspendBanner=()=>{
+      if(suspended)return;
+      suspended=true;
+      scrollTop=root.scrollTop;
+      root.pauseStory?.();
+      if(storyVisibility)document.removeEventListener('visibilitychange',storyVisibility);
+      photoScroll=root.querySelector('.marketing-promo-view')?.scrollTop;
+      cancelAnimationFrame(photoFrame);
+    };
+    root.resumeBanner=()=>{
+      if(!suspended)return;
+      suspended=false;
+      root.scrollTop=scrollTop;
+      bindPhoto?.(photoScroll);
+      if(storyVisibility)document.addEventListener('visibilitychange',storyVisibility);
+      root.resumeStory?.();
+    };
     let navigationHandler=null,storyBack=null;
     const setStoryBack=callback=>{storyBack=callback;navigationHandler?.(callback);};
     root.setNavigationHandler=handler=>{navigationHandler=handler;navigationHandler?.(storyBack);};
@@ -598,7 +616,7 @@
         if(!options.preview)options.onTrack?.(slide,'view');
       }
       function pause(){if(paused||disposed)return;paused=true;remaining=Math.max(0,remaining-(Date.now()-started));clearTimeout(timer);progressAnimation?.pause();}
-      function resume(){if(document.hidden||replyBusy||closing||document.activeElement===input||!paused||disposed)return;paused=false;started=Date.now();schedule();progressAnimation?.play();}
+      function resume(){if(suspended||document.hidden||replyBusy||closing||document.activeElement===input||!paused||disposed)return;paused=false;started=Date.now();schedule();progressAnimation?.play();}
       root.pauseStory=pause;
       root.resumeStory=resume;
       function visibility(){if(document.hidden || !root.isConnected)pause();else resume();}
@@ -647,6 +665,7 @@
       viewer.addEventListener('pointercancel',()=>{point=null;resetPull();resume();});
       viewer.addEventListener('lostpointercapture',()=>{if(point){point=null;resetPull();resume();}});
       viewer.addEventListener('pointerleave',()=>{if(point && !viewer.hasPointerCapture(point.id)){point=null;resetPull();resume();}});
+      storyVisibility=visibility;
       document.addEventListener('visibilitychange',visibility);cleanups.push(dispose);render();return stage;
     }
     if(banner.contentType==='stories'){root.classList.add('marketing-banner-content--stories');root.append(stories(slides));}
@@ -673,15 +692,23 @@
         root.classList.add('has-photo-action');
         const actions=el('div','marketing-banner-photo-actions');actions.append(button({text:settings.text || 'Подробнее',color:settings.color,textColor:settings.textColor},actionFor(banner)));root.append(actions);
       }
-      const frame=requestAnimationFrame(()=>{
-        if(!root.isConnected)return;
+      bindPhoto=initialScrollTop=>{
+        if(suspended || !root.isConnected)return;
         const modal=root.closest('#appModal,#shopDetailsPage,.shop-company-chat-modal');
         modal?.classList.add('marketing-promo-presentation');
-        cleanups.push(bindPromoScroll(view,modal,{autoSheet:true}),()=>modal?.classList.remove('marketing-promo-presentation'));
-      });
-      cleanups.push(()=>cancelAnimationFrame(frame));
+        const detach=bindPromoScroll(view,modal,{autoSheet:true,initialScrollTop});
+        detachPhoto=()=>{detach();modal?.classList.remove('marketing-promo-presentation');detachPhoto=null;};
+      };
+      photoFrame=requestAnimationFrame(()=>bindPhoto());
+      cleanups.push(()=>cancelAnimationFrame(photoFrame));
     }
-    root.dispose=()=>{cleanups.forEach(cleanup=>cleanup());setStoryBack(null);};return root;
+    root.dispose=({force=false}={})=>{
+      detachPhoto?.();
+      if(suspended && !force)return;
+      cleanups.forEach(cleanup=>cleanup());
+      setStoryBack(null);
+    };
+    return root;
   }
   async function openStoryReply(story, options={}) {
     if(document.body.classList.contains('page-shop'))return window.openShopStoryReply(story,options);
