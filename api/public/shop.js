@@ -3876,7 +3876,8 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
           redeem_percent: Number(settings?.bonus_program_enabled)===1 && context.joined && context.status==='active' ? Number(level?.redeem_percent || 0) : 0,
           can_redeem:false}});
       }
-      return res.json({ok:true,data:{amount}});
+      const preview=await customerBonus.quoteReward(db,helpers,{tenantId,storeId,customerId:customer.id,items,base:amount});
+      return res.json({ok:true,data:{amount:preview.total}});
     }catch(error){sendCustomerMessengerError(res,error);}
   });
 
@@ -3907,6 +3908,20 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
             info_slides: safeJsonArray(subscriptionStorefrontRow.info_slides_json),
           } : null;
   }
+
+  router.post('/bonus/order-rewards/:id/view',async(req,res,next)=>{
+    try{
+      const tenantId=helpers.getTenantId(req),storeId=helpers.getStoreId(req);
+      const customer=await getCustomerByToken(tenantId,str(req.headers['x-customer-token']),{refreshSession:false});
+      if(customer?.auth_strength!=='strong')return res.status(401).json({ok:false,error:'UNAUTHORIZED'});
+      const [reward]=await customerBonus.orderRewards(db,helpers,tenantId,storeId,customer.id);
+      if(!reward || Number(reward.id)!==Number(req.params.id))return res.status(409).json({ok:false,error:'REWARD_UNAVAILABLE'});
+      const bannerId=str(req.body?.banner_id || '').trim().slice(0,128);
+      await db.query('INSERT INTO mkt_bonus_order_views SET ?',[{tenant_id:tenantId,reward_id:reward.id,customer_id:customer.id,banner_id:bannerId||null}]);
+      ordersEvents?.publish(tenantId,0,'reference.changed',{names:['bonus-reward-views'],store_id:storeId});
+      res.json({ok:true});
+    }catch(error){next(error);}
+  });
 
   router.get('/bonus/config', async (req, res) => {
     try {
@@ -3982,6 +3997,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       const {account: promotedAccount, progressByLevel} = await promotePublicBonusAccountIfEligible(db, tenantId, customer, loadedAccount, levelRows);
       let account = mapPublicBonusAccountRow(promotedAccount);
       if(account?.joined_at && !guest){
+        account.order_reward=(await customerBonus.orderRewards(db,helpers,tenantId,storeId,customer.id))[0] || null;
         const [upcoming]=await db.query(`SELECT activated, UNIX_TIMESTAMP(IF(activated=1,expires_at,available_at))*1000 AS due_at,
           SUM(remaining) AS amount FROM mkt_customer_bonus_lots WHERE tenant_id=? AND account_id=? AND remaining>0
           AND (expires_at IS NULL OR expires_at>NOW()) AND (activated=0 OR expires_at IS NOT NULL)
@@ -14301,8 +14317,13 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const blocked=redeem>0 && !Number(account?.allow_redeem_and_accrue);
       const reward=Number(plan.bonus_reward_value||0);
       const gift=plan.bonus_reward_type==='fixed'?reward:plan.bonus_reward_type==='percent'?subtotal*reward/100:0;
-      const accrual=account&&!blocked?money(gift+await customerBonus.calculateAccrual(db,{tenantId,customerId,levelId:account.level_id,
-        baseOnly:true,items:[{line_total:subtotal}]})):0;
+      const rewardItems=[{line_total:subtotal}];
+      const base=account&&!blocked?await customerBonus.calculateAccrual(db,{tenantId,customerId,levelId:account.level_id,
+        baseOnly:true,items:rewardItems}):0;
+      const eligible=account&&!blocked&&customer.auth_strength==='strong';
+      const rewardOptions={tenantId,storeId,customerId,items:rewardItems,base,subscription:true};
+      const preview=eligible?await customerBonus.quoteReward(db,helpers,rewardOptions):{total:base};
+      const accrual=account&&!blocked?money(gift+preview.total):0;
       const quote={gross,subtotal,shipping:money(shipping),total,available,balance:Number(account?.balance||0),redeem,accrual};
       if (!submissionId) return res.json({ok:true,data:quote});
       check(total===input.total && redeem===input.redeemed,'Стоимость изменилась. Повторно откройте оформление');
@@ -14332,6 +14353,14 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         const [[locked]]=await conn.query(`SELECT p.storefront_revision,m.revision FROM mkt_subscription_plans p JOIN mkt_subscription_menus m
           ON p.tenant_id=m.tenant_id AND p.store_id=m.store_id WHERE p.tenant_id=? AND p.store_id=? AND p.id=? AND p.is_active=1 FOR UPDATE`,[tenantId,storeId,plan.id]);
         check(locked && Number(locked.storefront_revision)===input.revision && Number(locked.revision)===input.schedule,'Условия плана изменились');
+        let reserved;
+        if(eligible){
+          const [[member]]=await conn.query('SELECT id FROM mkt_customer_bonus_accounts WHERE tenant_id=? AND customer_id=? FOR UPDATE',[tenantId,customerId]);
+          check(member,'Обновите условия подписки');
+          reserved=await customerBonus.quoteReward(conn,helpers,{...rewardOptions,lock:true});
+          check(reserved.total===preview.total && reserved.queue?.[0]===preview.queue?.[0],'Изменились условия акции. Обновите оформление');
+          if(reserved.amount)reserved.total=accrual;
+        }
         const [insert]=await conn.query('INSERT INTO mkt_customer_subscriptions SET ?',[sub]);
         sub.id=insert.insertId;
         for(const [index,d] of deliveries.entries()) {
@@ -14360,6 +14389,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
             items_json:JSON.stringify(d.items),subtotal:d.subtotal,delivery_cost:d.cost}]);
         }
         await conn.query('UPDATE mkt_customer_subscriptions SET payment_order_id=? WHERE id=? AND tenant_id=?',[first.id,sub.id,tenantId]);
+        await customerBonus.reserveReward(conn,first.id,reserved);
         await reserveOrderBonusRedeem(conn,{tenantId,customerId,orderId:first.id,benefitsMetaRaw:first.benefits_meta_json});
         await subscriptionEvent(conn,sub,'subscription_created',{amount:total,days:days.length});
         if (!total) await paySubscription(conn,first,router.settleSubscriptionBonus);
@@ -14367,6 +14397,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         await conn.query(`DELETE FROM subscription_submission_queue WHERE ${submissionWhere}`,[tenantId,storeId,submissionId]);
         await conn.commit();
       } catch(error) {await conn.rollback();throw error;} finally {conn.release();}
+      if(preview.amount)ordersEvents?.publish(tenantId,0,'reference.changed',{names:['client-benefits'],customer_id:customerId});
       if(stockChanges.length)void publishStockChanged(tenantId,storeId,{source:'subscription',order_id:first.id,product_ids:stockChanges}).catch(console.error);
       ordersEvents?.publish(tenantId,storeId,'order.schedule',{customer_id:customerId,subscription_id:sub.id,dates:days.map(day=>day.date+' 00:00:00')});
       const result=online?await onlinePayments.result(tenantId,first.public_id,submissionId):{};
@@ -27917,6 +27948,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           orderDiscountAmount,
           discountsJson,
         ];
+        let reservedReward;
         if(authGuest){
           orderInsertColumns.push('guest_session_hash');
           orderInsertParams.push(authGuest.token_hash);
@@ -27930,14 +27962,19 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           orderInsertColumns.push('bonus_customer_id');
           orderInsertParams.push(recipient?.customerId||null);
         }else if(customerId && hasBenefitsMetaColumn){
-          const [[member]]=await conn.query(`SELECT a.id,a.level_id,a.status,s.bonus_program_enabled
+          const [[member]]=await conn.query(`SELECT a.id,a.level_id,a.status,s.bonus_program_enabled,s.allow_redeem_and_accrue
             FROM mkt_customer_bonus_accounts a JOIN mkt_bonus_program_settings s ON s.tenant_id=a.tenant_id
             WHERE a.tenant_id=? AND a.customer_id=? AND a.joined_at IS NOT NULL FOR UPDATE`,[tenantId,customerId]);
           if(member){
             const amount=member.status==='active'&&Number(member.bonus_program_enabled)
               ?await customerBonus.calculateAccrual(conn,{tenantId,customerId,levelId:member.level_id,items:normItems}):0;
-            benefitsMetaJson=JSON.stringify({...JSON.parse(benefitsMetaJson||'{}'),bonus_account_id:member.id,
-              bonus_level_id:member.level_id,bonus_accrual_amount:amount});
+            const meta=JSON.parse(benefitsMetaJson||'{}');
+            const blocked=(Number(meta.bonus_redeem_amount)>0 || getOrderBonusRedeemAmount(discountsJson)>0) && !Number(member.allow_redeem_and_accrue);
+            if(!blocked && authCustomer?.auth_strength==='strong' && member.status==='active' && Number(member.bonus_program_enabled)){
+              reservedReward=await customerBonus.quoteReward(conn,helpers,{tenantId,storeId,customerId,base:amount,items:normItems,lock:true});
+            }
+            benefitsMetaJson=JSON.stringify({...meta,bonus_account_id:member.id,bonus_accrual_blocked_by_redeem:blocked,
+              bonus_level_id:member.level_id,bonus_accrual_amount:reservedReward?.total ?? amount});
           }
         }
         orderInsertColumns.push('auth_status_at_creation');
@@ -27993,6 +28030,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         );
 
         orderId = Number(r.insertId || 0);
+        await customerBonus.reserveReward(conn,orderId,reservedReward);
         await syncAutoAddOrderUsage(conn, { tenantId, orderId, items: normItems });
 
         await reserveOrderBonusRedeem(conn, {
@@ -28075,6 +28113,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         throw txErr;
       }
       conn.release();
+      if(customerId && authCustomer?.auth_strength==='strong')ordersEvents?.publish(tenantId,0,'reference.changed',{names:['client-benefits'],customer_id:customerId});
 
       if (stockChangedProductIds.length) {
         await publishStockChanged(tenantId, orderStoreId, {

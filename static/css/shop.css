@@ -11965,6 +11965,13 @@ body.page-shop:not(.page-kso) .shop-products-panel .panel-body{background:transp
     animation:shop-catalog-action-enter .32s cubic-bezier(.2,.8,.25,1);
   }
 }
+#shopNavCart.shop-catalog-cart{overflow:visible}
+#shopCatalogCartBonus:not([hidden]){
+  position:absolute;top:-10px;right:2px;display:inline-flex;align-items:center;
+  padding:4px 9px;border-radius:999px;background:#fff3dc;color:#873000;
+  border:2px solid #fff;box-shadow:0 2px 8px #50230030;pointer-events:none;
+  font-size:13px;font-weight:800;line-height:1.1;font-variant-numeric:tabular-nums;
+}
 #shopCatalogCartTotal{
   display:inline-flex;
   align-items:center;

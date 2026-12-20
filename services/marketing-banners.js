@@ -16,7 +16,7 @@ function imageUrl(value) {
 }
 function normalizeAction(input = {}) {
   const type = input.type || 'none';
-  if (!['none','link','category','categories','collection','subscription','product','campaign'].includes(type)) fail('INVALID_BANNER_ACTION');
+  if (!['none','link','category','categories','collection','subscription','bonus','product','campaign'].includes(type)) fail('INVALID_BANNER_ACTION');
   const action = { type };
   if(type==='product' && input.entityType==='combo')action.entityType='combo';
   if (type === 'link') {

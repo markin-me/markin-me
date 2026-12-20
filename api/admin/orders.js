@@ -893,6 +893,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
     );
     const account = Array.isArray(accountRows) && accountRows.length ? accountRows[0] : null;
     if (!(Number(account?.id || 0) > 0) || (guestOrigin&&account.status!=='active')) {
+      await releaseRewardUse(queryable,normalizedTenantId,normalizedOrderId);
       await settleReferralRewards();
       return { redeemed: 0, accrued: 0 };
     }
@@ -919,8 +920,10 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
     const settings = await loadBonusProgramSettings(queryable, normalizedTenantId);
     const blockedByRedeem = Boolean(benefitsMeta?.bonus_accrual_blocked_by_redeem)
       || (redeemAmount > 0 && !settings.allowRedeemAndAccrue);
+    const [[rewardUse]]=await queryable.query('SELECT total,amount,rule_json FROM mkt_bonus_order_uses WHERE tenant_id=? AND order_id=? AND customer_id=? FOR UPDATE',
+      [normalizedTenantId,normalizedOrderId,normalizedCustomerId]);
     const savedAccrual = parseOrderJsonObject(bonusOrder.benefits_meta_json)?.bonus_accrual_amount;
-    const storedAccrualAmount = savedAccrual === 0 ? 0
+    const storedAccrualAmount = rewardUse ? Number(rewardUse.total) : savedAccrual === 0 ? 0
       : benefitsMeta?.bonus_accrual_amount != null && Number.isFinite(Number(benefitsMeta.bonus_accrual_amount))
       ? Number(benefitsMeta.bonus_accrual_amount)
       : null;
@@ -945,23 +948,32 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
     const existingAccrual = await getBonusTransactionAmount(queryable, normalizedTenantId, normalizedOrderId, "accrual", accrualReason);
     let accrued = 0;
     if (settings.enabled && accrualAmount > 0 && !(existingAccrual > 0)) {
-      const currentBalance = roundMoney(Number(account.balance || 0));
-      const nextBalance = roundMoney(currentBalance + accrualAmount);
-      await queryable.query(
-        `UPDATE mkt_customer_bonus_accounts
-            SET balance=?,
-                total_accrued=COALESCE(total_accrued,0)+?
-          WHERE tenant_id=? AND id=?`,
-        [nextBalance, accrualAmount, normalizedTenantId, Number(account.id)]
-      );
-      await customerBonus.record(queryable,
-        `INSERT INTO mkt_customer_bonus_transactions
-           (tenant_id, account_id, customer_id, level_id, order_id, type, amount, balance_after, reason, created_at)
-         VALUES (?, ?, ?, ?, ?, 'accrual', ?, ?, ?, NOW())`,
-        [normalizedTenantId, Number(account.id), normalizedCustomerId, account.level_id || null, normalizedOrderId, accrualAmount, nextBalance, accrualReason]
-      );
+      const lifetimeDays=parseOrderJsonObject(rewardUse?.rule_json).lifetime_days ?? null;
+      const promoAmount=lifetimeDays===null ? 0 : roundMoney(Number(rewardUse.amount));
+      const regularAmount=roundMoney(accrualAmount-promoAmount);
+      if(regularAmount<0)throw new Error('INVALID_REWARD_AMOUNT');
+      const parts=[[regularAmount,null,accrualReason],[promoAmount,lifetimeDays,accrualReason+':reward']];
+      for(const [amount,days,reason] of parts){
+        if(!amount)continue;
+        await queryable.query(
+          `UPDATE mkt_customer_bonus_accounts
+              SET balance=COALESCE(balance,0)+?, total_accrued=COALESCE(total_accrued,0)+?
+            WHERE tenant_id=? AND id=?`,
+          [amount,amount,normalizedTenantId,account.id]
+        );
+        await customerBonus.record(queryable,
+          `INSERT INTO mkt_customer_bonus_transactions
+             (tenant_id, account_id, customer_id, level_id, order_id, type, amount, balance_after, reason, created_at)
+           SELECT tenant_id,id,customer_id,level_id,?,'accrual',?,balance,?,NOW()
+             FROM mkt_customer_bonus_accounts WHERE tenant_id=? AND id=?`,
+          [normalizedOrderId,amount,reason,normalizedTenantId,account.id],
+          {lifetimeDays:days}
+        );
+      }
       accrued = accrualAmount;
     }
+    if(rewardUse && accrued>0)await queryable.query('UPDATE mkt_bonus_order_uses SET earned_at=NOW() WHERE tenant_id=? AND order_id=? AND earned_at IS NULL',[normalizedTenantId,normalizedOrderId]);
+    if(rewardUse && !accrued && !existingAccrual)await releaseRewardUse(queryable,normalizedTenantId,normalizedOrderId);
     if (settings.enabled) {
       await promoteOrderBonusAccountIfEligible(queryable, normalizedTenantId, normalizedCustomerId);
     }
@@ -3579,7 +3591,23 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
   // change status
   // ---------------------------
   // PUT /api/admin/orders/:id/status
+  function notifyOrderBenefits(tenantId,...customerIds) {
+    for (const customerId of new Set(customerIds.map(Number))) {
+      if (customerId > 0) ordersEvents?.publish(tenantId,0,'reference.changed',{
+        names:['client-benefits'],customer_id:customerId,
+      });
+    }
+  }
+
+  async function releaseRewardUse(conn,tenantId,id){
+    const [result]=await conn.query('DELETE FROM mkt_bonus_order_uses WHERE tenant_id=? AND order_id=? AND earned_at IS NULL',[tenantId,id]);
+    // A canceled order may be reopened after its reserved step was used elsewhere.
+    if(result.affectedRows)await conn.query(`UPDATE order_orders
+      SET benefits_meta_json=JSON_REMOVE(benefits_meta_json,'$.bonus_accrual_amount')
+      WHERE tenant_id=? AND id=?`,[tenantId,id]);
+  }
   async function releaseCanceledOrderResources(conn,tenantId,orderRow) {
+    await releaseRewardUse(conn,tenantId,orderRow.id);
     await syncAutoAddOrderUsage(conn, { tenantId, orderId: orderRow.id, items: [], release: true });
     await releaseOrderBonusReserve(conn,{tenantId,orderId:orderRow.id,customerId:Number(orderRow.customer_id || 0) || null});
         let orderItems = [];
@@ -3671,6 +3699,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         await syncDeliveredOrderRewardPromoUsage(conn,{tenantId,storeId,statusId,customerId:order.customer_id,benefitsMetaRaw:order.benefits_meta_json});
         await conn.query(`INSERT INTO order_payment_audit (tenant_id,store_id,order_id,actor_user_id,type,amount,created_at) VALUES (?,?,?,NULL,'gateway_abandoned',?,UTC_TIMESTAMP(6))`,[tenantId,storeId,id,order.total_price]);
         await conn.commit();conn.release();conn=null;
+        notifyOrderBenefits(tenantId,order.customer_id);
         const payload=await fetchOrderPayload(tenantId,storeId,id);if(payload)ordersEvents?.publish(tenantId,storeId,'order.updated',payload);
         console.info(JSON.stringify({operation:'order.payment.abandoned',tenantId,storeId,orderId:id,result:'resources_released'}));
       }catch(error) {
@@ -3850,6 +3879,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       if (payload) {
         if (ordersEvents && typeof ordersEvents.publish === "function") {
           ordersEvents.publish(tenantId, storeId, "order.updated", payload);
+          notifyOrderBenefits(tenantId,payload.customer_id);
         }
         const payloadStatusCode = String(payload?.status_code || "").trim().toLowerCase();
         const payloadStatusTitle = String(payload?.status_title || "").trim().toLowerCase();
@@ -5236,6 +5266,18 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       const preorderSnapshot = await validateCheckoutPreorders(editConnection,{tenantId,storeId,items,timeOptionCode,scheduledAt,methodCode,timezone:preorderStores[0].timezone,existingOrder:lockedOrders[0]});
       await validateAutoAddOrder(editConnection, { tenantId, storeId, orderId: id, authenticated: !existing.guest_session_hash && Number(customerId || 0) > 0, items, scheduledAt, createdAt: helpers.utcToStoreDateTime(lockedOrders[0].created_at, preorderStores[0].timezone), timezone: preorderStores[0].timezone });
       await syncAutoAddOrderUsage(editConnection, { tenantId, orderId: id, items, release: isSavedCanceled });
+      const [[rewardUse]]=await editConnection.query('SELECT * FROM mkt_bonus_order_uses WHERE tenant_id=? AND order_id=? FOR UPDATE',[tenantId,id]);
+      if(rewardUse && !rewardUse.earned_at){
+        const meta=parseOrderJsonObject(benefitsMetaJson);
+        const base=await customerBonus.calculateAccrual(editConnection,{tenantId,customerId,levelId:meta.bonus_level_id,items});
+        const rule=parseOrderJsonObject(rewardUse.rule_json);
+        const quote=customerBonus.withReward(base,items,rule);
+        const release=isSavedCanceled || Number(customerId)!==Number(rewardUse.customer_id) || !quote.amount || meta.bonus_accrual_blocked_by_redeem;
+        if(release)await releaseRewardUse(editConnection,tenantId,id);
+        else await editConnection.query('UPDATE mkt_bonus_order_uses SET amount=?,total=? WHERE tenant_id=? AND order_id=?',[quote.amount,quote.total,tenantId,id]);
+        benefitsMetaJson=JSON.stringify({...meta,bonus_accrual_amount:release?base:quote.total});
+        updateParams[updateFields.indexOf('benefits_meta_json=?')]=benefitsMetaJson;
+      }
       updateParams[updateFields.indexOf('items=?')] = JSON.stringify(items);
       if (preorderSnapshot?.time_option_id) updateParams[updateParams.length-5] = preorderSnapshot.time_option_id;
       if (scheduledAt!==lockedOrders[0].scheduled_at && ['new','preorder'].includes(lockedOrders[0].stage_code)){
@@ -5283,6 +5325,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       }
 
       await syncCustomerOrderMetrics(db, tenantId, [existingCustomerId, customerId]);
+      notifyOrderBenefits(tenantId,existingCustomerId, customerId);
       try {
         await accrueOrderBenefitsIfAvailable({
           tenantId,
@@ -5365,6 +5408,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       try {
       await deleteConnection.beginTransaction();
       await deleteConnection.query('SELECT id FROM order_orders WHERE tenant_id=? AND store_id=? AND id=? FOR UPDATE', [tenantId, storeId, id]);
+      await releaseRewardUse(deleteConnection,tenantId,id);
       await syncAutoAddOrderUsage(deleteConnection, { tenantId, orderId: id, items: [], release: true });
       await deleteConnection.query(
         `UPDATE order_orders SET is_active=0 WHERE tenant_id=? AND store_id=? AND id=?`,
@@ -5375,6 +5419,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       finally { deleteConnection.release(); }
 
       await syncCustomerOrderMetrics(db, tenantId, customerId);
+      notifyOrderBenefits(tenantId,customerId);
 
       res.json({ ok: true });
     } catch (e) {

@@ -425,6 +425,82 @@
     }finally{node.disabled=false;}});
     return node;
   }
+  function renderRewardTicket(badge,reward,details=false){
+    if(!badge.firstElementChild)badge.innerHTML=`<span class="reward-ticket-top">
+            <span class="reward-ticket-meta">
+              <span><i class="fas fa-ticket-alt" aria-hidden="true"></i> Акция</span>
+              <span data-ticket-end></span>
+            </span>
+            <strong class="reward-ticket-head"><span data-ticket-rate></span> бонусами</strong>
+            <span data-ticket-order></span>
+          </span>
+          <span class="reward-ticket-bottom">
+            <span data-ticket-stages></span>
+            <span data-ticket-left></span>
+            <span class="reward-ticket-link">
+              <span data-ticket-limit></span>
+              <span>Подробнее <i class="fas fa-chevron-right" aria-hidden="true"></i></span>
+            </span>
+          </span>`;
+    if(details)badge.querySelector(".reward-ticket-link > span:last-child")?.remove();
+    const index=reward.index||0;
+    const step=reward.steps[index];
+    const count=reward.same_terms?reward.award_count:reward.steps.length;
+    const completed=reward.completed ?? index;
+    const orderLabel=count==null?'каждый':reward.count_from==='first' || reward.steps.length>1
+      ? ['первый','второй','третий'][completed] || (completed+1)+'-й' : 'следующий';
+    const deadline=badge.querySelector('[data-ticket-end]');
+    deadline.textContent=reward.ends_on?'До '+new Date(reward.ends_on+'T00:00:00Z')
+      .toLocaleDateString('ru-RU',{day:'numeric',month:'short',timeZone:'UTC'}):'';
+    badge.querySelector('[data-ticket-rate]').textContent=(step.percent || '—')+'%';
+    badge.querySelector('[data-ticket-order]').textContent='За '+orderLabel+' заказ';
+    badge.querySelector('[data-ticket-limit]').textContent=step.limit
+      ? 'До '+Number(step.limit).toLocaleString('ru-RU')+' Б' : 'Без лимита';
+    const remaining=badge.querySelector('[data-ticket-left]');
+    remaining.hidden=!(count>1);
+    remaining.textContent=count>1?'Осталось начислений — '+(count-completed)+' из '+count:'';
+    const stages=badge.querySelector('[data-ticket-stages]');
+    if(reward.steps.length>1){
+      const steps=rewardSteps(reward);
+      stages.replaceChildren(steps);
+      requestAnimationFrame(()=>{
+        if(!steps.isConnected)return;
+        const active=steps.children[index];
+        steps.scrollLeft=active.offsetLeft-steps.children[0].offsetLeft-(steps.clientWidth-active.offsetWidth)/2;
+      });
+    }else stages.replaceChildren();
+  }
+  function rewardSteps(reward){
+    const steps=el('div','order-reward-steps');
+    reward.steps.forEach((step,i)=>{
+      const item=el('div','order-reward-step');
+      item.classList.toggle('is-current',i===(reward.index||0));
+      const prior=reward.prior||0;
+      const earned=reward.earned?.[i-prior];
+      const skipped=!reward.same_terms && i<prior;
+      const label=reward.same_terms
+        ? reward.award_count==null?'Каждый заказ':`Осталось начислений — ${reward.award_count-(reward.completed||0)} из ${reward.award_count}`
+        : (i+1)+'-й заказ';
+      item.append(el('strong','',earned!=null?'✓':skipped?'—':step.percent+'%'),el('span','',label),
+        el('small','',earned!=null?'+'+earned+' Б':skipped?'Пройден':step.limit?'до '+step.limit+' Б':'Без лимита'));
+      steps.append(item);
+    });
+    return steps;
+  }
+  function createRewardContent(reward,options={}){
+    const root=createContent({title:reward.title,description:reward.description,contentType:'photo',contentImage:reward.photo},options);
+    const sheet=root.querySelector('[data-promo-sheet]');
+    const period=[reward.starts_on && 'с '+reward.starts_on.split('-').reverse().join('.'),
+      reward.ends_on && 'по '+reward.ends_on.split('-').reverse().join('.')].filter(Boolean);
+    if(period.length)sheet.append(el('p','','Акция действует '+period.join(' ')));
+    if(reward.lifetime_days)sheet.append(el('p','',`Срок действия акционных бонусов — ${reward.lifetime_days} дн. с момента начисления`));
+    const ticket=el('div','order-reward reward-ticket-detail');
+    renderRewardTicket(ticket,reward,true);
+    sheet.append(ticket,
+      el('p','',reward.stackable?'Суммируется с обычным кешбэком':'Заменяет обычный кешбэк'),
+      el('p','',reward.subscriptions?'Действует на подписку':'Не действует на подписку'));
+    return root;
+  }
   function createContent(banner, options={}) {
     const root=el('article','marketing-banner-content');
     const cleanups=[];
@@ -433,7 +509,7 @@
     root.setNavigationHandler=handler=>{navigationHandler=handler;navigationHandler?.(storyBack);};
     const execute=async action => {
       if(options.preview && options.onAction && ['product','categories'].includes(action.type))return options.onAction(action);
-      if(options.preview){ const note=el('div','marketing-banner-notice','Предпросмотр: '+({link:'переход по ссылке',category:'открытие категории',categories:'открытие подборки',collection:'открытие подборки',subscription:'открытие подписки',product:'открытие товара',campaign:'открытие публикации',notification:'подписка на уведомления'}[action.type] || 'действие не выбрано'));root.append(note);setTimeout(()=>note.remove(),2500);return; }
+      if(options.preview){ const note=el('div','marketing-banner-notice','Предпросмотр: '+({link:'переход по ссылке',category:'открытие категории',categories:'открытие подборки',collection:'открытие подборки',subscription:'открытие подписки',bonus:'открытие бонусной карты',product:'открытие товара',campaign:'открытие публикации',notification:'подписка на уведомления'}[action.type] || 'действие не выбрано'));root.append(note);setTimeout(()=>note.remove(),2500);return; }
       if(action.type==='link' && !safeLink(action.url))throw new Error('INVALID_BANNER_LINK');
       await options.onAction?.(action);
     };
@@ -979,5 +1055,5 @@
     return page;
   }
 
-  window.SharedMarketingBanner=Object.freeze({openBonusModal,renderBonusCarousel,showBonusLevel,joinDefaults,createBonusJoinPage,referralIcon,applyBonusDesign,promoScratchHtml,ScratchPromoCode,createActionButton,createSubscriptionContent,createContent,actionFor,buildPromoContent,syncPromoHeader,bindPromoSheetEntrance,bindPromoScroll,openStoryReply,createCollectionContent,resolveCategoryGroups,formatCount,syncEngagement,createEngagement});
+  window.SharedMarketingBanner=Object.freeze({createRewardContent,renderRewardTicket,rewardSteps,openBonusModal,renderBonusCarousel,showBonusLevel,joinDefaults,createBonusJoinPage,referralIcon,applyBonusDesign,promoScratchHtml,ScratchPromoCode,createActionButton,createSubscriptionContent,createContent,actionFor,buildPromoContent,syncPromoHeader,bindPromoSheetEntrance,bindPromoScroll,openStoryReply,createCollectionContent,resolveCategoryGroups,formatCount,syncEngagement,createEngagement});
 })(window);

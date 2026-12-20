@@ -228,6 +228,7 @@ function resolveAdminPermission({ path, method, headers = {}, query = {}, body =
   if (route.startsWith('/subscriptions/storefront-settings')) return byAction('marketing.subscription_info');
   if (/^\/bonus\/customers\/[^/]+\/join$/.test(route)) return 'marketing.clients.benefits';
   if (route.startsWith('/bonus/customers')) return 'marketing.clients.read';
+  if (route.startsWith('/bonus/order-rewards')) return action === 'read' ? 'marketing.bonus_programs.read' : 'marketing.bonus_settings.update';
   if (route.startsWith('/bonus')) {
     const bonusNode = String(headers['x-rbac-node'] || '').trim();
     const allowed = new Set(['marketing.bonus_base', 'marketing.bonus_paid', 'marketing.referrals', 'marketing.bonus_programs', 'marketing.bonus_settings']);

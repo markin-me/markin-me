@@ -83,7 +83,8 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
           }
         });
       }
-      if (event?.event === 'reference.changed' && event.data?.names?.includes('bonus-config') && !event.data.customer_id) {
+      if (event?.event === 'reference.changed' && event.data?.names?.includes('bonus-config') && !event.data.customer_id
+          && (!event.data.store_id || Number(event.data.store_id) === Number(storeId))) {
         broadcast(room, { type: 'marketing.bonus.changed' });
         return;
       }
@@ -447,13 +448,13 @@ function createAdminOrderCommandsHub({ server, dispatch, ordersEvents }) {
     socket.on('message', async raw => {
       let message;
       try { message = JSON.parse(String(raw)); } catch (_) { socket.close(1008, 'Invalid command'); return; }
-      if (['orders.unsubscribe', 'clients.unsubscribe', 'references.unsubscribe', 'banners.unsubscribe', 'promos.unsubscribe', 'meals.unsubscribe', 'print.unsubscribe'].includes(message?.type)) {
+      if (['orders.unsubscribe', 'clients.unsubscribe', 'references.unsubscribe', 'banners.unsubscribe', 'promos.unsubscribe', 'meals.unsubscribe', 'bonuses.unsubscribe', 'print.unsubscribe'].includes(message?.type)) {
         const topic = message.type.split('.')[0];
         if (topic === 'print') { printUnsubscribe?.(); printUnsubscribe = null; }
         else { dataRequests.delete(topic); dataSubscriptions.get(topic)?.(); dataSubscriptions.delete(topic); }
         return;
       }
-      if (['orders.subscribe', 'clients.subscribe', 'references.subscribe', 'banners.subscribe', 'promos.subscribe', 'meals.subscribe'].includes(message?.type)) {
+      if (['orders.subscribe', 'clients.subscribe', 'references.subscribe', 'banners.subscribe', 'promos.subscribe', 'meals.subscribe', 'bonuses.subscribe'].includes(message?.type)) {
         const topic = message.type.split('.')[0];
         if (typeof message.token !== 'string' || message.token.length > 8192 || !positiveId(message.store_id)) {
           socket.close(1008, 'Invalid subscription'); return;
@@ -474,9 +475,13 @@ function createAdminOrderCommandsHub({ server, dispatch, ordersEvents }) {
           }
           if (socket.readyState === WebSocket.OPEN && dataRequests.get(topic) === subscriptionRequest) {
             dataSubscriptions.get(topic)?.();
-            const channelStore = ['references', 'banners'].includes(topic) ? 0 : storeId;
-            const restricted = payload.data.restricted === true;
+            const channelStore = ['references', 'banners', 'bonuses'].includes(topic) ? 0 : storeId;
+            const bonusTopic = topic === 'bonuses';
+            const restricted = bonusTopic || payload.data.restricted === true;
             const accepts = event => topic === 'orders' ? /^order\./.test(event.event)
+              : bonusTopic ? event.event === 'reference.changed'
+                && (!event.data?.store_id || Number(event.data.store_id) === storeId)
+                && event.data?.names?.some(name => ['bonus-config','client-benefits','bonus-reward-views'].includes(name))
               : topic === 'meals' ? event.event === 'subscription.schedule.changed'
               : topic === 'clients' ? event.event === 'client.changed'
               : topic === 'promos' ? ['promo.published','promo.stats.changed','promo.event.created','campaign.changed','client.changed'].includes(event.event)
@@ -489,7 +494,8 @@ function createAdminOrderCommandsHub({ server, dispatch, ordersEvents }) {
                 return;
               }
               if (!accepts(event)) return;
-              send(restricted ? { type: `${topic}.invalidate`, cursor: event.id }
+              send(restricted ? { type: `${topic}.invalidate`, cursor: event.id,
+                  ...(bonusTopic ? { config: event.data.names.includes('bonus-config') } : {}) }
                 : { type: `${topic}.event`, event });
             }));
             const state = ordersEvents.inspectCursor(tenantId, channelStore, message.since);

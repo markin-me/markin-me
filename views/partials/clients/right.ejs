@@ -50,6 +50,7 @@
       <div class="empty-text">Нажмите на строку слева</div>
     </div>
 
+    <div id="rewardEditor" class="banner-settings-panel hidden"></div>
     <div id="bonusEventDetails" class="banner-settings-panel hidden"></div>
     <div id="bonusSettingsEmpty" class="empty-state hidden">
       <div class="empty-icon"><i class="fas fa-cog"></i></div>
@@ -580,6 +581,10 @@
     </div>
 
     <div id="bonusSettingsBrandWrap" class="banner-settings-panel hidden">
+      <label class="field-label">Расчётная сумма заказа для сравнения акций, ₽
+        <input type="number" min="0.01" step="0.01" class="control" id="rewardComparisonAmount">
+      </label>
+      <div class="muted">Сначала действует самая выгодная акция. Порядок фиксируется при первом заказе.</div>
       <section id="bonusDesignEditor" class="bonus-tariff-settings-card">
         <h3>Оформление бонусной программы</h3>
         <div class="bonus-design-tabs">
@@ -2094,6 +2099,13 @@
   </div>
 
   <!-- Footer для карточки клиента: кнопка промокодов -->
+  <div class="panel-footer hidden" id="rewardFooter">
+    <div class="product-footer-actions"><div class="product-footer-view">
+      <button type="button" class="product-footer-btn product-footer-delete" data-reward-action="archive" title="В архив"><i class="fas fa-trash"></i></button>
+      <button type="button" class="product-footer-btn product-footer-save" data-reward-action="preview">Предпросмотр</button>
+      <button type="button" class="product-footer-btn product-footer-save banner-save-icon" data-reward-action="save" title="Сохранить"><i class="fas fa-check"></i></button>
+    </div></div>
+  </div>
   <div class="panel-footer hidden" id="bannerInfoFooter">
     <div class="product-footer-actions">
       <div class="product-footer-view">

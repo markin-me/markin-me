@@ -2535,7 +2535,7 @@ async function mountProductDetails(options = {}) {
     };
   }
 
-  async function openProductDetails(productId, { cartKey, prefillItem, onBack, readOnly, giftQuantity, presentationContent, presentationTitle } = {}) {
+  async function openProductDetails(productId, { cartKey, prefillItem, onBack, readOnly, giftQuantity, presentationContent, presentationTitle, bonusSubpage=false } = {}) {
     const isMobile = window.matchMedia("(max-width: 768px)").matches;
     const isKsoPage = Boolean(document.body && document.body.classList.contains("page-kso"));
     const loadSeq = ++standaloneComboLoadSeq;
@@ -2647,7 +2647,7 @@ async function mountProductDetails(options = {}) {
       const content = document.createElement('div');
       content.className = 'shop-product-immersive-content';
       window.AppModal.open({
-        subpage:!!onBack?.fromFavorites, returnOnDismiss:!!onBack?.fromFavorites,
+        subpage:bonusSubpage || !!onBack?.fromFavorites, returnOnDismiss:bonusSubpage || !!onBack?.fromFavorites,
         title: presentationContent ? presentationTitle : p.name, content, presentationClass: 'shop-product-immersive', showCancel: false, showSave: false,
         // Keep the plan's bound navigation alive while AppModal clears its body.
         onSuspend: ()=>content.remove(),
@@ -8870,12 +8870,14 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
         .map((entry) => [str(entry.key).trim(), roundLine(Math.max(0, Number(entry?.currentTotal || 0)))])
     );
     const selectedCategoryPercents = favoritePercents ?? (getCustomerToken().startsWith('g_') ? new Map() : getCartBonusFavoriteCategoryPercents(level));
-    return window.ShopBonusAccrual.calculate({cashbackPercent:level?.cashback_percent,
-      lines:safeItems.filter(item=>str(item?.key||'').trim()).map(item=>({
+    const lines=safeItems.filter(item=>str(item?.key||'').trim()).map(item=>({
         line_total:lineTotalsByKey.get(str(item.key).trim())||0,
         is_gift_reward:item.is_gift_reward,
         favorite_percent:getCartBonusItemFavoritePercent(item,selectedCategoryPercents),
-      }))});
+      }));
+    const base=window.ShopBonusAccrual.calculate({cashbackPercent:level?.cashback_percent,lines});
+    const reward=!document.body.classList.contains('page-kso') && state.homeBonusConfig?.account?.order_reward;
+    return reward ? window.ShopBonusAccrual.withReward(base,lines,reward) : {total:base,amount:0};
   }
 
   async function ensureCartBonusPreviewLevel() {
@@ -8998,6 +9000,10 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     const fragment = document.createDocumentFragment();
     fragment.appendChild(row);
     if (summaryState?.bonusAccrualBlockedByRedeem) {
+      fragment.appendChild(details);
+    }else if(storefront && summaryState?.bonusRewardAmount>0){
+      details.dataset.rewardNote='';
+      details.textContent='Из них по акции +'+formatShopBonusNumber(summaryState.bonusRewardAmount)+' Б';
       fragment.appendChild(details);
     }
     return fragment;
@@ -10087,7 +10093,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       pendingAddress, summaryState.isDelivery, summaryState.deliveryCost, summaryState.deliveryFreeNote, summaryState.deliveryMinNote,
       summaryState.paymentTitle, summaryState.changeFrom, summaryState.changeAmount, summaryState.subtotalBeforeDiscount,
       summaryState.discountAmount, summaryState.discountDetailItems, summaryState.discountDetailNote, summaryState.total,
-      summaryState.bonusAccrualAmount, summaryState.bonusAccrualRestricted, summaryState.bonusAccrualBlockedByRedeem,
+      summaryState.bonusAccrualAmount, summaryState.bonusRewardAmount, summaryState.bonusAccrualRestricted, summaryState.bonusAccrualBlockedByRedeem,
       state.homeBonusConfig?.account?.is_guest, getCustomerToken().startsWith('g_'), getCartBonusAccountLevel()?.id,
       state.homeBonusConfig?.settings?.bonus_coin_name, state.homeBonusConfig?.settings?.bonus_coin_logo,
     ]);
@@ -10355,9 +10361,10 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     const guestPreview = getCustomerToken().startsWith('g_') ? state.homeBonusConfig?.account?.checkout_preview : null;
     const guestAccrualReady = guestPreview?.accrual_key === buildCartPricingLiveKey(cartItems, draft);
     const bonusAccrualRestricted = getCustomerToken().startsWith('g_') && (!guestAccrualReady || guestPreview?.accrual_restricted === true);
+    const quote=bonusLevel && !getCustomerToken().startsWith('g_') ? calculateCartBonusPreview(cartItems,lineStates,itemsTotal,bonusLevel) : null;
     const bonusAccrualAmount = getCustomerToken().startsWith('g_')
       ? (guestAccrualReady ? guestPreview.accrual_amount : null)
-      : bonusLevel ? calculateCartBonusPreview(cartItems, lineStates, itemsTotal, bonusLevel) : 0;
+      : quote?.total || 0;
     const allowRedeemAndAccrue = Number(state.homeBonusConfig?.settings?.allow_redeem_and_accrue || 0) === 1;
     const bonusAccrualBlockedByRedeem = bonusRedeemEnabled && !allowRedeemAndAccrue && bonusAccrualAmount > 0;
 
@@ -10380,6 +10387,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       discountDetailItems,
       discountDetailNote: discountDetails.note,
       bonusAccrualAmount,
+      bonusRewardAmount:quote?.amount || 0,
       bonusAccrualRestricted,
       bonusRedeemEnabled,
       bonusRedeemAvailableAmount,
@@ -10412,7 +10420,7 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       ? roundPrice(snapshotTotalRaw)
       : fallbackTotal;
 
-    syncCatalogCartTotal(displayTotal, cartCountTotal() > 0);
+    syncCatalogCartTotal(displayTotal, cartCountTotal() > 0, summaryState);
     if (elCartTotal) {
       elCartTotal.textContent = money(displayTotal);
     }
@@ -10486,12 +10494,11 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     }
     const bonusLevel = await ensureCartBonusPreviewLevel();
     if (bonusLevel) {
-      if (!token.startsWith('g_')) summaryState.bonusAccrualAmount = calculateCartBonusPreview(
-        cartItems,
-        summaryState.lineStates,
-        summaryState.itemsTotal,
-        bonusLevel
-      );
+      if (!token.startsWith('g_')){
+        const quote=calculateCartBonusPreview(cartItems,summaryState.lineStates,summaryState.itemsTotal,bonusLevel);
+        summaryState.bonusAccrualAmount=quote.total;
+        summaryState.bonusRewardAmount=quote.amount;
+      }
       const bonusRedeemAvailableAmount = calculateCartBonusRedeemAmount(summaryState.itemsTotal, bonusLevel);
       const bonusRedeemEnabled = !!state.cartBonusRedeemEnabled && bonusRedeemAvailableAmount > 0;
       const bonusRedeemAmount = bonusRedeemEnabled ? bonusRedeemAvailableAmount : 0;
@@ -10843,6 +10850,8 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       updateRowByLabel(summary, "\u041d\u0430\u0447\u0438\u0441\u043b\u0438\u043c \u0431\u043e\u043d\u0443\u0441\u043e\u0432", accrualValue, "", true);
       const coinName = state.homeBonusConfig?.settings?.bonus_coin_name || "Бонусы";
       updateRowByLabel(summary, coinName, `+${formatShopBonusNumber(snapshot.bonusAccrualAmount || 0)} ${getShopBonusCoinIconHtml('1em', '2px')}`, Number(snapshot.bonusAccrualAmount || 0) > 0 ? "" : "none");
+      const rewardNote=summary.querySelector('[data-reward-note]');
+      if(rewardNote)rewardNote.textContent=snapshot.bonusRewardAmount && !snapshot.bonusAccrualBlockedByRedeem?'Из них по акции +'+formatShopBonusNumber(snapshot.bonusRewardAmount)+' Б':'';
       const totalValue = summary.querySelector(".shop-order-summary-total-value");
       if (totalValue) totalValue.textContent = money(snapshot.total || 0);
     });
@@ -16634,7 +16643,7 @@ function clearCheckoutRouteHistoryState() {
     if(!ksoBonusRecipient){summary.textContent='';summary.classList.add('hidden');return;}
     const snapshot=pricingSnapshot||buildCartPricingSnapshot();
     const amount=ksoBonusRecipient.config.enabled&&ksoBonusRecipient.config.level
-      ? calculateCartBonusPreview(cartItemsResolved(),snapshot.lineStates,snapshot.itemsTotal,ksoBonusRecipient.config.level,new Map(ksoBonusRecipient.config.favorite_percents||[])):0;
+      ? calculateCartBonusPreview(cartItemsResolved(),snapshot.lineStates,snapshot.itemsTotal,ksoBonusRecipient.config.level,new Map(ksoBonusRecipient.config.favorite_percents||[])).total:0;
     const markup=`<div class="shop-kso-bonus-recipient-number">${escapeHtml(formatPhonePlus7(ksoBonusRecipient.phone))}</div><div class="shop-kso-bonus-recipient-amount">+${amount} ${getShopBonusCoinIconHtml('1em','2px')}</div><div class="shop-kso-bonus-recipient-note">Доступно только начисление бонусов.</div>`;
     if(summary.innerHTML!==markup)summary.innerHTML=markup;
     summary.classList.remove('hidden');

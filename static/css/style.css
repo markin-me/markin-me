@@ -21385,7 +21385,7 @@ body.page-clients.admin-mobile-pages .center-stack > .clients-panel > .panel-bod
   padding:16px;
 }
 
-.client-info-panel #clientInfoBody:has(#bannerInfoWrap:not(.hidden)){
+.client-info-panel #clientInfoBody:has(:is(#bannerInfoWrap,#rewardEditor):not(.hidden)){
   padding:0;
 }
 
@@ -23911,8 +23911,8 @@ body.page-clients.admin-mobile-pages .center-stack > .clients-panel > .panel-bod
 #bannerStoriesEditorHost>#subscriptionInfoSlidesWrap{flex:none;height:auto;min-height:0;padding:0;overflow:visible}
 #bannerStoriesEditorHost .settings-panel-scroll{flex:none;height:auto;min-height:0;padding:0;overflow:visible}
 .banner-editor-select .cs-option:disabled{opacity:.45;cursor:default}
-#bannerInfoFooter .banner-save-icon{flex:0 0 48px;width:48px;min-width:48px;height:48px;padding:0;border-radius:50%}
-#bannerInfoFooter .banner-save-icon i{font-size:18px}
+:is(#rewardFooter,#bannerInfoFooter) .banner-save-icon{flex:0 0 48px;width:48px;min-width:48px;height:48px;padding:0;border-radius:50%}
+:is(#rewardFooter,#bannerInfoFooter) .banner-save-icon i{font-size:18px}
 .banner-tab-saving-overlay>.shop-checkout-sending-card{display:none}
 .banner-content-preview{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;border-radius:16px;background:var(--color-surface-2)}
 .banner-content-image{display:block;width:100%;max-height:320px;object-fit:contain;border-radius:16px}
@@ -24096,6 +24096,16 @@ body.page-clients.admin-mobile-pages .center-stack > .clients-panel > .panel-bod
   padding:10px 6px 12px;
 }
 
+#rewardEditor{gap:12px}
+#rewardEditor>*{flex-shrink:0}
+#rewardEditor .promo-photo-actions[hidden]{display:none}
+#rewardEditor .banner-title-input{padding-right:16px;box-sizing:border-box}
+#rewardEditor .banner-description-input{box-sizing:border-box}
+#rewardEditor [data-step]{display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center}
+#rewardEditor [data-step] .switch{grid-column:1/-1}
+#rewardEditor .field-label{min-width:0}
+#orderRewardTable img{width:54px;height:54px;border-radius:12px;object-fit:cover}
+#rewardEditor.banner-settings-panel,
 #bannerInfoWrap.banner-settings-panel{
   flex:1 1 auto;
   min-height:0;
@@ -34779,8 +34789,9 @@ body.page-products #productInfoPanel > .product-tab-saving-overlay{
 .meal-cards .shop-combo-picker-row>.meal-remove{position:absolute;right:0;top:0;z-index:1;width:36px;height:36px;padding:0;border:0;background:transparent;box-shadow:none;cursor:pointer;color:#334155;font-size:14px;text-shadow:0 0 3px white,0 0 6px white}
 .meal-cards .meal-remove:hover{color:var(--color-primary)}
 #mealPeriod[hidden]{display:none}
+#rewardPeriod{margin-top:8px;width:100%}
 #mealPeriod{margin-top:8px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-#mealPeriod .discount-period-trigger{padding-inline:10px;gap:5px;justify-content:flex-start;white-space:nowrap}
+:is(#mealPeriod,#rewardPeriod) .discount-period-trigger{padding-inline:10px;gap:5px;justify-content:flex-start;white-space:nowrap}
 #mealPeriod .date-cell:disabled{opacity:.3;cursor:default}
 @container (max-width:340px){#mealPeriod{grid-template-columns:1fr}}
 .meal-cards .cart-title{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;white-space:normal;color:inherit}

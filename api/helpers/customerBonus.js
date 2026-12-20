@@ -1,5 +1,5 @@
 'use strict';
-const {calculate}=require('../../static/js/shared-bonus-accrual');
+const {calculate,rewardAmount,withReward}=require('../../static/js/shared-bonus-accrual');
 const {MessengerAuthError}=require('../messengerAuth');
 
 async function defaultLevel(db,tenantId){
@@ -110,6 +110,102 @@ async function calculateAccrual(db,{tenantId,items=[],customerId=null,levelId,ba
     line_total:Math.round(Math.max(0,Number(item.line_total)||0)*100)/100,
     favorite_percent:Math.max(0,...[...categories(item,comboCategories),...(productMap.get(Number(item.product_id||item.product?.id))||[])].map(id=>favoriteMap.get(id)||0))}))});
 }
+const {utcToStoreDateTime}=require('../helpers');
+const rewardDates=`DATE_FORMAT(r.starts_on,'%Y-%m-%d') starts_on,DATE_FORMAT(r.ends_on,'%Y-%m-%d') ends_on,
+  COALESCE(NULLIF(NULLIF(st.timezone,''),'+0'),tn.timezone,'+0') reward_zone`;
+const rewardStores=`JOIN ten_stores st ON st.tenant_id=r.tenant_id AND st.id=r.store_id
+  JOIN ten_tenants tn ON tn.id=r.tenant_id`;
+function rewardPeriod(row,now=Date.now()){
+  const today=utcToStoreDateTime(now,row.reward_zone).slice(0,10);
+  return row.starts_on && today<row.starts_on?'scheduled':row.ends_on && today>row.ends_on?'ended':'current';
+}
+
+// Admission is evaluated before inserting the order. The account lock serializes reservations.
+async function orderRewards(db,helpers,tenantId,storeId,customerId,{lock=false}={}){
+  const [candidates]=await db.query(`SELECT r.id,r.title,r.photo,r.description,r.stackable,r.subscriptions,r.lifetime_days,r.steps,${rewardDates},
+    r.filter_id,r.count_from,r.same_terms,r.award_count,
+    f.conditions,q.position_no,q.prior_orders,s.reward_comparison_amount,l.cashback_percent
+    FROM mkt_bonus_order_rewards r ${rewardStores}
+    JOIN mkt_bonus_program_settings s ON s.tenant_id=r.tenant_id AND s.bonus_program_enabled=1
+    JOIN mkt_customer_bonus_accounts a ON a.tenant_id=r.tenant_id AND a.customer_id=? AND a.joined_at IS NOT NULL AND a.status='active'
+    JOIN mkt_bonus_levels l ON l.tenant_id=a.tenant_id AND l.id=a.level_id AND l.is_active=1
+    LEFT JOIN cust_categories f ON f.tenant_id=r.tenant_id AND f.store_id=r.store_id AND f.id=r.filter_id AND f.is_active=1
+    LEFT JOIN mkt_bonus_order_queue q ON q.tenant_id=r.tenant_id AND q.store_id=r.store_id AND q.customer_id=a.customer_id AND q.reward_id=r.id
+      AND q.admitted_filter_id <=> r.filter_id
+    WHERE r.tenant_id=? AND r.store_id=? AND r.archived_at IS NULL AND r.active=1`,
+    [customerId,tenantId,storeId]);
+  const now=Date.now();
+  const rows=candidates.filter(row=>rewardPeriod(row,now)==='current');
+  if(!rows.length)return [];
+  const [uses]=await db.query(`SELECT reward_id,step_no,amount,earned_at FROM mkt_bonus_order_uses
+    WHERE tenant_id=? AND customer_id=? AND reward_id IN (?) ORDER BY step_no${lock?' FOR UPDATE':''}`,
+    [tenantId,customerId,rows.map(row=>row.id)]);
+  if(uses.some(use=>!use.earned_at))return [];
+  const queue=[];
+  let lifetimeOrders;
+  for(const row of rows){
+    const {reward_zone,conditions,filter_id,prior_orders,position_no,steps:raw,reward_comparison_amount,cashback_percent,...reward}=row;
+    if(filter_id!=null && !conditions)continue;
+    if(filter_id!=null && (position_no==null || (!position_no && row.count_from!=='segment'))){
+      if(!await helpers.matchesBonusFilter(db,tenantId,storeId,customerId,conditions))continue;
+      // Position zero records admission without fixing the ranking before checkout.
+      if(row.count_from==='segment')await db.query(`INSERT INTO mkt_bonus_order_queue
+        (tenant_id,store_id,customer_id,reward_id,position_no,matched_at,admitted_filter_id)
+        VALUES (?,?,?,?,0,UTC_TIMESTAMP(),?)
+        ON DUPLICATE KEY UPDATE
+          position_no=IF(admitted_filter_id <=> VALUES(admitted_filter_id),position_no,0),
+          matched_at=IF(admitted_filter_id <=> VALUES(admitted_filter_id),matched_at,UTC_TIMESTAMP()),
+          admitted_filter_id=VALUES(admitted_filter_id)`,[tenantId,storeId,customerId,row.id,filter_id]);
+    }
+    const history=uses.filter(use=>use.reward_id===row.id);
+    // Only the lifetime mode consumes stages for orders outside this campaign.
+    let prior=0;
+    if(row.count_from==='first'){
+      if(position_no)prior=Number(prior_orders);
+      else if(history.length)prior=Number(history.at(-1).step_no)-history.length;
+      else prior=lifetimeOrders ??= await helpers.rewardPriorOrders(db,tenantId,customerId);
+    }
+    const steps=typeof raw==='string'?JSON.parse(raw):raw;
+    const earned=history.map(use=>Number(use.amount));
+    const completed=prior+earned.length;
+    const limit=row.same_terms?row.award_count:steps.length;
+    if(limit!=null && completed>=limit)continue;
+    const index=row.same_terms?0:completed;
+    const lines=[{line_total:reward_comparison_amount}];
+    const value=rewardAmount(lines,steps[index])+(reward.stackable?calculate({lines,cashbackPercent:cashback_percent}):0);
+    const entry={...reward,steps,index,prior,completed,earned:row.same_terms?[]:earned};
+    if(lock){
+      entry.admittedFilter=filter_id;
+      // Previous reservations may have skipped numbers under the old counting rule.
+      entry.nextStepNo=Math.max(completed,Number(history.at(-1)?.step_no||0))+1;
+    }
+    queue.push({position_no:position_no||null,value,reward:entry});
+  }
+  queue.sort((a,b)=>(a.position_no??Infinity)-(b.position_no??Infinity)||b.value-a.value||a.reward.id-b.reward.id);
+  return queue.map(entry=>entry.reward);
+}
+
+async function quoteReward(db,helpers,{tenantId,storeId,customerId,items,base,subscription=false,lock=false}){
+  const queue=await orderRewards(db,helpers,tenantId,storeId,customerId,{lock});
+  const reward=queue[0];
+  if(!reward || (subscription && !reward.subscriptions))return {total:base};
+  const {amount,total}=withReward(base,items,reward);
+  if(!amount)return {total:base};
+  return {tenantId,storeId,customerId,amount,total,rule:{steps:[reward.steps[reward.index]],index:0,stackable:reward.stackable,lifetime_days:reward.lifetime_days},queue:queue.map(row=>row.id),prior:queue.map(row=>row.prior),filters:queue.map(row=>row.admittedFilter),step:reward.nextStepNo ?? reward.completed+1};
+}
+
+async function reserveReward(conn,orderId,quote){
+  if(!quote?.amount)return;
+  const {tenantId,storeId,customerId,step,amount,total,queue}=quote;
+  const [[last]]=await conn.query('SELECT MAX(position_no) pos FROM mkt_bonus_order_queue WHERE tenant_id=? AND store_id=? AND customer_id=?',[tenantId,storeId,customerId]);
+  await conn.query(`INSERT INTO mkt_bonus_order_queue (tenant_id,store_id,customer_id,reward_id,position_no,prior_orders,admitted_filter_id)
+    VALUES ? ON DUPLICATE KEY UPDATE
+      prior_orders=VALUES(prior_orders),
+      position_no=IF(position_no=0 OR NOT(admitted_filter_id <=> VALUES(admitted_filter_id)),VALUES(position_no),position_no),
+      admitted_filter_id=VALUES(admitted_filter_id)`,[queue.map((id,i)=>[tenantId,storeId,customerId,id,Number(last.pos)+i+1,quote.prior[i],quote.filters[i]])]);
+  await conn.query('INSERT INTO mkt_bonus_order_uses SET ?',[{tenant_id:tenantId,order_id:orderId,customer_id:customerId,reward_id:queue[0],step_no:step,amount,total,rule_json:JSON.stringify(quote.rule)}]);
+}
+
 async function transaction(pool,work){
   const conn=await pool.getConnection();
   try{
@@ -122,7 +218,7 @@ async function transaction(pool,work){
 }
 
 // Called in the same transaction as the account mutation, with the account locked.
-async function record(conn,sql,params){
+async function record(conn,sql,params,{lifetimeDays=null}={}){
   const result=await conn.query(sql,params);
   const id=result[0].insertId;
   const [[tx]]=await conn.query('SELECT * FROM mkt_customer_bonus_transactions WHERE id=?',[id]);
@@ -161,9 +257,10 @@ async function record(conn,sql,params){
       SET t.available_at=CASE l.activation_delay_unit WHEN 'hours' THEN DATE_ADD(t.created_at,INTERVAL l.activation_delay_value HOUR)
       WHEN 'days' THEN DATE_ADD(t.created_at,INTERVAL l.activation_delay_value DAY) ELSE t.created_at END WHERE t.id=?`,[id]);
     await conn.query(`UPDATE mkt_customer_bonus_transactions t LEFT JOIN mkt_bonus_levels l ON l.tenant_id=t.tenant_id AND l.id=t.level_id
-      SET t.expires_at=CASE l.lifetime_unit WHEN 'hours' THEN DATE_ADD(t.available_at,INTERVAL l.lifetime_value HOUR)
+      SET t.expires_at=CASE WHEN ? IS NOT NULL THEN DATE_ADD(t.created_at,INTERVAL ? DAY)
+      ELSE CASE l.lifetime_unit WHEN 'hours' THEN DATE_ADD(t.available_at,INTERVAL l.lifetime_value HOUR)
       WHEN 'days' THEN DATE_ADD(t.available_at,INTERVAL l.lifetime_value DAY)
-      WHEN 'months' THEN DATE_ADD(t.available_at,INTERVAL l.lifetime_value MONTH) ELSE NULL END WHERE t.id=?`,[id]);
+      WHEN 'months' THEN DATE_ADD(t.available_at,INTERVAL l.lifetime_value MONTH) ELSE NULL END END WHERE t.id=?`,[lifetimeDays,lifetimeDays,id]);
     await conn.query(`INSERT INTO mkt_customer_bonus_lots(tenant_id,account_id,transaction_id,level_id,remaining,available_at,expires_at,activated)
       SELECT tenant_id,account_id,id,level_id,amount,available_at,expires_at,available_at<=NOW() FROM mkt_customer_bonus_transactions WHERE id=?`,[id]);
     await conn.query(`UPDATE mkt_customer_bonus_accounts a JOIN mkt_customer_bonus_lots l ON l.account_id=a.id AND l.tenant_id=a.tenant_id
@@ -249,6 +346,22 @@ async function maintainAccount(conn,tenant,id){
 }
 
 function startMaintenance(db,events){
+  let checkedAt=Date.now();
+  async function checkRewardPeriods(){
+    const now=Date.now();
+    if(Math.floor(now/60000)===Math.floor(checkedAt/60000))return;
+    const [rows]=await db.query(`SELECT DISTINCT r.tenant_id,r.store_id,${rewardDates}
+      FROM mkt_bonus_order_rewards r ${rewardStores}
+      WHERE r.active=1 AND r.archived_at IS NULL AND (r.starts_on IS NOT NULL OR r.ends_on IS NOT NULL)`);
+    const changed=new Set();
+    for(const row of rows){
+      const key=row.tenant_id+':'+row.store_id;
+      if(changed.has(key) || rewardPeriod(row,checkedAt)===rewardPeriod(row,now))continue;
+      changed.add(key);
+      events.publish(row.tenant_id,0,'reference.changed',{names:['bonus-config'],store_id:row.store_id});
+    }
+    checkedAt=now;
+  }
   async function run(){
     let delay=30000;
     try{
@@ -267,9 +380,10 @@ function startMaintenance(db,events){
       }
       if(rows.length===100)delay=2000;
     }catch(error){console.error('bonus maintenance',error);}
+    try{await checkRewardPeriods();}catch(error){console.error('bonus reward periods',error);}
     setTimeout(run,delay).unref();
   }
   run();
 }
 
-module.exports={startMaintenance,transaction,record,retentionProgress,favoriteSlots,favoritePolicy,chooseFavorite,defaultLevel,phoneContext,ensureRecipient,calculateAccrual};
+module.exports={rewardDates,rewardStores,rewardPeriod,withReward,orderRewards,quoteReward,reserveReward,startMaintenance,transaction,record,retentionProgress,favoriteSlots,favoritePolicy,chooseFavorite,defaultLevel,phoneContext,ensureRecipient,calculateAccrual};

@@ -10,5 +10,15 @@
     return Math.floor(Math.max(0,eligible.reduce((sum,line)=>sum+Math.max(0,Number(line.line_total)||0)
       *(base+Math.max(0,Number(line.favorite_percent)||0))/100,0)));
   }
-  return {calculate};
+  function rewardAmount(lines,step){
+    if(!step)return 0;
+    const cents=lines.reduce((sum,item)=>Number(item.is_gift_reward)===1?sum:
+      sum+Math.round(Math.max(0,Number(item.line_total)||0)*100),0);
+    return Math.min(step.limit ?? Infinity,Math.floor(cents*Number(step.percent)/10000+1e-9));
+  }
+  function withReward(base,lines,reward){
+    const amount=rewardAmount(lines,reward?.steps[reward.index]);
+    return {amount,total:amount && !reward.stackable ? amount : base+amount};
+  }
+  return {calculate,rewardAmount,withReward};
 });

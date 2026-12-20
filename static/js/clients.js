@@ -1386,6 +1386,7 @@
         referral_card_title_background_enabled: overrides.referralCardTitleBackgroundEnabled ?? state.referralCardTitleBackgroundEnabled,
         referral_card_title_background_color: overrides.referralCardTitleBackgroundColor ?? state.referralCardTitleBackgroundColor,
         referral_card_title_background_opacity: overrides.referralCardTitleBackgroundOpacity ?? state.referralCardTitleBackgroundOpacity,
+        reward_comparison_amount: overrides.rewardComparisonAmount ?? state.rewardComparisonAmount,
         allow_redeem_and_accrue: overrides.allowRedeemAndAccrue ?? state.bonusAllowRedeemAndAccrue,
         bonusProgramNameBase: overrides.bonusProgramNameBase ?? state.bonusProgramNameBase,
         bonusProgramLogoBase: overrides.bonusProgramLogoBase ?? state.bonusProgramLogoBase,
@@ -1645,7 +1646,7 @@
   const bonusScope = () => window.AdminPersistentCache.scope({ domain:'marketing:bonus',version:1 });
   const activeBonusTab = () => tabsState.tabs.find(tab => tab.key === tabsState.activeKey && tab.type.startsWith('bonus-'));
   let bonusSaving = false, bonusWrite = Promise.resolve(), bonusRestored = false;
-  const brandFields = ['bonusProgramNameBase','bonusProgramNamePaid','bonusProgramLogoBase','bonusProgramLogoPaid',
+  const brandFields = ['rewardComparisonAmount','bonusProgramNameBase','bonusProgramNamePaid','bonusProgramLogoBase','bonusProgramLogoPaid',
     'bonusProgramCoinName','bonusProgramCoinLogo','bonusPointAmount','bonusRubleAmount','bonusCategoryGroups','bonusModalSettings','bonusDesign','bonusChangeUnit','bonusChangeValue'];
   const referralFields = ['referralDesign','referralFirstPurchaseReward','referralRegistrationReward','referralCardMainColor',
     'referralCardBaseColor','referralCardContentColor','referralCardButtonColor','referralCardQrEnabled',
@@ -1795,6 +1796,11 @@
       const drafts = await cache.get('drafts');
       if (cache.namespace !== bonusScope().namespace || bonusRestored) return;
       bonusRestored = true;
+      const rewardDrafts=await cache.get('order-reward-drafts');
+      if(cache.namespace!==bonusScope().namespace)return;
+      for(const saved of rewardDrafts || []){
+        if(!tabsState.tabs.some(tab=>tab.type==='bonus-reward' && (tab.id===saved.id || saved.original.id && tab.reward.id===saved.original.id)))openRewardTab(saved.original,saved);
+      }
       for (const saved of drafts || []) {
         if (!tabsState.tabs.some(tab => tab.key === buildTabKey(saved.type,saved.id))) {
           Object.assign(ensureTab({...saved,activate:false,onActivate:activateBonusDraft}),saved);
@@ -1812,10 +1818,7 @@
       clearTimeout(bonusRefreshTimer);
       bonusRefreshTimer = setTimeout(() => loadBonusCardsStorage(true).catch(console.error),250);
     }
-    if (names?.includes('client-benefits') || resync) {
-      clearTimeout(journalRefreshTimer);
-      journalRefreshTimer = setTimeout(() => renderBonusSettings(null,true),300);
-    }
+
   });
 
   function applyBonusConfig(json) {
@@ -1854,6 +1857,7 @@
     state.bonusProgramNamePaidDraft = state.bonusProgramNamePaid;
     state.bonusProgramLogoPaid = settings.bonus_program_logo_paid || null;
     state.bonusProgramLogoPaidDraft = state.bonusProgramLogoPaid;
+    state.rewardComparisonAmountDraft = state.rewardComparisonAmount = settings.reward_comparison_amount;
     state.bonusAllowRedeemAndAccrue = settings.allow_redeem_and_accrue === true;
     state.bonusLevels = sanitizeBonusLevels(levels, { withDefaults: false });
     state.bonusLevelsDraft = state.bonusLevels.map((level) => ({ ...level }));
@@ -3779,7 +3783,8 @@
 
     const list = Array.isArray(state.clients) ? state.clients : [];
     const idx = list.findIndex((row) => Number(row?.id || 0) === id);
-    if (idx >= 0) {
+    const filtered=state.activeFilter==='custom';
+    if (idx >= 0 && !filtered) {
       const prev = list[idx] || {};
       list[idx] = {
         ...prev,
@@ -3791,7 +3796,7 @@
 
     const rowEl = $(`.order-row[data-client-id="${id}"]`, document);
     const pillEl = rowEl ? $(".order-actions .pill", rowEl) : null;
-    if (pillEl) {
+    if (pillEl && !filtered) {
       pillEl.textContent = String(totalOrders);
     }
 
@@ -4786,6 +4791,7 @@
     }
     const previousTab = tabsState.tabs.find(item => item.key === tabsState.activeKey);
     if (mealPeriodContext) closeDiscountPeriodPopover();
+    if(previousTab?.type==='bonus-reward')previousTab.scrollTop=$('#rewardEditor').scrollTop;
     if (previousTab?.base !== undefined) captureBonusDraft(previousTab);
     if(previousTab?.key!==key){
       if(previousTab?.type==='banner' && ['banner_action','story_action'].includes(state.discountPickerTarget))closeDiscountPicker();
@@ -4886,6 +4892,17 @@
     let idx = tabsState.tabs.findIndex((t) => t.key === key);
     if (idx === -1) return;
     const closedTab = tabsState.tabs[idx];
+    if(closedTab.type==='bonus-reward'){
+      if(closedTab.busy)return;
+      if(hasRewardDraft(closedTab)){
+        closedTab.reward=structuredClone(closedTab.original);
+        closedTab.newDraft=false;
+        delete closedTab.individualSteps;
+        persistRewardDrafts(true);
+        closedTab.title=closedTab.reward.title;
+        renderTabs();renderRewardEditor(closedTab);return;
+      }
+    }
     if (closedTab.type === 'subscription-menu' && closedTab.busy) return;
     if (mealPeriodContext?.tab===closedTab) closeDiscountPeriodPopover();
     if (closedTab.base !== undefined) {
@@ -5003,6 +5020,8 @@
         renderTabs();
         if (state.currentView === 'discounts') {
           renderDiscountsList();
+        } else if(state.currentView==='bonus-rewards'){
+          drawRewardTable();
         } else if (state.currentView === 'banners') {
           renderBannerList();
         } else if (state.currentView === 'bonus-cards') {
@@ -9447,7 +9466,16 @@
     const node=elImportantMessagesEditor?.querySelector('[data-promo-photo-preview]');
     if(node && state.importantMessageDraft)node.outerHTML=buildPromoPhoto(state.importantMessageDraft);
   }
+  async function cropPromoPhoto(file,imageUrl,options){
+    if(!file){
+      if(!imageUrl)return;
+      const response=await fetch(imageUrl);if(!response.ok)throw new Error('PHOTO_READ_FAILED');
+      const blob=await response.blob();file=new File([blob],'promo-photo',{type:blob.type});
+    }
+    return cropBannerCover(file,options);
+  }
   async function updatePromoPhoto(file,bonus=false){
+    if(bonus==='reward')return updateRewardPhoto(file);
     const level=bonus==='level', referral=bonus==='referral', join=bonus==='join';
     const owner=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey && tab.type===(referral?'bonus-referral-card':level?'bonus-level':bonus?'bonus-settings-brand':'campaign-source'));
     const scope=bonus?bonusScope:promoScope,cache=scope();
@@ -9461,12 +9489,7 @@
     if(level||referral)delete editor.dataset.photo;
     editor.querySelectorAll('.promo-photo-actions button').forEach(button=>button.disabled=true);
     try{
-      if(!file){
-        if(!imageUrl)return;
-        const response=await fetch(imageUrl);if(!response.ok)throw new Error('PHOTO_READ_FAILED');
-        const blob=await response.blob();file=new File([blob],'promo-photo',{type:blob.type});
-      }
-      const cropped=await cropBannerCover(file,{aspectRatio:bonus?1:3/4,outputWidth:1200,title:join?'Фото страницы вступления':referral?'Фото рефералов':level?'Фото уровня':bonus?'Фон бонусной программы':'Фото промо',cornerRadius:30});
+      const cropped=await cropPromoPhoto(file,imageUrl,{aspectRatio:bonus?1:3/4,outputWidth:1200,title:join?'Фото страницы вступления':referral?'Фото рефералов':level?'Фото уровня':bonus?'Фон бонусной программы':'Фото промо',cornerRadius:30});
       if(!cropped || cache.namespace!==scope().namespace || !tabsState.tabs.includes(owner))return;
       const uploaded=await uploadTenantAsset(referral?'referral_cover_image':bonus?'bonus_modal_image':'important_message_image',cropped);
       if(cache.namespace!==scope().namespace || !tabsState.tabs.includes(owner))return;
@@ -10792,8 +10815,10 @@
     host.querySelector('[data-banner-filter-toggle]').dataset.filterCount=String(['period','content_type','event_type','visitor_type','message_id'].filter(key=>promoEventFilters[key]).length);
     host.querySelector('[data-banner-sort-menu]').innerHTML=[['newest','Сначала новые'],['oldest','Сначала старые']].map(([value,label])=>`<button class="cl-sort-option${promoEventFilters.sort===value?' is-active':''}" type="button" data-banner-table-sort="${value}">${label}</button>`).join('');
   }
+  const rewardFilters={q:'',sort:'newest',status:''};
   const bonusEventFilters={q:'',sort:'newest',days:'',kind:''};
   function activeTableFilters() {
+    if(state.currentView==='bonus-rewards')return rewardFilters;
     if(state.currentView==='bonus-settings')return bonusEventFilters;
     return isPromoJournalView()?promoEventFilters:state.bannerJournalOpen?bannerEventFilters:bannerListFilters;
   }
@@ -10801,27 +10826,30 @@
     if(isPromoJournalView()){syncPromoJournalToolbar();return;}
     const host=document.getElementById('bannerToolbarControls');if(!host)return;
     const bonus=state.currentView==='bonus-settings';
-    const visible=state.currentView==='banners';host.classList.toggle('hidden',!visible && !bonus);
+    const rewards=state.currentView==='bonus-rewards';
+    const visible=state.currentView==='banners';host.classList.toggle('hidden',!visible && !bonus && !rewards);
     elBannersSwitchWrap?.classList.toggle('hidden',!visible || state.bannerJournalOpen===true || state.bannerArchiveOpen===true);
     elBannersPlacementZone?.classList.toggle('hidden',state.bannerArchiveOpen===true);
-    if(!visible && !bonus)return;
-    const journal=bonus || state.bannerJournalOpen===true,filters=activeTableFilters();
-    const filterCount=(bonus?['days','kind']:journal?['period','content_type','event_type','visitor_type','banner_id']:['content_type','ownership','source']).filter(key=>filters[key]).length;
+    if(!visible && !bonus && !rewards)return;
+    const journal=bonus || visible && state.bannerJournalOpen===true,filters=activeTableFilters();
+    const filterCount=(rewards?['status']:bonus?['days','kind']:journal?['period','content_type','event_type','visitor_type','banner_id']:['content_type','ownership','source']).filter(key=>filters[key]).length;
     const filterButton=host.querySelector('[data-banner-filter-toggle]');
     filterButton.dataset.filterCount=String(filterCount);
     filterButton.setAttribute('aria-label',filterCount?`Фильтры: выбрано ${filterCount}`:'Фильтры');
-    if(elToolbarText)elToolbarText.textContent=journal?'Журнал событий':state.bannerArchiveOpen?'Архив баннеров':'Баннеры';
+    if(elToolbarText)elToolbarText.textContent=rewards?(rewardArchive?'Архив':'Бонусы'):journal?'Журнал событий':state.bannerArchiveOpen?'Архив баннеров':'Баннеры';
     const search=host.querySelector('[data-banner-search]');
     if(document.activeElement!==search)search.value=filters.q;
     search.placeholder=bonus?'Имя, телефон или заказ':journal?'Название, имя, телефон, ID':'Поиск по названию';
-    const bannerOptions=bonus?[]:[...new Map([...bannerEventOptions,...[...bannerPublishedDrafts.values()].map(item=>({banner_id:item.id,title:item.title}))].map(item=>[item.banner_id,item])).values()];
+    const bannerOptions=bonus || rewards?[]:[...new Map([...bannerEventOptions,...[...bannerPublishedDrafts.values()].map(item=>({banner_id:item.id,title:item.title}))].map(item=>[item.banner_id,item])).values()];
     const signature=JSON.stringify([journal,filters,bannerOptions]);if(!force && signature===bannerToolbarSignature)return;
     bannerToolbarSignature=signature;
     const types=[['photo','Фото / информация'],['stories','Истории'],['catalog','Товар / подборка'],['subscription','Подписка'],['campaign','Promo']];
     const select=(key,title,options)=>`<label class="field-label">${title}<select class="control" data-banner-table-filter="${key}"><option value="">Все</option>${options.map(([value,label])=>`<option value="${escapeHtml(value)}"${filters[key]===value?' selected':''}>${escapeHtml(label)}</option>`).join('')}</select></label>`;
     let markup=select('content_type','Тип содержимого',types);
-    if(bonus){
-      markup=select('kind','Тип события',[['bonus','Бонусы'],['referral','Рефералы']])
+    if(rewards){
+      markup=select('status','Статус',[['1','Активна'],['0','Выключена']]);
+    }else if(bonus){
+      markup=select('kind','Тип события',[['bonus','Бонусы'],['referral','Рефералы'],['reward','Акции']])
         +select('days','Период',[['1','За сутки'],['7','За неделю'],['30','За месяц']]);
     }else if(journal){
       markup=select('period','Период',[['today','Сегодня'],['yesterday','Вчера'],['week','Последние 7 дней'],['month','Последние 30 дней'],['custom','Свой диапазон']])+markup;
@@ -10849,12 +10877,13 @@
     const menu=host.querySelector('[data-banner-filter-menu]');
     menu.innerHTML=markup+'<button type="button" class="btn" data-banner-filter-reset>Сбросить фильтры</button>';
     syncDiscountEditorCustomSelects(menu,'select');
-    const sorts=journal?[['newest','Сначала новые'],['oldest','Сначала старые']]:[['newest','Сначала новые'],['oldest','Сначала старые'],['title_asc','Название: А → Я'],['title_desc','Название: Я → А'],['views_desc','Просмотры: больше'],['views_asc','Просмотры: меньше'],['likes_desc','Лайки: больше'],['likes_asc','Лайки: меньше'],['dislikes_desc','Дизлайки: больше'],['dislikes_asc','Дизлайки: меньше']];
+    const sorts=journal || rewards?[['newest','Сначала новые'],['oldest','Сначала старые']]:[['newest','Сначала новые'],['oldest','Сначала старые'],['title_asc','Название: А → Я'],['title_desc','Название: Я → А'],['views_desc','Просмотры: больше'],['views_asc','Просмотры: меньше'],['likes_desc','Лайки: больше'],['likes_asc','Лайки: меньше'],['dislikes_desc','Дизлайки: больше'],['dislikes_asc','Дизлайки: меньше']];
     host.querySelector('[data-banner-sort-menu]').innerHTML=sorts.map(([value,label])=>`<button type="button" class="cl-sort-option${filters.sort===value?' is-active':''}" data-banner-table-sort="${value}">${label}</button>`).join('');
   }
   function refreshBannerTable() {
     if(isPromoJournalView()){promoJournalGeneration++;promoJournalKey='';syncPromoJournalToolbar();void renderPromoJournal();return;}
     clearTimeout(bannerSearchTimer);
+    if(state.currentView==='bonus-rewards'){syncBannerToolbar();drawRewardTable();return;}
     if(state.currentView==='bonus-settings'){syncBannerToolbar();void renderBonusSettings();return;}
     if(state.currentView!=='banners')return;
     syncBannerToolbar();
@@ -11030,7 +11059,8 @@
       elBonusReferralsBtn.classList.toggle('is-active', state.currentView === 'bonus-referrals');
     }
     if (elBonusProgramsBtn) {
-      elBonusProgramsBtn.classList.toggle('is-active', state.currentView === 'bonus-rewards');
+      elBonusProgramsBtn.classList.toggle('is-active', state.currentView === 'bonus-rewards' && !rewardArchive);
+      $('#bonusArchiveBtn')?.classList.toggle('is-active',state.currentView==='bonus-rewards' && rewardArchive);
     }
     if (elBonusSettingsNavBtn) {
       elBonusSettingsNavBtn.classList.toggle('is-active', state.currentView === 'bonus-settings');
@@ -11089,7 +11119,7 @@
       settings.disabled = !ready;
     }
     if (add) {
-      add.classList.toggle('hidden', !isBonusCardsView && !rewards);
+      add.classList.toggle('hidden', !isBonusCardsView && (!rewards || rewardArchive));
       add.disabled = rewards ? bonusSaving : !ready;
       add.title = rewards ? 'Добавить награду' : 'Добавить уровень';
       add.setAttribute('aria-label', add.title);
@@ -11834,6 +11864,12 @@
   }
 
   function renderBonusSettingsBrandTabContent() {
+    const comparison = $('#rewardComparisonAmount');
+    if(comparison){
+      comparison.value = state.rewardComparisonAmountDraft ?? state.rewardComparisonAmount;
+      comparison.disabled = !state.bonusSettingsEditing;
+      comparison.oninput = () => { state.rewardComparisonAmountDraft=comparison.value; scheduleBonusDraft(); };
+    }
     // Base Tariff
     const elInputBase = $('#bonusSettingsProgramNameInputBase');
     const elPreviewBase = $('#bonusSettingsLogoPreviewBase');
@@ -14335,8 +14371,264 @@
     renderBonusReferralCardPreview();
   }
 
+  let rewardArchive=false, rewardRows=[], rewardRequest=0, rewardDraftTimer;
+  function hasRewardDraft(tab){
+    return tab.editing && (tab.newDraft || JSON.stringify(tab.reward)!==JSON.stringify(tab.original));
+  }
+  function persistRewardDrafts(immediate=false){
+    clearTimeout(rewardDraftTimer);
+    const cache=bonusScope();
+    const save=()=>{
+      const drafts=tabsState.tabs.filter(tab=>tab.type==='bonus-reward' && tab.scope===cache.namespace && hasRewardDraft(tab))
+        .map(({id,original,reward})=>structuredClone({id,original,reward}));
+      bonusWrite=bonusWrite.then(()=>cache.set('order-reward-drafts',drafts)).catch(error=>{
+        console.error(error);showToast('Не удалось записать черновики акций');
+      });
+    };
+    if(immediate)save();
+    else rewardDraftTimer=setTimeout(save,180);
+  }
+  const rewardEndpoint='/api/admin/bonus/order-rewards';
+  const rewardTab=()=>tabsState.tabs.find(tab=>tab.key===tabsState.activeKey && tab.type==='bonus-reward');
+  const rewardPreview=reward=>window.SharedProductDetails.open({presentation:true,title:reward.title,
+    storefrontPreview:createMarketingStorefrontPreview(),content:window.SharedMarketingBanner.createRewardContent(reward,{preview:true})});
+
+  function drawRewardTable(){
+    const host=$('#orderRewardTable');
+    if(!host || !$('#bonusArchiveCount'))return;
+    $('#bonusArchiveCount').textContent=rewardRows.filter(row=>row.archived_at).length;
+    if(state.currentView!=='bonus-rewards')return;
+    const visible=rewardRows.filter(row=>!!row.archived_at===rewardArchive &&
+      (!rewardFilters.status || Number(row.active)===Number(rewardFilters.status)) &&
+      row.title.toLowerCase().includes(rewardFilters.q.toLowerCase()));
+    if(rewardFilters.sort==='oldest')visible.reverse();
+    bonusTable(host,['Превью','Данные','Участники','Статус','Просмотры','Использования'],visible.map(row=>({
+      key:row.id,open:()=>openRewardTab(row),
+      cells:[()=>`<button type="button" class="btn banner-event-card" data-preview-reward="${row.id}" aria-label="Предпросмотр">${row.photo?`<img src="${escapeHtml(row.photo)}" alt="">`:'<i class="fas fa-gift"></i>'}</button>`,
+        ()=>`<strong>${escapeHtml(row.title)}</strong><div class="muted">${[row.starts_on && 'С '+parseDateKey(row.starts_on).toLocaleDateString('ru-RU'),row.ends_on && 'по '+parseDateKey(row.ends_on).toLocaleDateString('ru-RU')].filter(Boolean).join(' ') || 'Бессрочно'}</div><div class="muted">${row.same_terms?(row.award_count==null?'Без ограничений':row.award_count+' ×')+' ':''}${row.steps.map(s=>s.percent+'%'+(s.limit?' до '+s.limit+' Б':'')).join(' → ')}</div>`,
+        row.audience==='all'?'Все клиенты':row.filter_title,row.archived_at?'В архиве':!row.active?'Выключена':row.period==='scheduled'?'Запланирована':row.period==='ended'?'Завершена':'Активна',row.views,row.uses_count]
+    })));
+    host.querySelectorAll('tbody tr').forEach((tr,i)=>{
+      const row=visible[i];
+      tr.classList.add('banner-list-row');
+      tr.classList.toggle('is-banner-placed',!!row.active && !rewardArchive && row.period==='current');
+      tr.classList.toggle('is-active',rewardTab()?.reward.id===row.id);
+      tr.querySelector('[data-preview-reward]').onclick=event=>{event.stopPropagation();void rewardPreview(row).catch(error=>alert(error.message));};
+    });
+  }
+  async function loadRewards(){
+    const token=++rewardRequest,scope=bonusScope().namespace;
+    try{
+      const response=await apiJson(rewardEndpoint);
+      if(token!==rewardRequest || scope!==bonusScope().namespace)return;
+      rewardRows=response.data;
+      drawRewardTable();
+    }catch(error){if(token===rewardRequest)showToast('Не удалось загрузить акции: '+error.message);}
+  }
+  function openRewardTab(row,saved=null){
+    const id=saved?.id || row?.id || 'draft-'+Date.now()+'-'+Math.random().toString(36).slice(2);
+    if(!row && !saved){
+      const drafts=tabsState.tabs.filter(tab=>tab.type==='bonus-reward' && !tab.reward.id && tab.scope===bonusScope().namespace);
+      const draft=drafts.find(tab=>tab.key===tabsState.activeKey) || drafts[0];
+      if(draft){
+        draft.newDraft=true;
+        persistRewardDrafts(true);
+        return ensureTab({...draft,activate:true});
+      }
+    }
+    const existing=tabsState.tabs.find(tab=>tab.type==='bonus-reward' && String(tab.reward.id)===String(id));
+    if(existing)return ensureTab({...existing,activate:true});
+    const original=row || {title:'Новая акция',description:'',photo:'',active:true,subscriptions:false,stackable:false,
+      audience:'all',count_from:'campaign',filter_id:null,same_terms:true,award_count:1,steps:[{percent:'',limit:null}]};
+    const tab=ensureTab({type:'bonus-reward',id,title:original.title,retainedView:'bonus-rewards',activate:false});
+    Object.assign(tab,{original:structuredClone(original),reward:structuredClone(saved?.reward || original),editing:!original.archived_at,newDraft:!original.id,scope:bonusScope().namespace});
+    tab.title=tab.reward.title || 'Новая акция';
+    tab.onActivate=()=>{
+      rewardArchive=!!tab.original.archived_at;
+      syncBonusMenuState();syncBonusToolbarState();syncBannerToolbar();drawRewardTable();renderRewardEditor(tab);
+    };
+    if(saved){renderTabs();return;}
+    ensureTab({...tab,activate:true});
+    if(!row)persistRewardDrafts(true);
+  }
+  async function updateRewardPhoto(file,remove=false){
+    const tab=rewardTab();
+    if(!tab?.editing || tab.busy || tab.scope!==bonusScope().namespace)return;
+    const current=()=>tabsState.tabs.includes(tab) && tab.scope===bonusScope().namespace;
+    const host=$('#rewardEditor'),footer=$('#rewardFooter');
+    tab.busy=host.inert=footer.inert=true;
+    try{
+      let url='';
+      if(!remove){
+        const cropped=await cropPromoPhoto(file,tab.reward.photo,{aspectRatio:1,outputWidth:1200,title:'Фото акции',cornerRadius:0});
+        if(!cropped || !current())return;
+        url=(await uploadTenantAsset('bonus_modal_image',cropped)).url;
+      }
+      if(!current())return;
+      tab.reward.photo=url;
+      persistRewardDrafts();
+      if(rewardTab()===tab)host.querySelector('[data-promo-photo-preview]').outerHTML=buildPromoPhoto({image_url:url},'Фото акции 1:1');
+    }catch(error){alert('Не удалось подготовить фото: '+error.message);}
+    finally{
+      tab.busy=false;
+      if(rewardTab()===tab){
+        host.inert=footer.inert=false;
+        footer.querySelectorAll('button').forEach(button=>button.disabled=false);
+      }
+    }
+  }
+  function renderRewardEditor(tab){
+    if(rewardTab()!==tab)return;
+    const host=$('#rewardEditor'),footer=$('#rewardFooter'),row=tab.reward;
+    host.inert=footer.inert=!!tab.busy;
+    const disabled=tab.editing?'':' disabled';
+    const toggle=(key,label,value)=>`<label class="switch"><input type="checkbox" class="switch-input" data-field="${key}"${value?' checked':''}${disabled}><span class="switch-ui"></span>${label}</label>`;
+    const select=(key,label,choices,value)=>`<label class="field-label">${label}<select class="control" data-field="${key}"${disabled}>${choices.map(([id,text])=>`<option value="${id}"${String(value)===String(id)?' selected':''}>${escapeHtml(text)}</option>`).join('')}</select></label>`;
+    const filters=state.customFilters.map(item=>[item.id,item.title+' · '+item.count]);
+    if(row.filter_id && !filters.some(([id])=>Number(id)===Number(row.filter_id)))filters.push([row.filter_id,row.filter_title || 'Выборка недоступна']);
+    const scroll=host.dataset.tab===tab.key?host.scrollTop:tab.scrollTop || 0;
+    if(mealPeriodContext?.tab.type==='bonus-reward')closeDiscountPeriodPopover();
+    host.dataset.tab=tab.key;
+    host.innerHTML=`${buildPromoPhoto({image_url:row.photo},'Фото акции 1:1')}
+      <input class="banner-title-input" data-field="title" maxlength="180" placeholder="Название" value="${escapeHtml(row.title)}"${disabled}>
+      <textarea class="banner-description-input" rows="1" data-field="description" maxlength="10000" placeholder="Описание"${disabled}>${escapeHtml(row.description)}</textarea>
+      <div><div class="field-label">Период акции</div>
+        <div id="rewardPeriod" class="date-filter discount-period-filter">
+          <button type="button" class="control discount-period-trigger" data-bound="range" aria-haspopup="dialog" aria-expanded="false"${disabled}>
+            <i class="fas fa-calendar-day"></i><span></span>
+          </button>
+        </div>
+      </div>
+      ${select('type','За что начисляем',[['order','За заказ']],'order')}
+      ${select('audience','Участники',[['all','Все клиенты'],['segment','По выборке']],row.audience || 'segment')}
+      ${row.audience==='all'?'':select('filter_id','Выборка',[['','Выберите выборку'],...filters],row.filter_id)}
+      ${select('count_from','Начало отсчёта заказов',[
+        ['campaign','С начала акции'],['first','С первого заказа клиента'],
+        ...(row.audience==='all'?[]:[['segment','С попадания в выборку']])
+      ],row.count_from || 'segment')}
+      ${select('same_terms','Условия начисления',[['same','Одинаковые для всех заказов'],['each','По каждому заказу']],row.same_terms?'same':'each')}
+      ${row.same_terms?`
+        ${row.award_count===null?'':`<label class="field-label">Количество начислений на клиента<input class="banner-title-input" type="number" min="1" step="1" data-field="award_count" value="${escapeHtml(String(row.award_count))}"${disabled}></label>`}
+        ${toggle('repeat_forever','Без ограничений по количеству',row.award_count===null)}
+      `:`<div class="field-label">Количество начислений на клиента — ${row.steps.length}</div>`}
+      ${row.steps.map((step,i)=>`<div data-step="${i}">
+        <label class="field-label">${row.same_terms?'Вернём':(i+1)+'-й заказ'}, %<input class="banner-title-input" type="number" min="0.01" max="100" step="0.01" data-field="percent" value="${step.percent}"${disabled}></label>
+        ${step.limit===null?'':`<label class="field-label">Максимум, Б<input class="banner-title-input" type="number" min="1" data-field="limit" value="${step.limit}"${disabled}></label>`}
+        ${toggle('unlimited','Без лимита',step.limit===null)}
+        ${i && !disabled?'<button class="btn" type="button" data-remove-step>Удалить этап</button>':''}
+      </div>`).join('')}
+      ${disabled || row.same_terms?'':'<button type="button" class="btn" data-add-step>+ Добавить заказ</button>'}
+      <label class="field-label">Срок жизни акционных бонусов, дней с начисления
+        <input class="banner-title-input" type="number" min="1" step="1" data-field="lifetime_days" placeholder="По условиям тарифа" value="${escapeHtml(String(row.lifetime_days??''))}"${disabled}>
+      </label>
+      ${toggle('stackable','Суммировать с обычными бонусами',row.stackable)}
+      ${toggle('subscriptions','Распространяется на подписку',row.subscriptions)}
+      ${toggle('active','Активна',row.active)}`;
+    renderRewardPeriod(row);
+    if(disabled)host.querySelector('.promo-photo-actions').hidden=true;
+    syncDiscountEditorCustomSelects(host,'select[data-field]');
+    adjustBannerDescriptionHeight(host.querySelector('textarea'));
+    host.scrollTop=scroll;
+    footer.querySelector('[data-reward-action="archive"]').classList.toggle('hidden',!row.id || !!row.archived_at);
+    const save=footer.querySelector('[data-reward-action="save"]');
+    save.classList.toggle('hidden',!!row.archived_at);
+    footer.querySelectorAll('button').forEach(btn=>btn.disabled=!!tab.busy);
+  }
+  $('#rewardEditor')?.addEventListener('input',event=>{
+    const tab=rewardTab(),input=event.target,key=input.dataset.field;
+    if(!tab?.editing || !key || input.tagName==='SELECT' || input.type==='checkbox')return;
+    const step=input.closest('[data-step]');
+    if(step)tab.reward.steps[step.dataset.step][key]=input.value;
+    else tab.reward[key]=input.value;
+    if(key==='description')adjustBannerDescriptionHeight(input);
+    persistRewardDrafts();
+    if(key==='title'){
+      tab.title=input.value || 'Новая акция';
+      const label=clientTabs?.querySelector('.product-tab.is-active .product-tab-title');
+      if(label)label.textContent=tab.title;
+    }
+  });
+  $('#rewardEditor')?.addEventListener('change',async event=>{
+    const tab=rewardTab(),input=event.target,key=input.dataset.field;
+    if(!tab?.editing || tab.busy)return;
+    if(!key)return;
+    const row=tab.reward;
+    if(key==='audience'){
+      row.audience=input.value;
+      if(row.audience==='all' && (!row.count_from || row.count_from==='segment'))row.count_from='campaign';
+      renderRewardEditor(tab);
+    }else if(key==='count_from')row.count_from=input.value;
+    else if(key==='same_terms'){
+      row.same_terms=input.value==='same';
+      if(row.same_terms){
+        tab.individualSteps=row.steps.slice(1);
+        row.award_count=row.steps.length;
+        row.steps=row.steps.slice(0,1);
+      }else row.steps.push(...(tab.individualSteps || []));
+      renderRewardEditor(tab);
+    }else if(key==='repeat_forever'){
+      row.award_count=input.checked?null:1;
+      renderRewardEditor(tab);
+    }else if(key==='unlimited'){
+      tab.reward.steps[input.closest('[data-step]').dataset.step].limit=input.checked?null:'';
+      renderRewardEditor(tab);
+    }else if(key==='filter_id')tab.reward.filter_id=input.value;
+    else if(key && input.type==='checkbox')tab.reward[key]=input.checked;
+    persistRewardDrafts();
+  });
+  $('#rewardEditor')?.addEventListener('click',event=>{
+    const tab=rewardTab();
+    if(!tab?.editing || tab.busy)return;
+    if(event.target.closest('#rewardPeriod [data-bound]'))return openBoundPeriod(event,tab);
+    if(event.target.closest('[data-add-step]'))tab.reward.steps.push({percent:'',limit:null});
+    else if(event.target.closest('[data-remove-step]'))tab.reward.steps.splice(Number(event.target.closest('[data-step]').dataset.step),1);
+    else return;
+    persistRewardDrafts();renderRewardEditor(tab);
+  });
+  $('#rewardFooter')?.addEventListener('click',async event=>{
+    const action=event.target.closest('[data-reward-action]')?.dataset.rewardAction,tab=rewardTab();
+    if(!action || !tab || tab.busy)return;
+    if(tab.scope!==bonusScope().namespace)return alert('Откройте акцию текущего филиала');
+    const row=tab.reward;
+    if(!tab.editing && action!=='preview')return;
+    if(action==='preview')return rewardPreview(row).catch(error=>alert(error.message));
+    const archive=action==='archive';
+    if(!archive && row.lifetime_days!=null && row.lifetime_days!=='' && (!/^\d+$/.test(row.lifetime_days) || Number(row.lifetime_days)<1))
+      return alert('Укажите срок жизни целым числом дней от 1 или оставьте поле пустым');
+    if(!archive && row.same_terms && row.award_count!==null && (!/^\d+$/.test(row.award_count) || Number(row.award_count)<1 || Number(row.award_count)>4294967295))
+      return alert('Укажите целое количество начислений от 1');
+    if(!archive && (!row.title.trim() || (row.audience!=='all' && !row.filter_id) || row.steps.some(step=>!(step.percent>0 && step.percent<=100) || step.limit!==null && !(step.limit>0))))return alert('Заполните название, выборку, процент и лимит каждого заказа');
+    tab.busy=true;
+    $('#rewardEditor').inert=true;
+    $('#rewardFooter').inert=true;
+    try{
+      const result=await apiJson(rewardEndpoint,{method:'PUT',body:{...row,archive}});
+      if(tab.scope!==bonusScope().namespace)return;
+      tab.busy=false;
+      tab.newDraft=false;
+      delete tab.individualSteps;
+      if(archive){
+        tab.editing=false;
+        await closeTab(tab.key);
+      }else{
+        if(row.audience==='all')row.filter_id=null;
+        Object.assign(row,{id:result.id,revision:result.revision});
+        tab.original=structuredClone(row);
+        tab.title=row.title;
+        renderTabs();
+        if(rewardTab()===tab)$('#rewardFooter [data-reward-action="archive"]').classList.remove('hidden');
+      }
+      persistRewardDrafts(true);
+      await loadRewards();
+    }catch(error){tab.busy=false;renderRewardEditor(tab);alert('Не удалось сохранить акцию: '+error.message);}
+    finally{
+      tab.busy=false;
+      if(rewardTab()===tab){$('#rewardEditor').inert=false;$('#rewardFooter').inert=false;}
+    }
+  });
+
   function bonusEventRow(event) {
-    const labels = {level_up:'Повышение уровня',referral_accrual:'Реферальное начисление',registration:'Регистрация по ссылке',first_purchase:'Оплачен первый заказ',level_percent:'Награда за заказ',
+    const labels = {reward_banner:'Переход из баннера',reward_view:'Просмотр акции',reward_use:'Воспользовался акцией',level_up:'Повышение уровня',referral_accrual:'Реферальное начисление',registration:'Регистрация по ссылке',first_purchase:'Оплачен первый заказ',level_percent:'Награда за заказ',
       accrual:'Начисление',accrue:'Начисление',redeem:'Списание',redemption:'Списание',reserve:'Резервирование',
       release:'Снятие резерва',refund:'Возврат',adjustment:'Корректировка',expire:'Сгорание',reversal:'Отмена'};
     const reason = String(event.reason || '').split(':').pop().replace(/^bonus_/,'');
@@ -14346,15 +14638,17 @@
     const client = [event.customer_name,event.customer_phone].filter(Boolean).join(' ');
     const inviter = [event.inviter_name,event.inviter_phone].filter(Boolean).join(' ');
     const fields = [['Дата',date],['Клиент',client],['Пригласил',inviter],['Событие',title],
-      ['Заказ',event.order_id],['Уровень',event.level_title],['Бонусы',amount],['Баланс',event.balance_after],['Причина',event.reason]];
+      ['Акция',event.reward_title],['Баннер',event.banner_id],['Этап',event.step_no],['Заказ',event.order_id],['Уровень',event.level_title],['Бонусы',amount],['Баланс',event.balance_after],['Причина',event.reason]];
     const personCell = (name, phone) => () => window.SharedOrderPanel.buildCustomerNameHtml({
       customer_name:name, customer_phone:phone
     }) + (phone ? ' ' + window.AdminPhoneLinks.html(phone, phone) : '');
-    return { key:event.event_key,cells:[date,client ? personCell(event.customer_name,event.customer_phone) : '—',title,
+    const icon=event.type==='reward_view'?'eye':event.type==='reward_use'?'gift':'coins';
+    const person=()=>`<div class="banner-event-person"><span class="client-avatar banner-event-avatar">${event.customer_photo?'<img src="'+escapeHtml(event.customer_photo)+'" alt="">':'<i class="fas fa-user"></i>'}<i class="fas fa-${icon} banner-event-mark"></i></span><span>${escapeHtml(event.customer_name || '—')}<br><span class="muted">${event.customer_phone?window.AdminPhoneLinks.html(event.customer_phone,event.customer_phone):''}</span></span></div>`;
+    return { key:event.event_key,cells:[person,title,event.reward_title || '—',date,
       inviter ? personCell(event.inviter_name,event.inviter_phone) : '—',amount,event.balance_after],
       open:() => ensureTab({type:'bonus-event',id:event.event_key,title,retainedView:'bonus-settings',onActivate:() => {
-        $('#bonusEventDetails').innerHTML = fields.filter(([,v]) => v != null && v !== '').map(([label,v]) =>
-          '<p><b>'+label+'</b><br>'+escapeHtml(String(v))+'</p>').join('');
+        $('#bonusEventDetails').innerHTML = `<section class="banner-event-details"><h3>${escapeHtml(title)}</h3>${person()}${fields.filter(([,v])=>v!=null && v!=='').map(([label,v])=>
+          '<div class="discount-info-row"><span class="discount-info-row-label">'+label+'</span><span class="discount-info-row-value">'+escapeHtml(String(v))+'</span></div>').join('')}</section>`;
       }}) };
   }
 
@@ -14382,8 +14676,8 @@
         }
         return;
       }
-      bonusTable(host,['Дата','Клиент','Событие','Пригласил','Бонусы','Баланс'],rows,!!cursor);
-      host.querySelector('button')?.remove();
+      bonusTable(host,['Клиент','Событие','Акция','Время','Пригласил','Бонусы','Баланс'],rows,!!cursor);
+      host.querySelector(':scope > button')?.remove();
       if (data.has_more) {
         const more = document.createElement('button');
         more.className = 'btn';
@@ -14470,7 +14764,7 @@
     state.bonusDesignDraft[key]=input.type==='checkbox'?input.checked:input.type==='range'?input.valueAsNumber:input.value;
     renderBonusDesign();
   });
-  for(const [editor,kind] of [[designEditor?.querySelector('[data-design-panel="card"]'),true],[$('#bonusJoinPhoto'),'join'],[$('#bonusReferralPhotoEditor'),'referral'],[$('#bonusLevelPhotoEditor'),'level']]){
+  for(const [editor,kind] of [[designEditor?.querySelector('[data-design-panel="card"]'),true],[$('#bonusJoinPhoto'),'join'],[$('#bonusReferralPhotoEditor'),'referral'],[$('#bonusLevelPhotoEditor'),'level'],[$('#rewardEditor'),'reward']]){
     editor?.addEventListener('change',event=>{
       if(!event.target.matches('[data-promo-photo]'))return;
       const file=event.target.files?.[0];
@@ -14481,6 +14775,7 @@
       if(event.target.closest('[data-promo-photo-replace]'))editor.querySelector('[data-promo-photo]').click();
       if(event.target.closest('[data-promo-photo-crop]'))void updatePromoPhoto(null,kind);
       if(event.target.closest('[data-promo-photo-remove]')){
+        if(kind==='reward')return void updateRewardPhoto(null,true);
         if(kind==='join'){
           updateBonusModalSetting('join',{imageUrl:''});
           renderBonusDesign(true);
@@ -14537,6 +14832,7 @@
         }
       }
 
+      if(!$('#rewardComparisonAmount').checkValidity() || !Number($('#rewardComparisonAmount').value))throw new Error('Укажите расчётную сумму больше нуля');
       const nextNameBase = (elInputBase?.value || '').trim() || 'Бонусная программа';
       const nextNamePaid = (elInputPaid?.value || '').trim() || 'Markin VIP';
 
@@ -14559,6 +14855,7 @@
       const nextPointRate = normalizeBonusPointRateValue(nextRubleAmount / nextPointAmount, 1);
 
       await persistBonusCardsStorage({
+        rewardComparisonAmount: Number($('#rewardComparisonAmount').value),
         bonusProgramNameBase: nextNameBase,
         bonusProgramLogoBase: nextLogoBase,
         bonusProgramNamePaid: nextNamePaid,
@@ -15450,7 +15747,7 @@
   function marketingButtonOwner(target){return target==='promo_button'?state.importantMessageDraft:getBannerDraftById(state.activeBannerId);}
   function mountMarketingButtonEditor(host,getOwner,target,editing,catalog=false){
     window.SharedMarketingButtonEditor.mount(host,{
-      editable:editing,catalog,getButton:()=>getOwner().button,
+      editable:editing,catalog,allowBonus:target==='banner_action',getButton:()=>getOwner().button,
       onChange:button=>{getOwner().button=button;if(target==='promo_button')persistPromoDraft();else persistBannerStorage();},
       syncSelects:root=>syncDiscountEditorCustomSelects(root,'select[data-marketing-action-type]'),
       renderTargets:(root,button,editable)=>renderBannerActionTargets(root,{button},editable),
@@ -19195,6 +19492,10 @@
   }
 
   function resetDiscountPeriodState() {
+    if(mealPeriodContext?.tab.type==='bonus-reward'){
+      state.discountPeriod.start=state.discountPeriod.end=null;
+      return applyMealPeriod();
+    }
     if (mealPeriodContext) return;
     state.discountPeriod.start = null;
     state.discountPeriod.end = null;
@@ -19210,7 +19511,7 @@
 
     const currentStart = state.discountPeriod?.start;
     const currentEnd = state.discountPeriod?.end;
-    if (mealPeriodContext) {
+    if (mealPeriodContext && mealPeriodContext.trigger.dataset.bound!=='range') {
       const bound = mealPeriodContext.trigger.dataset.bound;
       state.discountPeriod[bound] = clickedDate;
       if (bound==='start' && currentEnd && clickedDate>currentEnd) state.discountPeriod.end=null;
@@ -19236,6 +19537,7 @@
       state.discountPeriod.end = state.discountPeriod.start;
       state.discountPeriod.start = nextStart;
     }
+    if(mealPeriodContext?.trigger.dataset.bound==='range')return applyMealPeriod();
     syncDiscountPeriodInputsFromState();
     renderDiscountPeriodCalendar();
     closeDiscountPeriodPopover();
@@ -24882,6 +25184,12 @@
   const activeMealTab = () => tabsState.tabs.find(tab => tab.type === 'subscription-menu' && tab.key === tabsState.activeKey);
   const mealToday = () => formatImportantScheduleLocal(new Date(), mealSession.data.timezone).slice(0,10);
 
+  function renderRewardPeriod(row){
+    right$('#rewardPeriod button span').textContent=!row.starts_on && row.ends_on
+      ? 'По '+parseDateKey(row.ends_on).toLocaleDateString('ru-RU')
+      : formatDiscountPeriodSummary(row.starts_on,row.ends_on);
+  }
+
   function renderMealPeriod(menu) {
     for (const button of right$$('#mealPeriod [data-bound]')) {
       const date = parseDateKey(menu[button.dataset.bound]);
@@ -24893,33 +25201,43 @@
   function applyMealPeriod() {
     const {tab} = mealPeriodContext;
     const {start,end} = state.discountPeriod;
+    if(tab.type==='bonus-reward'){
+      tab.reward.starts_on=toDateKey(start)||null;
+      tab.reward.ends_on=toDateKey(end)||null;
+      closeDiscountPeriodPopover();
+      renderRewardPeriod(tab.reward);
+      persistRewardDrafts();
+      return;
+    }
     tab.draft.start = toDateKey(start);
     tab.draft.end = end ? toDateKey(end) : null;
     renderMealPeriod(tab.draft);
     closeDiscountPeriodPopover();
   }
 
-  right$('#mealPeriod')?.addEventListener('click',event => {
+  right$('#mealPeriod')?.addEventListener('click',event => openBoundPeriod(event,activeMealTab()));
+  function openBoundPeriod(event,tab) {
     event.stopPropagation();
     const trigger = event.target.closest('[data-bound]');
     if (!trigger) return;
     if (mealPeriodContext?.trigger===trigger) return closeDiscountPeriodPopover();
     if (mealPeriodContext) closeDiscountPeriodPopover();
-    const tab = activeMealTab();
     if (!tab) return;
+    const reward=tab.type==='bonus-reward';
+    const period=reward?{start:tab.reward.starts_on,end:tab.reward.ends_on}:tab.draft;
     mealPeriodContext = {tab,trigger,previous:state.discountPeriod,parent:elDePeriodPopover.parentElement,
       label:elDePeriodPopover.getAttribute('aria-label'),resetHidden:elDePeriodReset.hidden};
-    elDePeriodReset.hidden = true;
-    const focus = parseDateKey(tab.draft[trigger.dataset.bound] || tab.draft.start);
-    state.discountPeriod = {start:parseDateKey(tab.draft.start),end:parseDateKey(tab.draft.end),
+    elDePeriodReset.hidden = !reward;
+    const focus = parseDateKey(period[trigger.dataset.bound] || period.start || period.end) || new Date();
+    state.discountPeriod = {start:reward && !period.end?null:parseDateKey(period.start),end:parseDateKey(period.end),
       viewYear:focus.getFullYear(),viewMonth:focus.getMonth()};
     trigger.parentElement.append(elDePeriodPopover);
     trigger.setAttribute('aria-expanded','true');
-    elDePeriodPopover.setAttribute('aria-label','Период действия меню');
+    elDePeriodPopover.setAttribute('aria-label',reward?'Период акции':'Период действия меню');
     elDePeriodPopover.hidden = false;
     elDePeriodPopover.classList.remove('hidden');
     renderDiscountPeriodCalendar();
-  });
+  }
 
   function mealDaySummary(day,menu,index) {
     const photos = day.items.slice(0,2).map(item=>mealProductPhoto(item) || '/static/img/placeholder.png');
@@ -28284,7 +28602,7 @@
         discounts: 'Скидки',
         banners: 'Баннеры',
         'bonus-cards': state.bonusListMode === 'paid' ? 'Платный тариф' : 'Базовый тариф',
-        'bonus-rewards': 'Бонусы',
+        'bonus-rewards': rewardArchive?'Архив':'Бонусы',
         'bonus-referrals': 'Рефералы',
         'bonus-settings': 'Журнал событий',
         'subscription-history': 'Журнал событий',
@@ -28401,6 +28719,8 @@
       if (!state.importantMessagesLoaded && !state.importantMessagesLoading) {
         loadImportantMessages().catch(console.error);
       }
+    } else if (viewName === 'bonus-rewards') {
+      void loadRewards();
     } else if (viewName === 'bonus-cards') {
       renderBonusLevels();
     } else if (viewName === 'bonus-referrals') {
@@ -28475,6 +28795,9 @@
       wrap?.classList.toggle('hidden', !settingsOpen);
     }
     $('#bonusDraftFooter')?.classList.toggle('hidden', !settingsOpen && !(sourceTab?.type === 'bonus-referral-card' && isBonusReferralsView));
+    const showReward=sourceTab?.type==='bonus-reward' && state.currentView==='bonus-rewards';
+    $('#rewardEditor')?.classList.toggle('hidden',!showReward);
+    $('#rewardFooter')?.classList.toggle('hidden',!showReward);
     $('#bonusEventDetails')?.classList.toggle('hidden', sourceTab?.type !== 'bonus-event' || !isBonusSettingsView);
     const isChatPage = !!document.body?.classList?.contains('page-chat');
     if (isChatPage && chatRightForceEmpty) {
@@ -29118,6 +29441,9 @@
       clearFilterDraftCountPreview();
       await loadCustomFilters();
       renderFilterCategoriesList();
+      if (state.activeFilter === 'custom' && Number(state.activeCustomFilterId) === Number(savedId)) {
+        await loadClients();
+      }
 
       // Обновляем или закрываем таб
       if (isNew && savedId) {
@@ -29132,6 +29458,7 @@
         const tab = tabsState.tabs.find(t => t.key === oldTabKey);
         if (tab) {
           tab.title = data.title;
+          tab.onActivate=()=>activateFilterEditor(state.customFilters.find(filter=>Number(filter.id)===Number(savedId)));
           renderTabs();
         }
       }
@@ -29393,7 +29720,7 @@
     items.forEach((c) => {
       elList.appendChild(buildClientRow(c));
     });
-    reconcileClientListOrderMetrics(items);
+    if(state.activeFilter!=='custom')reconcileClientListOrderMetrics(items);
   }
 
   // -----------------------------
@@ -31295,7 +31622,7 @@
       if (requestToken === clientsRequestToken) console.error(err);
     });
     state.clientsLoading = false;
-    const cached = await readClientsListCache();
+    const cached = state.activeFilter === 'custom' ? null : await readClientsListCache();
     if (requestToken !== clientsRequestToken) return;
     const storedRows = Array.isArray(cached?.rows) ? cached.rows : [];
     const cachedRows = storedRows.slice(0, CLIENTS_PAGE_LIMIT);
@@ -31600,8 +31927,36 @@
     });
   }
 
+  $('#bonusArchiveBtn')?.addEventListener('click',()=>{
+    if(rewardTab())tabsState.activeKey=null;
+    rewardArchive=true;
+    openMarketingCenter('bonus-rewards','Архив');
+  });
+  if (elBonusProgramsBtn || elBonusSettingsNavBtn) {
+    let refreshList = false, synchronized = false;
+    window.AdminPersistentCache.realtime.subscribe('bonuses', () => ({}), message => {
+      if (message.type === 'bonuses.ready') {
+        const refresh = synchronized || message.reset_required;
+        synchronized = true;
+        if (!refresh) return;
+      }
+      if (message.type === 'bonuses.error') return console.error('Bonus subscription failed', message.error);
+      if (!['bonuses.ready','bonuses.invalidate'].includes(message.type)) return;
+      refreshList ||= message.config || message.type === 'bonuses.ready';
+      if (journalRefreshTimer) return;
+      journalRefreshTimer = setTimeout(() => {
+        journalRefreshTimer = null;
+        if (elBonusProgramsBtn && (refreshList || state.currentView === 'bonus-rewards')) void loadRewards();
+        refreshList = false;
+        if (state.currentView === 'bonus-settings') void renderBonusSettings(null,true);
+      }, 250);
+    });
+  }
   if (elBonusProgramsBtn) {
+    void loadRewards();
     elBonusProgramsBtn.addEventListener('click', () => {
+      if(rewardTab()?.reward.archived_at)tabsState.activeKey=null;
+      rewardArchive=false;
       openMarketingCenter('bonus-rewards', 'Бонусы');
     });
   }
@@ -32643,7 +32998,7 @@
   });
   $('#bonusTableAdd')?.addEventListener('click', () => {
     if (state.currentView === 'bonus-rewards') {
-      ensureTab({type:'bonus-reward', id:'new', title:'Новая награда', retainedView:'bonus-rewards'});
+      openRewardTab();
       return;
     }
     const paid = state.bonusListMode === 'paid';
@@ -35171,6 +35526,13 @@
 
   document.addEventListener('tenantStoreChanged', (event) => {
     console.log('Филиал изменен (clients):', event.detail.store);
+    if(rewardTab())tabsState.activeKey=null;
+    for(const tab of tabsState.tabs.filter(tab=>tab.type==='bonus-reward')){
+      tab.editing=false;tab.busy=false;
+      void closeTab(tab.key);
+    }
+    rewardRows=[];updateRightPanel();
+    if(elBonusProgramsBtn)void loadRewards();
     loadCustomFilters().catch(console.error);
     loadClients().catch(console.error);
     loadDiscounts().catch(console.error);

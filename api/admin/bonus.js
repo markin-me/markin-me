@@ -198,6 +198,7 @@ function normalizeSettings(payload = {}) {
       'INVALID_SETTINGS',
       90
     ),
+    reward_comparison_amount: positiveNumber(payload.reward_comparison_amount,'reward_comparison_amount',1000),
     allow_redeem_and_accrue: boolFlag(pick(payload, 'allow_redeem_and_accrue', 'allowRedeemAndAccrue'), false) ? 1 : 0,
     bonus_program_name_base: toText(pick(payload, 'bonus_program_name_base', 'bonusProgramNameBase')) || 'Бонусная программа',
     bonus_program_logo_base: textOrNull(pick(payload, 'bonus_program_logo_base', 'bonusProgramLogoBase')),
@@ -491,6 +492,7 @@ function mapSettingsRow(row) {
     referral_card_title_background_enabled: row ? Number(row.referral_card_title_background_enabled || 0) === 1 : true,
     referral_card_title_background_color: row?.referral_card_title_background_color || '#ffffff',
     referral_card_title_background_opacity: Number(row?.referral_card_title_background_opacity || 90),
+    reward_comparison_amount: Number(row?.reward_comparison_amount || 1000),
     allow_redeem_and_accrue: Number(row?.allow_redeem_and_accrue || 0) === 1,
     bonus_program_name_base: row?.bonus_program_name_base || 'Бонусная программа',
     bonus_program_logo_base: row?.bonus_program_logo_base || null,
@@ -648,7 +650,7 @@ async function loadConfig(db, tenantId, includeHistory = false) {
             referral_card_content_color, referral_card_button_color,
             referral_card_qr_enabled, referral_card_title_background_enabled,
             referral_card_title_background_color, referral_card_title_background_opacity,
-            allow_redeem_and_accrue,
+            reward_comparison_amount, allow_redeem_and_accrue,
             bonus_program_name_base, bonus_program_logo_base,
             bonus_program_name_paid, bonus_program_logo_paid,
             bonus_coin_name, bonus_coin_logo, favorite_change_unit, favorite_change_value, storefront_design_json
@@ -909,11 +911,11 @@ async function saveConfig(db, tenantId, payload) {
          referral_card_content_color, referral_card_button_color,
          referral_card_qr_enabled, referral_card_title_background_enabled,
          referral_card_title_background_color, referral_card_title_background_opacity,
-         allow_redeem_and_accrue,
+         reward_comparison_amount, allow_redeem_and_accrue,
          bonus_program_name_base, bonus_program_logo_base,
          bonus_program_name_paid, bonus_program_logo_paid,
          bonus_coin_name, bonus_coin_logo, favorite_change_unit, favorite_change_value, storefront_design_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
          bonus_program_enabled = VALUES(bonus_program_enabled),
          referral_program_enabled = VALUES(referral_program_enabled),
@@ -930,6 +932,7 @@ async function saveConfig(db, tenantId, payload) {
          referral_card_title_background_enabled = VALUES(referral_card_title_background_enabled),
          referral_card_title_background_color = VALUES(referral_card_title_background_color),
          referral_card_title_background_opacity = VALUES(referral_card_title_background_opacity),
+         reward_comparison_amount = VALUES(reward_comparison_amount),
          allow_redeem_and_accrue = VALUES(allow_redeem_and_accrue),
          bonus_program_name_base = VALUES(bonus_program_name_base),
          bonus_program_logo_base = VALUES(bonus_program_logo_base),
@@ -956,7 +959,7 @@ async function saveConfig(db, tenantId, payload) {
         settings.referral_card_title_background_enabled,
         settings.referral_card_title_background_color,
         settings.referral_card_title_background_opacity,
-        settings.allow_redeem_and_accrue,
+        settings.reward_comparison_amount, settings.allow_redeem_and_accrue,
         settings.bonus_program_name_base,
         settings.bonus_program_logo_base,
         settings.bonus_program_name_paid,
@@ -1252,6 +1255,7 @@ function normalizedConfigParts(config = {}) {
       bonus_point_amount: settings.bonus_point_amount,
       bonus_ruble_amount: settings.bonus_ruble_amount,
       bonus_point_rate: settings.bonus_point_rate,
+      reward_comparison_amount: settings.reward_comparison_amount,
       allow_redeem_and_accrue: settings.allow_redeem_and_accrue,
       bonus_coin_name: settings.bonus_coin_name,
       bonus_coin_logo: settings.bonus_coin_logo,
@@ -1656,7 +1660,9 @@ module.exports = function makeAdminBonusRouter({ db, helpers, can, ordersEvents 
   router.use((req, res, next) => {
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) res.once('finish', () => {
       if (res.statusCode >= 200 && res.statusCode < 300) ordersEvents?.publish(helpers.getTenantId(req), 0,
-        'reference.changed', { names: ['client-benefits', 'bonus-config'], customer_id: Number(String(req.path).match(/^\/customers\/(\d+)/)?.[1] || 0) });
+        'reference.changed', { names: ['client-benefits', 'bonus-config'],
+          store_id: req.path === '/order-rewards' ? helpers.getStoreId(req) : undefined,
+          customer_id: Number(String(req.path).match(/^\/customers\/(\d+)/)?.[1] || 0) });
     });
     next();
   });
@@ -1812,6 +1818,72 @@ module.exports = function makeAdminBonusRouter({ db, helpers, can, ordersEvents 
     }
   });
 
+  router.get('/order-rewards', async (req,res,next)=>{
+    try {
+      const [rows]=await db.query(`SELECT r.*,${customerBonus.rewardDates},f.title filter_title,
+        (SELECT COUNT(*) FROM mkt_bonus_order_views v WHERE v.reward_id=r.id AND v.banner_id IS NULL) views,
+        (SELECT COUNT(*) FROM mkt_bonus_order_uses u WHERE u.reward_id=r.id AND u.earned_at IS NOT NULL) uses_count
+        FROM mkt_bonus_order_rewards r ${customerBonus.rewardStores}
+        LEFT JOIN cust_categories f ON f.tenant_id=r.tenant_id AND f.store_id=r.store_id AND f.id=r.filter_id
+        WHERE r.tenant_id=? AND r.store_id=? ORDER BY r.id DESC`,[helpers.getTenantId(req),helpers.getStoreId(req)]);
+      res.json({ok:true,data:rows.map(row=>({...row,audience:row.filter_id==null?'all':'segment',period:customerBonus.rewardPeriod(row),steps:typeof row.steps==='string'?JSON.parse(row.steps):row.steps}))});
+    } catch(error){next(error);}
+  });
+
+  router.put('/order-rewards', async (req,res,next)=>{
+    const tenantId=helpers.getTenantId(req),storeId=helpers.getStoreId(req);
+    const input=req.body || {}, id=Number(input.id), revision=Number(input.revision);
+    const invalid=()=>res.status(400).json({ok:false,error:'INVALID_ORDER_REWARD'});
+    const values={};
+    try {
+      if(input.archive===true){
+        if(!id)return invalid();
+        values.archived_at=new Date();
+        values.active=0;
+      }else{
+        const title=String(input.title||'').trim(),description=String(input.description||'').trim();
+        const photo=normalizeBonusImage(input.photo);
+        if(!title || title.length>180 || description.length>10000 || (photo && !photo.startsWith('/static/uploads/tenants/'+tenantId+'/')))return invalid();
+        for(const key of ['starts_on','ends_on']){
+          const value=input[key] ?? null;
+          if(value!==null && (typeof value!=='string' || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(value)
+            || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0,10)!==value))return invalid();
+          values[key]=value;
+        }
+        if(values.starts_on && values.ends_on && values.starts_on>values.ends_on)return invalid();
+        values.lifetime_days=input.lifetime_days==null || input.lifetime_days==='' ? null : Number(input.lifetime_days);
+        if(values.lifetime_days!==null && (!Number.isSafeInteger(values.lifetime_days) || values.lifetime_days<1
+          || !/^\d+$/.test(String(input.lifetime_days)) || values.lifetime_days>Math.floor((Date.UTC(9999,11,31)-Date.now())/86400000)))return invalid();
+        if(!Array.isArray(input.steps)||!input.steps.length)return invalid();
+        const steps=input.steps.map(step=>({percent:Number(step?.percent),limit:step?.limit===null?null:Number(step?.limit)}));
+        if(steps.some(s=>!(s.percent>0&&s.percent<=100) || (s.limit!==null && (!Number.isSafeInteger(s.limit)||s.limit<1))))return invalid();
+        const all=input.audience==='all';
+        if(!all){
+          const [[filter]]=await db.query('SELECT id FROM cust_categories WHERE tenant_id=? AND store_id=? AND id=? AND is_active=1',
+            [tenantId,storeId,Number(input.filter_id)||0]);
+          if(!filter)return invalid();
+          values.filter_id=filter.id;
+        }else values.filter_id=null;
+        values.count_from=input.count_from ?? (all?'campaign':'segment');
+        if(!['first','campaign','segment'].includes(values.count_from) || (all && values.count_from==='segment'))return invalid();
+        values.same_terms=Number(!!input.same_terms);
+        values.award_count=values.same_terms ? (input.award_count===null?null:Number(input.award_count)) : steps.length;
+        if(values.same_terms && steps.length!==1)return invalid();
+        if(values.award_count!==null && (!Number.isSafeInteger(values.award_count)||values.award_count<1||values.award_count>4294967295))return invalid();
+        Object.assign(values,{title,description,photo:photo||null,steps:JSON.stringify(steps),
+          stackable:Number(!!input.stackable),subscriptions:Number(!!input.subscriptions),active:Number(!!input.active)});
+      }
+      if(id){
+        const [result]=await db.query(`UPDATE mkt_bonus_order_rewards SET ?,launched_at=IF(active=1,COALESCE(launched_at,UTC_TIMESTAMP()),launched_at),revision=revision+1
+          WHERE id=? AND tenant_id=? AND store_id=? AND revision=? AND archived_at IS NULL`,[values,id,tenantId,storeId,revision]);
+        if(!result.affectedRows)return res.status(409).json({ok:false,error:'REWARD_CHANGED'});
+        return res.json({ok:true,id,revision:revision+1});
+      }
+      const [result]=await db.query('INSERT INTO mkt_bonus_order_rewards SET ?,launched_at=IF(?=1,UTC_TIMESTAMP(),NULL)',[{...values,tenant_id:tenantId,store_id:storeId},values.active]);
+      res.json({ok:true,id:result.insertId,revision:1});
+    }catch(error){if(error.statusCode===400)return invalid();next(error);}
+  });
+
   router.get('/events', async (req, res) => {
     const tenantId = helpers.getTenantId(req);
     const { kind, before, cursor } = req.query;
@@ -1833,21 +1905,34 @@ module.exports = function makeAdminBonusRouter({ db, helpers, can, ordersEvents 
         args.push(days);
       }
       if (search) {
-        where += " AND CONCAT_WS(' ', c.name,c.phone," + (key === 'b' ? 't.order_id' : 'i.name,i.phone,r.first_purchase_order_id') + ") LIKE ?";
+        where += " AND CONCAT_WS(' ', c.name,c.phone," + (key === 'b' ? 't.order_id' : key==='v' ? 'a.title' : key==='u' ? 'a.title,t.order_id' : 'i.name,i.phone,r.first_purchase_order_id') + ") LIKE ?";
         args.push('%' + search + '%');
       }
       parts.push(`(SELECT CONCAT('${key}',${id}) event_key, ${date} created_at,
-        c.name customer_name,c.phone customer_phone,${key==='b'?'NULL':'i.name'} inviter_name,${key==='b'?'NULL':'i.phone'} inviter_phone,${fields}
+        c.name customer_name,c.phone customer_phone,c.photo customer_photo,${'bvu'.includes(key)?'NULL':'i.name'} inviter_name,${'bvu'.includes(key)?'NULL':'i.phone'} inviter_phone,${fields},${'vu'.includes(key)?'a.title':'NULL'} reward_title,${key==='u'?'t.step_no':'NULL'} step_no,${key==='v'?'t.banner_id':'NULL'} banner_id
         FROM ${from} ${where} ORDER BY created_at ${direction},event_key ${direction} LIMIT 101)`);
     }
-    if (kind !== 'referral') {
+    if (!kind || kind==='reward') {
+      for(const viewed of [true,false]){
+        const storeId=Number(helpers.getStoreId(req));
+        if(!Number.isSafeInteger(storeId))return res.status(400).json({ok:false,error:'STORE_REQUIRED'});
+        source(viewed?'v':'u',viewed
+          ? "IF(t.banner_id IS NULL,'reward_view','reward_banner') type,NULL amount,NULL balance_after,NULL reason,NULL order_id,NULL level_title"
+          : "'reward_use' type,t.amount,NULL balance_after,NULL reason,t.order_id,NULL level_title",
+          `${viewed?'mkt_bonus_order_views':'mkt_bonus_order_uses'} t
+           JOIN mkt_bonus_order_rewards a ON a.id=t.reward_id AND a.tenant_id=t.tenant_id AND a.store_id=${storeId}
+           LEFT JOIN cust_customers c ON c.tenant_id=t.tenant_id AND c.id=t.customer_id
+           WHERE t.tenant_id=?`,viewed?'t.created_at':'t.earned_at',viewed?'t.id':'t.order_id',viewed?'':' AND t.earned_at IS NOT NULL');
+      }
+    }
+    if (kind !== 'referral' && kind !== 'reward') {
       source('b', 't.type,t.amount,t.balance_after,t.reason,t.order_id,l.title level_title',
         `mkt_customer_bonus_transactions t
           LEFT JOIN cust_customers c ON c.tenant_id=t.tenant_id AND c.id=t.customer_id
           LEFT JOIN mkt_bonus_levels l ON l.tenant_id=t.tenant_id AND l.id=t.level_id
           WHERE t.tenant_id=?`, 't.created_at', 't.id');
     }
-    if (kind !== 'bonus') {
+    if (kind !== 'bonus' && kind !== 'reward') {
       for (const [key,type,date] of [['r','registration','r.registered_at'],['p','first_purchase','r.first_purchase_paid_at']]) {
         args.push(tenantId);
         source(key, `'${type}' type, w.amount,NULL balance_after,NULL reason,${key==='p'?'r.first_purchase_order_id':'NULL'} order_id,NULL level_title`,
@@ -1888,6 +1973,9 @@ module.exports = function makeAdminBonusRouter({ db, helpers, can, ordersEvents 
     try {
       const tenantId = helpers.getTenantId(req);
       const current = await loadConfig(db, tenantId);
+      if(req.body?.settings && !Object.hasOwn(req.body.settings,'reward_comparison_amount')){
+        req.body.settings.reward_comparison_amount=current.settings.reward_comparison_amount;
+      }
       if (req.body?.settings && !Object.hasOwn(req.body.settings, 'storefront_design')) {
         req.body.settings.storefront_design = current.settings.storefront_design;
       }

@@ -17,8 +17,12 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
   // Invalidation only: personal data stays behind the normal client API checks.
   router.use((req,res,next) => {
     if (['POST','PUT','PATCH','DELETE'].includes(req.method)) {
+      const filterWrite = /^\/filters(?:\/\d+)?\/?$/.test(req.path);
       res.on('finish',()=>{
         if(res.statusCode<200 || res.statusCode>=300)return;
+        if(filterWrite) ordersEvents?.publish(helpers.getTenantId(req),0,'reference.changed',{
+          names:['bonus-config'],store_id:helpers.getStoreId(req),
+        });
         const match=String(req.path).match(/^\/(\d+)(?:\/(?:addresses|benefits|discounts)(?:\/|$)|$)/);
         if(match || req.path==='/') ordersEvents?.publish(helpers.getTenantId(req),helpers.getStoreId(req),'client.changed',{
           client_id:Number(match?.[1] || 0), section: String(req.path).includes('/addresses') ? 'addresses'
@@ -794,9 +798,9 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
     return 'unknown';
   }
 
-  async function hasCustomerGenderColumn() {
+  async function hasCustomerGenderColumn(queryable=db) {
     if (!customerGenderColumnPromise) {
-      customerGenderColumnPromise = db.query(
+      customerGenderColumnPromise = queryable.query(
         `SELECT 1
            FROM information_schema.COLUMNS
           WHERE TABLE_SCHEMA = DATABASE()
@@ -1225,7 +1229,7 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
     return out;
   }
 
-  async function attachFavoritePurchaseStats(tenantId, clients) {
+  async function attachFavoritePurchaseStats(tenantId, clients,queryable=db) {
     const customerIds = [...new Set((Array.isArray(clients) ? clients : [])
       .map((client) => toPositiveInt(client?.id))
       .filter(Boolean))];
@@ -1234,7 +1238,7 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
     const orders = [];
     for (const chunk of chunkArray(customerIds, 500)) {
       const placeholders = chunk.map(() => '?').join(',');
-      const [rows] = await db.query(
+      const [rows] = await queryable.query(
         `SELECT customer_id, items
            FROM order_orders
           WHERE tenant_id=?
@@ -1276,7 +1280,7 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
     const productIds = [...allProductIds];
     for (const chunk of chunkArray(productIds, 500)) {
       const placeholders = chunk.map(() => '?').join(',');
-      const [rows] = await db.query(
+      const [rows] = await queryable.query(
         `SELECT product_id, category_id
            FROM prod_product_categories
           WHERE tenant_id=?
@@ -1338,6 +1342,18 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
     });
   }
 
+  const activeOrderJoin = `ON active_orders.tenant_id = c.tenant_id
+       AND (active_orders.customer_id = c.id OR
+            (active_orders.customer_id IS NULL AND c.is_active=1 AND c.phone<>'' AND active_orders.customer_phone=c.phone))
+       AND active_orders.is_active = 1`;
+
+  helpers.rewardPriorOrders = async (conn,tenantId,customerId) => {
+    const [[row]]=await conn.query(`SELECT COUNT(*) AS total FROM cust_customers c
+      JOIN order_orders active_orders ${activeOrderJoin}
+      WHERE c.tenant_id=? AND c.id=?`,[tenantId,customerId]);
+    return Number(row.total);
+  };
+
   function getClientsDatasetSql(baseWhereSql, options = {}) {
     const genderSelectSql = options.includeGender ? ', c.gender' : '';
     const includeOrderMetrics = options.includeOrderMetrics !== false;
@@ -1349,10 +1365,7 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
          0 AS total_spent,
          NULL AS last_order_date,`;
     const orderMetricsJoinSql = includeOrderMetrics
-      ? `LEFT JOIN order_orders active_orders
-        ON active_orders.tenant_id = c.tenant_id
-       AND active_orders.customer_id = c.id
-       AND active_orders.is_active = 1`
+      ? `LEFT JOIN order_orders active_orders ${activeOrderJoin}`
       : '';
     const orderMetricsGroupSql = includeOrderMetrics
       ? `GROUP BY
@@ -1384,7 +1397,7 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
     const clientsDatasetSql = getClientsDatasetSql(baseWhereSql, { includeGender, includeOrderMetrics });
     const outerWhereClause = options.postWhereClause || '';
     const outerParams = Array.isArray(options.postWhereParams) ? options.postWhereParams : [];
-    const [rows] = await db.query(
+    const [rows] = await (options.queryable || db).query(
       `SELECT
          id, tenant_id,
          name, phone, birthday,
@@ -1407,12 +1420,12 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
     }));
 
     if (options.needFavorites) {
-      await attachFavoritePurchaseStats(tenantId, clients);
+      await attachFavoritePurchaseStats(tenantId, clients,options.queryable);
     }
 
     if ((options.needSubscriptionEvents || options.needNotificationConsents) && clients.length) {
       const customerIds = clients.map((client) => Number(client.id || 0)).filter((id) => id > 0);
-      const [consentRows] = await db.query(
+      const [consentRows] = await (options.queryable || db).query(
         `SELECT customer_id, source_key, button_text, interested, notifications_enabled
          FROM mkt_customer_notification_consents
          WHERE tenant_id=? AND store_id=? AND customer_id IN (?)`,
@@ -1442,6 +1455,23 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
 
     return clients;
   }
+
+  // Use the same SQL and residual conditions for a single campaign participant.
+  helpers.matchesBonusFilter = async (conn, tenantId, storeId, customerId, raw) => {
+    const gender = await hasCustomerGenderColumn(conn);
+    const conditions = normalizeFilterConditions(raw, {allowGender:gender});
+    if (!conditions.rules.length || conditions.rules.length !== (typeof raw === 'string' ? JSON.parse(raw) : raw).rules.length) return false;
+    const plan = buildClientFilterQueryPlan(conditions, {allowGender:gender,storeId});
+    const residual = getNodeFilterConditions(conditions,plan);
+    const needs = field => residual.rules.some(rule => rule.field === field);
+    const clients = await loadClientsForFilterEvaluation(tenantId,'c.tenant_id=? AND c.id=?',[tenantId,customerId],{
+      queryable:conn, filterSupport:{gender},storeId,includeOrderMetrics:plan.requiresOrderMetrics,
+      needFavorites:needs('favorite_product') || needs('favorite_category'),needAudience:needs('audience'),
+      needSubscriptionEvents:needs('subscription_event'),needNotificationConsents:needs('notification_consent'),
+      postWhereClause:plan.whereClause,postWhereParams:plan.params
+    });
+    return clients.some(client=>doesClientMatchCustomFilter(client,residual,{allowGender:gender}));
+  };
 
   async function getCustomFilterCount(tenantId, conditions, options = {}) {
     const filterSupport = options.filterSupport || {};
@@ -1480,7 +1510,7 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
     }
 
     const nodeConditions = getNodeFilterConditions(normalized, queryPlan);
-    const nodeNeedsOrderMetrics = nodeConditions.rules.some((rule) => ORDER_METRIC_FILTER_FIELDS.has(rule.field));
+    const nodeNeedsOrderMetrics = queryPlan.requiresOrderMetrics || nodeConditions.rules.some((rule) => ORDER_METRIC_FILTER_FIELDS.has(rule.field));
     const clients = await loadClientsForFilterEvaluation(
       tenantId,
       'c.tenant_id=?',
@@ -1603,18 +1633,14 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
           `SELECT conditions FROM cust_categories WHERE tenant_id=? AND store_id=? AND id=? AND is_active=1 LIMIT 1`,
           [tenantId, storeId, filterId]
         );
-        if (filterRows.length) {
-          normalizedFilterConditions = normalizeFilterConditions(filterRows[0].conditions, { allowGender: !!filterSupport.gender });
-          const result = buildClientFilterQueryPlan(normalizedFilterConditions, {
-            allowGender: !!filterSupport.gender,
-            storeId,
-            sort: sortRaw,
-          });
-          customFilterQueryPlan = result;
-          customFilterClause = result.whereClause;
-          customFilterParams = result.params;
-          customFilterNodeConditions = getNodeFilterConditions(normalizedFilterConditions, result);
-        }
+        if (!filterRows.length) return res.status(404).json({ok:false,error:'FILTER_NOT_FOUND'});
+        normalizedFilterConditions = normalizeFilterConditions(filterRows[0].conditions, { allowGender: !!filterSupport.gender });
+        customFilterQueryPlan = buildClientFilterQueryPlan(normalizedFilterConditions, {
+          allowGender: !!filterSupport.gender,storeId,sort:sortRaw,
+        });
+        customFilterClause = customFilterQueryPlan.whereClause;
+        customFilterParams = customFilterQueryPlan.params;
+        customFilterNodeConditions = getNodeFilterConditions(normalizedFilterConditions, customFilterQueryPlan);
       }
 
       if (normalizedFilterConditions && !customFilterQueryPlan.canPaginateInSql) {
