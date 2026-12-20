@@ -873,7 +873,7 @@ async function resolveTenantPushCompanyTitle(tenantId) {
   return title;
 }
 
-async function sendPushToSubscriptions(subscriptions, payload, {strictErrors=false}={}) {
+async function sendPushToSubscriptions(subscriptions, payload, {strictErrors=false,report}={}) {
   let deliveryUncertain=false;
   const rows = Array.isArray(subscriptions) ? subscriptions : [];
   if (!rows.length) return;
@@ -898,6 +898,13 @@ async function sendPushToSubscriptions(subscriptions, payload, {strictErrors=fal
     uniqueRows.push(row);
   }
 
+  if (report) report.total=uniqueRows.length;
+  function recordPushFailure(provider, code, count=1) {
+    if (!report) return;
+    const key=provider+'_'+String(code || 'UNKNOWN').replace(/[^a-zA-Z0-9_]/g,'').slice(0,60);
+    report.errors[key]=(report.errors[key] || 0)+count;
+  }
+
   for (const row of uniqueRows) {
     const endpoint = String(row && row.endpoint || "");
     const p256dh = String(row && row.p256dh || "");
@@ -909,22 +916,41 @@ async function sendPushToSubscriptions(subscriptions, payload, {strictErrors=fal
       continue;
     }
     if (!endpoint || !p256dh || !auth) {
+      recordPushFailure('WEB','INVALID_SUBSCRIPTION');
       if (id > 0) invalidIds.push(id);
       continue;
     }
     if (!webPushEnabled) {
+      recordPushFailure('WEB','VAPID_DISABLED');
       if(strictErrors && payload?.type==='important_message')deliveryUncertain=true;
       continue;
     }
     try {
       // eslint-disable-next-line no-await-in-loop
-      await webPush.sendNotification(
+      const send=()=>webPush.sendNotification(
         { endpoint, keys: { p256dh, auth } },
         body,
         { TTL: 120, urgency: "high",...(strictErrors?{timeout:10000}:{}) }
       );
+      try {
+        await send();
+      } catch (error) {
+        // Only retry failures before the provider could receive the request.
+        if (!report || !(error.code==='EAI_AGAIN' || (error.syscall==='connect' && ['ETIMEDOUT','ENETUNREACH','EHOSTUNREACH'].includes(error.code)))) throw error;
+        await send();
+      }
+      if(report)report.accepted++;
     } catch (err) {
       const statusCode = Number(err && (err.statusCode || err.status_code) || 0);
+      let reason=statusCode || err.code || (err.message==='Socket timeout'?'TIMEOUT':err.name);
+      if (report && statusCode===403) {
+        const response=String(err.body || '').slice(0,2048);
+        if (/VapidPkHashMismatch|VapidKeyMismatch|applicationServerKey|credentials.*(do not|does not|don't|doesn't) (correspond|match)|sender.?id.?mismatch/i.test(response)) reason='403_KEY_MISMATCH';
+        else if (/BadJwtToken|ExpiredProviderToken|InvalidProviderToken|vapid|jwt/i.test(response)) reason='403_AUTH';
+        else if (/request blocked|access denied|<html/i.test(response)) reason='403_BLOCKED';
+        console.warn('PROMO_PUSH_FORBIDDEN',{host:new URL(endpoint).hostname,reason});
+      }
+      recordPushFailure('WEB',reason);
       if ((statusCode === 404 || statusCode === 410) && id > 0) {
         invalidIds.push(id);
       }
@@ -936,9 +962,15 @@ async function sendPushToSubscriptions(subscriptions, payload, {strictErrors=fal
   }
 
   if (expoRows.length) {
+    // Expo duplicates title and body in data. Keep its existing compact promo payload.
+    let expoPayload = payload;
+    if (payload?.type === 'important_message') {
+      expoPayload = { ...payload, body: String(payload.body || '').slice(0, 180) };
+      delete expoPayload.image;
+    }
     const expoMessages = expoRows.map(({ endpoint }) => ({
-      body: String(payload?.body || ""),
-      data: payload || {},
+      body: String(expoPayload?.body || ""),
+      data: expoPayload || {},
       channelId: "chat",
       priority: "high",
       sound: "default",
@@ -960,6 +992,7 @@ async function sendPushToSubscriptions(subscriptions, payload, {strictErrors=fal
         });
         const responseText = await response.text().catch(() => "");
         if (!response.ok) {
+          recordPushFailure('EXPO',response.status,chunk.length);
           deliveryUncertain=true;
           if(!strictErrors)console.error("expo push send failed:", response.status, responseText);
           continue;
@@ -972,11 +1005,17 @@ async function sendPushToSubscriptions(subscriptions, payload, {strictErrors=fal
           ? responseJson.data
           : (responseJson?.data ? [responseJson.data] : []);
         if(strictErrors && tickets.length!==chunk.length)deliveryUncertain=true;
+        if(tickets.length<chunk.length)recordPushFailure('EXPO','NO_RECEIPT',chunk.length-tickets.length);
         tickets.forEach((ticket, ticketIndex) => {
           const status = String(ticket?.status || "").toLowerCase();
-          if (status !== "error") return;
+          if (status === 'ok' && report) report.accepted++;
+          if (status !== "error") {
+            if(status!=='ok')recordPushFailure('EXPO','NO_RECEIPT');
+            return;
+          }
           const details = ticket?.details && typeof ticket.details === "object" ? ticket.details : {};
           const errorCode = String(details.error || "");
+          recordPushFailure('EXPO',errorCode);
           const row = expoRows[index + ticketIndex];
           const rowId = Number(row?.id || 0);
           if (errorCode === "DeviceNotRegistered" && rowId > 0) {
@@ -990,6 +1029,7 @@ async function sendPushToSubscriptions(subscriptions, payload, {strictErrors=fal
           });
         });
       } catch (err) {
+        recordPushFailure('EXPO',err.cause?.code || err.code || err.name,chunk.length);
         deliveryUncertain=true;
         if(!strictErrors)console.error("expo push send failed:", err && err.message ? err.message : err);
       }
@@ -999,6 +1039,10 @@ async function sendPushToSubscriptions(subscriptions, payload, {strictErrors=fal
   const idsToDelete = Array.from(new Set([...invalidIds, ...duplicateIds]));
   if (idsToDelete.length) {
     await deletePushSubscriptionsByIds(idsToDelete).catch(() => {});
+  }
+  if(report){
+    if(report.accepted<report.total)console.warn('PROMO_PUSH_RESULT',report);
+    return report;
   }
   if(strictErrors && deliveryUncertain)throw Object.assign(new Error(),{
     code:payload?.type==='important_message'?'PROMO_PUSH_UNCERTAIN':'ORDER_PAYMENT_PUSH_UNCERTAIN',

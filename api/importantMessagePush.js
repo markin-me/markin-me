@@ -1,5 +1,23 @@
 'use strict';
 
+const { campaignNotificationPhoto } = require('./campaignActions');
+const path = require('path');
+const sharp = require('sharp');
+
+async function localPushPreview(image, tenantId, maxBytes) {
+  // A phone subscribed on the storefront cannot fetch files from a development machine.
+  const prefix = '/static/uploads/tenants/' + Number(tenantId) + '/';
+  if (!image.startsWith(prefix) || !/^[a-z0-9_-]+\.webp$/i.test(image.slice(prefix.length))) return image;
+  const source = sharp(path.join(__dirname, '..', image), {limitInputPixels: 16*1024*1024});
+  for (const width of [144,96,64,40]) {
+    const bytes = await source.clone().rotate().resize(width,width,{fit:'inside',withoutEnlargement:true})
+      .flatten({background:'#fff'}).webp({quality:55}).toBuffer();
+    const preview = 'data:image/webp;base64,' + bytes.toString('base64');
+    if (preview.length <= maxBytes) return preview;
+  }
+  throw new Error('PROMO_PREVIEW_TOO_LARGE');
+}
+
 async function sendImportantMessagePush({
   db,
   ensurePushSubscriptionsTable,
@@ -40,17 +58,40 @@ async function sendImportantMessagePush({
     seen.add(endpoint);
     return true;
   });
-  await sendPushToSubscriptions(subscriptions, {
+  if (!subscriptions.length) return false;
+  const payload = {
     type: 'important_message',
     important_message_id: Number(message.id || 0),
     tenant_id: Number(tenantId),
     store_id: Number(storeId),
     open_important_messages: true,
     title: String(message.title || 'PROMO сообщение').trim().slice(0, 180),
-    body: String(message.body || message.title || '').trim().slice(0, 180),
+    body: '',
     tag: `important-message-${Number(message.id || 0)}`,
     url: '/shop',
-  });
+  };
+  const image = campaignNotificationPhoto(message);
+  if (image.startsWith('/static/uploads/') || /^https:\/\//i.test(image)) {
+    payload.image = image;
+    if (process.env.NODE_ENV !== 'production' && image.startsWith('/static/')) {
+      const room = 3993 - Buffer.byteLength(JSON.stringify({...payload,image:''})) - 600;
+      try {
+        payload.image = await localPushPreview(image,tenantId,room);
+      } catch (error) {
+        console.warn('PROMO_PUSH_PREVIEW_UNAVAILABLE',message.id,error.code || error.name);
+      }
+    }
+  }
+  // RFC 8291 limits the full JSON payload to 3993 bytes, including escaped characters.
+  const budget = 3993 - Buffer.byteLength(JSON.stringify(payload));
+  const description = String(message.body || '').trim().replace(/\s+/g, ' ');
+  let bytes = 0;
+  for (const char of description) {
+    bytes += Buffer.byteLength(JSON.stringify(char)) - 2;
+    if (bytes > budget) break;
+    payload.body += char;
+  }
+  await sendPushToSubscriptions(subscriptions, payload);
   return true;
 }
 

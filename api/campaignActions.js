@@ -120,4 +120,13 @@ async function prepareCampaignAction(db, { tenantId, storeId, message }) {
   };
 }
 
-module.exports = { prepareCampaignAction, resolveTenantShopBaseUrl };
+function campaignNotificationPhoto(message) {
+  const cover = String(message.image_url || '').trim();
+  if (cover) return cover;
+  const product = String(message.product_photo || '').trim();
+  if (product) return product;
+  const first = Array.isArray(message.products) && message.products.find(item => String(item?.photo || '').trim());
+  return String(first?.photo || '').trim();
+}
+
+module.exports = { prepareCampaignAction, resolveTenantShopBaseUrl, campaignNotificationPhoto };

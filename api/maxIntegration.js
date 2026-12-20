@@ -7,7 +7,14 @@ let maxApiAgent;
 async function fetchMaxApi(input, options = {}) {
   const url = new URL(input);
   if (url.protocol !== 'https:' || url.username || url.password) throw Object.assign(new Error('MAX_HTTPS_REQUIRED'), { code: 'MAX_HTTPS_REQUIRED' });
-  if (url.hostname !== 'platform-api2.max.ru') return fetch(url, options);
+  const maxUpload = options.body instanceof FormData && url.hostname.endsWith('.max.ru');
+  if (!maxUpload && !['platform-api.max.ru', 'platform-api2.max.ru'].includes(url.hostname)) return fetch(url, options);
+  if (maxUpload) {
+    const form = new Response(options.body);
+    const body = Buffer.from(await form.arrayBuffer());
+    options = { ...options, body, headers: { ...options.headers,
+      'Content-Type': form.headers.get('content-type'), 'Content-Length': body.length } };
+  }
   if (!maxApiAgent) {
     const pem = require('fs').readFileSync(require('path').join(__dirname, 'max-root-ca.pem'));
     const certificate = new crypto.X509Certificate(pem);

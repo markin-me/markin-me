@@ -1774,6 +1774,8 @@ self.addEventListener('push', function (event) {
     Promise.all([
       self.registration.showNotification(title, {
       body: body,
+      ...(payload && payload.type === 'important_message' && payload.image
+        ? { image: payload.image, icon: payload.image } : {}),
       tag: tag,
       renotify: true,
       data: {
@@ -2443,6 +2445,7 @@ app.use('/api/admin/discounts', authMiddleware, makeAdminDiscountsRouter({ db, h
 app.use('/api/admin/important-messages', authMiddleware, makeAdminImportantMessagesRouter({
   db,
   wakeCampaignSchedules: campaignDeliveryWorker.wake,
+  reserveMaxDelivery: campaignDeliveryWorker.reserveMaxDelivery,
   helpers,
   ordersEvents,
   ensurePushSubscriptionsTable: makeChatTempRouter.ensurePushSubscriptionsTable,

@@ -132,6 +132,8 @@ self.addEventListener("push", function (event) {
     Promise.all([
       self.registration.showNotification(title, {
       body: body,
+      ...(payload && payload.type === 'important_message' && payload.image
+        ? { image: payload.image, icon: payload.image } : {}),
       tag: tag,
       renotify: true,
       silent: false,

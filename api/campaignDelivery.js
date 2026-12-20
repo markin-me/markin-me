@@ -4,10 +4,10 @@ const crypto = require('crypto');
 const fs = require('fs/promises');
 const path = require('path');
 const sharp = require('sharp');
-const { sendMaxMessage } = require('./maxIntegration');
+const { sendMaxMessage, fetchMaxApi } = require('./maxIntegration');
 const { getTenantBotConfig } = require('./messengerDelivery');
 const { fetchBotIdentity } = require('./messengerBotContacts');
-const { prepareCampaignAction } = require('./campaignActions');
+const { prepareCampaignAction, campaignNotificationPhoto } = require('./campaignActions');
 const { campaignRecipientChannels } = require('./campaignRecipients');
 const { fetchTelegram } = require('./telegramTransport');
 
@@ -292,50 +292,113 @@ async function sendTelegramCollectionCards(token, userId, snapshot, sentHeaderId
   return { primaryMessageId: headerId, messageIds: Array.from(new Set(messageIds)) };
 }
 
-async function uploadMaxImage(token, snapshot) {
+async function uploadMaxImage(token, snapshot, progress) {
   const remoteImageUrl = getRemoteImageUrl(snapshot);
   if (remoteImageUrl) return { url: remoteImageUrl };
+  progress.stage='PHOTO_READ';
   const localImage = await readLocalImage(snapshot);
+  if (!localImage && String(snapshot.image_url || '').trim()) {
+    throw Object.assign(new Error('MAX_IMAGE_INVALID'), { code:'MAX_IMAGE_INVALID', status:400 });
+  }
   if (!localImage) return null;
   const apiBase = String(process.env.MAX_API_BASE_URL || 'https://platform-api2.max.ru').trim().replace(/\/+$/, '');
-  const slotResponse = await fetch(`${apiBase}/uploads?type=image`, {
+  progress.stage='PHOTO_SLOT';
+  const slotResponse = await fetchMaxApi(`${apiBase}/uploads?type=image`, {
     method: 'POST', headers: { Authorization: token }, signal: AbortSignal.timeout(15000),
   });
   const slot = await slotResponse.json().catch(() => null);
   if (!slotResponse.ok || !slot?.url) throw Object.assign(new Error('MAX_IMAGE_UPLOAD_FAILED'), { code: 'MAX_IMAGE_UPLOAD_FAILED', httpStatus: slotResponse.status });
+  progress.stage='PHOTO_UPLOAD';
   const form = new FormData();
   form.append('data', new Blob([localImage.data], { type: localImage.contentType }), localImage.filename);
-  const uploadResponse = await fetch(slot.url, {
+  const uploadResponse = await fetchMaxApi(slot.url, {
     method: 'POST', headers: { Authorization: token }, body: form, signal: AbortSignal.timeout(30000),
   });
   const uploaded = await uploadResponse.json().catch(() => null);
   if (!uploadResponse.ok) throw Object.assign(new Error('MAX_IMAGE_UPLOAD_FAILED'), { code: 'MAX_IMAGE_UPLOAD_FAILED', httpStatus: uploadResponse.status });
-  const imageToken = String(uploaded?.token || slot.token || uploaded?.photos?.token || '').trim();
+  if (uploaded?.token) return { token: String(uploaded.token).trim() };
+  const photos = uploaded?.photos;
+  if (photos && typeof photos === 'object' && !Array.isArray(photos) && !photos.token && Object.keys(photos).length) {
+    return { photos };
+  }
+  const imageToken = String(photos?.token || slot.token || '').trim();
   if (!imageToken) throw Object.assign(new Error('MAX_IMAGE_TOKEN_MISSING'), { code: 'MAX_IMAGE_TOKEN_MISSING' });
   return { token: imageToken };
 }
 
-async function sendMax(token, userId, snapshot) {
-  const actionButtons = buildActionButtons(snapshot);
-  const imagePayload = await uploadMaxImage(token, snapshot);
-  const attachments = [];
-  if (imagePayload) attachments.push({ type: 'image', payload: imagePayload });
-  if (actionButtons.length) attachments.push({
-    type: 'inline_keyboard',
-    payload: { buttons: actionButtons.map((button) => [{ type: 'link', text: button.text, url: button.url }]) },
+async function maxCampaignPayload(token, snapshot, progress = {}) {
+  const image = await uploadMaxImage(token, snapshot, progress);
+  return {
+    text: [snapshot.title, snapshot.body].map(value => String(value || '').trim()).filter(Boolean).join('\n').slice(0, 4000),
+    attachments: image ? [{ type: 'image', payload: image }] : [],
+  };
+}
+
+async function editMaxCampaignMessage(token, messageId, payload) {
+  const base = String(process.env.MAX_API_BASE_URL || 'https://platform-api2.max.ru').trim().replace(/\/+$/, '');
+  const response = await fetchMaxApi(base+'/messages?message_id='+encodeURIComponent(messageId), {
+    method:'PUT', headers:{ Authorization:token,'Content-Type':'application/json' },
+    signal:AbortSignal.timeout(15000), body:JSON.stringify(payload),
   });
+  if (!response.ok || (await response.json()).success !== true) throw new Error('MAX_EDIT_FAILED');
+}
+
+function hasMaxPhoto(body) {
+  return Array.isArray(body?.attachments) && body.attachments.some(item=>item?.type==='image');
+}
+
+async function confirmMaxCampaignPhoto(token, messageId, payload) {
+  if (!messageId) return 'MAX_PHOTO_UNCONFIRMED';
+  const base = String(process.env.MAX_API_BASE_URL || 'https://platform-api2.max.ru').trim().replace(/\/+$/, '');
+  const readBody = async () => {
+    const response = await fetchMaxApi(base+'/messages/'+encodeURIComponent(messageId), {
+      headers:{ Authorization:token }, signal:AbortSignal.timeout(5000),
+    });
+    if (!response.ok) throw new Error('MAX_MESSAGE_LOOKUP_FAILED');
+    const {body}=await response.json();
+    if (String(body?.mid)!==messageId) throw new Error('MAX_MESSAGE_MISMATCH');
+    return body;
+  };
+  try {
+    const body=await readBody();
+    if (hasMaxPhoto(body)) return null;
+    // Do not overwrite another edit or send a second message.
+    if (body.text!==payload.text || body.attachments?.length) return 'MAX_PHOTO_UNCONFIRMED';
+    await editMaxCampaignMessage(token,messageId,payload);
+    return hasMaxPhoto(await readBody()) ? null : 'MAX_PHOTO_MISSING';
+  } catch (error) {
+    console.error('MAX_PHOTO_UNCONFIRMED',safeErrorCode(error));
+    return 'MAX_PHOTO_UNCONFIRMED';
+  }
+}
+
+async function sendMax(token, userId, snapshot, progress) {
+  const { text, attachments } = await maxCampaignPayload(token, snapshot, progress);
+  progress.stage='SEND';
   const extraPayload = attachments.length ? { attachments } : undefined;
-  const result = await sendMaxMessage({
+  const send = () => sendMaxMessage({
     botToken: token,
     maxUserId: userId,
-    text: buildMessageText(snapshot),
+    text,
     extraPayload,
     signal: AbortSignal.timeout(15000),
     requireMessageConfirmation: true,
   });
+  let result;
+  for (const delay of [0,1000,2500]) {
+    if (delay) await new Promise(resolve=>setTimeout(resolve,delay));
+    try {
+      result=await send();
+      break;
+    } catch (error) {
+      if (error.code!=='MAX_ATTACHMENT_NOT_READY' || delay===2500) throw error;
+    }
+  }
   if (!result?.ok) throw Object.assign(new Error('MAX_DELIVERY_FAILED'), { code: 'MAX_DELIVERY_FAILED' });
   const messageId = String(result.data?.message?.body?.mid || result.data?.message?.message_id || '');
-  return { primaryMessageId: messageId, messageIds: messageId ? [messageId] : [] };
+  const warning = attachments.length && !hasMaxPhoto(result.data?.message?.body)
+    ? await confirmMaxCampaignPhoto(token,messageId,{text,attachments}) : null;
+  return { primaryMessageId: messageId, messageIds: messageId ? [messageId] : [], warning };
 }
 
 function parseMessageIds(job) {
@@ -370,7 +433,85 @@ async function deleteMaxMessages(token, messageIds) {
   }
 }
 
-async function createRun(db, { tenantId, storeId, message, channels, idempotencyKey, userId, scheduleLease }) {
+async function campaignSnapshot(db, tenantId, storeId, message) {
+  const campaignAction = await prepareCampaignAction(db, { tenantId, storeId, message });
+  return {
+    ...message,
+    image_url: campaignNotificationPhoto(message),
+    campaign_action: campaignAction,
+  };
+}
+
+async function editCampaignMessages(db, tenantId, storeId, message, channel, after) {
+  const provider = channel === 'max' ? 'max' : 'tg';
+  const [jobs] = await db.query(
+    `SELECT d.*, r.content_snapshot_json, t.max_bot_token, t.telegram_bot_token
+       FROM mkt_campaign_channel_schedules s
+       JOIN mkt_campaign_runs r ON r.tenant_id=s.tenant_id AND r.store_id=s.store_id AND r.message_id=s.message_id AND r.id>=s.run_id
+       JOIN mkt_campaign_deliveries d ON d.run_id=r.id AND d.provider=?
+       JOIN ten_tenants t ON t.id=s.tenant_id
+      WHERE s.tenant_id=? AND s.store_id=? AND s.message_id=? AND s.channel=? AND s.state IN ('active','paused')
+        AND d.state='sent' AND d.deletion_state IN ('not_requested','failed','unavailable') AND d.id>?
+        AND NOT EXISTS (SELECT 1 FROM mkt_campaign_deliveries newer JOIN mkt_campaign_runs nr ON nr.id=newer.run_id
+          WHERE nr.tenant_id=s.tenant_id AND nr.store_id=s.store_id AND nr.message_id=s.message_id
+            AND newer.provider=d.provider AND newer.provider_user_id=d.provider_user_id AND newer.state='sent' AND newer.id>d.id)
+      ORDER BY d.id LIMIT 5`, [provider,tenantId,storeId,message.id,channel,after]);
+  const failed = [];
+  if (!jobs.length) return { failed, next: 0 };
+  const snapshot = await campaignSnapshot(db, tenantId, storeId, message);
+  const token = provider === 'max' ? jobs[0].max_bot_token : jobs[0].telegram_bot_token;
+  const identity = await fetchBotIdentity({ provider, token });
+  const payload = provider === 'max' ? await maxCampaignPayload(token, snapshot) : null;
+  await Promise.all(jobs.map(async job => {
+    try {
+      const ids = parseMessageIds(job);
+      if (ids.length !== 1 || !job.bot_id || String(job.bot_id) !== identity.id) throw new Error('EDIT_UNAVAILABLE');
+      if (provider === 'max') {
+        await editMaxCampaignMessage(token,ids[0],payload);
+        const warning=payload.attachments.length ? await confirmMaxCampaignPhoto(token,ids[0],payload) : null;
+        if (warning || job.last_error_code==='MAX_PHOTO_UNCONFIRMED' || job.last_error_code==='MAX_PHOTO_MISSING') {
+          await db.query("UPDATE mkt_campaign_deliveries SET last_error_code=? WHERE id=? AND state='sent'",[warning,job.id]);
+        }
+      } else {
+        const signal = AbortSignal.timeout(15000);
+        const old = typeof job.content_snapshot_json === 'string' ? JSON.parse(job.content_snapshot_json) : job.content_snapshot_json;
+        if ((old.image_url || '') !== (snapshot.image_url || '') || snapshot.action_type==='product_collection') throw new Error('MEDIA_EDIT_UNAVAILABLE');
+        const photo = Boolean(snapshot.image_url);
+        const method = photo ? 'editMessageCaption' : 'editMessageText';
+        const response = await fetch('https://api.telegram.org/bot'+token+'/'+method, {
+          method:'POST', headers:{'Content-Type':'application/json'}, signal,
+          body:JSON.stringify({chat_id:job.provider_user_id,message_id:Number(ids[0]),
+            [photo?'caption':'text']:buildMessageText(snapshot),
+            reply_markup:{inline_keyboard:buildActionButtons(snapshot).map(button=>[button])}}),
+        });
+        const result = await response.json();
+        if (!result.ok && !String(result.description).includes('message is not modified')) throw new Error('TELEGRAM_EDIT_FAILED');
+      }
+    } catch (error) {
+      console.error('CAMPAIGN_EDIT_FAILED', job.id, error.code || error.name);
+      failed.push(String(job.id));
+    }
+  }));
+  return { failed, next: jobs.length===5 ? jobs[jobs.length-1].id : 0 };
+}
+
+async function refreshRunStatus(conn, runId) {
+  await conn.query(
+    `UPDATE mkt_campaign_runs r
+        SET r.status=CASE
+          WHEN NOT EXISTS(SELECT 1 FROM mkt_campaign_deliveries d WHERE d.run_id=r.id AND d.state<>'cancelled') THEN 'cancelled'
+          WHEN EXISTS(SELECT 1 FROM mkt_campaign_deliveries d WHERE d.run_id=r.id AND d.state IN ('pending','processing','retry')) THEN 'sending'
+          WHEN EXISTS(SELECT 1 FROM mkt_campaign_deliveries d WHERE d.run_id=r.id AND d.state IN ('failed','unknown')) THEN 'failed'
+          ELSE 'completed' END,
+            r.cancelled_at=IF(r.status='cancelled',NOW(3),r.cancelled_at),
+            r.started_at=COALESCE(r.started_at,NOW(3)),
+            r.completed_at=CASE WHEN NOT EXISTS(SELECT 1 FROM mkt_campaign_deliveries d WHERE d.run_id=r.id AND d.state IN ('pending','processing','retry')) THEN NOW(3) ELSE NULL END
+      WHERE r.id=? AND r.status<>'cancelled'`,
+    [runId]
+  );
+}
+
+async function createRun(db, { reserveMaxDelivery, repeat, retryMax, replacementIds, tenantId, storeId, message, channels, idempotencyKey, userId, scheduleLease }) {
   const selectedChannels = normalizeChannels(channels);
   if (!selectedChannels.length) throw Object.assign(new Error('BOT_CHANNEL_REQUIRED'), { status: 400, code: 'BOT_CHANNEL_REQUIRED' });
   if (!/^[0-9a-f-]{36}$/i.test(String(idempotencyKey || ''))) {
@@ -380,17 +521,7 @@ async function createRun(db, { tenantId, storeId, message, channels, idempotency
   if (selectedChannels.some((channel) => !allowed.includes(channel))) {
     throw Object.assign(new Error('CAMPAIGN_CHANNEL_NOT_SELECTED'), { status: 409, code: 'CAMPAIGN_CHANNEL_NOT_SELECTED' });
   }
-  const campaignAction = await prepareCampaignAction(db, { tenantId, storeId, message });
-  const fallbackImage = String(
-    message.product_photo
-    || (Array.isArray(message.products) ? message.products.find((item) => String(item?.photo || '').trim())?.photo : '')
-    || ''
-  ).trim();
-  const contentSnapshot = {
-    ...message,
-    image_url: String(message.image_url || '').trim() || fallbackImage,
-    campaign_action: campaignAction,
-  };
+  const contentSnapshot = await campaignSnapshot(db, tenantId, storeId, message);
   const identities = {};
   for (const channel of selectedChannels) {
     const provider = channel === 'telegram' ? 'tg' : 'max';
@@ -410,14 +541,7 @@ async function createRun(db, { tenantId, storeId, message, channels, idempotency
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
-    const [runResult] = await conn.query(
-      `INSERT INTO mkt_campaign_runs
-         (tenant_id,store_id,message_id,idempotency_key,channels,status,content_snapshot_json,requested_by)
-       VALUES (?,?,?,?,?,'queued',?,?)`,
-      [tenantId, storeId, message.id, idempotencyKey, selectedChannels.join(','), JSON.stringify(contentSnapshot), userId || null]
-    );
-    const runId = Number(runResult.insertId);
-    const [recipients] = await conn.query(
+    let [recipients] = await conn.query(
       `SELECT DISTINCT c.id AS customer_id,mc.provider,mc.provider_user_id,contact.bot_id
          FROM cust_customers c
          JOIN auth_account_links al
@@ -436,6 +560,108 @@ async function createRun(db, { tenantId, storeId, message, channels, idempotency
           AND COALESCE(consent.consented,1)=1 AND mc.provider IN (?)${recipientSql}`,
       [identities.tg || '', identities.max || '', tenantId, storeId, selectedChannels.map((channel) => channel === 'telegram' ? 'tg' : channel), ...recipientParams]
     );
+    if (retryMax) {
+      const [[schedule]] = await conn.query(
+        `SELECT s.run_id FROM mkt_campaign_channel_schedules s
+          JOIN mkt_campaign_runs r ON r.id=s.run_id AND r.tenant_id=s.tenant_id AND r.store_id=s.store_id AND r.message_id=s.message_id
+          JOIN mkt_important_messages m ON m.id=s.message_id AND m.tenant_id=s.tenant_id AND m.store_id=s.store_id
+         WHERE s.tenant_id=? AND s.store_id=? AND s.message_id=? AND s.channel='max' AND s.state='active'
+           AND (s.end_at IS NULL OR s.end_at>?) AND r.channels='max' AND r.status<>'cancelled'
+           AND m.lifecycle_status='active' AND m.archived_at IS NULL FOR UPDATE`, [tenantId,storeId,message.id,new Date()]);
+      if (!schedule) throw Object.assign(new Error('CAMPAIGN_STATE_CHANGED'), {status:409,code:'CAMPAIGN_STATE_CHANGED'});
+      const runId = schedule.run_id;
+      const [history] = await conn.query(
+        `SELECT d.id,d.run_id,d.customer_id,d.provider_user_id,d.bot_id,d.state,d.provider_message_id
+           FROM mkt_campaign_runs r JOIN mkt_campaign_deliveries d ON d.run_id=r.id
+          WHERE r.tenant_id=? AND r.store_id=? AND r.message_id=? AND d.provider='max' FOR UPDATE`,
+        [tenantId,storeId,message.id]);
+      const current = new Map(), blockedUsers = new Set(), blockedCustomers = new Set();
+      for (const row of history) {
+        if (row.run_id===runId) current.set(row.customer_id,row);
+        if (row.state!=='failed' || row.provider_message_id) {
+          blockedUsers.add(row.provider_user_id);
+          blockedCustomers.add(row.customer_id);
+        }
+      }
+      if ([...current.values()].some(row=>['pending','processing','retry','paused'].includes(row.state))) {
+        throw Object.assign(new Error('DELIVERY_IN_PROGRESS'), {status:409,code:'DELIVERY_IN_PROGRESS'});
+      }
+      const targets = [];
+      for (const row of recipients) {
+        const previous = current.get(row.customer_id);
+        if (blockedCustomers.has(row.customer_id) || blockedUsers.has(row.provider_user_id)) continue;
+        if (previous && (previous.provider_user_id!==row.provider_user_id || previous.bot_id!==row.bot_id)) continue;
+        if (!previous && current.size) continue;
+        blockedUsers.add(row.provider_user_id);
+        blockedCustomers.add(row.customer_id);
+        targets.push([row.customer_id,row.provider_user_id,row.bot_id,previous?.id || null]);
+      }
+      if (!targets.length) throw Object.assign(new Error('NO_RETRY_RECIPIENTS'), {status:409,code:'NO_RETRY_RECIPIENTS'});
+      const failed = targets.filter(row=>row[3]).map(row=>row[3]);
+      const missing = targets.filter(row=>!row[3]);
+      if (failed.length) await conn.query(
+        `UPDATE mkt_campaign_deliveries SET state='pending',attempts=0,available_at=NOW(6),last_error_code=NULL
+          WHERE run_id=? AND id IN (?) AND state='failed'`, [runId,failed]);
+      if (missing.length) await conn.query(
+        'INSERT INTO mkt_campaign_deliveries (run_id,tenant_id,store_id,customer_id,provider,provider_user_id,bot_id) VALUES ?',
+        [missing.map(([customer,user,bot])=>[runId,tenantId,storeId,customer,'max',user,bot])]);
+      await conn.query("UPDATE mkt_campaign_runs SET content_snapshot_json=?,status='queued',completed_at=NULL WHERE id=?",
+        [JSON.stringify(contentSnapshot),runId]);
+      const dispatch = targets.length===1 && await reserveMaxDelivery?.(conn,runId);
+      await conn.commit();
+      if (dispatch) dispatch();
+      return {runId,recipients:targets.length};
+    }
+    if (repeat) {
+      if (!recipients.length) throw Object.assign(new Error('NO_RETRY_RECIPIENTS'), {status:409,code:'NO_RETRY_RECIPIENTS'});
+      const [[schedule]] = await conn.query(
+        `SELECT s.run_id FROM mkt_campaign_channel_schedules s
+          JOIN mkt_important_messages m ON m.tenant_id=s.tenant_id AND m.store_id=s.store_id AND m.id=s.message_id
+         WHERE s.tenant_id=? AND s.store_id=? AND s.message_id=? AND s.channel=?
+           AND (s.state='active' OR (s.channel='max' AND s.state='completed' AND s.actual_started_at IS NOT NULL))
+           AND (s.end_at IS NULL OR s.end_at>?) AND m.lifecycle_status='active' AND m.archived_at IS NULL FOR UPDATE`,
+        [tenantId,storeId,message.id,selectedChannels[0],new Date()]);
+      if (!schedule) throw Object.assign(new Error('CHANNEL_NOT_ACTIVE'),{status:409,code:'CHANNEL_NOT_ACTIVE'});
+      if (selectedChannels[0]==='max') {
+        // Replace only queued work for the same MAX recipients. A live send owns its row.
+        const users=recipients.map(row=>row.provider_user_id);
+        const [previous]=await conn.query(
+          `SELECT id,state FROM mkt_campaign_deliveries
+            WHERE run_id=? AND provider='max' AND provider_user_id IN (?)
+              AND state IN ('pending','processing','retry','paused') FOR UPDATE`,
+          [schedule.run_id,users]);
+        if (previous.some(row=>row.state==='processing')) {
+          throw Object.assign(new Error('MAX_SENDING'),{status:409,code:'MAX_SENDING'});
+        }
+        if (previous.length) {
+          await conn.query(
+            "UPDATE mkt_campaign_deliveries SET state='cancelled' WHERE run_id=? AND id IN (?)",
+            [schedule.run_id,previous.map(row=>row.id)]);
+          await refreshRunStatus(conn,schedule.run_id);
+        }
+      } else {
+        const [[busy]] = await conn.query(
+          `SELECT id FROM mkt_campaign_deliveries WHERE run_id=? AND
+             (state IN ('pending','processing','retry','paused') OR deletion_state IN ('pending','processing','retry')) LIMIT 1 FOR UPDATE`,
+          [schedule.run_id]);
+        if (busy) throw Object.assign(new Error('DELIVERY_IN_PROGRESS'),{status:409,code:'DELIVERY_IN_PROGRESS'});
+      }
+    }
+    const [runResult] = await conn.query(
+      `INSERT INTO mkt_campaign_runs
+         (tenant_id,store_id,message_id,idempotency_key,channels,status,content_snapshot_json,requested_by)
+       VALUES (?,?,?,?,?,'queued',?,?)`,
+      [tenantId, storeId, message.id, idempotencyKey, selectedChannels.join(','), JSON.stringify(contentSnapshot), userId || null]
+    );
+    const runId = Number(runResult.insertId);
+    if (replacementIds) {
+      const [targets] = await conn.query(
+        `SELECT d.provider_user_id FROM mkt_campaign_deliveries d JOIN mkt_campaign_runs r ON r.id=d.run_id
+          WHERE r.tenant_id=? AND r.store_id=? AND r.message_id=? AND d.provider=? AND d.state='sent' AND d.id IN (?)`,
+        [tenantId,storeId,message.id,selectedChannels[0]==='max'?'max':'tg',replacementIds]);
+      const allowedUsers = new Set(targets.map(row=>String(row.provider_user_id)));
+      recipients = recipients.filter(row=>allowedUsers.has(String(row.provider_user_id)));
+    }
     if (recipients.length) {
       await conn.query(
         `INSERT INTO mkt_campaign_deliveries
@@ -446,6 +672,13 @@ async function createRun(db, { tenantId, storeId, message, channels, idempotency
     } else {
       await conn.query("UPDATE mkt_campaign_runs SET status='completed',started_at=NOW(3),completed_at=NOW(3) WHERE id=?", [runId]);
     }
+    if (repeat) {
+      await conn.query(
+        `UPDATE mkt_campaign_channel_schedules SET run_id=?,last_error_code=NULL,
+            actual_ended_at=NULL,state='active'
+          WHERE tenant_id=? AND store_id=? AND message_id=? AND channel=?`,
+        [runId,tenantId,storeId,message.id,selectedChannels[0]]);
+    }
     if(scheduleLease){
       const [activated]=await conn.query(
         `UPDATE mkt_campaign_channel_schedules SET state='active',run_id=?,actual_started_at=COALESCE(actual_started_at,?),
@@ -453,16 +686,19 @@ async function createRun(db, { tenantId, storeId, message, channels, idempotency
         [runId,new Date(),scheduleLease.id,scheduleLease.token]);
       if(!activated.affectedRows){await conn.rollback();return {cancelled:true};}
     }
+    const dispatch = recipients.length===1 && recipients[0].provider==='max' && await reserveMaxDelivery?.(conn,runId);
     await conn.commit();
+    if (dispatch) dispatch();
     return { runId, recipients: recipients.length };
   } catch (error) {
     await conn.rollback();
-    if (error?.code === 'ER_DUP_ENTRY') {
+    if (!retryMax && error?.code === 'ER_DUP_ENTRY') {
       const [rows] = await db.query(
         'SELECT id FROM mkt_campaign_runs WHERE tenant_id=? AND store_id=? AND idempotency_key=? LIMIT 1',
         [tenantId, storeId, idempotencyKey]
       );
-      return { runId: Number(rows?.[0]?.id || 0), duplicate: true };
+      if (!rows?.[0]?.id) throw error;
+      return { runId: Number(rows[0].id), duplicate: true };
     }
     throw error;
   } finally {
@@ -489,10 +725,12 @@ async function loadScheduledMessage(db, schedule) {
     [schedule.tenant_id, schedule.store_id, schedule.message_id]
   );
   message.publication_channels = String(message.publication_channels || '').split(',').filter(Boolean);
-  message.products = (products || []).map((product) => ({
-    ...product,
-    photo: (() => { try { return JSON.parse(product.photos_json || '[]')[0] || ''; } catch { return ''; } })(),
-  }));
+  const firstPhoto = value => {
+    const photos = typeof value==='string' ? JSON.parse(value || '[]') : value;
+    return Array.isArray(photos) ? photos[0] || '' : '';
+  };
+  message.product_photo = firstPhoto(message.product_photos_json);
+  message.products = (products || []).map(product => ({...product,photo:firstPhoto(product.photos_json)}));
   const [recipients] = await db.query(
     'SELECT customer_id FROM mkt_important_message_recipients WHERE tenant_id=? AND store_id=? AND message_id=?',
     [schedule.tenant_id, schedule.store_id, schedule.message_id]
@@ -566,6 +804,7 @@ async function tickCampaignSchedules(db, options = {}) {
             channels: [schedule.channel],
             idempotencyKey: schedule.launch_key,
             scheduleLease:{id:startId,token:lease},
+            reserveMaxDelivery:options.reserveMaxDelivery,
             userId: schedule.created_by,
           });
           if(run.cancelled)return;
@@ -654,7 +893,6 @@ function createCampaignDeliveryWorker(db, options = {}) {
   async function tick() {
     await ensureCampaignScheduleSchema(db);
     await ensureDeletionSchema();
-    const lease = crypto.randomUUID();
     await db.query(
       `UPDATE mkt_campaign_deliveries
           SET state='retry',lease_token=NULL,lease_until=NULL,available_at=NOW(6)
@@ -667,13 +905,40 @@ function createCampaignDeliveryWorker(db, options = {}) {
     );
     const id = Number(candidates?.[0]?.id || 0);
     if (!id) return;
-    const [claim] = await db.query(
+    const lease = await claimDelivery(db,id);
+    if (lease) await deliverClaimed(id,lease);
+  }
+
+  async function claimDelivery(connection,id) {
+    const lease = crypto.randomUUID();
+    const [claim] = await connection.query(
       `UPDATE mkt_campaign_deliveries
-          SET state='processing',lease_token=?,lease_until=DATE_ADD(NOW(6),INTERVAL 45 SECOND),attempts=attempts+1
+          SET state='processing',lease_token=?,lease_until=DATE_ADD(NOW(6),INTERVAL (IF(provider='max',150,45)) SECOND),attempts=attempts+1
         WHERE id=? AND state IN ('pending','retry') AND available_at<=NOW(6)`,
       [lease, id]
     );
-    if (!claim.affectedRows) return;
+    return claim.affectedRows ? lease : null;
+  }
+
+  // Claim a single-recipient MAX send in the creating transaction. Never contact MAX before commit.
+  const immediateDeliveries = new Set();
+  async function reserveMaxDelivery(conn,runId) {
+    if (stopped) return;
+    const [[row]]=await conn.query(
+      "SELECT id FROM mkt_campaign_deliveries WHERE run_id=? AND provider='max' AND state='pending' LIMIT 1 FOR UPDATE",
+      [runId]);
+    if (!row) return;
+    const lease=await claimDelivery(conn,row.id);
+    if (!lease) return;
+    return () => {
+      const delivery=deliverClaimed(row.id,lease)
+        .catch(error=>console.error('CAMPAIGN_DELIVERY_WORKER_FAILED',row.id,safeErrorCode(error)))
+        .finally(()=>immediateDeliveries.delete(delivery));
+      immediateDeliveries.add(delivery);
+    };
+  }
+
+  async function deliverClaimed(id,lease) {
     const [rows] = await db.query(
       `SELECT d.*,r.content_snapshot_json,t.telegram_bot_token,t.max_bot_token
          FROM mkt_campaign_deliveries d
@@ -684,9 +949,11 @@ function createCampaignDeliveryWorker(db, options = {}) {
     );
     const job = rows?.[0];
     if (!job) return;
-    let snapshot = job.content_snapshot_json;
-    if (typeof snapshot === 'string') snapshot = JSON.parse(snapshot);
+    const maxProgress={stage:'CONTENT'};
     try {
+      let snapshot = job.content_snapshot_json;
+      if (typeof snapshot === 'string') snapshot = JSON.parse(snapshot);
+      maxProgress.stage='BOT';
       const currentToken = String(job.provider === 'tg' ? job.telegram_bot_token : job.max_bot_token || '');
       const currentIdentity = await fetchBotIdentity({ provider: job.provider, token: currentToken });
       if (!job.bot_id || currentIdentity.id !== String(job.bot_id)) {
@@ -706,12 +973,13 @@ function createCampaignDeliveryWorker(db, options = {}) {
           };
           return sendTelegram(String(job.telegram_bot_token || ''), job.provider_user_id, snapshot, progress);
         })()
-        : await sendMax(String(job.max_bot_token || ''), job.provider_user_id, snapshot);
+        : await sendMax(String(job.max_bot_token || ''), job.provider_user_id, snapshot, maxProgress);
+      maxProgress.stage='RECEIPT';
       await db.query(
         `UPDATE mkt_campaign_deliveries
-            SET state='sent',provider_message_id=?,provider_message_ids_json=?,sent_at=NOW(6),lease_token=NULL,lease_until=NULL,last_error_code=NULL
+            SET state='sent',provider_message_id=?,provider_message_ids_json=?,sent_at=NOW(6),lease_token=NULL,lease_until=NULL,last_error_code=?
           WHERE id=? AND lease_token=?`,
-        [deliveryResult.primaryMessageId || null, JSON.stringify(deliveryResult.messageIds || []), id, lease]
+        [deliveryResult.primaryMessageId || null, JSON.stringify(deliveryResult.messageIds || []), deliveryResult.warning || null, id, lease]
       );
       await db.query(
         `UPDATE mkt_campaign_deliveries d
@@ -722,8 +990,16 @@ function createCampaignDeliveryWorker(db, options = {}) {
         [id]
       );
     } catch (error) {
+      if (job.provider === 'max' && error.name === 'TypeError') {
+        const cause = error.cause?.code || error.cause?.errors?.[0]?.code;
+        error.code = 'MAX_' + maxProgress.stage + '_' + (cause || 'TYPE_ERROR');
+        console.error('MAX_CAMPAIGN_REQUEST_FAILED', job.id, safeErrorCode(error),
+          String(error.stack || '').split('\n').slice(1,5).map(line=>line.match(/(?:campaignDelivery|maxIntegration|messengerBotContacts)\.js:\d+:\d+/)?.[0]).filter(Boolean));
+      }
       const attempts = Number(job.attempts || 0);
-      const uncertain = ['AbortError', 'TimeoutError'].includes(error?.name);
+      const uncertain = job.provider==='max'
+        ? maxProgress.stage==='RECEIPT' || (maxProgress.stage==='SEND' && (['AbortError','TimeoutError'].includes(error?.name) || error?.code==='MAX_INVALID_DELIVERY_RESPONSE'))
+        : ['AbortError', 'TimeoutError'].includes(error?.name);
       const permanent = isPermanentError(error) || attempts >= 5;
       const nextState = uncertain ? 'unknown' : permanent ? 'failed' : 'retry';
       const retrySeconds = Math.max(5, Math.min(900, Number(error?.retryAfter || (2 ** attempts) * 5)));
@@ -742,17 +1018,7 @@ function createCampaignDeliveryWorker(db, options = {}) {
         );
       }
     }
-    await db.query(
-      `UPDATE mkt_campaign_runs r
-          SET r.status=CASE
-            WHEN EXISTS(SELECT 1 FROM mkt_campaign_deliveries d WHERE d.run_id=r.id AND d.state IN ('pending','processing','retry')) THEN 'sending'
-            WHEN EXISTS(SELECT 1 FROM mkt_campaign_deliveries d WHERE d.run_id=r.id AND d.state IN ('failed','unknown')) THEN 'failed'
-            ELSE 'completed' END,
-              r.started_at=COALESCE(r.started_at,NOW(3)),
-              r.completed_at=CASE WHEN NOT EXISTS(SELECT 1 FROM mkt_campaign_deliveries d WHERE d.run_id=r.id AND d.state IN ('pending','processing','retry')) THEN NOW(3) ELSE NULL END
-        WHERE r.id=? AND r.status<>'cancelled'`,
-      [job.run_id]
-    );
+    await refreshRunStatus(db,job.run_id);
     if (typeof options.onProgress === 'function') options.onProgress({ tenantId: job.tenant_id, storeId: job.store_id });
   }
 
@@ -830,7 +1096,7 @@ function createCampaignDeliveryWorker(db, options = {}) {
     clearTimeout(scheduleTimer);
     scheduleTimer=setTimeout(()=>{
       wakeRequested=false;
-      checking=tickCampaignSchedules(db,{...options,onStorefrontStarted:options.onStorefrontStarted && startPromoPush})
+      checking=tickCampaignSchedules(db,{...options,reserveMaxDelivery,onStorefrontStarted:options.onStorefrontStarted && startPromoPush})
         .then(started=>{if(started)wakeRequested=true;})
         .catch(error=>console.error('CAMPAIGN_SCHEDULE_FAILED',safeErrorCode(error)))
         .finally(()=>{checking=null;checkSchedules(wakeRequested?0:1000);});
@@ -848,14 +1114,15 @@ function createCampaignDeliveryWorker(db, options = {}) {
   return {
     start() { if (stopped) { stopped = false; checkSchedules(0); schedule(0); } },
     wake() { checkSchedules(0); },
+    reserveMaxDelivery,
     async stop() {
       stopped=true;
       clearTimeout(scheduleTimer);
       clearTimeout(timer);
       await Promise.all([active,checking]);
-      await Promise.all(pendingPushes);
+      await Promise.all([...pendingPushes,...immediateDeliveries]);
     },
   };
 }
 
-module.exports = { createCampaignDeliveryWorker, createRun, ensureCampaignScheduleSchema, refreshCampaignLifecycle };
+module.exports = { editCampaignMessages, createCampaignDeliveryWorker, createRun, ensureCampaignScheduleSchema, refreshCampaignLifecycle };

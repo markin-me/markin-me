@@ -2,6 +2,7 @@ const express = require('express');
 const crypto = require('crypto');
 const {normalizeButton,validateMarketingAction}=require('../../services/marketing-banners');
 const {
+  editCampaignMessages,
   createRun: createCampaignRun,
   ensureCampaignScheduleSchema,
   refreshCampaignLifecycle,
@@ -190,6 +191,7 @@ module.exports = function makeAdminImportantMessagesRouter({
   helpers,
   ordersEvents,
   wakeCampaignSchedules,
+  reserveMaxDelivery,
   ensurePushSubscriptionsTable,
   sendPushToSubscriptions,
 }) {
@@ -224,7 +226,8 @@ module.exports = function makeAdminImportantMessagesRouter({
   let tablePromise = null;
 
   router.use((req, res, next) => {
-    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && !req.path.endsWith('/edit-deliveries') && !(req.path.endsWith('/resend-channel') && req.body?.retry_failed===true)
+        && !(req.path.endsWith('/launch') && req.body?.repeat===true)) {
       const json=res.json.bind(res);
       res.json=body=>{
         if(res.statusCode>=200 && res.statusCode<300 && body?.ok!==false){
@@ -329,7 +332,7 @@ module.exports = function makeAdminImportantMessagesRouter({
     req.on('close', () => { clearInterval(heartbeat); unsubscribe(); unsubscribeTenant(); });
   });
 
-  router.post(['/:id/launch', '/:id/schedule', '/:id/resend-channel', '/:id/resume'], async (req, res, next) => {
+  router.post(['/:id/launch', '/:id/edit-deliveries', '/:id/schedule', '/:id/resend-channel', '/:id/resume'], async (req, res, next) => {
     try {
       const [[tenant]] = await db.query('SELECT important_messages_enabled FROM ten_tenants WHERE id=? LIMIT 1', [helpers.getTenantId(req)]);
       if (Number(tenant?.important_messages_enabled) === 0 && tenant?.important_messages_enabled != null) {
@@ -813,7 +816,13 @@ module.exports = function makeAdminImportantMessagesRouter({
                   SUM(d.state='sent') successful_count,
                   SUM(d.state IN ('pending','processing','retry','paused')) pending_count,
                   SUM(d.state IN ('failed','unknown')) failed_count,
-                  SUM(d.deletion_state='deleted') deleted_count,
+                  MAX(CASE WHEN d.state IN ('failed','unknown','retry') THEN d.last_error_code END) delivery_error,
+                MAX(CASE WHEN d.state='sent' AND d.last_error_code IN ('MAX_PHOTO_UNCONFIRMED','MAX_PHOTO_MISSING') THEN d.last_error_code END) photo_warning,
+                SUM(d.state='failed') retryable_count,
+                SUM(d.state='unknown') unknown_count,
+                SUM(d.state='retry') retry_count,
+                COUNT(d.id) delivery_count,
+                COALESCE(SUM(d.deletion_state='deleted'),0) deleted_count,
                   SUM(d.deletion_state IN ('pending','processing','retry')) deletion_pending_count
              FROM mkt_campaign_channel_schedules s
              LEFT JOIN mkt_campaign_deliveries d ON d.run_id=s.run_id
@@ -875,11 +884,19 @@ module.exports = function makeAdminImportantMessagesRouter({
         [Number(audience.count), tenantId, storeId, ids]
       );
       const [deliveries] = await db.query(
-        `SELECT s.message_id,s.channel,COUNT(d.id) sent_count,
+        `SELECT s.message_id,s.channel,MAX(s.state) state,MAX(s.last_error_code) last_error_code,
+                COALESCE(SUM(d.state='sent'),0) sent_count,
+                COALESCE(SUM(d.state IN ('pending','processing','retry','paused')),0) pending_count,
+                MAX(CASE WHEN d.state IN ('failed','unknown','retry') THEN d.last_error_code END) delivery_error,
+                MAX(CASE WHEN d.state='sent' AND d.last_error_code IN ('MAX_PHOTO_UNCONFIRMED','MAX_PHOTO_MISSING') THEN d.last_error_code END) photo_warning,
+                SUM(d.state='failed') retryable_count,
+                SUM(d.state='unknown') unknown_count,
+                SUM(d.state='retry') retry_count,
+                COUNT(d.id) delivery_count,
                 COALESCE(SUM(d.deletion_state='deleted'),0) deleted_count,
                 COALESCE(SUM(d.deletion_state IN ('pending','processing','retry')),0) deletion_pending_count
            FROM mkt_campaign_channel_schedules s
-           LEFT JOIN mkt_campaign_deliveries d ON d.run_id=s.run_id AND d.state='sent'
+           LEFT JOIN mkt_campaign_deliveries d ON d.run_id=s.run_id
           WHERE s.tenant_id=? AND s.store_id=? AND s.message_id IN (?) GROUP BY s.message_id,s.channel`,
         [tenantId, storeId, ids]
       );
@@ -1156,6 +1173,24 @@ module.exports = function makeAdminImportantMessagesRouter({
     }
   });
 
+  router.post('/:id/edit-deliveries', async (req, res) => {
+    try {
+      const tenantId = helpers.getTenantId(req);
+      const storeId = helpers.getStoreId(req);
+      const channel = req.body?.channel;
+      const message = await getMessageById(tenantId, storeId, normalizePositiveInt(req.params.id));
+      if (!message || !['max','telegram'].includes(channel) || !message.publication_channels.includes(channel)
+          || !['active','paused'].includes(message.lifecycle_status)) {
+        return res.status(409).json({ok:false,error:'CAMPAIGN_STATE_CHANGED'});
+      }
+      const result = await editCampaignMessages(db, tenantId, storeId, message, channel, normalizePositiveInt(req.body.after) || 0);
+      return res.json({ok:true,data:result});
+    } catch (error) {
+      console.error('CAMPAIGN_EDIT_FAILED', error.code || error.name);
+      return res.status(502).json({ok:false,error:'CAMPAIGN_EDIT_FAILED'});
+    }
+  });
+
   router.post('/:id/launch', async (req, res) => {
     try {
       if (req.body?.confirmed !== true) return res.status(400).json({ ok: false, error: 'CONFIRMATION_REQUIRED' });
@@ -1171,18 +1206,54 @@ module.exports = function makeAdminImportantMessagesRouter({
       if (channels.some((channel) => !message.publication_channels.includes(channel))) {
         return res.status(409).json({ ok: false, error: 'CAMPAIGN_CHANNEL_NOT_SELECTED' });
       }
+      const repeat = req.body.repeat===true;
+      if (repeat) {
+        if (channels.length!==1 || 'replacement_ids' in req.body || message.lifecycle_status!=='active') {
+          return res.status(409).json({ok:false,error:'CAMPAIGN_STATE_CHANGED'});
+        }
+        const channel=channels[0];
+        if (channel==='storefront') {
+          const [[active]]=await db.query(
+            `SELECT id FROM mkt_campaign_channel_schedules WHERE tenant_id=? AND store_id=? AND message_id=?
+              AND channel=? AND state='active' AND (end_at IS NULL OR end_at>?) LIMIT 1`,
+            [tenantId,storeId,id,channel,new Date()]);
+          if (!active) return res.status(409).json({ok:false,error:'CHANNEL_NOT_ACTIVE'});
+          if (!message.is_published || message.is_hidden || message.manual_hidden) {
+            return res.status(409).json({ok:false,error:'CHANNEL_NOT_ACTIVE'});
+          }
+          const report={accepted:0,total:0,errors:{}};
+          await sendImportantMessagePush({
+            db,tenantId,storeId,ensurePushSubscriptionsTable,message:{...message,web_push_enabled:true},
+            sendPushToSubscriptions:(rows,payload)=>sendPushToSubscriptions(rows,payload,{strictErrors:true,report}),
+          });
+          return res.json({ok:true,data:{web_push_queued:report.accepted>0,report}});
+        }
+        if (channel==='telegram' && message.promo_code_mode==='unique') {
+          return res.status(400).json({ok:false,error:'UNIQUE_PROMO_STOREFRONT_ONLY'});
+        }
+        await assertPublicationChannelsConnected(db,tenantId,[channel]);
+      }
       const messengerChannels = channels.filter((channel) => channel === 'telegram' || channel === 'max');
+      if ('replacement_ids' in req.body && (channels.length!==1 || !messengerChannels.length ||
+          message.lifecycle_status!=='active' || !Array.isArray(req.body.replacement_ids) ||
+          !req.body.replacement_ids.length || !req.body.replacement_ids.every(id=>/^[1-9][0-9]*$/.test(String(id))))) {
+        return res.status(409).json({ok:false,error:'INVALID_REPLACEMENT'});
+      }
       let run = null;
       if (messengerChannels.length) {
         run = await createCampaignRun(db, {
+          reserveMaxDelivery,
           tenantId,
           storeId,
           message,
           channels: messengerChannels,
+          repeat,
+          replacementIds: req.body.replacement_ids,
           idempotencyKey: req.body?.idempotency_key,
           userId: Number(req.user?.userId || req.user?.id || 0) || null,
         });
       }
+      if (repeat && run) ordersEvents.publish(tenantId,storeId,'campaign.changed',{message_id:id});
       let storefrontPublished = false;
       let webPushQueued = false;
       if (channels.includes('storefront')) {
@@ -1281,6 +1352,8 @@ module.exports = function makeAdminImportantMessagesRouter({
 
   router.post('/:id/resend-channel', async (req, res) => {
     try {
+      const retryFailed = req.body?.retry_failed===true && req.body.channel==='max';
+      if (req.body?.retry_failed===true && !retryFailed) return res.status(400).json({ok:false,error:'CHANNEL_REQUIRED'});
       if (req.body?.confirmed !== true) return res.status(400).json({ ok: false, error: 'CONFIRMATION_REQUIRED' });
       const tenantId = helpers.getTenantId(req);
       const storeId = helpers.getStoreId(req);
@@ -1291,6 +1364,15 @@ module.exports = function makeAdminImportantMessagesRouter({
       if (!message) return res.status(404).json({ ok: false, error: 'NOT_FOUND' });
       if (message.lifecycle_status === 'completed') return res.status(409).json({ ok: false, error: 'CAMPAIGN_COMPLETED' });
       if (!message.publication_channels.includes(channel)) return res.status(409).json({ ok: false, error: 'CAMPAIGN_CHANNEL_NOT_SELECTED' });
+      if (retryFailed) {
+        const result = await createCampaignRun(db, {
+          reserveMaxDelivery,
+          tenantId,storeId,message,channels:['max'],idempotencyKey:crypto.randomUUID(),
+          retryMax:true,
+        });
+        ordersEvents.publish(tenantId,storeId,'campaign.changed',{});
+        return res.json({ok:true,data:result});
+      }
       const [[deliveryState]] = await db.query(
         `SELECT COUNT(d.id) sent_count,
                 SUM(d.deletion_state='deleted') deleted_count,
@@ -1307,6 +1389,7 @@ module.exports = function makeAdminImportantMessagesRouter({
       if (sentCount === 0) return res.status(409).json({ ok: false, error: 'CHANNEL_NOT_SENT' });
       if (sentCount > deletedCount) return res.status(409).json({ ok: false, error: 'CHANNEL_MESSAGES_STILL_VISIBLE' });
       const run = await createCampaignRun(db, {
+        reserveMaxDelivery,
         tenantId,
         storeId,
         message,
@@ -1361,7 +1444,7 @@ module.exports = function makeAdminImportantMessagesRouter({
         schedules.push({ channel, startMode, startAt, endMode, endAt, endAction: channel === 'storefront' ? 'keep' : input.end_action === 'delete' ? 'delete' : 'keep' });
       }
       if (!schedules.length) return res.status(400).json({ ok: false, error: 'CHANNEL_REQUIRED' });
-      if(message.promo_code_mode==='unique' && schedules.some(item=>item.channel!=='storefront')){
+      if(message.promo_code_mode==='unique' && schedules.some(item=>item.channel==='telegram')){
         return res.status(400).json({ok:false,error:'UNIQUE_PROMO_STOREFRONT_ONLY'});
       }
       await assertPublicationChannelsConnected(db, tenantId, schedules.map((item) => item.channel));

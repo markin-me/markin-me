@@ -3792,11 +3792,14 @@ body.page-clients .important-message-preview-type i{font-size:11px}
 .important-message-publication-summary .important-message-preview-status{gap:3px;font-size:10px;padding:5px 7px}
 .important-message-delivery-warning{display:flex;flex:0 0 auto;align-items:center;gap:5px;margin-bottom:3px;color:#b45309;font-size:10px;font-weight:800}
 .important-message-channel-list{display:grid;min-height:0;flex:1 1 auto;grid-template-rows:auto repeat(3,minmax(0,1fr))}
-.important-message-channel-columns{display:grid;grid-template-columns:minmax(52px,.82fr) 58px minmax(88px,1.15fr) 26px;align-items:center;gap:4px;padding:2px 0 4px;color:var(--color-text-muted);font-size:8px;font-weight:800;line-height:1;text-align:center;text-transform:uppercase}
+.important-message-channel-columns{display:grid;grid-template-columns:minmax(52px,.82fr) 58px minmax(68px,1.15fr) 40px 26px;align-items:center;gap:4px;padding:2px 0 4px;color:var(--color-text-muted);font-size:8px;font-weight:800;line-height:1;text-align:center;text-transform:uppercase}
 .important-message-channel-columns span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .important-message-channel-columns span:first-child{text-align:left}
 .important-message-channel-columns span:nth-child(3){line-height:1.1;white-space:normal}
-.important-message-channel-row{display:grid;min-height:0;grid-template-columns:minmax(52px,.82fr) 58px minmax(88px,1.15fr) 26px;align-items:center;gap:4px;padding:4px 0;border-top:1px solid var(--color-border)}
+.important-message-channel-row{display:grid;min-height:0;grid-template-columns:minmax(52px,.82fr) 58px minmax(68px,1.15fr) 40px 26px;align-items:center;gap:4px;padding:4px 0;border-top:1px solid var(--color-border)}
+.promo-channel-repeat{position:relative;display:grid;place-items:center;justify-self:center;width:26px;height:26px;cursor:pointer}
+.promo-channel-repeat input:disabled{cursor:default}
+.promo-channel-repeat input:disabled + span{opacity:.35;cursor:default}
 .important-message-channel-row.is-unpublished{color:var(--color-text-muted)}
 .important-message-channel-row.is-unpublished .important-message-channel-name{color:var(--color-text-muted)}
 .important-message-channel-name{display:inline-flex;min-width:0;align-items:center;justify-content:flex-start;gap:6px;font-size:13px;text-align:left}

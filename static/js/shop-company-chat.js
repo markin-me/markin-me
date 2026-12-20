@@ -2516,10 +2516,13 @@
         return;
       }
 
-      if (
-        subscription
-        && (!webPushSubscriptionVapidKey || webPushSubscriptionVapidKey !== publicKey)
-      ) {
+      const applicationServerKey = webPushUrlBase64ToUint8Array(publicKey);
+      const boundKey = subscription?.options?.applicationServerKey;
+      const matchesKey = boundKey
+        ? boundKey.byteLength === applicationServerKey.byteLength &&
+          new Uint8Array(boundKey).every((byte, index) => byte === applicationServerKey[index])
+        : webPushSubscriptionVapidKey === publicKey;
+      if (subscription && !matchesKey) {
         const staleEndpoint = String(subscription.endpoint || "");
         try { await subscription.unsubscribe(); } catch {}
         if (staleEndpoint) {
@@ -2532,7 +2535,7 @@
       if (!subscription) {
         subscription = await registration.pushManager.subscribe({
           userVisibleOnly: true,
-          applicationServerKey: webPushUrlBase64ToUint8Array(publicKey),
+          applicationServerKey,
         });
       }
 

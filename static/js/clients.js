@@ -8003,13 +8003,16 @@
     return { ...ensureImportantMessageDraft() };
   }
 
+  function importantPublicationChannels(draft) {
+    if (Number(draft?.id)>0) return draft.publication_channels.slice();
+    return Array.from(elImportantMessagesEditor.querySelectorAll('input[data-important-channel]:checked'), input=>input.dataset.importantChannel);
+  }
+
   function syncImportantMessageDraftFromForm() {
     if (state.importantMessagesEditingId === null || !state.importantMessageDraft || !elImportantMessagesEditor?.querySelector('[data-important-field="title"]')) return;
     const root = elImportantMessagesEditor;
     const promoCodeField = root?.querySelector('[data-important-field="promo_code"]');
-    const publicationChannels = Array.from(root?.querySelectorAll('[data-important-channel]:checked') || [])
-      .map((input) => String(input.getAttribute('data-important-channel') || '').trim())
-      .filter(Boolean);
+    const publicationChannels = importantPublicationChannels(state.importantMessageDraft);
     state.importantMessageDraft = {
       ...state.importantMessageDraft,
       title: root?.querySelector('[data-important-field="title"]')?.value || '',
@@ -8065,6 +8068,104 @@
   let importantMessagesProgressLoading = false;
   let importantMessagesProgressPending = false;
 
+  function canRetryMax(row) {
+    return row?.state==='active' && !Number(row.pending_count)
+      && (Number(row.retryable_count)>0 || Number(row.delivery_count)===0);
+  }
+
+  function selectedCampaignRepeats(id) {
+    return Array.from(elImportantMessagesEditor.querySelectorAll(
+      `.promo-editor-channel-summary[data-important-id="${id}"] [data-repeat-channel]:checked:not(:disabled)`
+    ), input=>input.dataset.repeatChannel);
+  }
+
+  async function repeatCampaignChannels(id,channels) {
+    const labels={storefront:'Сайт — Push',telegram:'Telegram',max:'MAX'};
+    const results=await Promise.allSettled(channels.map(async channel=>apiJson(`/api/admin/important-messages/${id}/launch`,{
+      method:'POST',body:{confirmed:true,repeat:true,channels:[channel],idempotency_key:crypto.randomUUID()},
+    })));
+    const notes=[];
+    results.forEach((result,index)=>{
+      const channel=channels[index];
+      if(result.status==='rejected'){
+        console.error('CAMPAIGN_REPEAT_FAILED',channel,result.reason);
+        const reason={CHANNEL_NOT_ACTIVE:'канал не активен',CAMPAIGN_STATE_CHANGED:'статус акции изменился',
+          MAX_SENDING:'бот уже отправляет сообщение. Дубль не создан',
+          DELIVERY_IN_PROGRESS:'предыдущая отправка ещё выполняется',BOT_CHANNEL_UNAVAILABLE:'бот недоступен',
+          CAMPAIGNS_DISABLED:'рассылки отключены',NO_RETRY_RECIPIENTS:'нет доступных получателей'};
+        notes.push(labels[channel]+' — '+(reason[result.reason.message] || 'отправка не подтверждена'));
+      }else if(channel==='storefront' && result.value.data.report?.total){
+        const {accepted,total,errors}=result.value.data.report;
+        if(accepted<total){
+          const causes={WEB_VAPID_DISABLED:'push на сервере отключён',WEB_401:'отклонена авторизация',WEB_403:'отказано в доступе',
+            WEB_403_KEY_MISMATCH:'подписка оформлена с другим ключом отправителя',WEB_403_AUTH:'служба push отклонила авторизацию отправителя',
+            WEB_403_BLOCKED:'доступ заблокирован на пути к службе push',WEB_404:'подписка недействительна',WEB_410:'подписка истекла',WEB_413:'превышен размер уведомления',
+            WEB_429:'лимит запросов',WEB_TIMEOUT:'время ожидания истекло',WEB_INVALID_SUBSCRIPTION:'неполная подписка'};
+          const details=Object.entries(errors).map(([code,n])=>(causes[code] || code)+' × '+n).join(', ');
+          notes.push('Сайт — служба push приняла '+accepted+' из '+total+'. '+details);
+        }
+      }else if(channel==='storefront' ? !result.value.data.web_push_queued : !result.value.data.recipients){
+        notes.push(labels[channel]+' — нет доступных получателей');
+      }
+    });
+    if(notes.length)alert('Акция сохранена. '+notes.join('. '));
+  }
+
+  async function retryMaxDelivery(button) {
+    if (button.disabled || promoSaving) return;
+    if (!state.importantMessagesEnabled) return warnImportantCampaignsDisabled();
+    const id=Number(button.closest('[data-important-id]')?.dataset.importantId);
+    if (!id) return;
+    const scope=promoScope().namespace;
+    button.disabled=true;
+    try {
+      await apiJson(`/api/admin/important-messages/${id}/resend-channel`,{
+        method:'POST',body:{channel:'max',retry_failed:true,confirmed:true},
+      });
+    } catch(error) {
+      console.error('MAX_RETRY_FAILED',error);
+      const reasons={
+        CAMPAIGN_STATE_CHANGED:'Проверьте статус акции и расписание MAX.',
+        NO_RETRY_RECIPIENTS:'Нет доступных получателей для повтора в MAX.',
+        DELIVERY_IN_PROGRESS:'Отправка в MAX ещё выполняется.',
+        CAMPAIGNS_DISABLED:'Проморассылки отключены.',
+      };
+      alert(reasons[error.message] || 'Не удалось подтвердить повторную отправку в MAX. Проверьте статус доставки.');
+    } finally {
+      if(scope===promoScope().namespace)await refreshImportantMessagesProgress();
+      button.disabled=false;
+    }
+  }
+
+  function maxDeliveryStatus(row) {
+    if (!row) return '';
+    if (Number(row.unknown_count)) return 'Доставка не подтверждена';
+    const code=row.delivery_error || row.photo_warning || row.last_error_code;
+    if (code) {
+      const reason={
+        MAX_BOT_BLOCKED:'MAX отказал в доступе',
+        MAX_BOT_TYPE_ERROR:'Ошибка проверки бота',
+        MAX_PHOTO_READ_TYPE_ERROR:'Ошибка чтения фото',
+        MAX_PHOTO_SLOT_TYPE_ERROR:'Не получен адрес загрузки фото',
+        MAX_PHOTO_UPLOAD_TYPE_ERROR:'Ошибка передачи фото',
+        MAX_SEND_TYPE_ERROR:'Ошибка отправки сообщения',
+        MAX_PHOTO_UNCONFIRMED:'Текст отправлен, фото не подтверждено',
+        MAX_PHOTO_MISSING:'Сообщение отправлено без фото',
+        MAX_IMAGE_INVALID:'Неподдерживаемый адрес или формат фото',
+        ENOENT:'Файл фото не найден на сервере',
+        MAX_IMAGE_TOKEN_MISSING:'Нет токена фото',
+        MAX_IMAGE_UPLOAD_FAILED:'Ошибка загрузки фото',
+        MAX_ATTACHMENT_NOT_READY:'Фото ещё не готово',
+        MAX_TOKEN_REJECTED:'Неверный токен бота',
+        MAX_RATE_LIMITED:'Лимит запросов MAX',
+        CAMPAIGN_BOT_CHANGED:'Бот изменился',
+      }[code] || code;
+      return Number(row.retry_count) ? 'Повтор · '+reason : reason;
+    }
+    if (row.state==='active' && Number(row.delivery_count)===0) return 'Нет доступных получателей';
+    return Number(row.pending_count)>0 ? 'В очереди' : '';
+  }
+
   async function refreshImportantMessagesProgress() {
     if (state.currentView !== 'important-messages' || document.hidden) return;
     if (importantMessagesProgressLoading) {
@@ -8093,16 +8194,24 @@
           const count = elImportantMessagesEditor?.querySelector(`[data-important-id="${progress.id}"] [data-important-count="${channel}"]`);
           if (!count) continue;
           const delivery = progress.deliveries.find((row) => row.channel === channel);
+          if(channel==='max'){
+            const status=count.closest('.important-message-channel-row')?.querySelector('[data-max-delivery-status]');
+            const retry=count.closest('.important-message-channel-row')?.querySelector('[data-important-action="retry-max"]');
+            if(retry)retry.classList.toggle('hidden',progress.lifecycle_status!=='active' || !canRetryMax(delivery));
+            const label=maxDeliveryStatus(delivery);
+            if(status && status.textContent!==label)status.textContent=label;
+          }
           const sent = Number(delivery?.sent_count || 0);
           const deleted = Number(delivery?.deleted_count || 0);
           const deletionPending = Number(delivery?.deletion_pending_count || 0);
           const schedule = item.channel_schedules?.find((row) => row.channel === channel);
           if (schedule) {
+            if(channel==='max' && delivery)Object.assign(schedule,delivery);
             schedule.successful_count = sent;
             schedule.deleted_count = deleted;
             schedule.deletion_pending_count = deletionPending;
             const draftSchedule=draft?.channel_schedules?.find(row=>row.channel===channel);
-            if(draftSchedule)Object.assign(draftSchedule,{successful_count:sent,deleted_count:deleted,deletion_pending_count:deletionPending});
+            if(draftSchedule)Object.assign(draftSchedule,channel==='max'?delivery:{},{successful_count:sent,deleted_count:deleted,deletion_pending_count:deletionPending});
           }
           const text = channel === 'storefront'
             ? `${progress.site_audience_count}/${progress.site_available_count}`
@@ -8488,9 +8597,7 @@
     const isPinned = isPinnedField?.type === 'checkbox'
       ? isPinnedField.checked === true
       : String(isPinnedField?.value || '').trim() === '1';
-    const publicationChannels = Array.from(root?.querySelectorAll('[data-important-channel]:checked') || [])
-      .map((input) => String(input.getAttribute('data-important-channel') || '').trim())
-      .filter(Boolean);
+    const publicationChannels = importantPublicationChannels(draft);
     return {
       button:structuredClone(draft.button || {enabled:false,action:{type:"none"}}),
       title: root?.querySelector('[data-important-field="title"]')?.value || '',
@@ -8519,6 +8626,37 @@
     };
   }
 
+  async function updateSentCampaignMessages(id,channel,paused,scope) {
+    const label=channel==='max'?'MAX':'Telegram';
+    const failed=[];
+    let after=0;
+    try {
+      do {
+        if(scope!==promoScope().namespace)return;
+        const {data}=await apiJson(`/api/admin/important-messages/${id}/edit-deliveries`,{
+          method:'POST',body:{channel,after},
+        });
+        failed.push(...data.failed);
+        after=data.next;
+      } while(after);
+      if(!failed.length || scope!==promoScope().namespace)return;
+      const title=`${label} · Не удалось заменить сообщений — ${failed.length}`;
+      if(paused){alert(title+'. Рассылка на паузе. Для повторной отправки возобновите её и сохраните изменения.');return;}
+      const confirmed=await window.AppModal.confirm({
+        title,message:'Отправить новые сообщения только этим получателям? Старые сообщения останутся в чате.',
+        cancelText:'Отмена',saveText:'Отправить новые',
+      });
+      if(!confirmed || scope!==promoScope().namespace)return;
+      const result=await apiJson(`/api/admin/important-messages/${id}/launch`,{
+        method:'POST',body:{confirmed:true,channels:[channel],replacement_ids:failed,idempotency_key:crypto.randomUUID()},
+      });
+      alert(`${label} · В очередь добавлено ${result.data.recipients} из ${failed.length}`);
+    } catch(error) {
+      console.error('CAMPAIGN_EDIT_FAILED',error);
+      alert(`Акция сохранена. ${label} — не удалось подтвердить обновление сообщений.`);
+    }
+  }
+
   async function saveImportantMessage(options = {}) {
     if(promoSaving || importantMessagePhotoUploadingIds.has(Number(state.importantMessagesEditingId || 0)))return;
     const id = Number(state.importantMessagesEditingId || 0);
@@ -8528,13 +8666,19 @@
     const savedRow=state.importantMessages.find(row=>Number(row.id)===id);
     const lifecycle=savedRow?.lifecycle_status || existingDraft?.lifecycle_status || 'draft';
     const applySchedule = options.applySchedule === true && lifecycle!=='completed';
-    if(applySchedule && payload.promo_code_mode==='unique' && payload.publication_channels.some(channel=>channel!=='storefront')){
-      showToast('Индивидуальные промокоды доступны только для сайта.');
+    if(applySchedule && payload.promo_code_mode==='unique' && payload.publication_channels.includes('telegram')){
+      alert('Для индивидуальных промокодов отключите Telegram. В MAX уйдут только фото, название и описание.');
       return;
     }
+    const repeats=applySchedule && lifecycle==='active' ? selectedCampaignRepeats(id) : [];
     const schedules = applySchedule ? collectImportantScheduleForm() : [];
+    if(applySchedule && (repeats.some(channel=>!payload.publication_channels.includes(channel))
+      || payload.publication_channels.some(channel=>!schedules.some(row=>row.channel===channel)))){
+      alert('Каналы публикации и расписание не совпадают. Сохранение остановлено, чтобы не отключить рассылку.');
+      return;
+    }
     if(applySchedule && schedules.some(row=>(row.start_mode==='scheduled' && !row.start_local) || (row.end_mode==='scheduled' && !row.end_local))){
-      showToast('Укажите дату и время для выбранного расписания.');
+      alert('Укажите дату и время для выбранного расписания.');
       return;
     }
     if (payload.link_url && !/^https:\/\//i.test(payload.link_url.trim())) {
@@ -8602,6 +8746,12 @@
           return savedId;
         }
       }
+      if(repeats.length){
+        if(cache.namespace!==promoScope().namespace)return savedId;
+        elImportantMessagesEditor.querySelectorAll(`.promo-editor-channel-summary[data-important-id="${id}"] [data-repeat-channel]`).forEach(input=>{input.checked=false;});
+        await repeatCampaignChannels(savedId,repeats);
+        if(cache.namespace!==promoScope().namespace)return savedId;
+      }
       await cache.remove('draft:'+id);
       const sourceTab=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey && tab.type==='campaign-source');
       if(sourceTab){
@@ -8620,10 +8770,19 @@
         openImportantMessageEditor(savedId,{retainedView:sourceTab.retainedView});
         void loadBannerStorage().catch(console.error);
       }
+      if(applySchedule && ['active','paused'].includes(lifecycle)){
+        for(const channel of ['max','telegram']){
+          if(repeats.includes(channel))continue;
+          if(channel==='max' && savedRow && ['title','body','image_url'].every(key=>String(savedRow[key] || '').trim()===String(payload[key] || '').trim()))continue;
+          if(payload.publication_channels.includes(channel) && savedRow?.channel_schedules?.some(row=>row.channel===channel && row.actual_started_at)){
+            await updateSentCampaignMessages(savedId,channel,lifecycle==='paused',cache.namespace);
+          }
+        }
+      }
       return savedId;
     } catch (err) {
       console.error('save important message error:', err);
-      alert(err.message==='PROMO_PUBLICATION_FAILED'?'Данные сохранены, но публикация промо не подготовлена. Повторите подготовку в настройках.':'Не удалось сохранить Promo рассылку');
+      alert(err.message==='BOT_CHANNEL_UNAVAILABLE'?'Бот временно недоступен. Каналы публикации не изменены.':err.message==='PROMO_PUBLICATION_FAILED'?'Данные сохранены, но публикация промо не подготовлена. Повторите подготовку в настройках.':'Не удалось сохранить Promo рассылку');
     }finally{promoSaving=false;elImportantMessagesRightWrap.inert=false;overlay.classList.add('hidden');}
   }
 
@@ -8677,8 +8836,8 @@
       alert('Для кампании не выбраны каналы запуска.');
       return;
     }
-    if (channels.some((channel) => channel === 'telegram' || channel === 'max') && message.promo_code_mode === 'unique') {
-      alert('Индивидуальные промокоды пока нельзя безопасно отправлять в мессенджеры. Кампания не запущена.');
+    if (channels.includes('telegram') && message.promo_code_mode === 'unique') {
+      alert('Индивидуальные промокоды нельзя отправлять в Telegram. Кампания не запущена.');
       return;
     }
     const schedules = Array.isArray(scheduleOverride) && scheduleOverride.length
@@ -9403,6 +9562,8 @@
     return `<img class="important-message-channel-provider-icon" src="/static/uploads/auth/${channel==='telegram'?'telegram':'max'}-auth.png" alt="">`;
   }
   function buildPromoChannelRows(item){
+    const checked=selectedCampaignRepeats(Number(item.id || 0));
+    const saved=state.importantMessages.find(row=>Number(row.id)===Number(item.id));
     const isDeleted=!!item.archived_at,isPublished=isImportantMessagePublished(item),isHidden=isImportantMessageHidden(item);
     const publicationChannels=Array.isArray(item.publication_channels)?item.publication_channels:[];
     return ['storefront', 'telegram', 'max'].map((channel) => {
@@ -9410,14 +9571,27 @@
         const schedule = (Array.isArray(item.channel_schedules) ? item.channel_schedules : []).find((entry) => entry.channel === channel) || {};
         const label = isStorefront ? 'Сайт' : channel === 'telegram' ? 'Telegram' : 'MAX';
         const channelIcon=promoChannelIcon(channel);
+        const canRepeat=!isDeleted && saved?.lifecycle_status==='active' && publicationChannels.includes(channel)
+          && saved.channel_schedules?.some(row=>row.channel===channel && (row.state==='active'
+            || (channel==='max' && row.state==='completed' && row.actual_started_at && (!row.end_at || new Date(row.end_at)>new Date()))))
+          && (isStorefront ? saved.is_published && !saved.is_hidden && !saved.manual_hidden
+            : state.importantMessagesAudience?.[channel]?.connected!==false && !(channel==='telegram' && item.promo_code_mode==='unique'));
+        const repeatTitle=isStorefront?'Повторить push сайта при сохранении':'Отправить новое сообщение в '+label+' при сохранении';
+        const repeatBox=`<label class="promo-channel-repeat" title="${repeatTitle}">
+          <input type="checkbox" class="product-row-select-input" data-repeat-channel="${channel}" aria-label="${repeatTitle}"${!canRepeat?' disabled':checked.includes(channel)?' checked':''}>
+          <span class="product-row-select-box" aria-hidden="true"></span></label>`;
         if (!publicationChannels.includes(channel)) {
           return `<div class="important-message-channel-row is-unpublished">
             <strong class="important-message-channel-name">${channelIcon}${label}</strong>
             <b class="important-message-channel-audience" title="Потенциальных / получивших">—/—</b>
             <div class="important-message-channel-dates"><span>Не запускался</span><small>—</small></div>
+            ${repeatBox}
             ${isDeleted ? '<span class="important-message-channel-visibility" aria-hidden="true"><i class="fas fa-eye-slash"></i></span>' : `<button class="icon-btn important-message-channel-visibility" type="button" disabled title="Не включён в кампанию" aria-label="${label}: не включён в кампанию"><i class="fas fa-eye-slash"></i></button>`}
           </div>`;
         }
+        const maxSchedule=channel==='max' && (saved?.channel_schedules?.find(row=>row.channel==='max') || schedule);
+        const retryButton=channel==='max' && !isDeleted && saved
+          ? `<button type="button" class="icon-btn important-message-channel-visibility ${saved.lifecycle_status==='active' && canRetryMax(maxSchedule)?'':'hidden'}" data-important-action="retry-max" title="Повторить отправку в MAX" aria-label="Повторить отправку в MAX"><i class="fas fa-redo"></i></button>` : '';
         const startedAt = schedule.actual_started_at || schedule.start_at;
         const stoppedAt = schedule.actual_ended_at || schedule.end_at;
         const startDate = startedAt ? new Date(startedAt) : null;
@@ -9444,9 +9618,10 @@
               ? `Удалить отправленные сообщения в ${label}`
               : messengerCanResend ? `Отправить сообщение в ${label} снова` : `Сообщение в ${label} ещё не отправлялось`;
         return `<div class="important-message-channel-row">
-          <strong class="important-message-channel-name">${channelIcon}${label}</strong>
+          <strong class="important-message-channel-name">${channelIcon}${label}${retryButton}</strong>
           <b class="important-message-channel-audience" data-important-count="${channel}" title="${isStorefront ? 'Потенциальных / доступна запись' : 'Потенциальных / сообщения не удалены'}">${isStorefront ? item.site_audience_count ?? potentialCount : potentialCount}/${receivedCount}</b>
-          <div class="important-message-channel-dates"><span>${escapeHtml(startLabel)}</span><small>${escapeHtml(stopLabel)}</small></div>
+          <div class="important-message-channel-dates"><span>${escapeHtml(startLabel)}</span><small>${escapeHtml(stopLabel)}</small>${channel==='max'?`<small data-max-delivery-status>${escapeHtml(maxDeliveryStatus(schedule))}</small>`:''}</div>
+          ${repeatBox}
           ${isDeleted ? '<span class="important-message-channel-visibility" aria-hidden="true"><i class="fas fa-eye-slash"></i></span>' : `<button class="icon-btn important-message-channel-visibility" type="button" data-important-action="channel-visibility" data-important-channel="${channel}" ${!isStorefront && !channelVisible && !messengerCanResend ? 'disabled' : ''} title="${escapeHtml(channelActionTitle)}" aria-label="${escapeHtml(channelActionTitle)}"><i class="fas ${channelVisible ? 'fa-eye' : 'fa-eye-slash'}"></i></button>`}
         </div>`;
       }).join('');
@@ -9656,9 +9831,10 @@
                   </div>${pickerButton}</div>
                 `;
               }
+              const selected=draftChannels.includes(channel) && (Number(draft.id)>0 || connected);
               return `
-              <div class="important-channel-recipient-group"><label class="shop-chip-btn important-channel-choice${draftChannels.includes(channel) && connected ? ' is-active' : ''}${connected ? '' : ' is-disabled'}"${hint ? ` title="${escapeHtml(hint)}"` : ''}>
-                <input class="product-row-select-input" type="checkbox" data-important-channel="${channel}"${draftChannels.includes(channel) && connected ? ' checked' : ''}${connected ? '' : ' disabled'} /><span class="product-row-select-box" aria-hidden="true"></span>
+              <div class="important-channel-recipient-group"><label class="shop-chip-btn important-channel-choice${selected ? ' is-active' : ''}${connected || selected ? '' : ' is-disabled'}"${hint ? ` title="${escapeHtml(hint)}"` : ''}>
+                <input class="product-row-select-input" type="checkbox" data-important-channel="${channel}"${selected ? ' checked' : ''}${connected || selected ? '' : ' disabled'} /><span class="product-row-select-box" aria-hidden="true"></span>
                 ${label}
               </label>${pickerButton}</div>
             `;
@@ -9706,7 +9882,7 @@
           <div><span>MAX</span><strong>${draftChannels.includes('max') ? Number(channelAvailability.max?.recipients || 0) : '—'}</strong><small>получателей</small></div>
           <div><span>Сайт</span><strong>${draftChannels.includes('storefront') ? siteAudienceCount : '—'}</strong><small>получателей</small></div>
         </div>
-        <div class="promo-editor-channel-summary" data-important-id="${Number(draft.id || 0)}"><div class="important-message-channel-columns"><span>Канал</span><span>Аудитория</span><span>Старт и окончание</span><span></span></div>${buildPromoChannelRows(draft)}</div>
+        <div class="promo-editor-channel-summary" data-important-id="${Number(draft.id || 0)}"><div class="important-message-channel-columns"><span>Канал</span><span>Аудитория</span><span>Старт и окончание</span><span title="Повторить при сохранении">Повтор</span><span></span></div>${buildPromoChannelRows(draft)}</div>
         <input type="hidden" data-important-field="is_published" value="${isImportantMessagePublished(draft) ? '1' : '0'}" />
         <input type="hidden" data-important-field="is_pinned" value="${draftPinned ? '1' : '0'}" />
       </div>
@@ -32465,6 +32641,7 @@
       const actionTarget = event.target.closest?.('[data-important-action]');
       const action = actionTarget?.getAttribute('data-important-action') || '';
       if(action==='preview'){syncImportantMessageDraftFromForm();const draft=state.importantMessageDraft;const id=Number(state.importantMessagesSelectedId || 0);if(draft && state.importantMessagesEditingId!==null)openImportantMessageModal(id,{draft});else openImportantMessageModal(id);return;}
+      if(action==='retry-max'){event.preventDefault();event.stopPropagation();void retryMaxDelivery(actionTarget);return;}
       if(action==='channel-visibility'){void toggleImportantMessageChannelVisibility(Number(state.importantMessagesEditingId || 0),actionTarget.dataset.importantChannel).catch(error=>alert('Не удалось изменить публикацию: '+error.message));return;}
       if (action === 'edit') {
         const id = Number(actionTarget?.getAttribute('data-important-id') || state.importantMessagesSelectedId || 0);
@@ -32570,8 +32747,15 @@
         }
         return;
       }
-      const channelInput = event.target.closest?.('[data-important-channel]');
+      const channelInput = event.target.closest?.('input[data-important-channel]');
       if (channelInput) {
+        const draft=state.importantMessageDraft;
+        if(Number(draft?.id)>0){
+          const selected=new Set(draft.publication_channels);
+          if(channelInput.checked)selected.add(channelInput.dataset.importantChannel);
+          else selected.delete(channelInput.dataset.importantChannel);
+          draft.publication_channels=Array.from(selected);
+        }
         if(channelInput.dataset.importantChannel==='storefront' && !channelInput.checked)elImportantMessagesEditor.querySelectorAll('[data-important-field="web_push_enabled"],[data-important-field="use_as_banner"]').forEach(input=>input.checked=false);
         syncImportantMessageDraftFromForm();
         renderImportantMessages();
@@ -32860,7 +33044,7 @@
     if(state.importantMessagesTab==='events')void renderPromoJournal();else void loadImportantMessages();
   }));
   document.getElementById('clientsPromoSettingsBtn')?.addEventListener('click',()=>void openPromoAux('settings').catch(console.error));
-  elImportantMessagesEditor?.addEventListener('input',event=>{if(event.target.matches('[data-important-field="body"]'))adjustBannerDescriptionHeight(event.target);syncImportantMessageDraftFromForm();persistPromoDraft();});
+  elImportantMessagesEditor?.addEventListener('input',event=>{if(event.target.matches('[data-repeat-channel],input[data-important-channel]'))return;if(event.target.matches('[data-important-field="body"]'))adjustBannerDescriptionHeight(event.target);syncImportantMessageDraftFromForm();persistPromoDraft();});
   elImportantMessagesEditor?.addEventListener('change',async event=>{
     const tab=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey);
     if(event.target.dataset.promoSetting){tab.settings[event.target.dataset.promoSetting]=event.target.checked;return;}
