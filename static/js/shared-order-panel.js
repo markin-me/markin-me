@@ -396,14 +396,13 @@
   function buildOrderClientPhoneHtml(options) {
     var config = options && typeof options === "object" ? options : {};
     var phoneText = String(config.phoneText || "?").trim() || "?";
-    var canLink = !!config.canLink;
-    var linkAttrsHtml = String(config.linkAttrsHtml || "").trim();
-    if (canLink && linkAttrsHtml) {
+    var phoneNumber = window.AdminPhoneLinks.number(phoneText);
+    if (phoneNumber) {
       return '' +
-        '<button type="button" class="order-client-phone muted order-client-phone-link"' + linkAttrsHtml + '>' +
+        '<a class="order-client-phone muted order-client-phone-link admin-phone-link" href="tel:' + phoneNumber + '">' +
           '<i class="fas fa-phone"></i>' +
           '<span class="order-client-phone-text">' + escapeHtml(phoneText) + '</span>' +
-        '</button>';
+        '</a>';
     }
     return '' +
       '<div class="order-client-phone muted">' +
@@ -524,10 +523,61 @@
       '<div class="order-row-popover-wrap"><button type="button" class="order-row-text-action" data-order-row-popover aria-haspopup="dialog"><i class="fas fa-user" aria-hidden="true"></i><span>'+escapeHtml(courier)+'</span></button><div class="order-row-popover" aria-hidden="true" role="dialog" aria-label="Назначение курьера"><strong>Назначение курьера</strong><p>Будет реализовано позже.</p></div></div></div>';
   }
 
+  function getCustomerCardNode() {
+    var body = document.body;
+    if (body.classList.contains('page-chat')) return 'chat.threads';
+    if (body.classList.contains('page-courier-screen')) return 'courier.orders';
+    if (body.classList.contains('page-orders')) return 'orders.list';
+    if (body.classList.contains('page-cash')) {
+      return document.querySelector('[data-cash-section].is-active')?.getAttribute('data-rbac-node') || 'cash.journal';
+    }
+    if (body.classList.contains('page-clients') && window.__clientsDashboardApi?.getCustomerCardNode) {
+      return window.__clientsDashboardApi.getCustomerCardNode();
+    }
+    return 'marketing.clients';
+  }
+
+  async function requireCustomerCardAccess(nodeId) {
+    var context = window.AdminAccessContext || await window.AdminAccessContextPromise;
+    var permissionKey = (nodeId || getCustomerCardNode()) + '.card.read';
+    var allowed = Array.isArray(context && context.permissions) && context.permissions.some(function (permission) {
+      var key = typeof permission === 'string' ? permission : permission.key;
+      return key === '*' || key === permissionKey;
+    });
+    if (!allowed) window.alert('Нет права на просмотр карточки клиента.');
+    return allowed;
+  }
+
+  function setCustomerLink(element, order, enabled) {
+    var id = Number(order && order.customer_id || 0);
+    var phone = String(order && order.customer_phone || '').trim();
+    var canOpen = enabled !== false && (id > 0 || !!window.AdminPhoneLinks.number(phone));
+    var attributes = {
+      'href': canOpen ? '#' : null,
+      'data-action': canOpen ? 'open-client' : null,
+      'data-client-id': canOpen && id > 0 ? String(id) : null,
+      'data-client-phone': canOpen ? phone : null,
+      'data-client-name': canOpen ? String(order.customer_name || '') : null
+    };
+    Object.keys(attributes).forEach(function (name) {
+      if (attributes[name] === null) element.removeAttribute(name);
+      else element.setAttribute(name, attributes[name]);
+    });
+    element.classList.toggle('customer-card-link', canOpen);
+  }
+
   function buildCustomerPhotoHtml(photo) {
     var src = String(photo || '').trim();
     return src ? '<img class="order-client-photo" src="' + escapeHtml(src) + '" alt="" loading="lazy" decoding="async">'
       : '<span class="customer-photo-placeholder" aria-hidden="true"><i class="fas fa-user"></i></span>';
+  }
+
+  function buildCustomerNameHtml(order, className) {
+    var link = document.createElement('a');
+    link.className = 'customer-name-with-photo ' + (className || '');
+    setCustomerLink(link, order);
+    link.innerHTML = buildCustomerPhotoHtml(order.customer_photo) + escapeHtml(order.customer_name || 'Клиент');
+    return link.outerHTML;
   }
 
   function setCustomerNameWithPhoto(element, name, photo) {
@@ -595,6 +645,11 @@
     var checkboxHtml = showMultiSelect
       ? '<input type="checkbox" class="order-id-select-checkbox" data-role="order-multi-checkbox" aria-label="Выбрать заказ №' + escapeHtml(orderId) + '" tabindex="-1"' + (multiSelected ? " checked" : "") + ' />'
       : "";
+    var customerLink = document.createElement('a');
+    customerLink.className = 'order-client-name';
+    setCustomerLink(customerLink, config.order);
+    customerLink.innerHTML = buildCustomerPhotoHtml(config.order && config.order.customer_photo) +
+      (customerNameHtml || ('<span class="order-client-name-text">' + escapeHtml(customerName) + '</span>'));
     return '' +
       '<div class="order-col order-id">' +
         '<' + orderIdHitTag + (showMultiSelect ? orderIdHitClass + orderIdHitAttrs : orderIdHitAttrs) + '>' +
@@ -604,9 +659,7 @@
         '</' + orderIdHitTag + '>' +
       '</div>' +
       '<div class="order-col order-client">' +
-        '<div class="order-client-name">' + buildCustomerPhotoHtml(config.order && config.order.customer_photo) +
-          (customerNameHtml || ('<span class="order-client-name-text">' + escapeHtml(customerName) + '</span>')) +
-        '</div>' +
+        customerLink.outerHTML +
         customerPhoneHtml +
       '</div>' +
       '<div class="order-routing"><div class="order-col order-indicators">' + (config.logisticsHtml || (config.order?renderOrderLogistics(config.order):timeIconHtml)) + '</div>' +
@@ -1167,6 +1220,7 @@
         setHiddenAll(infoEls.meta, true);
         setTextAll(infoEls.status, "—");
         setTextAll(infoEls.clientName, "—");
+        infoEls.clientName.forEach(function (element) { setCustomerLink(element, null); });
         setTextAll(infoEls.clientPhone, "—");
         setAttrAll(infoEls.clientPhone, "href", null);
         setAttrAll(infoEls.clientPhone, "data-action", null);
@@ -1273,8 +1327,9 @@
       var clientId = Number(order.customer_id || 0);
       var clientPhoneValue = String(order.customer_phone || "").trim();
       var canOpenClientTab = Boolean(options.enableClientLink) && (clientId > 0 || !!clientPhoneValue);
-      setAttrAll(infoEls.clientPhone, "href", canOpenClientTab ? "#" : null);
-      setAttrAll(infoEls.clientPhone, "data-action", canOpenClientTab ? "open-client" : null);
+      infoEls.clientName.forEach(function (element) { setCustomerLink(element, order, canOpenClientTab); });
+      infoEls.clientPhone.forEach(function (element) { window.AdminPhoneLinks.set(element, clientPhoneValue); });
+      setAttrAll(infoEls.clientPhone, "data-action", null);
       setAttrAll(infoEls.clientPhone, "data-client-id", canOpenClientTab && clientId > 0 ? String(clientId) : null);
       setAttrAll(infoEls.clientPhone, "data-client-phone", canOpenClientTab ? clientPhoneValue : null);
       setAttrAll(infoEls.clientPhone, "data-client-name", canOpenClientTab ? String(clientName || "").trim() : null);
@@ -1720,6 +1775,10 @@
   }
 
   window.SharedOrderPanel = {
+    getCustomerCardNode: getCustomerCardNode,
+    requireCustomerCardAccess: requireCustomerCardAccess,
+    setCustomerLink: setCustomerLink,
+    buildCustomerNameHtml: buildCustomerNameHtml,
     buildCustomerPhotoHtml: buildCustomerPhotoHtml,
     setCustomerNameWithPhoto: setCustomerNameWithPhoto,
     openRowPopover: openRowPopover,

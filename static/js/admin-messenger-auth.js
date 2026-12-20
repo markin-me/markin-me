@@ -110,6 +110,7 @@
       const number = String(result.user.phone || '').replace(/\D/g, '');
       phoneLabel.textContent = /^7\d{10}$/.test(number)
         ? number.replace(/^7(\d{3})(\d{3})(\d{2})(\d{2})$/, '+7 ($1) $2-$3-$4') : number ? '+' + number : '';
+      window.AdminPhoneLinks.set(phoneLabel, result.user.phone);
       phoneHint.textContent = result.user.phone_verified ? 'Номер подтверждён' : 'Номер не подтверждён';
       phoneMark.classList.toggle('hidden', !result.user.phone_verified);
     } catch (error) {
@@ -431,7 +432,10 @@
         channelList.append(row, actions);
         controls.push({ input: channelInput, provider, status, actions });
       }
-      panel.append(channelList);
+      const sectionTitle = document.createElement('h3');
+      sectionTitle.className = 'messenger-security-title';
+      sectionTitle.textContent = 'О новых заказах';
+      panel.append(sectionTitle, channelList);
       notice.textContent = '';
       let saving = false;
       const syncControls = () => {

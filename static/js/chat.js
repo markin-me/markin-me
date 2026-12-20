@@ -660,6 +660,7 @@
     state.canCreateChat = fullAccess || permissionKeys.has("chat.threads.create");
     state.canUpdateChat = fullAccess || permissionKeys.has("chat.threads.update");
     state.canDeleteChat = fullAccess || permissionKeys.has("chat.threads.delete");
+    state.canViewClientCard = fullAccess || permissionKeys.has("chat.threads.card.read");
     state.canManageChat = state.canCreateChat || state.canUpdateChat || state.canDeleteChat;
     syncChatManageUi();
   }
@@ -3421,6 +3422,7 @@
   }
 
   async function openClientDetailsPanel(options = {}) {
+    if (!await getSharedOrderPanel().requireCustomerCardAccess()) return 'center';
     const activeClientId=Number(state.activeClientId || 0);
     if(activeClientId<=0)return 'clients';
     const selected=await ensureChatClientState(activeClientId);
@@ -14986,8 +14988,14 @@
       if (dom.center.orderComment) dom.center.orderComment.textContent = safeComment || "—";
       if (dom.center.headerName) dom.center.headerName.textContent = safeClientName;
       if (dom.center.mobileHeaderName) dom.center.mobileHeaderName.textContent = safeClientName;
-      if (dom.center.headerPhone) dom.center.headerPhone.textContent = safeClientPhone;
-      if (dom.center.mobileHeaderPhone) dom.center.mobileHeaderPhone.textContent = safeClientPhone;
+      if (dom.center.headerPhone) {
+        dom.center.headerPhone.textContent = safeClientPhone;
+        window.AdminPhoneLinks.set(dom.center.headerPhone, safeClientPhone);
+      }
+      if (dom.center.mobileHeaderPhone) {
+        dom.center.mobileHeaderPhone.textContent = safeClientPhone;
+        window.AdminPhoneLinks.set(dom.center.mobileHeaderPhone, safeClientPhone);
+      }
       setHeaderTimeIcon(order);
       setOrderTotalView(total, paymentCode, order);
       if (dom.center.orderTitle) dom.center.orderTitle.textContent = title;
@@ -18024,7 +18032,7 @@
       const ordersRequest = shouldFetchOrdersFromNetwork
         ? fetchClientOrdersFresh(clientId).then(data => ({data}), error => ({error})) : null;
 
-      const clientJson = shouldFetchClientProfile
+      const clientJson = shouldFetchClientProfile && state.canViewClientCard
         ? await (window.AdminPersistentCache?.clientData
             ? window.AdminPersistentCache.clientData.load("profile", clientId, () => apiJson(`/api/admin/clients/${clientId}`))
             : apiJson(`/api/admin/clients/${clientId}`))

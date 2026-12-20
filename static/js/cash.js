@@ -133,6 +133,7 @@
       var storeId = localStorage.getItem('activeStoreId') || '1';
       var headers = {};
       headers['x-rbac-context'] = 'cash';
+      headers['x-client-card-node'] = sharedOrderPanel.getCustomerCardNode();
       var body = opts.body;
       if (body != null) headers['Content-Type'] = 'application/json';
       if (opts.headers) {
@@ -2332,6 +2333,7 @@
       if (clientInfoPhone) {
         var phoneValue = client && client.phone || fallbackPhone || '\u2014';
         clientInfoPhone.textContent = formatPhoneDigitsToRU(phoneValue);
+        window.AdminPhoneLinks.set(clientInfoPhone, phoneValue);
       }
       if (clientInfoBirthday) clientInfoBirthday.textContent = formatClientDate(client && client.birthday);
       setClientPhoto(client && client.photo || '');
@@ -2418,6 +2420,7 @@
     }
 
     async function activateClientTabOnce(tab) {
+      if (!await sharedOrderPanel.requireCustomerCardAccess()) return;
       if (!tab || String(tab.type || '') !== 'client') return;
       var activationKey = String(tab.key || '');
       if (!window.__clientsDashboardApi && sharedOrderPanel && typeof sharedOrderPanel.ensureAdminAsset === 'function') {
@@ -2521,6 +2524,7 @@
     }
 
     async function ensureClientTab(options) {
+      if (!await sharedOrderPanel.requireCustomerCardAccess()) return null;
       var config = options && typeof options === 'object' ? options : {};
       var clientId = Number(config.clientId || 0);
       var clientPhone = String(config.clientPhone || '').trim();
@@ -3626,7 +3630,7 @@
             '<div class="cash-payment-section-title">Клиент</div>' +
             '<div class="cash-payment-customer-card">' +
               '<div class="cash-payment-customer-row"><span>Имя</span><strong class="customer-name-with-photo">' + sharedOrderPanel.buildCustomerPhotoHtml(order && order.customer_photo) + escapeHtml(customerName) + '</strong></div>' +
-              '<div class="cash-payment-customer-row"><span>Телефон</span><strong>' + escapeHtml(customerPhone) + '</strong></div>' +
+              '<div class="cash-payment-customer-row"><span>Телефон</span><strong>' + window.AdminPhoneLinks.html(customerPhone) + '</strong></div>' +
             '</div>' +
           '</div>' +
 
