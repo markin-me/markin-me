@@ -9055,11 +9055,12 @@
     }, 0);
   }
 
-  function getCatalogProductCartAggregate(product) {
+  function getCatalogProductCartAggregate(product,cartKey = null,sourceCart = state.cart) {
     const pid = Number(product?.id || product?.product_id || 0);
     if (!Number.isFinite(pid) || pid <= 0) return { qty: 0, total: 0, oldTotal: 0 };
-    const allItems = cartItemsResolved();
-    const items = allItems.filter((item) => Number(item?.product?.id || item?.product_id || 0) === pid);
+    const allItems = cartItemsResolved(sourceCart);
+    const items = allItems.filter((item) => Number(item?.product?.id || item?.product_id || 0) === pid
+      && (!cartKey || item.key===cartKey));
     if (!items.length) return { qty: 0, total: 0, oldTotal: 0 };
     const totals = {
       nonAutoTotal: computeNonAutoTotal(allItems),
@@ -10797,6 +10798,7 @@
     }
 
     const json = await apiJson("/api/public/me/favorites");
+    if(token!==getCustomerToken())return [];
     const rows = Array.isArray(json.data) ? json.data : [];
     setFavoritesCache(rows);
     return getCachedFavorites();
@@ -10828,9 +10830,10 @@
       method: "POST",
       body: { item },
     });
+    if(token!==getCustomerToken())return null;
     const row = normalizeFavoriteApiRow(json?.data || null);
     if (row) {
-      if (!favoritesCacheState.loaded) favoritesCacheState.loaded = true;
+      // A single saved row cannot establish that the full list has been loaded.
       const prevIdx = favoritesCacheState.items.findIndex((fav) => Number(fav.id) === Number(row.id));
       if (prevIdx >= 0) favoritesCacheState.items.splice(prevIdx, 1);
       favoritesCacheState.items.unshift(row);
@@ -10850,7 +10853,7 @@
       throw err;
     }
     await apiJson(`/api/public/me/favorites/${id}`, { method: "DELETE" });
-    if (favoritesCacheState.loaded) {
+    if (token===getCustomerToken() && favoritesCacheState.byId.has(id)) {
       favoritesCacheState.items = favoritesCacheState.items.filter((fav) => Number(fav.id) !== id);
       favoritesCacheState.byId.delete(id);
     }
@@ -13400,7 +13403,7 @@ function setSheetHeaderMode(
     if (typeof favoriteBuildSnapshot === "function") {
       bindFavoriteButtonsForCartRow(
         [favBtn],
-        () => favoriteBuildSnapshot(),
+        favoriteBuildSnapshot,
         {
           afterToggle:
             typeof favoriteAfterToggle === "function" ? favoriteAfterToggle : undefined,
@@ -16990,6 +16993,10 @@ async function initAddresses() {
     (Array.isArray(buttons) ? buttons : []).forEach((btn) => {
       if (!btn) return;
       btn.classList.toggle("is-active", !!active);
+      btn.setAttribute('aria-pressed',String(!!active));
+      if(btn.matches('#shopSheetFavBtn,#shopDetailsPageFavoriteBtn')){
+        btn.setAttribute('aria-label',active?'Удалить из избранного':'В избранное');
+      }
     });
   }
 
@@ -17001,6 +17008,28 @@ async function initAddresses() {
     });
   }
 
+  function favoriteConfigurationKey(item) {
+    if(!item)return '';
+    const keyFor = row => {
+      const options = row.option_items?.length ? row.option_items : row.options || [];
+      // Older snapshots stored the same selection in both option arrays.
+      const selected = new Map();
+      for(const opt of options){
+        const id=Number(opt.id || opt.option_item_id);
+        if(!(id>0))continue;
+        selected.set(id, Number(opt.variant_group_id)>0 ? {...opt,id} :
+          {...opt,id,variant_group_id:undefined,variant_value_index:undefined});
+      }
+      const targets=Array.from(selected,([id,opt])=>[id,Number(opt.target_product_id || opt.product_id || 0)])
+        .sort((a,b)=>a[0]-b[0]);
+      const key=makeCartKey(Number(row.product_id || row.id),Array.from(selected.values()),
+        row.ingredients_display || row.ingredients,
+        Number(row.variant_group_id)>0 ? {group_id:row.variant_group_id,value_index:row.variant_value_index} : null);
+      return [key,targets];
+    };
+    return JSON.stringify(item.combo_id ? [Number(item.combo_id),(item.selections || []).map(keyFor)] : keyFor(item));
+  }
+
   function bindFavoriteButtonsForCartRow(buttons, buildSnapshot, { afterToggle } = {}) {
     const allButtons = (Array.isArray(buttons) ? buttons : []).filter(Boolean);
     if (!allButtons.length) return;
@@ -17009,7 +17038,18 @@ async function initAddresses() {
       return;
     }
 
-    let favoriteId = null;
+    const details=allButtons.some(btn=>btn.matches('#shopSheetFavBtn,#shopDetailsPageFavoriteBtn,.shop-pd-fav,.shop-product-hero-fav'));
+    const findSaved=()=>{
+      if(!favoritesCacheState.items.length)return null;
+      const snapshot=buildSnapshot(true);
+      if(!snapshot)return null;
+      const key=favoriteConfigurationKey(snapshot);
+      return favoritesCacheState.items.find(row=>{
+        if(snapshot.combo_id ? row.combo_id!==Number(snapshot.combo_id) : row.product_id!==Number(snapshot.product_id))return false;
+        return favoriteConfigurationKey(row.item)===key;
+      })?.id || null;
+    };
+    let favoriteId = details ? findSaved() : null;
     let isBusy = false;
     const syncActive = () => {
       setFavoriteButtonsActive(allButtons, !!favoriteId);
@@ -17020,6 +17060,22 @@ async function initAddresses() {
       });
     };
     syncActive();
+    const refresh=()=>{
+      if(isBusy)return;
+      favoriteId=findSaved();
+      syncActive();
+    };
+    if(details)allButtons.forEach(btn=>{btn.refreshFavorite=refresh;});
+    const tokenAtOpen=getCustomerToken();
+    let pendingFavorites;
+    if(details && tokenAtOpen && !tokenAtOpen.startsWith('g_') && !favoritesCacheState.loaded){
+      pendingFavorites=fetchFavoritesList();
+      pendingFavorites.then(()=>{
+        if(!isBusy && getCustomerToken()===tokenAtOpen && allButtons.some(btn=>btn.isConnected && btn.refreshFavorite===refresh)){
+          refresh();
+        }
+      }).catch(error=>console.warn('Failed to load favorites',error));
+    }
 
     const handleClick = async (event) => {
       if (event) {
@@ -17038,6 +17094,14 @@ async function initAddresses() {
       setFavoriteButtonsBusy(allButtons, true);
 
       try {
+        if(details){
+          if(pendingFavorites && !favoritesCacheState.loaded){
+            try { await pendingFavorites; } finally { pendingFavorites=null; }
+          }
+          if(!favoritesCacheState.loaded)await fetchFavoritesList();
+          if(token!==getCustomerToken())return;
+          favoriteId=findSaved();
+        }
         if (favoriteId) {
           await removeFavoriteById(favoriteId);
           favoriteId = null;
@@ -17070,6 +17134,7 @@ async function initAddresses() {
       } finally {
         isBusy = false;
         setFavoriteButtonsBusy(allButtons, false);
+        if(details)refresh();
       }
     };
 
@@ -19509,10 +19574,11 @@ function updateCartBadge() {
     }
     const cards = root
       ? root.querySelectorAll(".sp-card[data-product-id]")
-      : document.querySelectorAll("#shopProductsGrid .sp-card[data-product-id], .marketing-banner-collection .sp-card[data-product-id]");
+      : document.querySelectorAll("#shopProductsGrid .sp-card[data-product-id], .marketing-banner-collection .sp-card[data-product-id], .shop-favorites-list .sp-card[data-product-id]");
     cards.forEach((card) => {
       const pid = Number(card.getAttribute("data-product-id"));
       if (!Number.isFinite(pid) || (productIds && !productIds.has(pid))) return;
+      if(card.syncFavoriteQty){card.syncFavoriteQty();return;}
       const p = state.productCache.get(pid);
       if (!p) return;
       syncProductCardStaticContent(card, p);

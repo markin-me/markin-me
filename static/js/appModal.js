@@ -460,14 +460,14 @@
 
   function open(opts, resuming = false) {
     const options = opts || {};
-    const nested = options.subpage && resumablePage && isOpen();
+    const nested = !resuming && options.subpage && resumablePage && isOpen();
     if (nested) {
-      parentPage = { options: resumablePage, scrollTop: bodyEl.scrollTop, focus: document.activeElement };
+      parentPage = { parent: parentPage, options: resumablePage, scrollTop: bodyEl.scrollTop, focus: document.activeElement };
       resumablePage.onSuspend?.();
     } else if (parentPage && !resuming) {
       const previous = parentPage;
       parentPage = null;
-      previous.options.onClose?.({reason:"navigate"});
+      for(let page=previous;page;page=page.parent)page.options.onClose?.({reason:"navigate"});
     }
     resumablePage = options.onResume ? options : null;
     dismissHighlight?.({ immediate: true });
@@ -527,7 +527,7 @@
     if (parentPage && (reason === "back" || (currentOptions.returnOnDismiss &&
         ["esc","close","cancel","backdrop"].includes(reason)))) {
       const parent = parentPage;
-      parentPage = null;
+      parentPage = parent.parent;
       currentOnClose?.({reason:"subpage-back"});
       open(parent.options, true);
       parent.options.onResume();
@@ -610,7 +610,7 @@
         console.error(e);
       }
     }
-    parent?.options.onClose?.({reason:reason || "close"});
+    for(let page=parent;page;page=page.parent)page.options.onClose?.({reason:reason || "close"});
   }
 
   async function handleSave() {

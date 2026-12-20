@@ -11982,6 +11982,8 @@ body.page-shop:not(.page-kso) .shop-products-panel .panel-body{background:transp
 }
 .shop-catalog-cart{ display:none; }
 @media screen{
+  body.page-shop:not(.page-kso).shop-favorites-page-active:not(.shop-details-page-active,.shop-cart-page-active,.modal-open,.sheet-open) .shop-catalog-cart:not([hidden]),
+  body.page-shop:not(.page-kso):has(#appModal.is-open .shop-favorites-sheet) .shop-catalog-cart:not([hidden]),
   body.page-shop:not(.page-kso):not(:is(.shop-details-page-active,.shop-cart-page-active,.shop-orders-page-active,.shop-profile-page-active,.shop-profile-settings-page-active,.shop-company-chat-open,.shop-categories-page-active,.shop-favorites-page-active,.shop-bonus-program-page-active,.shop-benefits-page-active,.modal-open,.sheet-open)) .shop-catalog-cart:not([hidden]){
     position:fixed;
     display:inline-flex;
@@ -25427,6 +25429,50 @@ body.page-shop .app-modal-body::after{
   padding: 0;
 }
 
+body.page-shop:not(.page-kso) .sp-card .sp-media > :is(.sp-card-discount-badge,.sp-card-bogo-badge,.sp-combo-discount){
+  left:10px;
+  right:auto;
+}
+body.page-shop .shop-favorites-sheet .shop-products-grid{
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  min-width:0;
+}
+.shop-favorites-sheet .shop-favorites-list{grid-template-columns:minmax(0,1fr)}
+.shop-favorites-sheet .shop-favorite-remove{
+  position:absolute;
+  top:8px;
+  right:8px;
+  z-index:6;
+  display:grid;
+  place-items:center;
+  width:36px;
+  height:36px;
+  padding:0;
+  border:0;
+  border-radius:50%;
+  background:#fff;
+  box-shadow:0 2px 8px #0002;
+  color:#e83245;
+  cursor:pointer;
+  pointer-events:auto;
+}
+body.page-shop .shop-product-immersive :is(#shopSheetFavBtn,#shopDetailsPageFavoriteBtn).is-active i{color:#e83245}
+body.page-shop:has(#shopNavCart.shop-catalog-cart:not([hidden])) .shop-favorites-sheet .shop-favorites-list{
+  padding-bottom:calc(88px + env(safe-area-inset-bottom,0px));
+}
+body.page-shop:is(.shop-favorites-page-active,:has(#appModal.is-open .shop-favorites-sheet)) #shopNavCart.shop-catalog-cart{
+  --shop-cart-layer:10055;
+}
+body.page-shop.shop-favorites-page-active .shop-product-cart-flight{z-index:10065}
+body.shop-cart-page-active .shop-favorites-page{visibility:hidden}
+@media(min-width:769px){
+  body.page-shop:has(#appModal.is-open .shop-favorites-sheet) #shopNavCart.shop-catalog-cart{
+    bottom:36px;
+    right:calc(var(--shop-catalog-edge) + 16px);
+  }
+  .shop-favorites-sheet-body .shop-favorites-sheet{overflow-y:auto;overflow-x:hidden}
+}
+
 .shop-favorites-sheet .shop-favorites-category-header{
   margin-top: 6px;
 }
@@ -30429,12 +30475,12 @@ body.page-shop #appModal.team-unsaved-modal .app-modal-footer .btn:hover{backgro
 #shopOrderDetailsTotalValue small, #shopMobileOrderTotalBtn .shop-checkout-total small { font-size: 11px; font-weight: 400; line-height: 1.25; }
 
 /* Catalog cards reserve the same space with or without text and discounts. */
-body.page-shop:not(.page-kso) #shopProductsGrid > .sp-card{
+body.page-shop:not(.page-kso) :is(#shopProductsGrid, .shop-favorites-sheet .shop-products-grid) > .sp-card{
   position:relative;
   isolation:isolate;
   box-shadow:none;
 }
-body.page-shop:not(.page-kso) #shopProductsGrid > .sp-card::after{
+body.page-shop:not(.page-kso) :is(#shopProductsGrid, .shop-favorites-sheet .shop-products-grid) > .sp-card::after{
   content:"";
   position:absolute;
   inset:0;

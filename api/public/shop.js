@@ -6560,6 +6560,8 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         : (Array.isArray(raw.ingredients) ? raw.ingredients : []);
       out.push({
         product_id: productId,
+        block_id: toPositiveIntOrNull(raw.block_id),
+        option_items: normalizeFavoriteOptionItems(raw.option_items),
         product_name: str(raw.product_name || raw.name || '').trim(),
         product_photo: str(raw.product_photo || raw.photo || '').trim(),
         variant_label: str(raw.variant_label || variantSource?.label || variantSource?.value || '').trim(),
@@ -6714,6 +6716,24 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     };
   }
 
+  function favoriteSignatureOptions(item) {
+    return (Array.isArray(item.option_items) ? item.option_items : [])
+      .map((opt) => ({
+        id: toPositiveIntOrNull(opt.id),
+        qty: Math.max(1, Number(opt.qty ?? opt.quantity ?? 1)),
+        target_product_id: toPositiveIntOrNull(opt.target_product_id || opt.product_id),
+        variant_group_id: toPositiveIntOrNull(opt.variant_group_id),
+        variant_value_index: toNonNegativeIntOrNull(opt.variant_value_index),
+      }))
+      .filter((opt) => opt.id)
+      .sort((a, b) => (
+        a.id - b.id ||
+        Number(a.target_product_id || 0) - Number(b.target_product_id || 0) ||
+        Number(a.variant_group_id || 0) - Number(b.variant_group_id || 0) ||
+        Number(a.variant_value_index || 0) - Number(b.variant_value_index || 0)
+      ));
+  }
+
   function buildFavoriteSignaturePayload(item) {
     if (!item || typeof item !== 'object') return null;
     if (str(item.type).toLowerCase() === 'combo') {
@@ -6731,6 +6751,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
           product_id: toPositiveIntOrNull(sel.product_id),
           variant_group_id: toPositiveIntOrNull(sel.variant_group_id),
           variant_value_index: toNonNegativeIntOrNull(sel.variant_value_index),
+          ...(sel.option_items?.length ? { options: favoriteSignatureOptions(sel) } : {}),
           ingredients,
         };
       });
@@ -6743,21 +6764,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
 
     const productId = toPositiveIntOrNull(item.product_id);
     if (!productId) return null;
-    const options = (Array.isArray(item.option_items) ? item.option_items : [])
-      .map((opt) => ({
-        id: toPositiveIntOrNull(opt.id),
-        qty: Math.max(1, Number(opt.qty ?? opt.quantity ?? 1)),
-        target_product_id: toPositiveIntOrNull(opt.target_product_id || opt.product_id),
-        variant_group_id: toPositiveIntOrNull(opt.variant_group_id),
-        variant_value_index: toNonNegativeIntOrNull(opt.variant_value_index),
-      }))
-      .filter((opt) => opt.id)
-      .sort((a, b) => (
-        a.id - b.id ||
-        Number(a.target_product_id || 0) - Number(b.target_product_id || 0) ||
-        Number(a.variant_group_id || 0) - Number(b.variant_group_id || 0) ||
-        Number(a.variant_value_index || 0) - Number(b.variant_value_index || 0)
-      ));
+    const options = favoriteSignatureOptions(item);
 
     const ingredients = (Array.isArray(item.ingredients) ? item.ingredients : [])
       .map((ing) => ({

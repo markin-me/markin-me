@@ -628,7 +628,13 @@ optionGroups.forEach((group) => {
   let ingredientsWrapRef = null;
   let refreshVariantAvailabilityUi = () => {};
   
+  function refreshFavoriteSelection(){
+    const button=favoriteButton || container.closest('#appModal')?.querySelector('#shopSheetFavBtn');
+    button?.refreshFavorite?.();
+  }
+
   const onIngredientChange = () => {
+    refreshFavoriteSelection();
     updateActionText();
     refreshQtyPlusStockGate();
     refreshVariantAvailabilityUi();
@@ -1193,12 +1199,14 @@ optionGroups.forEach((group) => {
       onBack,
       mode: editMode ? "edit" : "add",
       onSelectionChange: () => {
+        refreshFavoriteSelection();
         updateActionText();
         refreshQtyPlusStockGate();
         refreshVariantAvailabilityUi();
       },
       onIngredientChange,
       onVariantChange: () => {
+        refreshFavoriteSelection();
         updateActionText();
         refreshQtyPlusStockGate();
         refreshVariantAvailabilityUi();
@@ -1379,7 +1387,7 @@ optionGroups.forEach((group) => {
     return raw;
   }
 
-  function buildCurrentProductFavoriteSnapshot() {
+  function buildCurrentProductFavoriteSnapshot(selectionOnly = false) {
     const selectedItems = runtime.collectSelectedOptionItems(optionGroups, selectionState);
     const ingredientQuantities = buildCurrentIngredientQuantities();
     const optionItemIds = selectedItems
@@ -1403,6 +1411,11 @@ optionGroups.forEach((group) => {
       selectedVariantGroupId > 0 &&
       Number.isFinite(selectedVariantIndex) &&
       selectedVariantIndex >= 0;
+    if (selectionOnly) return {
+      product_id: Number(product.id), option_items: selectedItems, ingredients: ingredientQuantities,
+      variant_group_id: hasVariantSelection ? selectedVariantGroupId : null,
+      variant_value_index: hasVariantSelection ? selectedVariantIndex : null,
+    };
     const variantGroupTitle = runtime.str(variants?.[0]?.title || variants?.[0]?.title_label || "").trim();
     const variantUnit = runtime.str(
       variants?.[0]?.unit_short_title ||
@@ -1497,7 +1510,7 @@ optionGroups.forEach((group) => {
     delete favoriteButton.dataset.favoriteId;
     runtime.bindFavoriteButtonsForCartRow(
       [favoriteButton],
-      () => buildCurrentProductFavoriteSnapshot()
+      buildCurrentProductFavoriteSnapshot
     );
   }
 
@@ -1534,7 +1547,7 @@ optionGroups.forEach((group) => {
     };
 
     headerTitle?.classList.remove('hidden');
-    if (immersiveShell.id === 'appModal') {
+    if (immersiveShell.id === 'appModal' && !container.classList.contains('from-favorites')) {
       const closeButton = header?.querySelector('#shopSheetBackBtn');
       if (closeButton) {
         closeButton.innerHTML = '<i class="fas fa-xmark" aria-hidden="true"></i>';

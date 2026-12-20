@@ -2647,6 +2647,7 @@ async function mountProductDetails(options = {}) {
       const content = document.createElement('div');
       content.className = 'shop-product-immersive-content';
       window.AppModal.open({
+        subpage:!!onBack?.fromFavorites, returnOnDismiss:!!onBack?.fromFavorites,
         title: presentationContent ? presentationTitle : p.name, content, presentationClass: 'shop-product-immersive', showCancel: false, showSave: false,
         // Keep the plan's bound navigation alive while AppModal clears its body.
         onSuspend: ()=>content.remove(),
@@ -2660,7 +2661,7 @@ async function mountProductDetails(options = {}) {
           modal.classList.remove('shop-product-immersive','marketing-banner-presentation');
           setSheetHeaderMode('');
           if (openProductCtx?.container === content) openProductCtx = null;
-          if (hasCustomOnBack) onBack();
+          if (hasCustomOnBack && !onBack.fromFavorites) onBack();
           else returnToCart?.();
         },
       });
@@ -2678,6 +2679,7 @@ async function mountProductDetails(options = {}) {
         content.__shopProductPresentationCleanup = () => { cleanupCollection?.(); presentationContent.dispose?.(); modal.style.removeProperty('--product-header-progress'); };
         return;
       }
+      if(onBack?.fromFavorites)content.classList.add('from-favorites');
       const current = () => loadSeq === standaloneComboLoadSeq && content.isConnected && window.AppModal.isOpen();
       try {
         await mountProductDetails({ container: content, product: p, productId: p.id,
@@ -2833,6 +2835,7 @@ async function mountProductDetails(options = {}) {
       comboModalContent.textContent = '\u0417\u0430\u0433\u0440\u0443\u0437\u043a\u0430\u2026';
       openProductCtx = { comboId: safeComboId, type: 'combo', container: comboModalContent };
       window.AppModal.open({
+        subpage:!!onBack?.fromFavorites, returnOnDismiss:!!onBack?.fromFavorites,
         title: '', content: comboModalContent, presentationClass: 'shop-product-immersive',
         showCancel: false, showSave: false, closeOnBackdrop: true, closeOnEsc: true,
         onClose: () => {
@@ -2841,7 +2844,7 @@ async function mountProductDetails(options = {}) {
           document.getElementById('appModal')?.classList.remove('shop-product-immersive');
           setSheetHeaderMode('');
           if (openProductCtx?.container === comboModalContent) openProductCtx = null;
-          if (hasCustomOnBack) onBack();
+          if (hasCustomOnBack && !onBack.fromFavorites) onBack();
           else returnToCart?.();
         },
       });
@@ -3473,161 +3476,37 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
   const wrap = document.createElement("div");
   wrap.className = "shop-sheet-content shop-favorites-sheet";
 
-  const chipsWrap = document.createElement("div");
-  chipsWrap.className = "shop-cat-chips-wrap shop-favorites-chips-wrap hidden";
-  const chips = document.createElement("div");
-  chips.className = "shop-cat-chips shop-favorites-chips";
-  chipsWrap.appendChild(chips);
-  wrap.appendChild(chipsWrap);
-
-  const headerChipsWrap = document.createElement("div");
-  headerChipsWrap.className = "shop-cat-chips-wrap shop-favorites-header-chips-wrap hidden";
-  const headerChips = document.createElement("div");
-  headerChips.className = "shop-cat-chips shop-favorites-chips";
-  headerChipsWrap.appendChild(headerChips);
-
   const list = document.createElement("div");
   list.className = "shop-favorites-list";
   wrap.appendChild(list);
 
   let renderSeq = 0;
   let lastFavoritesRenderSignature = "";
-  let currentSwipedContainer = null;
-  let favoritesPageHeader = null;
-  let favoritesPageChipsHost = null;
-  let favoritesPageScrollEl = null;
-  const favoritesUseSwipe = window.matchMedia("(max-width: 1100px)").matches;
-
-  function closeCurrentSwiped(animate = true, exceptContainer = null) {
-    if (!currentSwipedContainer || currentSwipedContainer === exceptContainer) return;
-    const closeFn = currentSwipedContainer.__favoriteSwipeClose;
-    if (typeof closeFn === "function") {
-      closeFn(animate);
-      return;
+  function syncFavoriteEntries() {
+    const saved = new Set(window.shopFavoritesApi.getCached().map(row=>Number(row.id)));
+    for(const card of list.querySelectorAll('[data-favorite-entry]')){
+      if(!saved.has(Number(card.dataset.favoriteEntry)))removeEntry(card);
+      else {
+        saved.delete(Number(card.dataset.favoriteEntry));
+        card.syncFavoriteQty?.();
+      }
     }
-    currentSwipedContainer = null;
+    if(saved.size) void renderFavorites();
   }
 
-  const handleOutsidePointerDown = (event) => {
-    if (!currentSwipedContainer) return;
-    if (currentSwipedContainer.contains(event.target)) return;
-    closeCurrentSwiped(true);
-  };
-  if (favoritesUseSwipe) {
-    document.addEventListener("pointerdown", handleOutsidePointerDown, true);
-  }
-
-  function ensureFavoritesHeaderChipsMounted() {
-    if (!isMobileSheet) return null;
-    const header = favoritesPageHeader || document.querySelector(".app-modal-header");
-    if (!header) return null;
-    const mountHost = favoritesPageChipsHost || header;
-    if (headerChipsWrap.parentElement !== mountHost) {
-      mountHost.appendChild(headerChipsWrap);
+  function removeEntry(card) {
+    const grid=card.parentElement;
+    if(!grid)return;
+    card.remove();
+    lastFavoritesRenderSignature = "";
+    if(!grid.childElementCount){
+      grid.previousElementSibling?.remove();
+      grid.remove();
     }
-    return header;
-  }
-
-  function setFavoritesHeaderExpanded(active) {
-    const header = ensureFavoritesHeaderChipsMounted() || document.querySelector(".app-modal-header");
-    if (!header) return;
-    header.classList.toggle("has-favorites-category-chips", !!active);
-    if (favoritesPageChipsHost) favoritesPageChipsHost.classList.toggle("hidden", !active);
-    headerChipsWrap.classList.toggle("hidden", !active);
-  }
-
-  function hideCategoryChips() {
-    chips.innerHTML = "";
-    headerChips.innerHTML = "";
-    chipsWrap.classList.add("hidden");
-    setFavoritesHeaderExpanded(false);
-  }
-
-  function setActiveCategoryChip(categoryId) {
-    const id = Number(categoryId || 0);
-    if (!Number.isFinite(id) || id <= 0) return;
-    const all = [chips, headerChips].flatMap((root) => Array.from(root.querySelectorAll(".shop-cat-chip")));
-    all.forEach((btn) => {
-      const btnId = Number(btn.getAttribute("data-cat-id"));
-      btn.classList.toggle("is-active", btnId === id);
-    });
-    const active = (isMobileSheet ? headerChips : chips).querySelector(`.shop-cat-chip[data-cat-id="${id}"]`)
-      || chips.querySelector(`.shop-cat-chip[data-cat-id="${id}"]`)
-      || headerChips.querySelector(`.shop-cat-chip[data-cat-id="${id}"]`);
-    if (!active) return;
-    const target = Math.max(0, active.offsetLeft - 12);
-    const scroller = active.parentElement;
-    if (scroller && typeof scroller.scrollTo === "function") {
-      scroller.scrollTo({
-        left: target,
-        behavior: document.body?.classList.contains("page-kso") ? "auto" : "smooth",
-      });
-    } else {
-      if (scroller) scroller.scrollLeft = target;
-    }
-  }
-
-  function scrollToCategorySection(categoryId) {
-    const id = Number(categoryId || 0);
-    if (!Number.isFinite(id) || id <= 0) return;
-    const header = list.querySelector(`.shop-category-header[data-cat-id="${id}"]`);
-    if (!header) return;
-    const scrollRoot = favoritesPageScrollEl || wrap;
-    const wrapRect = scrollRoot.getBoundingClientRect();
-    const headerRect = header.getBoundingClientRect();
-    const delta = headerRect.top - wrapRect.top;
-    const offset = isMobileSheet ? 8 : (chipsWrap.offsetHeight || 0) + 8;
-    const nextTop = scrollRoot.scrollTop + delta - offset;
-    scrollRoot.scrollTo({
-      top: Math.max(0, nextTop),
-      behavior: document.body?.classList.contains("page-kso") ? "auto" : "smooth",
-    });
-  }
-
-  function renderFavoriteCategoryChipButtons(targetEl, sections) {
-    targetEl.innerHTML = "";
-    const safeSections = Array.isArray(sections) ? sections : [];
-    const navSections = safeSections.filter((section) => Number.isFinite(Number(section?.id)));
-    if (!navSections.length) {
-      return false;
-    }
-
-    navSections.forEach((section, idx) => {
-      const sectionId = Number(section.id);
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "shop-cat-chip";
-      btn.setAttribute("data-cat-id", String(sectionId));
-      btn.textContent = str(section.title || "Категория");
-      if (idx === 0) btn.classList.add("is-active");
-      btn.addEventListener("click", () => {
-        setActiveCategoryChip(sectionId);
-        scrollToCategorySection(sectionId);
-      });
-      targetEl.appendChild(btn);
-    });
-
-    return true;
-  }
-
-  function renderFavoriteCategoryChips(sections) {
-    const hasDesktopChips = renderFavoriteCategoryChipButtons(chips, sections);
-    if (isMobileSheet) {
-      ensureFavoritesHeaderChipsMounted();
-      const hasHeaderChips = renderFavoriteCategoryChipButtons(headerChips, sections);
-      chipsWrap.classList.add("hidden");
-      setFavoritesHeaderExpanded(hasHeaderChips);
-      return;
-    }
-    if (!hasDesktopChips) {
-      chipsWrap.classList.add("hidden");
-      return;
-    }
-    chipsWrap.classList.remove("hidden");
+    if(!list.childElementCount)renderMessage('В избранном пока ничего нет.');
   }
 
   function renderMessage(text) {
-    hideCategoryChips();
     list.innerHTML = "";
     const note = document.createElement("div");
     note.className = "muted shop-favorites-empty";
@@ -3636,7 +3515,6 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
   }
 
   function renderAuthRequired() {
-    hideCategoryChips();
     list.innerHTML = "";
     const box = document.createElement("div");
     box.className = "shop-favorites-auth";
@@ -3658,37 +3536,6 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     });
     box.appendChild(authBtn);
     list.appendChild(box);
-  }
-
-  function buildFallbackItemRow(item) {
-    const row = document.createElement("div");
-    row.className = "cart-row";
-
-    const img = document.createElement("img");
-    img.className = "cart-thumb";
-    const photos = Array.isArray(item?.photos) ? item.photos.filter(Boolean) : [];
-    img.src = photos[0] || "/static/img/placeholder.png";
-    img.alt = "";
-    row.appendChild(img);
-
-    const mid = document.createElement("div");
-    mid.className = "cart-mid";
-    const title = document.createElement("div");
-    title.className = "cart-title";
-    title.textContent = str(item?.name || item?.combo_title || "Товар");
-    mid.appendChild(title);
-    row.appendChild(mid);
-
-    const right = document.createElement("div");
-    right.className = "cart-right";
-    const price = document.createElement("div");
-    price.className = "cart-price";
-    const lineTotalRaw = Number(item?.line_total);
-    const lineTotal = Number.isFinite(lineTotalRaw) ? lineTotalRaw : Number(item?.price || 0);
-    price.textContent = money(lineTotal);
-    right.appendChild(price);
-    row.appendChild(right);
-    return row;
   }
 
   function collectFavoriteSnapshotProductIds(snapshot) {
@@ -3831,84 +3678,6 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     return map;
   }
 
-  function applyFavoriteUnavailableView(cardEl, purchaseRestricted = false) {
-    if (!cardEl) return;
-    cardEl.classList.add("is-unavailable");
-    const row = cardEl.querySelector(".cart-row");
-    if (row) row.classList.add("is-unavailable");
-
-    const oldPriceEls = cardEl.querySelectorAll(".cart-old");
-    oldPriceEls.forEach((el) => {
-      el.classList.add("hidden");
-      el.textContent = "";
-    });
-
-    const discountBadgeEls = cardEl.querySelectorAll(".cart-discount-badge");
-    discountBadgeEls.forEach((el) => {
-      el.classList.add("hidden");
-      el.textContent = "";
-    });
-
-    const priceEl = cardEl.querySelector(".cart-price");
-    if (priceEl) {
-      priceEl.textContent = purchaseRestricted ? "Недоступно для покупки" : "Нет в наличии";
-      priceEl.classList.add("is-unavailable-label");
-    }
-  }
-
-  function applyFavoriteComboThumbGrid(itemsWrap, snapshot) {
-    if (!itemsWrap || !snapshot || typeof snapshot !== "object") return;
-    if (str(snapshot.type || "").toLowerCase() !== "combo") return;
-    const row = itemsWrap.querySelector(".cart-row--combo");
-    if (!row) return;
-
-    const grid = document.createElement("div");
-    grid.className = "cart-combo-thumb";
-
-    const photos = (Array.isArray(snapshot.selections) ? snapshot.selections : [])
-      .slice(0, 4)
-      .map((sel) => str(sel?.product_photo || "").trim());
-    const comboGridOrder = [0, 2, 3, 1];
-
-    for (let i = 0; i < 4; i += 1) {
-      const cell = document.createElement("div");
-      const photo = photos[comboGridOrder[i]] || "";
-      cell.className = "cart-combo-thumb__cell" + (photo ? "" : " cart-combo-thumb__cell--empty");
-      if (photo) {
-        const img = createOptimizedImage(photo, { type: "cart-thumb", className: "cart-thumb", alt: "" });
-        cell.appendChild(img);
-      }
-      grid.appendChild(cell);
-    }
-
-    const oldThumb = row.querySelector(".cart-thumb, .cart-combo-thumb");
-    if (oldThumb) {
-      oldThumb.replaceWith(grid);
-    } else {
-      row.insertAdjacentElement("afterbegin", grid);
-    }
-  }
-
-  async function isFavoriteSnapshotAvailableNow(snapshot) {
-    const productIds = collectFavoriteSnapshotProductIds(snapshot);
-    if (!productIds.length) return true;
-
-    for (const rawId of productIds) {
-      const pid = Number(rawId);
-      if (!Number.isFinite(pid) || pid <= 0) return false;
-      try {
-        await ensureProduct(pid);
-      } catch (e) {
-        console.warn("Failed to load favorite product availability:", pid, e);
-        return false;
-      }
-      const product = state.productCache.get(pid);
-      if (!product || !isProductAvailable(product)) return false;
-    }
-
-    return true;
-  }
-
   async function addFavoriteSnapshotToCart(snapshot) {
     const hydrated = await hydrateFavoriteSnapshotVariantMeta(snapshot, { strictVariant: true });
     if (hydrated?.unresolvedVariant) {
@@ -3918,294 +3687,9 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     return addRepeatSnapshotToCartLocal(hydrated?.snapshot || snapshot);
   }
 
-  function initFavoriteSwipeRow(container, content, { onRemove, onAddToCart, allowAdd = true } = {}) {
-    if (!container || !content) return;
-
-    let startX = 0;
-    let startY = 0;
-    let startTranslateX = 0;
-    let translateX = 0;
-    let isTracking = false;
-    let isHorizontal = null;
-    let moved = false;
-    let busy = false;
-    let suppressClick = false;
-    let isTouchMode = false;
-
-    const canAdd = Boolean(allowAdd && typeof onAddToCart === "function");
-    if (!canAdd) {
-      container.classList.add("is-add-disabled");
-    }
-
-    const startThreshold = 8;
-    const swipeLimitRatio = 0.82;
-    const actionThresholdRatio = 0.5;
-    const settleThresholdRatio = 0.45;
-    const fallbackRevealWidth = 68;
-
-    const rowWidth = () => Math.max(1, container.offsetWidth || 300);
-    const revealWidth = () => {
-      try {
-        const raw = getComputedStyle(container).getPropertyValue("--favorite-swipe-reveal");
-        const parsed = Number.parseFloat(raw);
-        if (Number.isFinite(parsed) && parsed > 0) return parsed;
-      } catch {}
-      return fallbackRevealWidth;
-    };
-    const actionThreshold = () => rowWidth() * actionThresholdRatio;
-    const settleThreshold = () => revealWidth() * settleThresholdRatio;
-    const maxOffset = () => Math.max(revealWidth() + 16, rowWidth() * swipeLimitRatio);
-
-    function clearSwipeState() {
-      container.classList.remove("is-swipe-right", "is-swipe-left", "is-armed-add", "is-armed-remove");
-      container.style.removeProperty("--favorite-swipe-progress");
-    }
-
-    function setOpenState(mode) {
-      container.classList.toggle("is-open-add", mode === "add");
-      container.classList.toggle("is-open-remove", mode === "remove");
-    }
-
-    function isOpen() {
-      return container.classList.contains("is-open-add") || container.classList.contains("is-open-remove");
-    }
-
-    function setTranslate(x) {
-      translateX = x;
-      content.style.transform = `translateX(${x}px)`;
-      const absX = Math.abs(x);
-      const threshold = actionThreshold();
-      container.classList.toggle("is-swipe-right", canAdd && x > 0.5);
-      container.classList.toggle("is-swipe-left", x < -0.5);
-      container.classList.toggle("is-armed-add", canAdd && x >= threshold);
-      container.classList.toggle("is-armed-remove", x <= -threshold);
-      container.style.setProperty("--favorite-swipe-progress", String(Math.min(1, absX / Math.max(threshold, 1))));
-    }
-
-    function closeRow(animate = true) {
-      if (animate) {
-        content.style.transition = "transform 0.22s ease";
-      } else {
-        content.style.transition = "";
-      }
-      setTranslate(0);
-      clearSwipeState();
-      setOpenState(null);
-
-      if (currentSwipedContainer === container) {
-        currentSwipedContainer = null;
-      }
-      suppressClick = false;
-
-      if (animate) {
-        setTimeout(() => {
-          if (!content.isConnected) return;
-          content.style.transition = "";
-        }, 240);
-      }
-    }
-
-    function openRow(mode) {
-      if (mode !== "add" && mode !== "remove") {
-        closeRow(true);
-        return;
-      }
-      if (mode === "add" && !canAdd) {
-        closeRow(true);
-        return;
-      }
-      closeCurrentSwiped(true, container);
-      const targetX = mode === "add" ? revealWidth() : -revealWidth();
-      content.style.transition = "transform 0.22s ease";
-      setTranslate(targetX);
-      clearSwipeState();
-      setOpenState(mode);
-      currentSwipedContainer = container;
-      setTimeout(() => {
-        if (!content.isConnected) return;
-        content.style.transition = "";
-      }, 240);
-    }
-
-    container.__favoriteSwipeClose = closeRow;
-
-    function beginTrack(clientX, clientY, touchMode) {
-      if (busy) return false;
-      closeCurrentSwiped(true, container);
-      isTracking = true;
-      isHorizontal = null;
-      moved = false;
-      isTouchMode = !!touchMode;
-      startX = clientX;
-      startY = clientY;
-      startTranslateX = translateX;
-      content.style.transition = "";
-      return true;
-    }
-
-    function handleMove(clientX, clientY, event) {
-      if (!isTracking || busy) return;
-      const deltaX = clientX - startX;
-      const deltaY = clientY - startY;
-
-      if (isHorizontal === null && (Math.abs(deltaX) > startThreshold || Math.abs(deltaY) > startThreshold)) {
-        isHorizontal = Math.abs(deltaX) > Math.abs(deltaY);
-      }
-
-      if (isHorizontal === false) return;
-      if (isHorizontal !== true) return;
-
-      if (!moved) {
-        clearSwipeState();
-        setOpenState(null);
-      }
-      moved = true;
-      suppressClick = true;
-      if (event && event.cancelable) {
-        event.preventDefault();
-      }
-
-      const limit = maxOffset();
-      let nextX = startTranslateX + deltaX;
-      if (!canAdd && nextX > 0) nextX = 0;
-      nextX = Math.max(-limit, Math.min(limit, nextX));
-      setTranslate(nextX);
-    }
-
-    async function runAction(direction) {
-      if (busy) return;
-      busy = true;
-      container.classList.add("is-action-busy");
-
-      const width = rowWidth();
-      const reveal = revealWidth();
-      const actionTravel = Math.min(width * 0.62, Math.max(reveal * 1.2, reveal + 18));
-      content.style.transition = "transform 0.18s ease-out";
-      setTranslate(direction === "remove" ? -actionTravel : actionTravel);
-
-      let ok = false;
-      try {
-        if (direction === "remove") {
-          ok = (await (typeof onRemove === "function" ? onRemove() : false)) === true;
-        } else {
-          if (!canAdd) {
-            ok = false;
-          } else {
-          ok = (await (typeof onAddToCart === "function" ? onAddToCart() : false)) === true;
-          }
-        }
-      } catch (e) {
-        console.warn("Favorite swipe action failed:", e);
-        ok = false;
-      } finally {
-        busy = false;
-        container.classList.remove("is-action-busy");
-      }
-
-      if (!content.isConnected) return;
-
-      if (!ok || direction !== "remove") {
-        closeRow(true);
-      }
-    }
-
-    async function finishTrack() {
-      if (!isTracking || busy) return;
-      isTracking = false;
-      if (!moved) return;
-
-      const threshold = actionThreshold();
-      const snapThreshold = settleThreshold();
-      const x = translateX;
-
-      if (canAdd && x >= threshold) {
-        if (navigator.vibrate) navigator.vibrate(10);
-        await runAction("add");
-      } else if (x <= -threshold) {
-        if (navigator.vibrate) navigator.vibrate(20);
-        await runAction("remove");
-      } else if (canAdd && x >= snapThreshold) {
-        openRow("add");
-      } else if (x <= -snapThreshold) {
-        openRow("remove");
-      } else {
-        closeRow(true);
-      }
-    }
-
-    content.addEventListener(
-      "click",
-      (event) => {
-        if (isOpen()) {
-          suppressClick = false;
-          event.preventDefault();
-          event.stopPropagation();
-          closeRow(true);
-          return;
-        }
-        if (!suppressClick) return;
-        suppressClick = false;
-        event.preventDefault();
-        event.stopPropagation();
-      },
-      true
-    );
-
-    content.addEventListener("touchstart", (event) => {
-      if (!event.touches || event.touches.length !== 1) return;
-      const touch = event.touches[0];
-      beginTrack(touch.clientX, touch.clientY, true);
-    }, { passive: true });
-
-    content.addEventListener("touchmove", (event) => {
-      if (!event.touches || event.touches.length !== 1) return;
-      const touch = event.touches[0];
-      handleMove(touch.clientX, touch.clientY, event);
-    }, { passive: false });
-
-    content.addEventListener("touchend", async () => {
-      await finishTrack();
-      isHorizontal = null;
-      moved = false;
-      isTouchMode = false;
-      startTranslateX = translateX;
-    }, { passive: true });
-
-    content.addEventListener("touchcancel", () => {
-      isTracking = false;
-      isHorizontal = null;
-      moved = false;
-      isTouchMode = false;
-      startTranslateX = translateX;
-      closeRow(true);
-    }, { passive: true });
-
-    content.addEventListener("mousedown", (event) => {
-      if (isTouchMode) return;
-      if (event.button !== 0) return;
-      beginTrack(event.clientX, event.clientY, false);
-      const onMouseMove = (moveEvent) => {
-        if (!isTracking || isTouchMode) return;
-        handleMove(moveEvent.clientX, moveEvent.clientY, moveEvent);
-      };
-      const onMouseUp = async () => {
-        window.removeEventListener("mousemove", onMouseMove);
-        window.removeEventListener("mouseup", onMouseUp);
-        if (!isTracking || isTouchMode) return;
-        await finishTrack();
-        isHorizontal = null;
-        moved = false;
-        startTranslateX = translateX;
-      };
-      window.addEventListener("mousemove", onMouseMove);
-      window.addEventListener("mouseup", onMouseUp);
-    });
-  }
-
   async function renderFavorites({ forceReload = false } = {}) {
     const currentSeq = ++renderSeq;
-    currentSwipedContainer = null;
-    renderMessage("Загрузка…");
+    if(!list.childElementCount)renderMessage("Загрузка…");
 
     if (!getCustomerToken()) {
       if (currentSeq !== renderSeq) return;
@@ -4256,8 +3740,9 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       if (currentSeq !== renderSeq) return;
       rows = hydratedRows;
 
-      list.innerHTML = "";
-      const repeatItems = [];
+      const existing = new Map(Array.from(list.querySelectorAll("[data-favorite-entry]"),card=>[Number(card.dataset.favoriteEntry),card]));
+      const fragment = document.createDocumentFragment();
+      const combos = new Map(Array.from(state.combosByCategory.values()).flat().filter(Boolean).map(combo=>[Number(combo.id),combo]));
       const catalogCategories = getFavoritesCatalogCategories();
       const categoriesById = new Map(
         catalogCategories
@@ -4313,192 +3798,82 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
         return;
       }
 
-      renderFavoriteCategoryChips(sections);
-
-      const reopenFavorites = () => {
-        if (isMobilePage) return;
-        void openFavoritesSheet({
-          force: false,
-          forceOpen: true,
-          sourceScreen: favoritesSourceScreen,
-          returnToProfile,
-        });
-      };
-
-      const renderFavoriteEntry = ({ fav, snapshot, rowIndex }) => {
-        const favoriteId = Number(fav?.id || 0);
-        const purchaseRestricted = fav?.standalone_purchase_disabled === true || isSnapshotCustomerRestricted(snapshot, 'standalone_purchase_disabled');
-        const isAvailable = !purchaseRestricted && availabilityByIndex.get(rowIndex) !== false;
-        const isUnavailable = !isAvailable;
-
-        const swipeContainer = document.createElement("div");
-        swipeContainer.className = "shop-favorite-swipe-container";
-        swipeContainer.classList.toggle("is-unavailable", isUnavailable);
-
-        let addAction = null;
-        let removeAction = null;
-        if (favoritesUseSwipe) {
-          addAction = document.createElement("button");
-          addAction.type = "button";
-          addAction.className = "shop-favorite-swipe-action shop-favorite-swipe-action--add";
-          addAction.setAttribute("aria-label", purchaseRestricted ? "Недоступно для покупки" : isUnavailable ? "Нет в наличии" : "Добавить в корзину");
-          addAction.disabled = isUnavailable;
-          addAction.setAttribute("aria-disabled", isUnavailable ? "true" : "false");
-          addAction.innerHTML = '<i class="fas fa-shopping-cart"></i>';
-          swipeContainer.appendChild(addAction);
-
-          removeAction = document.createElement("button");
-          removeAction.type = "button";
-          removeAction.className = "shop-favorite-swipe-action shop-favorite-swipe-action--remove";
-          removeAction.setAttribute("aria-label", "Удалить из избранного");
-          removeAction.innerHTML = '<i class="fas fa-trash"></i>';
-          swipeContainer.appendChild(removeAction);
-        }
-
-        const content = document.createElement("div");
-        content.className = "shop-favorite-swipe-content";
-
-        const card = document.createElement("div");
-        card.className = "shop-profile-card shop-favorites-card";
-
-        const itemsWrap = document.createElement("div");
-        itemsWrap.className = "shop-cart-items";
-        let rowHtml = "";
-        if (typeof window.formatOrderItem === "function") {
-          try {
-            rowHtml = String(window.formatOrderItem(snapshot) || "");
-          } catch (e) {
-            console.warn("Failed to format favorite item:", e);
-          }
-        }
-        if (rowHtml) {
-          itemsWrap.innerHTML = rowHtml;
-        } else {
-          itemsWrap.appendChild(buildFallbackItemRow(snapshot));
-        }
-        applyFavoriteComboThumbGrid(itemsWrap, snapshot);
-        enhanceFavoritePriceDisplay(itemsWrap, snapshot);
-        card.appendChild(itemsWrap);
-        if (isUnavailable) {
-          applyFavoriteUnavailableView(card, purchaseRestricted);
-        }
-        card.style.cursor = "pointer";
-        card.setAttribute("role", "button");
-        card.setAttribute("tabindex", "0");
-        const openFavoriteDetails = () => {
-          void openOrderItemForRepeat(snapshot, { onBack: reopenFavorites }).catch((error) => {
-            console.warn("Failed to open favorite details:", error);
-          });
-        };
-        card.addEventListener("click", (event) => {
-          if (event.target && event.target.closest("button, a, input, select, textarea, label")) return;
-          openFavoriteDetails();
-        });
-        card.addEventListener("keydown", (event) => {
-          if (event.key !== "Enter" && event.key !== " ") return;
-          event.preventDefault();
-          openFavoriteDetails();
-        });
-
-        content.appendChild(card);
-        swipeContainer.appendChild(content);
-        list.appendChild(swipeContainer);
-        repeatItems.push(snapshot);
-
-        const removeFavorite = async () => {
-          if (!Number.isFinite(favoriteId) || favoriteId <= 0) return false;
-          try {
-            await window.shopFavoritesApi.remove(favoriteId);
-            showToast("Удалено из избранного");
-            await renderFavorites({ forceReload: false });
-            return true;
-          } catch (e) {
-            console.warn("Failed to remove favorite:", e);
-            if (Number(e?.httpStatus) === 401) {
-              renderAuthRequired();
-              return false;
-            }
-            showToast("Не удалось удалить из избранного");
-            return false;
+      const renderFavoriteEntry = ({fav,snapshot,rowIndex},grid) => {
+        const previous=existing.get(Number(fav.id));
+        if(previous){grid.append(previous);return;}
+        const unit=buildSingleQtyRepeatSnapshot(snapshot);
+        const productId=Number(snapshot.product_id || fav.product_id);
+        const comboId=Number(snapshot.combo_id || fav.combo_id);
+        const product=state.productCache.get(productId);
+        const restricted=fav.standalone_purchase_disabled || isSnapshotCustomerRestricted(snapshot,'standalone_purchase_disabled');
+        const available=!restricted && availabilityByIndex.get(rowIndex)!==false;
+        const open=async()=>{
+          if(!available){showToast(restricted?'Недоступно для покупки':'Нет в наличии');return;}
+          try{
+            await openOrderItemForRepeat(unit,{onBack:resumeFavorites});
+          }catch(error){
+            console.error('Failed to open favorite',error);
+            showToast('Не удалось открыть карточку');
           }
         };
-
-        const addToCart = async () => {
-          if (isUnavailable) {
-            showToast(purchaseRestricted ? "Недоступно для покупки" : "Нет в наличии");
-            return false;
+        let card;
+        if(comboId>0){
+          const combo=combos.get(comboId);
+          card=createCatalogComboCard({
+            ...combo,id:comboId,title:combo?.title || snapshot.name || fav.title,
+            grid_photos:combo?.grid_photos || snapshot.photos,
+            min_price:combo?.min_price ?? unit.price,
+            is_available:available && (combo?.is_available ?? true)
+          },{onOpen:open});
+        }else{
+          const draft=[];
+          if(available)applyRepeatSnapshotToDraftCart(unit,draft);
+          const key=draft[0]?.key;
+          const item={...product,id:productId,name:product?.name || snapshot.name || fav.title,
+            photos:product?.photos || snapshot.photos,required_options_unavailable:false};
+          if(key){
+            const price=getCatalogProductCartAggregate(item,key,draft);
+            if(price.qty){
+              item.display_price=price.total;
+              item.catalog_original_price=price.oldTotal || price.total;
+              if(item.discounted_price!=null)item.discounted_price=price.total;
+              item.original_price=price.oldTotal || price.total;
+            }
           }
-          return await addFavoriteSnapshotToCart(snapshot);
+          if(unit.variant_label)item.default_variant={...item.default_variant,variant_label:unit.variant_label};
+          const context={
+            selection:buildRepeatPrefillItem(unit),animateAdd:true,
+            isAvailable:()=>!!key && !!product && isProductAvailable(product) && !product.required_options_unavailable,
+            getQty:()=>Number(key && getCartItemByKey(key)?.qty || 0),
+            getAggregate:()=>key && getCartItemByKey(key) ? getCatalogProductCartAggregate(item,key) : null,
+            onOpen:open,
+            onAdd:()=>addFavoriteSnapshotToCart(unit),
+            onRemove:()=>changeQty(productId,-1,null,key),
+            onError:error=>{console.error('Failed to add favorite',error);showToast('Не удалось добавить в корзину');}
+          };
+          card=createCatalogProductCard(item,context);
+          card.syncFavoriteQty=()=>applyCardState(card,item,context.getQty(),null,context);
+        }
+        card.dataset.favoriteEntry=String(fav.id);
+        const heart=document.createElement('button');
+        heart.type='button';
+        heart.className='shop-favorite-remove';
+        heart.setAttribute('aria-label','Удалить из избранного: '+(snapshot.name || fav.title));
+        heart.innerHTML='<i class="fas fa-heart" aria-hidden="true"></i>';
+        heart.onclick=async event=>{
+          event.stopPropagation();
+          heart.disabled=true;
+          try{
+            await window.shopFavoritesApi.remove(fav.id);
+            removeEntry(card);
+          }catch(error){
+            heart.disabled=false;
+            if(error?.httpStatus===401)renderAuthRequired();
+            else showToast('Не удалось удалить из избранного');
+          }
         };
-
-        if (!favoritesUseSwipe) {
-          const row = itemsWrap.querySelector(".cart-row");
-          if (row) {
-            row.classList.add("cart-row--favorite-desktop-actions");
-
-            const actions = document.createElement("div");
-            actions.className = "shop-favorite-desktop-actions";
-
-            const addDesktopBtn = document.createElement("button");
-            addDesktopBtn.type = "button";
-            addDesktopBtn.className = "shop-favorite-desktop-action";
-            addDesktopBtn.setAttribute("aria-label", purchaseRestricted ? "Недоступно для покупки" : isUnavailable ? "Нет в наличии" : "Добавить в корзину");
-            addDesktopBtn.innerHTML = '<i class="fas fa-shopping-cart"></i>';
-            if (isUnavailable) {
-              addDesktopBtn.disabled = true;
-              addDesktopBtn.setAttribute("aria-disabled", "true");
-            }
-
-            const removeDesktopBtn = document.createElement("button");
-            removeDesktopBtn.type = "button";
-            removeDesktopBtn.className = "shop-favorite-desktop-action";
-            removeDesktopBtn.setAttribute("aria-label", "Удалить из избранного");
-            removeDesktopBtn.innerHTML = '<i class="fas fa-trash"></i>';
-
-            addDesktopBtn.addEventListener("click", async (event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              await addToCart();
-            });
-
-            removeDesktopBtn.addEventListener("click", async (event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              await removeFavorite();
-            });
-
-            actions.appendChild(addDesktopBtn);
-            actions.appendChild(removeDesktopBtn);
-            row.appendChild(actions);
-          }
-          return;
-        }
-
-        if (removeAction) {
-          removeAction.addEventListener("click", async (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            await removeFavorite();
-          });
-        }
-
-        if (addAction) {
-          addAction.addEventListener("click", async (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            await addToCart();
-            const closeFn = swipeContainer.__favoriteSwipeClose;
-            if (typeof closeFn === "function") {
-              closeFn(true);
-            }
-          });
-        }
-
-        initFavoriteSwipeRow(swipeContainer, content, {
-          onRemove: removeFavorite,
-          onAddToCart: addToCart,
-          allowAdd: !isUnavailable,
-        });
+        card.querySelector('.sp-media').append(heart);
+        grid.append(card);
       };
 
       sections.forEach((section) => {
@@ -4512,11 +3887,15 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
           header.setAttribute("data-cat-id", String(sectionId));
           header.setAttribute("data-cat-title", str(section?.title || ""));
         }
-        list.appendChild(header);
-        sectionItems.forEach((entry) => renderFavoriteEntry(entry));
+        fragment.appendChild(header);
+        const grid=document.createElement('div');
+        grid.className='shop-products-grid';
+        sectionItems.forEach(entry=>renderFavoriteEntry(entry,grid));
+        fragment.append(grid);
       });
+      list.replaceChildren(fragment);
 
-      if (!repeatItems.length) {
+      if (!list.childElementCount) {
         lastFavoritesRenderSignature = "";
         renderMessage("В избранном пока ничего нет.");
         return;
@@ -4535,6 +3914,21 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
       }
       renderMessage("Ошибка загрузки избранного");
     }
+  }
+
+  let savedScroll=0;
+  resumeFavorites.fromFavorites=true;
+  function resumeFavorites(){
+    sheetNavigationState.type='favorites';
+    sheetNavigationState.screen='list';
+    if(!isMobilePage && isMobileSheet){
+      setSheetHeaderMode('');
+      setShopModalHeaderShellMode(true);
+      setFavoritesSheetBodyState(true);
+      if(returnToProfile)setProfileModalSubpageHeader();
+      wrap.scrollTop=savedScroll;
+    }
+    syncFavoriteEntries();
   }
 
   if (!isMobileSheet) {
@@ -4607,9 +4001,6 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     }
 
     window.__shopDesktopFavoritesCleanup = () => {
-      closeCurrentSwiped(false);
-      currentSwipedContainer = null;
-      document.removeEventListener("pointerdown", handleOutsidePointerDown, true);
       if (typeof setHeaderFavoritesButtonActive === "function") {
         setHeaderFavoritesButtonActive(false);
       }
@@ -4635,24 +4026,14 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
           <h1>Избранное</h1>
           <div class="shop-favorites-page-header-spacer" aria-hidden="true"></div>
         </header>
-        <div class="shop-favorites-page-chips-host hidden"></div>
         <div class="shop-favorites-page-content"></div>
       `;
       pageParent.appendChild(page);
     }
-    favoritesPageHeader = page.querySelector(".shop-favorites-page-header");
-    favoritesPageChipsHost = page.querySelector(".shop-favorites-page-chips-host");
-    favoritesPageChipsHost.replaceChildren();
-    favoritesPageChipsHost.classList.add("hidden");
-    favoritesPageHeader.classList.remove("has-favorites-category-chips");
     const pageContent = page.querySelector(".shop-favorites-page-content");
-    favoritesPageScrollEl = pageContent;
     pageContent.replaceChildren(wrap);
 
     const closePage = () => {
-      closeCurrentSwiped(false);
-      currentSwipedContainer = null;
-      document.removeEventListener("pointerdown", handleOutsidePointerDown, true);
       document.body.classList.remove("shop-favorites-page-active");
       page.classList.add("hidden");
       if (page._shopFavoritesPopHandler) {
@@ -4697,7 +4078,18 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
     }
     page._shopFavoritesPopHandler = (event) => {
       if (!document.body.classList.contains("shop-favorites-page-active")) return;
-      if (event.state?.shopFavoritesPage === true) return;
+      if(document.body.classList.contains('shop-cart-page-active') && !event.state?.shopFavoritesPage)return;
+      if (event.state?.shopFavoritesPage === true) {
+        if(document.body.classList.contains('shop-cart-page-active') && !event.state.shopDetailsPage){
+          document.getElementById('shopCartPage')?.classList.add('hidden');
+          document.body.classList.remove('shop-cart-page-active');
+          sheetNavigationState.type='favorites';
+          sheetNavigationState.screen='list';
+          syncFavoriteEntries();
+          setActiveNav('fav');
+        }
+        return;
+      }
       event.stopImmediatePropagation();
       closePage();
     };
@@ -4733,11 +4125,14 @@ function openFavoritesSheet({ force = true, forceOpen = false, sourceScreen = ""
   window.AppModal.open({
     title: "Избранное",
     subpage: returnToProfile,
+    onSuspend:()=>{
+      savedScroll=wrap.scrollTop;
+      wrap.remove();
+      setFavoritesSheetBodyState(false);
+    },
+    onResume:resumeFavorites,
     content: wrap,
     onClose: () => {
-      closeCurrentSwiped(false);
-      currentSwipedContainer = null;
-      document.removeEventListener("pointerdown", handleOutsidePointerDown, true);
       setActiveNav(favoritesSourceScreen === "home-site-menu" || favoritesSourceScreen === "home" ? "home" : "menu");
       sheetNavigationState.type = null;
       sheetNavigationState.screen = null;
@@ -17354,7 +16749,7 @@ function createAddressListView(addressWrap) {
   return { addressListView, deliveryToggleWrap, deliveryToggle, toggleDeliveryBtn, togglePickupBtn, addressPageHeader, addressPageBackBtn, addressPageToggleHost, addressFormPageTitle, addressPageHeaderSpacer, addressListTop, addressListTitle, addressNewBtn, addressList, pickupListTop, pickupInlineList, addressListActions, addressListConfirmBtn };
 }
 
-function openCartSheet({ fromProfile = false, subscription = null } = {}) {
+function openCartSheet({ fromProfile = false, fromFavorites = false, subscription = null } = {}) {
   if (!window.AppModal) return;
   if(document.body.classList.contains('page-kso')&&state.cartBonusRedeemEnabled){state.cartBonusRedeemEnabled=false;invalidateCartPricingSnapshotCache();}
   const cartPage = document.getElementById("shopCartPage");
@@ -17689,7 +17084,8 @@ function openCartSheet({ fromProfile = false, subscription = null } = {}) {
     window.AppModal.open({
       title: "Корзина",
       content: openCartSheetCtx.wrapEl,
-      subpage: fromProfile,
+      subpage: fromProfile || fromFavorites,
+      returnOnDismiss: fromFavorites,
       hideFooter: desktopCart,
       onClose: () => {
         invalidateAddressSheetUiState();
@@ -18618,7 +18014,8 @@ function applySheetAddressTitle(backMode = "cart") {
     title: "Корзина",
     content: wrap,
     hideFooter: desktopCart,
-    subpage: fromProfile,
+    subpage: fromProfile || fromFavorites,
+    returnOnDismiss: fromFavorites,
     onClose: () => {
       if (desktopCart) {
         clearBtn.remove();
@@ -23740,7 +23137,7 @@ function renderSheetAddressList() {
   } = {}) {
     const safeProductId = Number(productId || 0);
     const safeGroupId = Number(variantGroupId);
-    const safeValueIndex = Number(variantValueIndex);
+    const safeValueIndex = toFiniteNumberOrNull(variantValueIndex);
     const safeGroupTitle = str(variantGroupTitle || "").trim();
     const safeUnit = str(variantUnit || "").trim();
     const safeLabel = str(variantLabel || "").trim();
@@ -37678,7 +37075,11 @@ async function initShopLate() {
           event.preventDefault();
           event.stopImmediatePropagation();
         }, true);
-        elNavCart?.addEventListener("click", () => pushShopRootScreen("cart"), { capture: true });
+        elNavCart?.addEventListener("click", () => {
+          if(window.history.state?.shopFavoritesPage){
+            window.history.pushState(buildShopRootHistoryState('cart'),'',location.href);
+          }else pushShopRootScreen("cart");
+        }, { capture: true });
         elNavMenu?.addEventListener("click", (event) => {
           if (document.body.classList.contains("shop-orders-page-active")) {
             event.preventDefault();
@@ -37790,6 +37191,10 @@ async function initShopLate() {
       });
       if (elNavCart) {
         elNavCart.addEventListener("click", () => {
+          if (document.body.classList.contains('shop-favorites-page-active') || window.AppModal?.body?.querySelector('.shop-favorites-sheet')) {
+            openCartSheet({fromFavorites:true});
+            return;
+          }
           if (document.body?.classList.contains("shop-cart-page-active")) {
             if (typeof openCartSheetCtx?.showSheetCart === "function") {
               openCartSheetCtx.showSheetCart();

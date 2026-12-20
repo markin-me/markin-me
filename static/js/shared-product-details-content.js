@@ -5224,6 +5224,7 @@ function buildProductDetailsContent(
       if (!isComboRenderCurrent()) return;
       comboViewRevision += 1;
       reconcileComboSelectionsForMainView();
+      favoriteButton?.refreshFavorite?.();
       container.classList.remove('shop-combo-replacing');
       if (cachedMainView) {
         cachedMainView.inert = false;

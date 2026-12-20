@@ -898,7 +898,11 @@ function createCatalogProductCard(p, overrides = {}) {
 
     const sub = document.createElement("div");
     sub.className = "sp-sub";
-    const defaultLines = runtime.getCatalogProductDefaultLines(p);
+    const selection=overrides.selection;
+    const defaultLines = selection ? [
+      ...(selection.ingredients || []).map(runtime.formatIngredientLineForOrder),
+      ...runtime.getCatalogProductDefaultLines(p,selection)
+    ].filter(Boolean).slice(0,2) : runtime.getCatalogProductDefaultLines(p);
     if (defaultLines.length) {
       sub.classList.add("sp-sub--defaults");
       defaultLines.forEach((lineText) => {
@@ -949,7 +953,7 @@ function createCatalogProductCard(p, overrides = {}) {
         else throw error;
       }
       finally { runtime.applyCardState(card, p, context.getQty(id), added ? "inc" : null, context); }
-      if (added && !overrides.onAdd && Number(context.getQty(id) || 0) > quantityBeforeAdd) {
+      if (added && (!overrides.onAdd || overrides.animateAdd) && Number(context.getQty(id) || 0) > quantityBeforeAdd) {
         void runtime.animateProductCartFlight(flight);
       }
     });
