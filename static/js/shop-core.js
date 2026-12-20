@@ -3339,7 +3339,9 @@
       for (const item of buttons) item.setAttribute('aria-pressed',String(item===button));
     };
     wrap.querySelector('[data-referrals-copy-link]')?.addEventListener('click',()=>copyHomeReferralInviteUrl(inviteUrl));
-    wrap.querySelector('[data-referrals-share-link]')?.addEventListener('click',()=>shareHomeReferralInviteUrl(inviteUrl));
+    wrap.querySelector('[data-referrals-share-link]')?.addEventListener('click', () =>
+      isShopMobileDevice() ? shareHomeReferralInviteUrl(inviteUrl) : copyHomeReferralInviteUrl(inviteUrl)
+    );
     wrap.querySelector('[data-all-friends]')?.addEventListener('click',()=>openHomeReferralsSheet({...options,parentSheet:wrap,full:true}));
   }
 
@@ -12296,11 +12298,9 @@
         placeHeader();
         desktop.addEventListener('change', placeHeader);
         const headerSize = new ResizeObserver(() => {
-          const visibleHeader = desktop.matches ? header.closest("header") : elCatalogDeliveryWidget;
-          elCatChipsWrap.style.setProperty("--catalog-header-height", visibleHeader.offsetHeight + "px");
+          if (desktop.matches) elCatChipsWrap.style.setProperty("--catalog-header-height", header.closest("header").offsetHeight + "px");
         });
         headerSize.observe(header.closest("header"));
-        headerSize.observe(elCatalogDeliveryWidget);
       }
       bindCartItemsSectionControls(elCatalogDeliveryWidget);
       elCatalogDeliveryWidget.dataset.bound = '1';
@@ -15412,7 +15412,7 @@ async function initAddresses() {
       const isMobile = window.matchMedia("(max-width: 768px)").matches;
       if (!isKsoCatalogCache) {
         const scroller = getCatalogScrollTarget();
-        const headerHeight = elCatChipsWrap.offsetHeight + (parseFloat(getComputedStyle(elCatChipsWrap).top) || 0);
+        const headerHeight = catalogChipsScrollOffset();
         const start = scroller === window ? window.scrollY : scroller.scrollTop - scroller.getBoundingClientRect().top;
         scroller.scrollTo({ top: Math.max(0, start + header.getBoundingClientRect().top - headerHeight - 12), behavior: "smooth" });
         return;
@@ -15528,6 +15528,25 @@ async function initAddresses() {
     }
   }
 
+  function catalogChipsScrollOffset() {
+    if (elCatChipsWrap.nextElementSibling === elProductsScroller) return 0;
+    return elCatChipsWrap.offsetHeight + (parseFloat(getComputedStyle(elCatChipsWrap).top) || 0);
+  }
+
+  function syncCatalogChipsPosition() {
+    const pinned = elCatChipsWrap.nextElementSibling === elProductsScroller;
+    const mobile = window.matchMedia("(max-width: 768px)").matches;
+    if (!mobile && !pinned) return;
+    if (mobile && !elProductsScroller.clientHeight) return;
+    // Moving the row above the scroller reduces its viewport and content by the same height.
+    const pin = mobile && elProductsScroller.scrollTop > 0 &&
+      elProductsGrid.getBoundingClientRect().top <= elProductsScroller.getBoundingClientRect().top +
+        (pinned ? 0 : elCatChipsWrap.getBoundingClientRect().height);
+    if (pin === pinned) return;
+    if (pin) elProductsScroller.before(elCatChipsWrap);
+    else elProductsGrid.before(elCatChipsWrap);
+  }
+
   function updateActiveCategoryFromScroll() {
     if (!isKsoCatalogCache && document.body.classList.contains("shop-details-page-active")) return;
     if (!categoryHeaders.length) return;
@@ -15539,8 +15558,8 @@ async function initAddresses() {
     let containerTop = 0;
     let offset = 0;
     if (!isKsoPage) {
-      if (!isMobile && elProductsScroller) containerTop = elProductsScroller.getBoundingClientRect().top;
-      offset = elCatChipsWrap.offsetHeight + (parseFloat(getComputedStyle(elCatChipsWrap).top) || 0) + 24;
+      if (elProductsScroller) containerTop = elProductsScroller.getBoundingClientRect().top;
+      offset = catalogChipsScrollOffset() + 24;
     } else if (isMobile) {
       const headerH = Number(getComputedStyle(document.documentElement).getPropertyValue("--header-height")) || 0;
       const chipsH = elCatChipsWrap?.getBoundingClientRect ? elCatChipsWrap.getBoundingClientRect().height : 0;
@@ -15579,12 +15598,12 @@ async function initAddresses() {
     ensureCategoryLoaded(nextId, { limit: 200 });
   }
 
-  const getCatalogScrollTarget = () => window.matchMedia('(max-width: 768px)').matches ? window : (elProductsScroller || window);
+  const getCatalogScrollTarget = () => isKsoCatalogCache && window.matchMedia('(max-width: 768px)').matches ? window : (elProductsScroller || window);
   function bindCategoryScrollSpy() {
     if (bindCategoryScrollSpy._bound) return;
     bindCategoryScrollSpy._bound = true;
     const isMobile = window.matchMedia("(max-width: 768px)").matches;
-    const scroller = isMobile ? window : (elProductsScroller || window);
+    const scroller = getCatalogScrollTarget();
     if (!scroller || !scroller.addEventListener) return;
     const scrollTopButton = document.getElementById('shopScrollTopBtn');
     const todayList = document.getElementById("shopTodayOrders");
@@ -15750,11 +15769,13 @@ async function initAddresses() {
         if (categoryScrollRaf) return;
         categoryScrollRaf = requestAnimationFrame(() => {
           categoryScrollRaf = null;
+          syncCatalogChipsPosition();
           updateStickySubcategoryRows();
           updateActiveCategoryFromScroll();
         });
     };
     scroller.addEventListener("scroll", onCategoryScroll, { passive: true });
+    if (!isKsoCatalogCache) window.addEventListener("resize", onCategoryScroll, { passive: true });
     if (!isKsoCatalogCache && scroller === window) {
       elProductsScroller?.addEventListener("scroll", onCategoryScroll, { passive: true });
     }
@@ -16077,7 +16098,8 @@ async function initAddresses() {
     });
 
     if (elCatChipsWrap) elCatChipsWrap.classList.remove("hidden");
-    if (!isKsoCatalogCache && elCatChipsWrap.nextElementSibling !== elProductsGrid) elProductsGrid.before(elCatChipsWrap);
+    if (!isKsoCatalogCache && elCatChipsWrap.nextElementSibling !== elProductsGrid &&
+        elCatChipsWrap.nextElementSibling !== elProductsScroller) elProductsGrid.before(elCatChipsWrap);
     scrollChipsToCategory(state.activeCategoryId);
     bindCategoryChipsWheelScroll();
   }
@@ -19344,12 +19366,13 @@ function syncCatalogCartTotal(total, hasItems, snapshot) {
   const bonus = hasItems && snapshot && snapshot.visible !== false
     && !snapshot.bonusAccrualRestricted && !snapshot.bonusAccrualBlockedByRedeem
     ? Math.floor(Number(snapshot.bonusAccrualAmount)) : 0;
-  const bonusText = bonus > 0 ? '+' + formatShopBonusNumber(bonus) + ' Б' : '';
-  if (elCatalogCartBonus && elCatalogCartBonus.textContent !== bonusText) {
-    elCatalogCartBonus.textContent = bonusText;
-    elCatalogCartBonus.hidden = !bonusText;
+  const bonusHtml = bonus > 0 ? '+' + formatShopBonusMoney(bonus) : '';
+  if (elCatalogCartBonus && elCatalogCartBonus._bonusHtml !== bonusHtml) {
+    elCatalogCartBonus.innerHTML = bonusHtml;
+    elCatalogCartBonus._bonusHtml = bonusHtml;
+    elCatalogCartBonus.hidden = !bonusHtml;
   }
-  const label = 'Корзина, ' + amount + (bonusText ? ', начислим ' + bonusText : '');
+  const label = 'Корзина, ' + amount + (bonus > 0 ? ', начислим бонусы: ' + formatShopBonusNumber(bonus) : '');
   if (elNavCart.getAttribute('aria-label') !== label) elNavCart.setAttribute('aria-label', label);
   if (catalogCartAmount === amount) return;
   const previous = catalogCartAmount.replace(/\D/g, "");
@@ -26585,14 +26608,16 @@ function bindIosBackSwipeGuard() {
 }
 
 let __mobileZoomGuardBound = false;
+function isShopMobileDevice() {
+  const ua = String(navigator.userAgent || "");
+  return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua)
+    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
 function bindMobileZoomGuard() {
   if (__mobileZoomGuardBound) return;
   if (!isShopPage()) return;
-
-  const ua = String(navigator.userAgent || "");
-  const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua)
-    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  if (!isMobile) return;
+  if (!isShopMobileDevice()) return;
 
   // iOS Safari pinch gesture event.
   document.addEventListener("gesturestart", (event) => {
