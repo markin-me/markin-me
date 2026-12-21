@@ -8524,7 +8524,7 @@
 
   function createMarketingStorefrontPreview(){
     const scope=String(tenantId)+':'+String(localStorage.getItem('activeStoreId') || '1'),passports=new Map();
-    let catalogId=null;
+    let catalogId=null,loading=null;
     const current=()=>scope===String(tenantId)+':'+String(localStorage.getItem('activeStoreId') || '1');
     return {
       request:(url,options)=>{if(!current())throw new Error('CATALOG_SCOPE_CHANGED');return apiJson(url,options);},
@@ -8532,18 +8532,41 @@
       getUnitConversions:()=>[...passports.values()].find(passport=>Array.isArray(passport.unitConversions))?.unitConversions || [],
       getRounding:()=>state.discountPickerTenantRounding,
       async ensurePassports(ids){
+        while(loading)await loading;
         if(!current())throw new Error('CATALOG_SCOPE_CHANGED');
-        const missing=[...new Set(ids.map(Number))].filter(id=>id>0 && !passports.has(id));
+        const requested=[...new Set(ids.map(Number))].filter(id=>id>0);
+        const missing=requested.filter(id=>!passports.has(id));
         if(!missing.length)return;
-        await ensureDiscountPickerTenantPriceRoundingSettings();
-        for(let offset=0;offset<missing.length;offset+=100){
-          const batch=missing.slice(offset,offset+100);
-          const result=await apiJson('/api/public/products/batch/passports',{method:'POST',body:{ids:batch,prepared_catalog:true,...(catalogId?{catalog_id:catalogId}:{})}});
-          if(!current())throw new Error('CATALOG_SCOPE_CHANGED');
-          if(!result.catalog_id || catalogId && String(result.catalog_id)!==String(catalogId))throw new Error('CATALOG_SNAPSHOT_CHANGED');
-          catalogId=result.catalog_id;
-          for(const id of batch){const passport=result.data?.[id];if(!passport?.product || !Array.isArray(passport.variants) || !Array.isArray(passport.optionGroups) || !passport.defaultConfig)throw new Error('PRODUCT_STOREFRONT_PASSPORT_UNAVAILABLE:'+id);passports.set(id,passport);}
+        async function readBatches(products,version){
+          const staged=new Map();
+          for(let offset=0;offset<products.length;offset+=100){
+            if(!current())throw new Error('CATALOG_SCOPE_CHANGED');
+            const batch=products.slice(offset,offset+100);
+            const result=await apiJson('/api/public/products/batch/passports',{method:'POST',body:{ids:batch,prepared_catalog:true,catalog_id:version}});
+            if(!current())throw new Error('CATALOG_SCOPE_CHANGED');
+            if(!result.catalog_id || version && String(result.catalog_id)!==String(version))throw new Error('CATALOG_SNAPSHOT_CHANGED');
+            version=result.catalog_id;
+            for(const id of batch){
+              const passport=result.data?.[id];
+              if(!passport && !requested.includes(id))continue;
+              if(!passport?.product || !Array.isArray(passport.variants) || !Array.isArray(passport.optionGroups) || !passport.defaultConfig)
+                throw new Error('PRODUCT_STOREFRONT_PASSPORT_UNAVAILABLE:'+id);
+              staged.set(id,passport);
+            }
+          }
+          if(version!==catalogId)passports.clear();
+          catalogId=version;
+          for(const [id,passport] of staged)passports.set(id,passport);
         }
+        loading=(async()=>{
+          await ensureDiscountPickerTenantPriceRoundingSettings();
+          try{await readBatches(missing,catalogId);}
+          catch(error){
+            if(error.status!==409 || error.message!=='CATALOG_VERSION_NOT_AVAILABLE')throw error;
+            await readBatches([...new Set([...passports.keys(),...requested])],null);
+          }
+        })();
+        try{await loading;}finally{loading=null;}
       }
     };
   }

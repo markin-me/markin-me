@@ -171,7 +171,36 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
     return Number.isFinite(requested) && requested > 0 ? requested : helpers.getStoreId(req);
   }
 
-  async function prepareStorefrontProductPassports(tenantId, storeId, productIds, { buildMissing = true, waitForCatalog = true } = {}) {
+  async function readPublishedProductRevisions(tenantId, storeId, ids) {
+    // A concurrent publication replaces both the root and the product rows in place.
+    const conn = await db.getConnection();
+    try {
+      await conn.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+      await conn.beginTransaction();
+      const catalog = await productPassportSnapshots.readPublishedCatalog({ db: conn, tenantId, storeId, required: false });
+      const snapshotIds = ids.map(id => catalog?.refs.product?.[id]).filter(Boolean);
+      const [records] = snapshotIds.length ? await conn.query(`SELECT entity_id,
+        JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.storefront_revision')) AS storefront_revision
+        FROM storefront_catalog_snapshots WHERE tenant_id=? AND store_id=? AND entity_type='product' AND status='ready' AND snapshot_version IN (?)`,
+        [tenantId, storeId, snapshotIds]) : [[]];
+      if (records.length !== snapshotIds.length) throw new Error('CATALOG_REFERENCES_INCOMPLETE');
+      if (records.some(row => typeof row.storefront_revision !== 'string')) throw new Error('PRODUCT_PASSPORT_REVISION_MISSING');
+      const readyRevisions = Object.fromEntries(records.map(row => [Number(row.entity_id), row.storefront_revision]));
+      await conn.commit();
+      return { catalog, readyRevisions };
+    } catch (error) {
+      await conn.rollback();
+      throw error;
+    } finally { conn.release(); }
+  }
+
+  function catalogSaveKey(req) {
+    const owner = req.user?.userId ?? req.headers.authorization;
+    if (!owner) throw new Error('CATALOG_SAVE_OWNER_MISSING');
+    return crypto.createHash('sha256').update(JSON.stringify([owner, req.headers['x-product-save-id'] || ''])).digest('hex');
+  }
+
+  async function prepareStorefrontProductPassports(tenantId, storeId, productIds, { buildMissing = true, waitForCatalog = true, saveKey = null } = {}) {
     const ids = [...new Set(productIds.map(Number).filter(id => id > 0))];
     const [products] = ids.length ? await db.query(
       'SELECT id FROM prod_products WHERE tenant_id=? AND id IN (?) AND is_active=1 AND site_visibility=1',
@@ -190,7 +219,7 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
         });
       }
       const [stores] = await db.query('SELECT id FROM ten_stores WHERE tenant_id=?', [tenantId]);
-      for (const store of stores) await productPassportSnapshots.releaseCatalogSave({ tenantId, storeId: store.id, productIds: ids });
+      for (const store of stores) await productPassportSnapshots.releaseCatalogSave({ tenantId, storeId: store.id, productIds: ids, saveKey });
       const catalogPreparation = productPassportSnapshots.queueCatalogBuild({ tenantId, storeId, wait: waitForCatalog });
       // Queue every affected store before waiting for the current publication.
       // Attach rejection immediately while the other stores are being queued.
@@ -204,13 +233,9 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       db, tenantId, storeId, productIds: selectedIds,
       buildMissing: buildMissing && waitForCatalog, includeRevision: true,
     });
-    const published = await productPassportSnapshots.readPublishedCatalog({ db, tenantId, storeId, required: false });
-    const publishedIds = selectedIds.filter(id => published?.refs.product?.[id]);
-    const records = await productPassportSnapshots.readCatalogRecords({ db, tenantId, storeId, snapshotIds: publishedIds.map(id => published.refs.product[id]) });
-    const confirmed = Object.fromEntries([...records.values()].filter(row => passports[row.entityId]
-      && productPassportSnapshots.getPassportContentRevision(passports[row.entityId])
-        === productPassportSnapshots.getPassportContentRevision(row.payload))
-      .map(row => [row.entityId, row.payload]));
+    const { readyRevisions } = await readPublishedProductRevisions(tenantId, storeId, selectedIds);
+    const confirmed = Object.fromEntries(selectedIds.filter(id => passports[id]
+      && passports[id].storefront_revision === readyRevisions[id]).map(id => [id, passports[id]]));
     return { schema_version: productPassportSnapshots.schemaVersion, tenant_id: tenantId, store_id: storeId,
       product_ids: selectedIds, affected_product_ids: ids, ready_ids: Object.keys(confirmed).map(Number),
       ...(buildMissing && !waitForCatalog ? { publication_queued: true } : {}),
@@ -526,11 +551,11 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
         const savedProductId = Number(req.path.match(/^\/prod_products\/(\d+)$/)?.[1] || req.__createdProductId || 0);
         if (deferPreparation && (savingProductId || savedProductId) > 0 && req.__catalogPendingChanges?.length) {
           const [stores] = await db.query('SELECT id FROM ten_stores WHERE tenant_id=?', [tenantId]);
-          for (const store of stores) await productPassportSnapshots.holdCatalogSave({ tenantId, storeId: store.id, productId: savingProductId || savedProductId });
+          for (const store of stores) await productPassportSnapshots.holdCatalogSave({ tenantId, storeId: store.id, productId: savingProductId || savedProductId, saveKey: catalogSaveKey(req) });
         }
         if (req.method === 'DELETE' && savedProductId > 0) {
           const [stores] = await db.query('SELECT id FROM ten_stores WHERE tenant_id=?', [tenantId]);
-          for (const store of stores) await productPassportSnapshots.releaseCatalogSave({ tenantId, storeId: store.id, productIds: [savedProductId] });
+          for (const store of stores) await productPassportSnapshots.releaseCatalogSave({ tenantId, storeId: store.id, productIds: [savedProductId], deleted: true });
         }
         catalogSync.publishCommittedChanges(req.__catalogPendingChanges || []);
         if (payload?.ok === true && req.__catalogBulkChanges
@@ -1857,19 +1882,11 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
         const [products] = await db.query('SELECT id FROM prod_products WHERE tenant_id=? AND is_active=1 AND site_visibility=1 ORDER BY id', [tenantId]);
         ids = products.map(product => Number(product.id));
       } else if (ids.length > 100) return res.status(400).json({ ok: false, error: 'TOO_MANY' });
-      const catalog = await productPassportSnapshots.readPublishedCatalog({ db, tenantId, storeId, required: false });
-      const snapshotIds = ids.map(id => catalog?.refs.product?.[id]).filter(Boolean);
-      const [records] = snapshotIds.length ? await db.query(`SELECT entity_id,
-        JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.storefront_revision')) AS storefront_revision
-        FROM storefront_catalog_snapshots WHERE tenant_id=? AND store_id=? AND entity_type='product' AND status='ready' AND id IN (?)`,
-        [tenantId, storeId, snapshotIds]) : [[]];
-      if (records.length !== snapshotIds.length) throw new Error('CATALOG_REFERENCES_INCOMPLETE');
-      if (records.some(row => typeof row.storefront_revision !== 'string')) throw new Error('PRODUCT_PASSPORT_REVISION_MISSING');
-      const readyRevisions = Object.fromEntries(records.map(row => [Number(row.entity_id), row.storefront_revision]));
+      const { catalog, readyRevisions } = await readPublishedProductRevisions(tenantId, storeId, ids);
       let publication;
       if (req.body.publication === true) {
         const [[job]] = await db.query(`SELECT source_revision,status,last_error FROM storefront_catalog_snapshots
-          WHERE tenant_id=? AND store_id=? AND entity_type='catalog' AND entity_id=0 ORDER BY source_revision DESC,id DESC LIMIT 1`, [tenantId, storeId]);
+          WHERE tenant_id=? AND store_id=? AND entity_type='catalog' AND entity_id=0 AND record_slot IS NOT NULL ORDER BY record_slot LIMIT 1`, [tenantId, storeId]);
         publication = { published_revision: catalog?.source_revision || '0',
           revision: String(job?.source_revision || '0'), status: job?.status || 'missing', error: job?.last_error || null };
       }
@@ -1898,7 +1915,7 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       ids.filter(id => !rows.some(row => Number(row.id) === id)).forEach(id => { errors[id] = 'PRODUCT_NOT_FOUND'; });
       let confirmation;
       try {
-        confirmation = await prepareStorefrontProductPassports(tenantId, storeId, eligibleIds);
+        confirmation = await prepareStorefrontProductPassports(tenantId, storeId, eligibleIds, { saveKey: catalogSaveKey(req) });
       } catch (error) {
         console.error('Selected product passport build failed:', error);
         confirmation = await prepareStorefrontProductPassports(tenantId, storeId, eligibleIds, { buildMissing: false });
@@ -1943,7 +1960,9 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
         return res.status(503).json({ ok: false, error: 'PASSPORT_BUILDER_UNAVAILABLE' });
       }
       const prepare = req.body?.prepare_storefront === true;
-      const confirmation = await prepareStorefrontProductPassports(tenantId, storeId, ids, { buildMissing: prepare, waitForCatalog: false });
+      const confirmation = await prepareStorefrontProductPassports(tenantId, storeId, ids, {
+        buildMissing: prepare, waitForCatalog: false, saveKey: prepare ? catalogSaveKey(req) : null,
+      });
       const payload = await buildEditorProductPassports(tenantId, storeId, ids, confirmation);
       if (prepare) queueRelatedProductPassports(tenantId, storeId, confirmation.ready_ids);
       res.set('Cache-Control', 'no-store');
