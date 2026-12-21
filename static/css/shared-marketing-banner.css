@@ -117,6 +117,8 @@
   backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);padding:14px;display:flex;flex-direction:column;gap:10px;
 }
 .bonus-change-content{overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;font-size:14px}
+.bonus-gift-amount{display:block;font-size:clamp(26px,8vw,38px);font-weight:800;line-height:1.15}
+.bonus-gift-amount+div{margin:3px 0 10px}
 .bonus-change-title{display:block;font-size:20px;font-weight:800}
 .bonus-change-path{margin-top:5px}
 .bonus-change-path i{margin:0 5px}

@@ -69,10 +69,10 @@
     if(preview)content.querySelector("[data-subscription-interest-action]")?.setAttribute("aria-disabled","true");
     return { content, notificationSlide };
   }
-  function promoScratchHtml(code,label='Промокод'){
-    return `<div class="important-message-modal-promo scratch-promo">
+  function promoScratchHtml(code,label='Промокод',gift=false,formatGift=null){
+    return `<div class="important-message-modal-promo scratch-promo"${gift?' data-gift':''}>
       <div class="important-message-modal-promo-pill" tabindex="-1" aria-live="polite">
-        <span>${escape(label)}</span><strong>${escape(code)}</strong>
+        <span>${escape(label)}</span><strong>${gift && formatGift && code?'+'+formatGift(code):escape(code)}</strong>
       </div></div>`;
   }
 
@@ -157,7 +157,7 @@
       }
       ctx.fillStyle='#303743';ctx.textAlign='center';ctx.textBaseline='middle';
       ctx.font='bold 17px '+getComputedStyle(pill).fontFamily;
-      if(!demo && !locked)ctx.fillText('Сотри и получи скидку',w/2,h/2,w-24);
+      if(!demo && !locked)ctx.fillText(pill.closest('[data-gift]')?'Сотри и получи бонусы':'Сотри и получи скидку',w/2,h/2,w-24);
       ctx.globalCompositeOperation='destination-out';
       cols=Math.ceil(w/step);
       covered=new Uint8Array(cols*Math.ceil(h/step));
@@ -214,7 +214,9 @@
       pill.classList.remove('scratch-active');
       foil.classList.add('scratch-finished');
       coin.style.opacity=0;
-      pill.querySelector('span').textContent=onReveal?'Получаем промокод…':'Промокод получен';
+      pill.querySelector('span').textContent=pill.closest('[data-gift]')
+        ? (onReveal?'Начисляем бонусы…':'Бонусы')
+        : (onReveal?'Получаем промокод…':'Промокод получен');
       if(!reduced){
         particles.splice(90);
         for(let i=0;i<90 && covered;i++){
@@ -801,7 +803,7 @@
     overlay.className = "shop-bonus-program-modal-overlay";
     if (html) overlay.innerHTML = html;
     else {
-      const {level, modalKey, title, description, fromLevel, totalRewardBonusAmount, detailsHtml} = options;
+      const {level={}, modalKey, title, description, fromLevel, totalRewardBonusAmount, detailsHtml, gift} = options;
       const up = modalKey === 'level-up';
       const reward = up ? Number(totalRewardBonusAmount || 0) : 0;
       const percent = value => Number(value || 0).toLocaleString('ru-RU')+'%';
@@ -817,19 +819,27 @@
           <button type="button" class="bonus-change-close" aria-label="Закрыть"><i class="fas fa-xmark"></i></button>
           <div class="bonus-change-panel">
             <div class="bonus-change-content">
+              ${gift?`
+                <strong class="bonus-gift-amount">+${options.formatGift?options.formatGift(gift.gift_amount):Number(gift.gift_amount).toLocaleString('ru-RU')+' Б'}</strong>
+                <div>Бонусы начислены</div>
+                <strong class="bonus-change-title">${escape(gift.title)}</strong>
+                ${gift.description?'<p>'+escape(gift.description)+'</p>':''}
+                ${gift.expiry?'<p>Действуют до '+escape(gift.expiry)+'</p>':gift.lifetime_days?'<p>Срок действия — '+escape(String(gift.lifetime_days))+' дн.</p>':''}
+              `:`
               <strong class="bonus-change-title">${escape(title)}</strong>
               <div class="bonus-change-path">${escape(fromLevel.title)} <i class="fas fa-arrow-${up?'up':'down'}"></i> <b>${escape(level.title)}</b></div>
               ${description?'<p>'+escape(description)+'</p>':''}
               <div class="bonus-change-stats">${metrics.map(([label,value])=>'<div><b>'+value+'</b>'+label+'</div>').join('')}</div>
               ${reward>0?'<div class="bonus-change-reward"><i class="fas fa-gift"></i> Бонусы за повышение <b>+'+reward.toLocaleString('ru-RU')+'</b></div>':''}
-              ${detailsHtml || ''}
+              ${detailsHtml || ''}`}
             </div>
             <div class="bonus-change-error" role="alert"></div>
-            <button type="button" class="shop-bonus-program-modal-confirm">${up?'Отлично!':'Понятно'}</button>
+            <button type="button" class="shop-bonus-program-modal-confirm">${gift?'Отлично':up?'Отлично!':'Понятно'}</button>
           </div>
         </div>`;
       const card=overlay.firstElementChild;
-      if(level.image_url)card.style.backgroundImage='url('+JSON.stringify(level.image_url)+')';
+      const image=gift?gift.photo:level.image_url;
+      if(image)card.style.backgroundImage='url('+JSON.stringify(image)+')';
       card.style.backgroundColor=level.main_color || level.mainColor || '#f5d4ab';
     }
     const surface = overlay.querySelector(".shop-bonus-program-modal");
@@ -858,7 +868,7 @@
         }
         closeBonusModal();
       } catch (error) {
-        if (!options.level || !overlay.querySelector(".bonus-change-error")) throw error;
+        if ((!options.level && !options.gift) || !overlay.querySelector(".bonus-change-error")) throw error;
         console.error("Ошибка подтверждения уведомления", error);
         overlay.querySelector(".bonus-change-error").textContent = "Не удалось подтвердить. Попробуйте ещё раз.";
       } finally {

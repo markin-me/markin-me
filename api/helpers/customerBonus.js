@@ -132,7 +132,7 @@ async function orderRewards(db,helpers,tenantId,storeId,customerId,{lock=false}=
     LEFT JOIN cust_categories f ON f.tenant_id=r.tenant_id AND f.store_id=r.store_id AND f.id=r.filter_id AND f.is_active=1
     LEFT JOIN mkt_bonus_order_queue q ON q.tenant_id=r.tenant_id AND q.store_id=r.store_id AND q.customer_id=a.customer_id AND q.reward_id=r.id
       AND q.admitted_filter_id <=> r.filter_id
-    WHERE r.tenant_id=? AND r.store_id=? AND r.archived_at IS NULL AND r.active=1`,
+    WHERE r.tenant_id=? AND r.store_id=? AND r.reward_type='order' AND r.archived_at IS NULL AND r.active=1`,
     [customerId,tenantId,storeId]);
   const now=Date.now();
   const rows=candidates.filter(row=>rewardPeriod(row,now)==='current');
@@ -218,7 +218,7 @@ async function transaction(pool,work){
 }
 
 // Called in the same transaction as the account mutation, with the account locked.
-async function record(conn,sql,params,{lifetimeDays=null}={}){
+async function record(conn,sql,params,{lifetimeDays=null,immediate=false}={}){
   const result=await conn.query(sql,params);
   const id=result[0].insertId;
   const [[tx]]=await conn.query('SELECT * FROM mkt_customer_bonus_transactions WHERE id=?',[id]);
@@ -254,8 +254,8 @@ async function record(conn,sql,params,{lifetimeDays=null}={}){
     if(type==='refund')await processLots(conn,tenant,account);
   }else{
     await conn.query(`UPDATE mkt_customer_bonus_transactions t LEFT JOIN mkt_bonus_levels l ON l.tenant_id=t.tenant_id AND l.id=t.level_id
-      SET t.available_at=CASE l.activation_delay_unit WHEN 'hours' THEN DATE_ADD(t.created_at,INTERVAL l.activation_delay_value HOUR)
-      WHEN 'days' THEN DATE_ADD(t.created_at,INTERVAL l.activation_delay_value DAY) ELSE t.created_at END WHERE t.id=?`,[id]);
+      SET t.available_at=CASE IF(?,NULL,l.activation_delay_unit) WHEN 'hours' THEN DATE_ADD(t.created_at,INTERVAL l.activation_delay_value HOUR)
+      WHEN 'days' THEN DATE_ADD(t.created_at,INTERVAL l.activation_delay_value DAY) ELSE t.created_at END WHERE t.id=?`,[immediate,id]);
     await conn.query(`UPDATE mkt_customer_bonus_transactions t LEFT JOIN mkt_bonus_levels l ON l.tenant_id=t.tenant_id AND l.id=t.level_id
       SET t.expires_at=CASE WHEN ? IS NOT NULL THEN DATE_ADD(t.created_at,INTERVAL ? DAY)
       ELSE CASE l.lifetime_unit WHEN 'hours' THEN DATE_ADD(t.available_at,INTERVAL l.lifetime_value HOUR)
@@ -386,4 +386,38 @@ function startMaintenance(db,events){
   run();
 }
 
-module.exports={rewardDates,rewardStores,rewardPeriod,withReward,orderRewards,quoteReward,reserveReward,startMaintenance,transaction,record,retentionProgress,favoriteSlots,favoritePolicy,chooseFavorite,defaultLevel,phoneContext,ensureRecipient,calculateAccrual};
+// The caller holds the publication lock. Serialize the cross-publication limit on the account.
+async function claimGift(conn,helpers,tenantId,storeId,customerId,message){
+  const [[account]]=await conn.query(`SELECT id,status,joined_at FROM mkt_customer_bonus_accounts
+    WHERE tenant_id=? AND customer_id=? FOR UPDATE`,[tenantId,customerId]);
+  const [[receipt]]=await conn.query(`SELECT amount FROM mkt_customer_bonus_transactions
+    WHERE tenant_id=? AND store_id=? AND customer_id=? AND promo_message_id=? FOR UPDATE`,[tenantId,storeId,customerId,message.id]);
+  if(receipt)return {promo_claimed:true,gift_amount:Number(receipt.amount)};
+  if(!account?.joined_at)return {error:'BONUS_JOIN_REQUIRED'};
+  if(account.status!=='active')return {error:'BONUS_ACCOUNT_INACTIVE'};
+  const [[gift]]=await conn.query(`SELECT r.*,${rewardDates},f.conditions FROM mkt_bonus_order_rewards r
+    ${rewardStores}
+    JOIN mkt_bonus_program_settings s ON s.tenant_id=r.tenant_id AND s.bonus_program_enabled=1
+    LEFT JOIN cust_categories f ON f.tenant_id=r.tenant_id AND f.store_id=r.store_id AND f.id=r.filter_id AND f.is_active=1
+    WHERE r.tenant_id=? AND r.store_id=? AND r.id=? AND r.reward_type='gift' AND r.active=1 AND r.archived_at IS NULL
+    FOR UPDATE`,[tenantId,storeId,message.bonus_reward_id]);
+  if(!gift || !(gift.gift_amount>0) || rewardPeriod(gift)!=='current')return {error:'PROMO_NOT_AVAILABLE'};
+  if(gift.filter_id && (!gift.conditions || !await helpers.matchesBonusFilter(conn,tenantId,storeId,customerId,gift.conditions)))return {error:'GIFT_AUDIENCE'};
+  if(gift.award_count!=null){
+    const [credits]=await conn.query(`SELECT id FROM mkt_customer_bonus_transactions WHERE promo_reward_id=? AND customer_id=? AND tenant_id=? FOR UPDATE`,[gift.id,customerId,tenantId]);
+    if(credits.length>=gift.award_count)return {error:'GIFT_LIMIT'};
+  }
+  const amount=Number(gift.gift_amount);
+  await conn.query('UPDATE mkt_customer_bonus_accounts SET balance=balance+?,total_accrued=COALESCE(total_accrued,0)+? WHERE id=?',[amount,amount,account.id]);
+  const [credit]=await record(conn,`INSERT INTO mkt_customer_bonus_transactions
+    (tenant_id,store_id,account_id,customer_id,level_id,type,amount,balance_after,reason,details_json,promo_message_id,promo_reward_id,created_at)
+    SELECT tenant_id,?,id,customer_id,level_id,'accrual',?,balance,?,?,?,?,NOW() FROM mkt_customer_bonus_accounts WHERE id=?`,
+    [storeId,amount,Array.from(gift.title).slice(0,150).join(''),JSON.stringify({title:gift.title}),message.id,gift.id,account.id],
+    {lifetimeDays:gift.lifetime_days,immediate:true});
+  const [[tx]]=await conn.query("SELECT DATE_FORMAT(expires_at,'%d.%m.%Y') expiry FROM mkt_customer_bonus_transactions WHERE id=?",[credit.insertId]);
+  const payload={title:gift.title,description:gift.description,photo:gift.photo,gift_amount:amount,expiry:tx.expiry};
+  const [event]=await conn.query("INSERT INTO mkt_customer_bonus_modal_events (tenant_id,customer_id,event_type,gift_json) VALUES (?,?,'promo_gift',?)",[tenantId,customerId,JSON.stringify(payload)]);
+  return {promo_claimed:true,gift_amount:amount,modal_event:{id:event.insertId,modal_key:'promo-gift',gift:payload}};
+}
+
+module.exports={claimGift,rewardDates,rewardStores,rewardPeriod,withReward,orderRewards,quoteReward,reserveReward,startMaintenance,transaction,record,retentionProgress,favoriteSlots,favoritePolicy,chooseFavorite,defaultLevel,phoneContext,ensureRecipient,calculateAccrual};

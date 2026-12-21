@@ -1747,6 +1747,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
     if (!events.length) return null;
     const first = events[0];
     const type = String(first.event_type || '').trim();
+    if(type==='promo_gift')return {id:Number(first.id),modal_key:'promo-gift',gift:typeof first.gift_json==='string'?JSON.parse(first.gift_json):first.gift_json};
     if (type !== 'level_up' && type !== 'level_down') return null;
     const groupedRows = [first];
     if (type === 'level_up') {
@@ -4046,7 +4047,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       const customerId = Number(customer?.id || 0);
       if (customerId > 0) {
         const [eventRows] = await db.query(
-          `SELECT e.id, e.event_type, e.from_level_id, e.to_level_id,
+          `SELECT e.id, e.event_type, e.gift_json, e.from_level_id, e.to_level_id,
                    from_level.title AS from_level_title,
                    to_level.title AS to_level_title,
                    to_level.reward_bonus_amount AS to_level_reward_bonus_amount
@@ -4662,6 +4663,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
                 CASE WHEN EXISTS(SELECT 1 FROM order_orders o WHERE o.tenant_id=t.tenant_id AND o.id=t.order_id
                   AND o.customer_id=? AND o.store_id=? AND o.is_active=1) THEN t.order_id ELSE NULL END visible_order_id,
                 t.type, t.amount, t.balance_after, t.reason, t.created_at, t.available_at, t.expires_at,
+                IF(t.promo_message_id IS NULL,NULL,JSON_UNQUOTE(JSON_EXTRACT(t.details_json,'$.title'))) gift_title,
                 bl.title AS level_title
          FROM mkt_customer_bonus_transactions t
          LEFT JOIN mkt_bonus_levels bl
@@ -4684,6 +4686,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
           level_title: row.level_title || '',
           order_id: row.visible_order_id == null ? null : Number(row.visible_order_id),
           available_at:row.available_at,expires_at:row.expires_at,
+          gift_title:row.gift_title,
           order_accrual:row.type==='accrual'&&(row.order_id!=null||/^order:[0-9]+:bonus_accrual$/.test(row.reason||'')),
           referral_id: row.visible_order_id == null || row.referral_id == null ? null : Number(row.referral_id),
           reward_id: row.visible_order_id == null || row.reward_id == null ? null : Number(row.reward_id),
@@ -7872,7 +7875,22 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           WHERE c.tenant_id=? AND c.store_id=? AND c.customer_id=?`,[tenantId,storeId,customerId]):[[]];
       const known=req.body?.known || {};
       if(!known || typeof known!=='object' || Array.isArray(known))return res.status(400).json({ok:false,error:'INVALID_PROMO_VERSIONS'});
+      const giftMessages=prepared.items.filter(row=>row.bonus_reward_id).map(row=>row.id);
+      const [gifts]=giftMessages.length?await db.query(`SELECT m.id,r.gift_amount,r.active,r.archived_at,${customerBonus.rewardDates},t.amount credited
+        FROM mkt_important_messages m JOIN mkt_bonus_order_rewards r ON r.tenant_id=m.tenant_id AND r.store_id=m.store_id AND r.id=m.bonus_reward_id
+        ${customerBonus.rewardStores}
+        LEFT JOIN mkt_customer_bonus_transactions t ON t.tenant_id=m.tenant_id AND t.store_id=m.store_id AND t.customer_id=? AND t.promo_message_id=m.id
+        WHERE m.tenant_id=? AND m.store_id=? AND m.id IN (?) AND r.reward_type='gift'`,[customerId,tenantId,storeId,giftMessages]):[[]];
       const items=prepared.items.map(row=>{
+        if(row.bonus_reward_id){
+          const reward=gifts.find(g=>Number(g.id)===Number(row.id));
+          const available=!!(reward?.active && !reward.archived_at && customerBonus.rewardPeriod(reward)==='current');
+          const amount=Number(reward?.credited || reward?.gift_amount || 0);
+          const {recipient_mode,storefront_sort_order,...item}=row;
+          return {...item,id:Number(row.id),is_pinned:Number(row.is_pinned)===1,product_ids:[],gift_amount:amount,
+            promo_claimed:!!reward?.credited,promo_claimable:available || !!reward?.credited,
+            passport_revision:require('crypto').createHash('sha256').update(JSON.stringify([row.passport_revision,amount,available,!!reward?.credited])).digest('hex')};
+        }
         const unique=row.promo_code_mode==='unique';
         const previous=claims.find(c=>Number(c.message_id)===Number(row.id)
           && (Number(row.promo_discount_id) ? Number(c.discount_id)===Number(row.promo_discount_id) : !unique)
@@ -8296,6 +8314,21 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         return res.status(404).json({ ok: false, error: 'NOT_FOUND' });
       }
 
+      if(message.bonus_reward_id){
+        if(token.startsWith('g_') || customer.is_guest || message.archived_at){
+          await conn.rollback();
+          return res.status(403).json({ok:false,error:'PROMO_NOT_AVAILABLE'});
+        }
+        const data=await customerBonus.claimGift(conn,helpers,tenantId,storeId,customerId,message);
+        if(data.error){
+          await conn.rollback();
+          return res.status(409).json({ok:false,error:data.error});
+        }
+        const logId=data.modal_event && await require('../../services/marketing-banners').appendPromoEvent(conn,tenantId,storeId,customerId,promoViewer(req,res,customerId),{...message,gift_amount:data.gift_amount},'claim',await promoEventContext(req,customer),str(req.headers['idempotency-key']) || require('crypto').randomUUID());
+        await conn.commit();
+        if(logId)ordersEvents?.publish(tenantId,storeId,'promo.event.created',{message_id:messageId,event_id:logId,event_type:'claim'});
+        return res.json({ok:true,data});
+      }
       const [existingClaims] = await conn.query(
         `SELECT discount_id, promo_code_id, promo_code
            FROM mkt_important_message_promo_claims

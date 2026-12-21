@@ -155,6 +155,9 @@ function normalizeRow(row) {
     product_price: row.product_price == null ? null : Number(row.product_price),
     product_photo: String(parseJsonArray(row.product_photos_json)[0] || ''),
     product_is_active: row.product_is_active == null ? null : Number(row.product_is_active || 0) === 1,
+    bonus_reward_id: row.bonus_reward_id || null,
+    gift_amount: row.gift_amount || null,
+    gift_title: row.gift_title || '',
     promo_code: String(row.promo_code || ''),
     scratch_enabled: Number(row.scratch_enabled) === 1,
     promo_code_mode: promoCodeMode,
@@ -284,7 +287,7 @@ module.exports = function makeAdminImportantMessagesRouter({
       if(before){conditions.push('e.id'+(sort==='oldest'?'>':'<')+'?');params.push(before);}
       if(req.query.after!=null){conditions.push('e.id>?');params.push(after);}
       const visitor="COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.context_json,'$.visitor_type')),IF(e.customer_id IS NULL,'unknown','customer'))";
-      for(const [key,allowed,column] of [['event_type',['view','like','dislike','none','claim','button_click'],'e.event_type'],['visitor_type',['customer','guest','anonymous','unknown'],visitor],['content_type',['none','promo_code','product','product_collection'],"JSON_UNQUOTE(JSON_EXTRACT(e.event_json,'$.action_type'))"]])if(req.query[key]){
+      for(const [key,allowed,column] of [['event_type',['view','like','dislike','none','claim','button_click'],'e.event_type'],['visitor_type',['customer','guest','anonymous','unknown'],visitor],['content_type',['none','promo_code','gift','product','product_collection'],"JSON_UNQUOTE(JSON_EXTRACT(e.event_json,'$.action_type'))"]])if(req.query[key]){
         if(!allowed.includes(req.query[key]))return res.status(400).json({ok:false,error:'INVALID_EVENT_FILTER'});
         conditions.push(column+'=?');params.push(req.query[key]);
       }
@@ -583,12 +586,19 @@ module.exports = function makeAdminImportantMessagesRouter({
       productIds: actionType === 'product_collection' ? productIds : [],
       promoCode,
       promoCodeMode,
+      bonusRewardId:normalizePositiveInt(body?.bonus_reward_id),
       promoDiscountId,
       promoCodeId,
     };
   }
 
-  async function validateActionFields(tenantId, fields) {
+  async function validateActionFields(tenantId, storeId, fields) {
+    if(fields.bonusRewardId){
+      if(fields.actionType!=='none' || fields.promoCodeMode!=='none')return 'INVALID_GIFT';
+      const [[gift]]=await db.query(`SELECT id FROM mkt_bonus_order_rewards WHERE tenant_id=? AND store_id=? AND id=?
+        AND reward_type='gift' AND active=1 AND archived_at IS NULL`,[tenantId,storeId,fields.bonusRewardId]);
+      if(!gift)return 'GIFT_UNAVAILABLE';
+    }
     if (fields.actionType === 'product') {
       if (!fields.productId) return 'PRODUCT_REQUIRED';
       const [rows] = await db.query(
@@ -749,6 +759,8 @@ module.exports = function makeAdminImportantMessagesRouter({
   async function getMessageById(tenantId, storeId, id, {includeArchived=false}={}) {
     const [rows] = await db.query(
       `SELECT m.*,
+          (SELECT gift_amount FROM mkt_bonus_order_rewards WHERE tenant_id=m.tenant_id AND store_id=m.store_id AND id=m.bonus_reward_id) gift_amount,
+          (SELECT title FROM mkt_bonus_order_rewards WHERE tenant_id=m.tenant_id AND store_id=m.store_id AND id=m.bonus_reward_id) gift_title,
               p.name AS product_title,
               p.sku AS product_sku,
               p.price AS product_price,
@@ -780,6 +792,8 @@ module.exports = function makeAdminImportantMessagesRouter({
       const storeId = helpers.getStoreId(req);
       const [rows] = await db.query(
         `SELECT m.*,
+          (SELECT gift_amount FROM mkt_bonus_order_rewards WHERE tenant_id=m.tenant_id AND store_id=m.store_id AND id=m.bonus_reward_id) gift_amount,
+          (SELECT title FROM mkt_bonus_order_rewards WHERE tenant_id=m.tenant_id AND store_id=m.store_id AND id=m.bonus_reward_id) gift_title,
                 (SELECT COUNT(*) FROM mkt_campaign_runs cr WHERE cr.tenant_id=m.tenant_id AND cr.store_id=m.store_id AND cr.message_id=m.id) launch_count,
                 (SELECT cr.status FROM mkt_campaign_runs cr WHERE cr.tenant_id=m.tenant_id AND cr.store_id=m.store_id AND cr.message_id=m.id ORDER BY cr.id DESC LIMIT 1) latest_run_status,
                 (SELECT cr.status FROM mkt_campaign_runs cr WHERE cr.tenant_id=m.tenant_id AND cr.store_id=m.store_id AND cr.message_id=m.id AND FIND_IN_SET('telegram',cr.channels) ORDER BY cr.id DESC LIMIT 1) telegram_status,
@@ -1070,7 +1084,7 @@ module.exports = function makeAdminImportantMessagesRouter({
         catch(error){if(error.statusCode)return res.status(error.statusCode).json({ok:false,error:error.message});throw error;}
       }
       const actionFields = normalizeActionFields(req.body);
-      const actionError = await validateActionFields(tenantId, actionFields);
+      const actionError = await validateActionFields(tenantId, storeId, actionFields);
       if (actionError) return res.status(400).json({ ok: false, error: actionError });
       const isPublished = normalizeBool(req.body?.is_published ?? req.body?.isPublished, false);
       const isHidden = isPublished ? normalizeBool(req.body?.is_hidden ?? req.body?.isHidden, false) : false;
@@ -1084,9 +1098,9 @@ module.exports = function makeAdminImportantMessagesRouter({
 
       const [result] = await db.query(
         `INSERT INTO mkt_important_messages
-          (tenant_id, store_id, type, title, body, image_url, link_url, action_type, product_id, promo_code, promo_code_mode, promo_discount_id, promo_code_id, scratch_enabled, publication_channels, recipient_mode, recipient_channels_json, web_push_enabled, is_published, is_hidden, is_pinned, published_at, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${publishedAtSql}, ?)`,
-        [tenantId, storeId, type, title, body, imageUrl, linkUrl, actionFields.actionType, actionFields.productId, actionFields.promoCode, actionFields.promoCodeMode, actionFields.promoDiscountId, actionFields.promoCodeId, actionFields.actionType === "promo_code" ? 1 : 0, publicationChannels.join(','), recipientMode, JSON.stringify(recipientChannels), webPushEnabled ? 1 : 0, isPublished ? 1 : 0, isHidden ? 1 : 0, isPinned ? 1 : 0, Number(req.user?.userId || 0) || null]
+          (tenant_id, store_id, type, title, body, image_url, link_url, action_type, product_id, promo_code, promo_code_mode, promo_discount_id, promo_code_id, bonus_reward_id, scratch_enabled, publication_channels, recipient_mode, recipient_channels_json, web_push_enabled, is_published, is_hidden, is_pinned, published_at, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${publishedAtSql}, ?)`,
+        [tenantId, storeId, type, title, body, imageUrl, linkUrl, actionFields.actionType, actionFields.productId, actionFields.promoCode, actionFields.promoCodeMode, actionFields.promoDiscountId, actionFields.promoCodeId, actionFields.bonusRewardId, actionFields.bonusRewardId || actionFields.actionType === "promo_code" ? 1 : 0, publicationChannels.join(','), recipientMode, JSON.stringify(recipientChannels), webPushEnabled ? 1 : 0, isPublished ? 1 : 0, isHidden ? 1 : 0, isPinned ? 1 : 0, Number(req.user?.userId || 0) || null]
       );
       const id = Number(result?.insertId || 0);
       if(isPinned)await appendPinnedOrder(tenantId,storeId,id);
@@ -1747,11 +1761,11 @@ module.exports = function makeAdminImportantMessagesRouter({
         catch(error){if(error.statusCode)return res.status(error.statusCode).json({ok:false,error:error.message});throw error;}
       }
       const actionFields = normalizeActionFields(req.body);
-      const actionError = await validateActionFields(tenantId, actionFields);
+      const actionError = await validateActionFields(tenantId, storeId, actionFields);
       if (actionError) return res.status(400).json({ ok: false, error: actionError });
       await db.query(
         `UPDATE mkt_important_messages
-            SET type = ?, title = ?, body = ?, image_url = ?, link_url = ?, action_type = ?, product_id = ?, promo_code = ?, promo_code_mode = ?, promo_discount_id = ?, promo_code_id = ?, scratch_enabled = ?, publication_channels = ?, recipient_mode = ?, recipient_channels_json = ?, web_push_enabled = ?, is_published = ?, is_hidden = ?, is_pinned = ?,
+            SET type = ?, title = ?, body = ?, image_url = ?, link_url = ?, action_type = ?, product_id = ?, promo_code = ?, promo_code_mode = ?, promo_discount_id = ?, promo_code_id = ?, bonus_reward_id = ?, scratch_enabled = ?, publication_channels = ?, recipient_mode = ?, recipient_channels_json = ?, web_push_enabled = ?, is_published = ?, is_hidden = ?, is_pinned = ?,
                 published_at = CASE
                   WHEN ? = 1 AND (? = 1 OR is_published = 0) THEN CURRENT_TIMESTAMP(3)
                   WHEN ? = 0 AND ? = 1 THEN NULL
@@ -1770,7 +1784,8 @@ module.exports = function makeAdminImportantMessagesRouter({
           actionFields.promoCodeMode,
           actionFields.promoDiscountId,
           actionFields.promoCodeId,
-          actionFields.actionType === "promo_code" ? 1 : 0,
+          actionFields.bonusRewardId,
+          actionFields.bonusRewardId || actionFields.actionType === "promo_code" ? 1 : 0,
           publicationChannels.join(','),
           recipientMode,
           JSON.stringify(recipientChannels),

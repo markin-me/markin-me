@@ -1418,6 +1418,7 @@
   }
 
   function openShopBonusProgramModal(options = {}) {
+    if(options.gift)return window.SharedMarketingBanner.openBonusModal({...options,title:options.gift.title,formatGift:formatShopBonusMoney});
     const modalKey = String(options.modalKey || "join");
     const setting = options.useSetting === false ? null : getShopBonusModalSetting(modalKey);
     if (setting && setting.is_enabled === false) {
@@ -1458,8 +1459,14 @@
     return window.SharedMarketingBanner.openBonusModal(options, html);
   }
 
-  function maybeShowPendingBonusModalEvent() {
-    const event = state.homeBonusConfig?.pending_modal_event;
+  window.formatShopBonusMoney = formatShopBonusMoney;
+  window.showPromoBonusResult = (event) => {
+    if(event)maybeShowPendingBonusModalEvent(event);
+    return refreshHomeBonusConfigUi({force:true,skipPendingModal:!!event});
+  };
+  window.joinPromoBonusProgram = onSuccess => joinHomeBonusProgram({onSuccess});
+
+  function maybeShowPendingBonusModalEvent(event=state.homeBonusConfig?.pending_modal_event) {
     const eventId = Number(event?.id || 0);
     if (!(eventId > 0) || state._homeBonusModalEventId === eventId) return;
     const modalKey = String(event.modal_key || (event.event_type === "level_down" ? "level-down" : "level-up"));
@@ -1471,6 +1478,7 @@
     state._homeBonusModalEventId = eventId;
     openShopBonusProgramModal({
       modalKey,
+      gift:event.gift,
       fromLevel,
       toLevel,
       level: toLevel,
@@ -2697,13 +2705,13 @@
           const orderId=orderAccrual?Number(item.order_id||0):0;
           const tag=orderId>0?'button':'div';
           const accrualLabel=String(item.reason||'').endsWith(':bonus_accrual:reward')?'Акционные бонусы':'Бонусы';
-          const title=orderAccrual?`${accrualLabel} за заказ${orderId>0?` №${orderId}`:''}`:meta.label;
+          const title=item.gift_title || (orderAccrual?`${accrualLabel} за заказ${orderId>0?` №${orderId}`:''}`:meta.label);
           return `
             ${heading}
             <${tag} class="shop-bonus-accrual-row${orderId>0?' shop-bonus-accrual-order':''}" ${orderId>0?`type="button" data-bonus-order-id="${orderId}"`:''}>
               <div class="shop-bonus-accrual-main">
                 <div class="shop-bonus-accrual-title">${escapeHtml(title)}</div>
-                ${orderAccrual?'':'<div class="shop-bonus-accrual-subtitle">'+escapeHtml(reason)+'</div>'}
+                ${orderAccrual || item.gift_title?'':'<div class="shop-bonus-accrual-subtitle">'+escapeHtml(reason)+'</div>'}
                 ${selected && item.available_at && Date.parse(item.available_at)>Date.now()?'<div class="shop-bonus-accrual-subtitle">Доступны с '+formatShopBonusDateTime(item.available_at)+'</div>':''}
                 ${selected && item.expires_at?'<div class="shop-bonus-accrual-subtitle">Срок действия до '+formatShopBonusDateTime(item.expires_at)+'</div>':''}
               </div>

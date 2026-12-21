@@ -343,7 +343,8 @@ async function publishPreparedPromos(db, tenantId, storeId, ordersEvents) {
     await conn.beginTransaction();
     await conn.query('INSERT IGNORE INTO mkt_promo_publications (tenant_id,store_id) VALUES (?,?)',[tenantId,storeId]);
     const [[publication]]=await conn.query('SELECT settings_json,prepared_json FROM mkt_promo_publications WHERE tenant_id=? AND store_id=? FOR UPDATE',[tenantId,storeId]);
-    const [rows]=await conn.query(`SELECT id,type,title,body,image_url,link_url,button_json,scratch_enabled,action_type,product_id,promo_code,promo_code_mode,promo_discount_id,promo_code_id,is_pinned,published_at,created_at,updated_at,recipient_mode,storefront_sort_order
+    const [rows]=await conn.query(`SELECT id,type,title,body,image_url,link_url,button_json,scratch_enabled,action_type,product_id,promo_code,promo_code_mode,promo_discount_id,promo_code_id,bonus_reward_id,
+      (SELECT gift_amount FROM mkt_bonus_order_rewards r WHERE r.id=mkt_important_messages.bonus_reward_id AND r.tenant_id=mkt_important_messages.tenant_id AND r.store_id=mkt_important_messages.store_id) gift_amount,is_pinned,published_at,created_at,updated_at,recipient_mode,storefront_sort_order
       FROM mkt_important_messages WHERE tenant_id=? AND store_id=? AND archived_at IS NULL AND is_published=1 AND is_hidden=0
       ORDER BY is_pinned DESC,storefront_sort_order,COALESCE(published_at,updated_at) DESC,id DESC`,[tenantId,storeId]);
     const items=[];
@@ -353,6 +354,7 @@ async function publishPreparedPromos(db, tenantId, storeId, ordersEvents) {
         WHERE mp.tenant_id=? AND mp.store_id=? AND mp.message_id=? ORDER BY mp.sort_order,mp.id`,[tenantId,storeId,row.id]);
       const item={...row,products:products.map(product=>({...product,id:Number(product.id),price:product.price==null?null:Number(product.price),is_active:Number(product.is_active)===1}))};
       item.scratch_enabled=Number(row.scratch_enabled)===1;
+      if(row.bonus_reward_id)item.action_type='promo_code';
       item.button=decode(row.button_json || null);delete item.button_json;
       if(item.promo_code_mode==='none' && item.promo_code)item.promo_code_mode='shared';
       if(item.action_type==='none')item.action_type=item.product_id?'product':products.length?'product_collection':item.promo_code_mode!=='none'?'promo_code':'none';
@@ -391,8 +393,12 @@ async function readPromoStats(db,tenantId,storeId,viewerKey='') {
 
 async function appendPromoEvent(conn,tenantId,storeId,customerId,viewerKey,item,eventType,context={},requestKey=null){
   const snapshot={preview_version:1,scratch_enabled:!!item.scratch_enabled,button:item.button || decode(item.button_json || null),id:Number(item.id),title:item.title,body:item.body || '',image_url:item.image_url || '',link_url:item.link_url || '',
-    action_type:item.action_type || 'none',promo_code_mode:item.promo_code_mode || 'none',promo_code:item.promo_code_mode==='unique'?'':item.promo_code || '',
+    action_type:item.bonus_reward_id?'gift':item.action_type || 'none',promo_code_mode:item.promo_code_mode || 'none',promo_code:item.promo_code_mode==='unique'?'':item.promo_code || '',
     product_id:item.product_id || null,product_title:item.product_title || '',product_ids:item.product_ids || (item.products || []).map(product=>Number(product.id)),products:item.products || []};
+  if(item.bonus_reward_id){
+    snapshot.bonus_reward_id=item.bonus_reward_id;
+    snapshot.gift_amount=item.gift_amount;
+  }
   const safeContext={visitor_type:context.visitor_type || (customerId?'customer':'anonymous'),name:context.name || null,phone:context.phone || null,photo:context.photo || null,
     placement:context.placement==='banner'?'banner':'promo',page:typeof context.page==='string' && context.page.startsWith('/')?context.page.split(/[?#]/)[0].slice(0,256):null,
     action:context.action || null,button_action:context.button_action || null,entity_type:context.entity_type || null,target_id:Number(context.target_id) || null};
@@ -437,6 +443,9 @@ async function recordPromoEvent(db,tenantId,storeId,customerId,viewerKey,id,even
     const [[duplicate]]=requestKey?await conn.query('SELECT id FROM mkt_promo_events WHERE tenant_id=? AND store_id=? AND viewer_key=? AND request_key=?',[tenantId,storeId,viewerKey,requestKey]):[[]];
     changed=!duplicate && (eventType==='button_click' || (eventType==='view'?!viewer.viewed_at:(viewer.reaction || null)!==(eventType==='none'?null:eventType)));
     if(changed){
+      if(eventType==='view' && item.bonus_reward_id && actorId){
+        await conn.query('INSERT INTO mkt_bonus_order_views SET ?',[{tenant_id:tenantId,reward_id:item.bonus_reward_id,customer_id:actorId}]);
+      }
       if(eventType==='view')await conn.query('UPDATE mkt_promo_viewers SET viewed_at=NOW(3) WHERE tenant_id=? AND store_id=? AND message_id=? AND viewer_key=?',[tenantId,storeId,id,viewerKey]);
       else if(eventType!=='button_click')await conn.query('UPDATE mkt_promo_viewers SET reaction=? WHERE tenant_id=? AND store_id=? AND message_id=? AND viewer_key=?',[eventType==='none'?null:eventType,tenantId,storeId,id,viewerKey]);
       eventId=await appendPromoEvent(conn,tenantId,storeId,actorId,viewerKey,item,eventType,context,requestKey);

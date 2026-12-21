@@ -8376,19 +8376,21 @@
     if(scope!==promoScope().namespace || serial!==promoStatsReadSerial)return;
     promoStats.clear();for(const row of json.data || [])promoStats.set(Number(row.id),row);
   }
-  const promoEventLabels={view:'Просмотр',like:'Нравится',dislike:'Не нравится',none:'Реакция снята',claim:'Забрал промокод',button_click:'Нажал кнопку'};
+  const promoEventLabels={view:'Просмотр',like:'Нравится',dislike:'Не нравится',none:'Реакция снята',claim:'Получение подарка',button_click:'Нажал кнопку'};
   const promoEventsById=new Map(),promoJournalFeeds=new Map(),promoJournalPending=new Map();
   const promoEventFilters={q:'',sort:'newest',period:'',from:'',to:'',content_type:'',event_type:'',visitor_type:'',message_id:''};
   let promoJournalGeneration=0,promoJournalKey='';
   function isPromoJournalView(){return state.currentView==='important-messages' && state.importantMessagesTab==='events';}
   function promoEventLabel(row){
+    if(row.event_type==='claim' && row.promo?.bonus_reward_id)return 'Начислено '+Number(row.promo.gift_amount)+' Б';
     const action=row.context?.action==='button'?row.message?.button?.text || ({product:'Товар / комбо',categories:'Подборка товаров',collection:'Подборка товаров',link:'Открыть ссылку',subscription:'Открыть подписку'}[row.context.button_action]):{claim:'Забрать промокод',product:'Заказать товар',link:'Открыть ссылку'}[row.context?.action];
+    if(row.event_type==='claim')return 'Забрал промокод';
     return row.event_type==='button_click' && action?'Нажал «'+action+'»':promoEventLabels[row.event_type] || row.event_type;
   }
   function promoEventRow(row){
     promoEventsById.set(Number(row.id),row);
     const icon={view:'eye',like:'thumbs-up',dislike:'thumbs-down',none:'minus',claim:'ticket-alt',button_click:'hand-pointer'}[row.event_type] || 'circle';
-    const promo=row.promo || {id:row.message_id,title:row.message_title},type={none:'Информация',promo_code:'Промокод',product:'Товар',product_collection:'Подборка'}[promo.action_type] || 'Промо';
+    const promo=row.promo || {id:row.message_id,title:row.message_title},type={none:'Информация',promo_code:'Промокод',gift:'Бонусы',product:'Товар',product_collection:'Подборка'}[promo.action_type] || 'Промо';
     return `<tr data-promo-event-id="${row.id}"><td><div class="banner-event-person"><span class="client-avatar banner-event-avatar">${row.customer_photo?`<img src="${escapeHtml(row.customer_photo)}" alt="">`:'<i class="fas fa-user"></i>'}<i class="fas fa-${icon} banner-event-mark" data-event-type="${row.event_type}" aria-hidden="true"></i></span><span>${escapeHtml(row.customer_name || bannerVisitorLabel(row))}<br><span class="muted">${escapeHtml(row.customer_phone || '')}</span></span></div></td><td>${escapeHtml(promoEventLabel(row))}</td><td><button class="btn banner-event-card" type="button" data-promo-event-preview><span class="promo-event-thumb">${promo.image_url?`<img src="${escapeHtml(promo.image_url)}" alt="">`:'<i class="fas fa-image"></i>'}</span><span>${escapeHtml(promo.title || row.message_title)}<br><small class="muted">${type}</small></span></button></td><td>${escapeHtml(new Date(row.created_at).toLocaleString('ru-RU'))}</td></tr>`;
   }
   function promoEventTable(rows){
@@ -8498,7 +8500,7 @@
     return window.SharedMarketingBanner.buildPromoContent(item,{
       imageUrl,
       actionHtml:`
-          ${promoDisplayCode ? window.SharedMarketingBanner.promoScratchHtml(promoDisplayCode) : ''}
+          ${item.bonus_reward_id?window.SharedMarketingBanner.promoScratchHtml('+'+Number(item.gift_amount)+' Б','Бонусы',true):promoDisplayCode ? window.SharedMarketingBanner.promoScratchHtml(promoDisplayCode) : ''}
           ${!item.button && actionType === 'product' ? `
             <div class="important-message-modal-promo">
               <span>Товар</span>
@@ -8587,7 +8589,15 @@
       });modalBodyEl.querySelector('[data-promo-sheet]').append(button);
     }
     let detachPromoParallax = null;
-    const scratch = window.SharedMarketingBanner.ScratchPromoCode(modalBodyEl);
+    const scratch = window.SharedMarketingBanner.ScratchPromoCode(modalBodyEl,item.bonus_reward_id?async()=>{
+      try{
+        const {data}=await apiJson(rewardEndpoint);
+        if(scope!==promoScope().namespace || !modalBodyEl.isConnected)return;
+        const gift=data.find(row=>Number(row.id)===Number(item.bonus_reward_id));
+        if(!gift)throw new Error('Акция недоступна');
+        await rewardPreview({...gift,gift_amount:item.gift_amount});
+      }catch(error){showToast(error.message);}
+    }:null);
     window.SharedProductDetails.open({
       presentation:true,storefrontPreview:createMarketingStorefrontPreview(),
       title: 'Promo рассылка',
@@ -8635,6 +8645,9 @@
         || normalizeImportantActionType(draft),
       product_id: Number(root?.querySelector('[data-important-field="product_id"]')?.value || 0) || null,
       product_ids: [],
+      bonus_reward_id:draft.bonus_reward_id || null,
+      gift_amount:draft.gift_amount,
+      gift_title:draft.gift_title,
       promo_code: String(draft.promo_code || draft.promoCode || ''),
       promo_code_mode: root?.querySelector('[data-important-field="promo_code_mode"]')?.value || 'none',
       promo_discount_id: Number(root?.querySelector('[data-important-field="promo_discount_id"]')?.value || 0) || null,
@@ -9137,6 +9150,7 @@
       promo_code_mode: existing.promo_code_mode || existing.promoCodeMode || (existing.promo_code || existing.promoCode ? 'shared' : 'none'),
       promo_discount_id: existing.promo_discount_id || existing.promoDiscountId || null,
       promo_code_id: existing.promo_code_id || existing.promoCodeId || null,
+      bonus_reward_id:existing.bonus_reward_id,gift_amount:existing.gift_amount,gift_title:existing.gift_title,
       publication_channels: Array.isArray(existing.publication_channels) ? existing.publication_channels : ['storefront'],
       recipient_mode: existing.recipient_mode === 'selected' ? 'selected' : 'all',
       recipient_ids: Array.isArray(existing.recipient_ids) ? existing.recipient_ids : [],
@@ -9213,6 +9227,7 @@
       promo_code_mode: existing.promo_code_mode || existing.promoCodeMode || (existing.promo_code || existing.promoCode ? 'shared' : 'none'),
       promo_discount_id: existing.promo_discount_id || existing.promoDiscountId || null,
       promo_code_id: existing.promo_code_id || existing.promoCodeId || null,
+      bonus_reward_id:existing.bonus_reward_id,gift_amount:existing.gift_amount,gift_title:existing.gift_title,
       publication_channels: Array.isArray(existing.publication_channels) ? existing.publication_channels : ['storefront'],
       recipient_mode: existing.recipient_mode === 'selected' ? 'selected' : 'all',
       recipient_ids: Array.isArray(existing.recipient_ids) ? existing.recipient_ids : [],
@@ -9287,11 +9302,12 @@
     }
   }
 
-  function clearImportantPromoSource() {
+  function clearImportantPromoSource(gift=null) {
     syncImportantMessageDraftFromForm();
     state.importantMessageDraft = {
       ...ensureImportantMessageDraft(),
       action_type:'none',promo_code_mode:'none',
+      bonus_reward_id:gift?.id || null,gift_amount:gift?.gift_amount,gift_title:gift?.title,
       promo_code: '',
       promo_discount_id: null,
       promo_code_id: null,
@@ -9491,7 +9507,9 @@
     `;
   }
 
-  async function openImportantPromoSourcePicker(){
+  async function openImportantPromoSourcePicker(giftMode=false){
+    let gifts=[];
+    const title=giftMode?'Выберите бонусную акцию':'Выбрать промокод';
     syncImportantMessageDraftFromForm();persistPromoDraft();
     const owner=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey && tab.type==='campaign-source');
     if(!owner)return;
@@ -9499,17 +9517,34 @@
     let mode=state.importantMessageDraft?.promo_code_mode==='unique'?'unique':'shared',alive=true,loading=true,error='';
     const current=()=>alive && tabsState.tabs.includes(owner) && tabsState.activeKey===owner.key && scope===promoScope().namespace;
     const render=()=>{
+      if(giftMode){
+        content.innerHTML='<h3>'+title+'</h3>'+(error?'<button type="button" class="btn" data-promo-source-retry>Не удалось загрузить. Повторить</button>':
+          loading?'Загружаем акции…':!gifts.length?'Нет доступных акций выдачи бонусов':
+          `<input type="search" class="banner-title-input" placeholder="Поиск" data-gift-search>
+           <div class="important-promo-source-list">${gifts.map(g=>`
+            <button type="button" class="important-promo-source-option${Number(g.id)===Number(state.importantMessageDraft.bonus_reward_id)?' is-active':''}" data-gift-id="${Number(g.id)}">
+              <span class="important-promo-source-title">${escapeHtml(g.title)}</span>
+              <span class="important-promo-source-code">${Number(g.gift_amount)} Б</span>
+              <span class="important-promo-source-meta">${escapeHtml([g.starts_on && 'с '+g.starts_on,g.ends_on && 'по '+g.ends_on].filter(Boolean).join(' ') || 'Бессрочно')}</span>
+            </button>`).join('')}</div>`);
+        return;
+      }
       content.innerHTML='<h3>Выбрать промокод</h3><div class="option-picker-tabs" role="tablist" aria-label="Тип промокода">'+[['shared','Общие'],['unique','Индивидуальные']].map(([value,label])=>`<button class="shop-chip-btn${mode===value?' is-active':''}" type="button" role="tab" aria-selected="${mode===value}" data-promo-source-tab="${value}">${label}</button>`).join('')+'</div>'+
         (error?'<div class="discount-audience-empty" role="alert">Не удалось загрузить промокоды. <button class="btn btn-sm" type="button" data-promo-source-retry>Повторить</button></div>':loading?'<div class="discount-audience-empty">Загружаем промокоды...</div>':buildImportantPromoPickerHtml(state.importantMessageDraft,mode));
     };
     const load=async()=>{
       loading=true;error='';render();
-      try{await loadImportantPromoSources(true,{throwOnError:true});}
+      try{
+        if(giftMode)gifts=(await apiJson(rewardEndpoint)).data.filter(g=>g.reward_type==='gift' && g.active && !g.archived_at && g.period!=='ended');
+        else await loadImportantPromoSources(true,{throwOnError:true});
+      }
       catch(err){console.error('PROMO_SOURCE_PICKER_FAILED:',err);error=err.message;}
       finally{loading=false;if(current())render();}
     };
     content.addEventListener('click',event=>{
       if(!current())return;
+      const gift=gifts.find(g=>Number(g.id)===Number(event.target.closest('[data-gift-id]')?.dataset.giftId));
+      if(gift){clearImportantPromoSource(gift);persistPromoDraft();window.AppModal.close('select');return;}
       const tab=event.target.closest('[data-promo-source-tab]');
       if(tab){mode=tab.dataset.promoSourceTab;render();return;}
       if(event.target.closest('[data-promo-source-retry]')){void load();return;}
@@ -9517,7 +9552,12 @@
       if(selected && !loading && !error){applyImportantPromoSource(selected.dataset.importantPromoSourceKey);persistPromoDraft();window.AppModal.close('select');}
     });
     render();
-    window.AppModal.open({title:'Выбрать промокод',content,presentationClass:'marketing-banner-presentation',hideFooter:true,showSave:false,showCancel:false,onClose:()=>{alive=false;}});
+    if(giftMode)content.addEventListener('input',event=>{
+      if(event.target.matches('[data-gift-search]'))content.querySelectorAll('[data-gift-id]').forEach(button=>{
+        button.style.display=button.textContent.toLowerCase().includes(event.target.value.trim().toLowerCase())?'':'none';
+      });
+    });
+    window.AppModal.open({title,content,presentationClass:'marketing-banner-presentation',hideFooter:true,showSave:false,showCancel:false,onClose:()=>{alive=false;}});
     await load();
   }
 
@@ -9528,6 +9568,7 @@
     state.importantMessageDraft = {
       ...draft,
       action_type: mode === 'none' ? 'none' : 'promo_code',
+      bonus_reward_id:null,gift_amount:null,gift_title:'',
       promo_code_mode: mode,
       promo_code: mode === 'shared' ? String(draft.promo_code || '').trim() : '',
       promo_discount_id: null,
@@ -9551,6 +9592,7 @@
     state.importantMessageDraft = {
       ...ensureImportantMessageDraft(),
       action_type: 'promo_code',
+      bonus_reward_id:null,gift_amount:null,gift_title:'',
       promo_code_mode: mode,
       promo_code: mode === 'shared' ? String(source.source_code || '').trim() : '',
       promo_discount_id: Number(source.source_discount_id || 0) || null,
@@ -9877,11 +9919,14 @@
         </div>
         ${true ? `
           <div class="settings-site-field">
-            <label class="field-label">ПРОМОКОД</label>
+            <label class="field-label">ПОДАРОК</label>
             <div class="important-promo-mode-row">
-              <button type="button" class="shop-chip-btn important-promo-mode-btn${draftPromoMode==='none'?' is-active':''}" data-important-action="promo-clear">Без промокода</button>
-              <button type="button" class="shop-chip-btn important-promo-mode-btn${draftPromoMode!=='none'?' is-active':''}" data-important-action="promo-picker">${draftPromoMode!=='none'?'Изменить промокод':'Выбрать промокод'}</button>
+              <button type="button" class="shop-chip-btn important-promo-mode-btn${draftPromoMode==='none' && !draft.bonus_reward_id?' is-active':''}" data-important-action="promo-clear">Без подарка</button>
+              <button type="button" class="shop-chip-btn important-promo-mode-btn${draftPromoMode!=='none'?' is-active':''}" data-important-action="promo-picker">Промокод</button>
+              <button type="button" class="shop-chip-btn important-promo-mode-btn${draft.bonus_reward_id?' is-active':''}" data-important-action="gift-picker">Бонусы</button>
             </div>
+            ${draft.bonus_reward_id?`<button type="button" class="important-promo-source-option" data-important-action="gift-picker">${escapeHtml(draft.gift_title)} · ${Number(draft.gift_amount)} Б · Изменить</button>
+              ${window.SharedMarketingBanner.promoScratchHtml('+'+Number(draft.gift_amount)+' Б','Бонусы',true)}`:''}
             ${draftPromoMode!=='none' ? window.SharedMarketingBanner.promoScratchHtml(draftPromoMode==='unique'?'*****':draft.promo_code) : ''}
             ${draftPromoMode === 'unique' ? `
               <div class="important-promo-generate-row">
@@ -9914,7 +9959,7 @@
     const bodyField=elImportantMessagesEditor.querySelector('[data-important-field="body"]').closest('.settings-site-field');
     bodyField.after(buttonHost);
     mountMarketingButtonEditor(buttonHost,()=>state.importantMessageDraft,'promo_button',true);
-    if(draftPromoMode!=='none')detachEditorScratch=window.SharedMarketingBanner.ScratchPromoCode(elImportantMessagesEditor);
+    if(draft.bonus_reward_id || draftPromoMode!=='none')detachEditorScratch=window.SharedMarketingBanner.ScratchPromoCode(elImportantMessagesEditor);
     const form=buttonHost.parentElement,titleField=form.querySelector('[data-important-field="title"]').closest('.settings-site-field');
     form.querySelector('.important-editor-types').before(titleField,bodyField,buttonHost);
     form.querySelector('.important-editor-counts').before(form.querySelector('.important-editor-channels'),form.querySelector('.important-editor-schedule'));
@@ -11006,7 +11051,7 @@
     const select=(key,title,options)=>`<label class="field-label">${title}<select class="control" data-banner-table-filter="${key}"><option value="">Все</option>${options.map(([value,label])=>`<option value="${escapeHtml(String(value))}"${String(promoEventFilters[key])===String(value)?' selected':''}>${escapeHtml(label)}</option>`).join('')}</select></label>`;
     let markup=select('period','Период',[['today','Сегодня'],['yesterday','Вчера'],['week','Последние 7 дней'],['month','Последние 30 дней'],['custom','Свой диапазон']]);
     if(promoEventFilters.period==='custom')markup+=`<label class="field-label">С даты<input class="control" type="date" data-banner-table-filter="from" value="${escapeHtml(promoEventFilters.from)}"></label><label class="field-label">По дату включительно<input class="control" type="date" data-banner-table-filter="to" value="${escapeHtml(promoEventFilters.to)}"></label>`;
-    markup+=select('content_type','Тип промо',[['none','Информация'],['promo_code','Промокод'],['product','Товар'],['product_collection','Подборка']]);
+    markup+=select('content_type','Тип промо',[['none','Информация'],['promo_code','Промокод'],['gift','Бонусы'],['product','Товар'],['product_collection','Подборка']]);
     markup+=select('event_type','Событие',Object.entries(promoEventLabels));
     markup+=select('visitor_type','Посетитель',[['customer','Клиент'],['guest','Гость'],['anonymous','Аноним'],['unknown','Тип не записан']]);
     markup+=select('message_id','Промо',promoFilterOptions.map(row=>[row.message_id,row.title]));
@@ -14589,8 +14634,14 @@
   }
   const rewardEndpoint='/api/admin/bonus/order-rewards';
   const rewardTab=()=>tabsState.tabs.find(tab=>tab.key===tabsState.activeKey && tab.type==='bonus-reward');
-  const rewardPreview=reward=>window.SharedProductDetails.open({presentation:true,title:reward.title,
+  const rewardPreview=async reward=>{
+    if(reward.reward_type==='gift'){
+      if(!(Number(reward.gift_amount)>0))throw new Error('Укажите количество бонусов');
+      return window.SharedMarketingBanner.openBonusModal({gift:reward,title:reward.title});
+    }
+    return window.SharedProductDetails.open({presentation:true,title:reward.title,
     storefrontPreview:createMarketingStorefrontPreview(),content:window.SharedMarketingBanner.createRewardContent(reward,{preview:true})});
+  };
 
   function drawRewardTable(){
     const host=$('#orderRewardTable');
@@ -14604,7 +14655,7 @@
     bonusTable(host,['Превью','Данные','Участники','Статус','Просмотры','Использования'],visible.map(row=>({
       key:row.id,open:()=>openRewardTab(row),
       cells:[()=>`<button type="button" class="btn banner-event-card" data-preview-reward="${row.id}" aria-label="Предпросмотр">${row.photo?`<img src="${escapeHtml(row.photo)}" alt="">`:'<i class="fas fa-gift"></i>'}</button>`,
-        ()=>`<strong>${escapeHtml(row.title)}</strong><div class="muted">${[row.starts_on && 'С '+parseDateKey(row.starts_on).toLocaleDateString('ru-RU'),row.ends_on && 'по '+parseDateKey(row.ends_on).toLocaleDateString('ru-RU')].filter(Boolean).join(' ') || 'Бессрочно'}</div><div class="muted">${row.same_terms?(row.award_count==null?'Без ограничений':row.award_count+' ×')+' ':''}${row.steps.map(s=>s.percent+'%'+(s.limit?' до '+s.limit+' Б':'')).join(' → ')}</div>`,
+        ()=>`<strong>${escapeHtml(row.title)}</strong><div class="muted">${[row.starts_on && 'С '+parseDateKey(row.starts_on).toLocaleDateString('ru-RU'),row.ends_on && 'по '+parseDateKey(row.ends_on).toLocaleDateString('ru-RU')].filter(Boolean).join(' ') || 'Бессрочно'}</div><div class="muted">${row.reward_type==='gift'?'Выдача '+row.gift_amount+' Б':row.same_terms?(row.award_count==null?'Без ограничений':row.award_count+' ×')+' ':''}${row.steps.map(s=>s.percent+'%'+(s.limit?' до '+s.limit+' Б':'')).join(' → ')}</div>`,
         row.audience==='all'?'Все клиенты':row.filter_title,row.archived_at?'В архиве':!row.active?'Выключена':row.period==='scheduled'?'Запланирована':row.period==='ended'?'Завершена':'Активна',row.views,row.uses_count]
     })));
     host.querySelectorAll('tbody tr').forEach((tr,i)=>{
@@ -14682,7 +14733,7 @@
     host.inert=footer.inert=!!tab.busy;
     const disabled=tab.editing?'':' disabled';
     const toggle=(key,label,value)=>`<label class="switch"><input type="checkbox" class="switch-input" data-field="${key}"${value?' checked':''}${disabled}><span class="switch-ui"></span>${label}</label>`;
-    const select=(key,label,choices,value)=>`<label class="field-label">${label}<select class="control" data-field="${key}"${disabled}>${choices.map(([id,text])=>`<option value="${id}"${String(value)===String(id)?' selected':''}>${escapeHtml(text)}</option>`).join('')}</select></label>`;
+    const select=(key,label,choices,value)=>`<label class="field-label">${label}<select class="control" data-field="${key}"${key==='reward_type' && row.id?' disabled':disabled}>${choices.map(([id,text])=>`<option value="${id}"${String(value)===String(id)?' selected':''}>${escapeHtml(text)}</option>`).join('')}</select></label>`;
     const filters=state.customFilters.map(item=>[item.id,item.title+' · '+item.count]);
     if(row.filter_id && !filters.some(([id])=>Number(id)===Number(row.filter_id)))filters.push([row.filter_id,row.filter_title || 'Выборка недоступна']);
     const scroll=host.dataset.tab===tab.key?host.scrollTop:tab.scrollTop || 0;
@@ -14698,19 +14749,22 @@
           </button>
         </div>
       </div>
-      ${select('type','За что начисляем',[['order','За заказ']],'order')}
+      ${select('reward_type','За что начисляем',[['order','За заказ'],['gift','Выдача бонусов']],row.reward_type || 'order')}
       ${select('audience','Участники',[['all','Все клиенты'],['segment','По выборке']],row.audience || 'segment')}
       ${row.audience==='all'?'':select('filter_id','Выборка',[['','Выберите выборку'],...filters],row.filter_id)}
+      ${row.reward_type==='gift'?`
+        <label class="field-label">Количество бонусов, Б<input class="banner-title-input" type="number" min="1" step="1" data-field="gift_amount" value="${escapeHtml(String(row.gift_amount??''))}"${disabled}></label>
+      `:`
       ${select('count_from','Начало отсчёта заказов',[
         ['campaign','С начала акции'],['first','С первого заказа клиента'],
         ...(row.audience==='all'?[]:[['segment','С попадания в выборку']])
       ],row.count_from || 'segment')}
-      ${select('same_terms','Условия начисления',[['same','Одинаковые для всех заказов'],['each','По каждому заказу']],row.same_terms?'same':'each')}
+      ${select('same_terms','Условия начисления',[['same','Одинаковые для всех заказов'],['each','По каждому заказу']],row.same_terms?'same':'each')}`}
       ${row.same_terms?`
         ${row.award_count===null?'':`<label class="field-label">Количество начислений на клиента<input class="banner-title-input" type="number" min="1" step="1" data-field="award_count" value="${escapeHtml(String(row.award_count))}"${disabled}></label>`}
         ${toggle('repeat_forever','Без ограничений по количеству',row.award_count===null)}
       `:`<div class="field-label">Количество начислений на клиента — ${row.steps.length}</div>`}
-      ${row.steps.map((step,i)=>`<div data-step="${i}">
+      ${row.reward_type==='gift'?'':row.steps.map((step,i)=>`<div data-step="${i}">
         <label class="field-label">${row.same_terms?'Вернём':(i+1)+'-й заказ'}, %<input class="banner-title-input" type="number" min="0.01" max="100" step="0.01" data-field="percent" value="${step.percent}"${disabled}></label>
         ${step.limit===null?'':`<label class="field-label">Максимум, Б<input class="banner-title-input" type="number" min="1" data-field="limit" value="${step.limit}"${disabled}></label>`}
         ${toggle('unlimited','Без лимита',step.limit===null)}
@@ -14720,8 +14774,8 @@
       <label class="field-label">Срок жизни акционных бонусов, дней с начисления
         <input class="banner-title-input" type="number" min="1" step="1" data-field="lifetime_days" placeholder="По условиям тарифа" value="${escapeHtml(String(row.lifetime_days??''))}"${disabled}>
       </label>
-      ${toggle('stackable','Суммировать с обычными бонусами',row.stackable)}
-      ${toggle('subscriptions','Распространяется на подписку',row.subscriptions)}
+      ${row.reward_type==='gift'?'':toggle('stackable','Суммировать с обычными бонусами',row.stackable)}
+      ${row.reward_type==='gift'?'':toggle('subscriptions','Распространяется на подписку',row.subscriptions)}
       ${toggle('active','Активна',row.active)}`;
     renderRewardPeriod(row);
     if(disabled)host.querySelector('.promo-photo-actions').hidden=true;
@@ -14752,7 +14806,14 @@
     if(!tab?.editing || tab.busy)return;
     if(!key)return;
     const row=tab.reward;
-    if(key==='audience'){
+    if(key==='reward_type' && !row.id){
+      row.reward_type=input.value;
+      if(input.value==='gift'){
+        tab.orderTerms={same_terms:row.same_terms,award_count:row.award_count};
+        Object.assign(row,{same_terms:true,award_count:1});
+      }else if(tab.orderTerms)Object.assign(row,tab.orderTerms);
+      renderRewardEditor(tab);
+    }else if(key==='audience'){
       row.audience=input.value;
       if(row.audience==='all' && (!row.count_from || row.count_from==='segment'))row.count_from='campaign';
       renderRewardEditor(tab);
@@ -14796,7 +14857,10 @@
       return alert('Укажите срок жизни целым числом дней от 1 или оставьте поле пустым');
     if(!archive && row.same_terms && row.award_count!==null && (!/^\d+$/.test(row.award_count) || Number(row.award_count)<1 || Number(row.award_count)>4294967295))
       return alert('Укажите целое количество начислений от 1');
-    if(!archive && (!row.title.trim() || (row.audience!=='all' && !row.filter_id) || row.steps.some(step=>!(step.percent>0 && step.percent<=100) || step.limit!==null && !(step.limit>0))))return alert('Заполните название, выборку, процент и лимит каждого заказа');
+    if(!archive && row.reward_type==='gift'){
+      if(!row.title.trim() || (row.audience!=='all' && !row.filter_id))return alert('Заполните название и выберите участников');
+      if(!Number.isSafeInteger(Number(row.gift_amount)) || row.gift_amount<1 || row.gift_amount>4294967295)return alert('Укажите целое количество бонусов от 1');
+    }else if(!archive && (!row.title.trim() || (row.audience!=='all' && !row.filter_id) || row.steps.some(step=>!(step.percent>0 && step.percent<=100) || step.limit!==null && !(step.limit>0))))return alert('Заполните название, выборку, процент и лимит каждого заказа');
     tab.busy=true;
     $('#rewardEditor').inert=true;
     $('#rewardFooter').inert=true;
@@ -14815,6 +14879,7 @@
         tab.original=structuredClone(row);
         tab.title=row.title;
         renderTabs();
+        if(rewardTab()===tab)$('#rewardEditor [data-field="reward_type"]').disabled=true;
         if(rewardTab()===tab)$('#rewardFooter [data-reward-action="archive"]').classList.remove('hidden');
       }
       persistRewardDrafts(true);
@@ -32722,8 +32787,8 @@
         actionTarget.setAttribute('aria-label', nextPinned ? 'Открепить' : 'Закрепить');
         return;
       }
-      if (action === 'promo-picker') {
-        openImportantPromoSourcePicker().catch(console.error);
+      if (action === 'promo-picker' || action === 'gift-picker') {
+        openImportantPromoSourcePicker(action==='gift-picker').catch(console.error);
         return;
       }
       if (action === 'recipient-picker') {

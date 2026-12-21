@@ -7918,6 +7918,11 @@
 
   function promoListCoupon(item){
     if(getImportantMessageActionType(item)!=='promo_code')return '';
+    if(item.bonus_reward_id){
+      if(hasPromoAccount() && item.promo_claimed)return '<div class="promo-list-coupon"><strong>+'+window.formatShopBonusMoney(item.gift_amount)+' · Начислено</strong></div>';
+      if(item.promo_claimable===false)return '<div class="promo-list-coupon">Бонусы недоступны</div>';
+      return '<div class="promo-list-coupon scratch-promo"><div class="important-message-modal-promo-pill"><strong>Бонусы внутри</strong></div></div>';
+    }
     if(hasPromoAccount() && item.promo_claimed && !item.promo_code_masked && item.promo_code){
       return '<div class="promo-list-coupon" data-received-promo="'+Number(item.id)+'"><strong>'+escapeImportantMessageHtml(item.promo_code)+'</strong></div>';
     }
@@ -8231,6 +8236,12 @@
       const code=received ? item.promo_code : '';
       const busy=importantMessagesClaimingIds.has(itemId);
       const error=promoErrors.get(itemId);
+      if(item.bonus_reward_id){
+        const claimed=account && item.promo_claimed;
+        const unavailable=!claimed && item.promo_claimable===false;
+        const status=claimed?'Бонусы начислены':unavailable?(error || 'Бонусы недоступны'):busy?'Начисляем бонусы…':'Бонусы';
+        return window.SharedMarketingBanner.promoScratchHtml(account && !unavailable?item.gift_amount:'',status,true,window.formatShopBonusMoney);
+      }
       const label=received?'Добавлено в «Промокоды»':item.promo_claimable===false?(error || 'Промокод недоступен'):
         !account?'':busy?'Получаем промокод…':'Сотри и получи скидку';
       return window.SharedMarketingBanner.promoScratchHtml(code,label);
@@ -8552,10 +8563,11 @@
     return promoCommand('promo.claim',safeId,{context:{page:location.pathname,placement:importantMessageOrigin==='banner'?'banner':'promo'}}).then(function (json) {
       if (!isCurrentClaim()) return;
       const data = json && json.data && typeof json.data === "object" ? json.data : {};
-      if(data.promo_claimed!==true || !(Number(data.promo_code_id)>0) || !String(data.promo_code || '').trim())throw new Error('PROMO_CLAIM_NOT_CONFIRMED');
+      if(data.promo_claimed!==true || (item.bonus_reward_id?!(Number(data.gift_amount)>0):!(Number(data.promo_code_id)>0) || !String(data.promo_code || '').trim()))throw new Error('PROMO_CLAIM_NOT_CONFIRMED');
       const current=getImportantMessageById(safeId);
       if (current) {
-        current.promo_code = String(data.promo_code);
+        if(item.bonus_reward_id)current.gift_amount=Number(data.gift_amount);
+        else current.promo_code = String(data.promo_code);
         current.promo_code_id = data.promo_code_id == null ? current.promo_code_id : data.promo_code_id;
         current.promo_code_masked = false;
         current.promo_claimed = true;
@@ -8564,6 +8576,7 @@
       } else {
         loadImportantMessages({ force: true }).catch(function () {});
       }
+      if(item.bonus_reward_id)void window.showPromoBonusResult(data.modal_event).catch(error=>console.error('PROMO_BALANCE_REFRESH_FAILED',error));
       if (typeof window.invalidateCheckoutBenefitsClientCache === "function") {
         window.invalidateCheckoutBenefitsClientCache({ preview: true, progressProducts: false });
       }
@@ -8582,13 +8595,20 @@
       }
       const current=getImportantMessageById(safeId);
       const reason=err?.message;
-      if(current && ['PROMO_NOT_AVAILABLE','PROMO_CLAIM_UNAVAILABLE','NOT_FOUND'].includes(reason)){
+      if(item.bonus_reward_id && reason==='BONUS_JOIN_REQUIRED'){
+        void window.joinPromoBonusProgram(()=>{if(isCurrentClaim())void claimImportantMessagePromo(safeId);});
+        return;
+      }
+      if(item.bonus_reward_id && current && ['GIFT_LIMIT','GIFT_AUDIENCE','BONUS_ACCOUNT_INACTIVE','PROMO_NOT_AVAILABLE','NOT_FOUND'].includes(reason)){
+        current.promo_claimable=false;
+        promoErrors.set(safeId,reason==='GIFT_LIMIT'?'Лимит начислений исчерпан':reason==='GIFT_AUDIENCE'?'Акция недоступна для вашего аккаунта':'Бонусы недоступны');
+      }else if(current && ['PROMO_NOT_AVAILABLE','PROMO_CLAIM_UNAVAILABLE','NOT_FOUND'].includes(reason)){
         current.promo_claimable=false;
         promoErrors.set(safeId,reason==='PROMO_CLAIM_UNAVAILABLE'?'Промокоды закончились':'Промокод недоступен');
       }else{
         if(messageCenterScreen==='important-details' && activeImportantMessageId===safeId){
           showToast(['SHOP_WEBSOCKET_UNAVAILABLE','PROMO_SOCKET_UNAVAILABLE'].includes(reason)
-            ? 'Проверьте подключение к интернету' : 'Не удалось получить промокод. Сотрите слой заново.');
+            ? 'Проверьте подключение к интернету' : item.bonus_reward_id?'Не удалось получить бонусы. Сотрите слой заново.':'Не удалось получить промокод. Сотрите слой заново.');
         }
         console.error('PROMO_CLAIM_FAILED',err);
       }
@@ -8600,8 +8620,10 @@
         const current=getImportantMessageById(safeId);
         const pill=importantMessageDetails.querySelector('.scratch-promo .important-message-modal-promo-pill');
         if(current?.promo_claimed && pill && !pill.classList.contains('scratch-active')){
-          pill.querySelector('span').textContent='Добавлено в «Промокоды»';
-          pill.querySelector('strong').textContent=current.promo_code;
+          pill.querySelector('span').textContent=current.bonus_reward_id?'Бонусы начислены':'Добавлено в «Промокоды»';
+          const value=pill.querySelector('strong');
+          if(current.bonus_reward_id)value.innerHTML='+'+window.formatShopBonusMoney(current.gift_amount);
+          else value.textContent=current.promo_code;
           enablePromoCopy(pill,current);
         }else renderImportantMessageDetails(safeId);
       }

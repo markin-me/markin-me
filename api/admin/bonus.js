@@ -1822,7 +1822,8 @@ module.exports = function makeAdminBonusRouter({ db, helpers, can, ordersEvents 
     try {
       const [rows]=await db.query(`SELECT r.*,${customerBonus.rewardDates},f.title filter_title,
         (SELECT COUNT(*) FROM mkt_bonus_order_views v WHERE v.reward_id=r.id AND v.banner_id IS NULL) views,
-        (SELECT COUNT(*) FROM mkt_bonus_order_uses u WHERE u.reward_id=r.id AND u.earned_at IS NOT NULL) uses_count
+        IF(r.reward_type='gift',(SELECT COUNT(*) FROM mkt_customer_bonus_transactions t WHERE t.promo_reward_id=r.id),
+          (SELECT COUNT(*) FROM mkt_bonus_order_uses u WHERE u.reward_id=r.id AND u.earned_at IS NOT NULL)) uses_count
         FROM mkt_bonus_order_rewards r ${customerBonus.rewardStores}
         LEFT JOIN cust_categories f ON f.tenant_id=r.tenant_id AND f.store_id=r.store_id AND f.id=r.filter_id
         WHERE r.tenant_id=? AND r.store_id=? ORDER BY r.id DESC`,[helpers.getTenantId(req),helpers.getStoreId(req)]);
@@ -1854,8 +1855,13 @@ module.exports = function makeAdminBonusRouter({ db, helpers, can, ordersEvents 
         values.lifetime_days=input.lifetime_days==null || input.lifetime_days==='' ? null : Number(input.lifetime_days);
         if(values.lifetime_days!==null && (!Number.isSafeInteger(values.lifetime_days) || values.lifetime_days<1
           || !/^\d+$/.test(String(input.lifetime_days)) || values.lifetime_days>Math.floor((Date.UTC(9999,11,31)-Date.now())/86400000)))return invalid();
-        if(!Array.isArray(input.steps)||!input.steps.length)return invalid();
-        const steps=input.steps.map(step=>({percent:Number(step?.percent),limit:step?.limit===null?null:Number(step?.limit)}));
+        const gift=input.reward_type==='gift';
+        values.reward_type=input.reward_type ?? 'order';
+        if(!['gift','order'].includes(values.reward_type))return invalid();
+        values.gift_amount=gift?Number(input.gift_amount):null;
+        if(gift && (!Number.isSafeInteger(values.gift_amount)||values.gift_amount<1||values.gift_amount>4294967295))return invalid();
+        if(!gift && (!Array.isArray(input.steps)||!input.steps.length))return invalid();
+        const steps=gift?[]:input.steps.map(step=>({percent:Number(step?.percent),limit:step?.limit===null?null:Number(step?.limit)}));
         if(steps.some(s=>!(s.percent>0&&s.percent<=100) || (s.limit!==null && (!Number.isSafeInteger(s.limit)||s.limit<1))))return invalid();
         const all=input.audience==='all';
         if(!all){
@@ -1866,16 +1872,16 @@ module.exports = function makeAdminBonusRouter({ db, helpers, can, ordersEvents 
         }else values.filter_id=null;
         values.count_from=input.count_from ?? (all?'campaign':'segment');
         if(!['first','campaign','segment'].includes(values.count_from) || (all && values.count_from==='segment'))return invalid();
-        values.same_terms=Number(!!input.same_terms);
+        values.same_terms=Number(gift || !!input.same_terms);
         values.award_count=values.same_terms ? (input.award_count===null?null:Number(input.award_count)) : steps.length;
-        if(values.same_terms && steps.length!==1)return invalid();
+        if(!gift && values.same_terms && steps.length!==1)return invalid();
         if(values.award_count!==null && (!Number.isSafeInteger(values.award_count)||values.award_count<1||values.award_count>4294967295))return invalid();
         Object.assign(values,{title,description,photo:photo||null,steps:JSON.stringify(steps),
-          stackable:Number(!!input.stackable),subscriptions:Number(!!input.subscriptions),active:Number(!!input.active)});
+          stackable:Number(!gift && !!input.stackable),subscriptions:Number(!gift && !!input.subscriptions),active:Number(!!input.active)});
       }
       if(id){
         const [result]=await db.query(`UPDATE mkt_bonus_order_rewards SET ?,launched_at=IF(active=1,COALESCE(launched_at,UTC_TIMESTAMP()),launched_at),revision=revision+1
-          WHERE id=? AND tenant_id=? AND store_id=? AND revision=? AND archived_at IS NULL`,[values,id,tenantId,storeId,revision]);
+          WHERE id=? AND tenant_id=? AND store_id=? AND revision=? AND archived_at IS NULL AND (? IS NULL OR reward_type=?)`,[values,id,tenantId,storeId,revision,values.reward_type??null,values.reward_type??null]);
         if(!result.affectedRows)return res.status(409).json({ok:false,error:'REWARD_CHANGED'});
         return res.json({ok:true,id,revision:revision+1});
       }
