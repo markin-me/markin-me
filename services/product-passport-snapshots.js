@@ -556,6 +556,7 @@ async function persistCatalogEntities(conn, tenantId, storeId, prepared, state =
         dependency_refs_json,content_hash,generated_at,valid_until,record_slot,snapshot_version,published_at,published_slot)
        VALUES ${batch.map(() => "(?,?,?,?,?,?,'ready',?,?,?,CURRENT_TIMESTAMP,?,1,?,CURRENT_TIMESTAMP,?)").join(',')}
        ON DUPLICATE KEY UPDATE
+         record_slot=VALUES(record_slot),
          snapshot_version=IF(content_hash=VALUES(content_hash),snapshot_version,VALUES(snapshot_version)),
          payload_json=IF(content_hash=VALUES(content_hash),payload_json,VALUES(payload_json)),
          dependency_refs_json=IF(content_hash=VALUES(content_hash),dependency_refs_json,VALUES(dependency_refs_json)),
