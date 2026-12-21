@@ -23837,27 +23837,32 @@ function updateCartBadge() {
       const rect=offer.getBoundingClientRect();
       const row=cost.getBoundingClientRect();
       const mobile=matchMedia("(max-width:768px)").matches;
-      const width=Math.min(mobile?row.width:320,document.documentElement.clientWidth-16);
-      const left=mobile?row.left:rect.right-width;
       const viewport=window.visualViewport;
+      const start=viewport?.offsetLeft || 0;
+      const end=start+Math.min(viewport?.width || innerWidth,document.documentElement.clientWidth);
+      const width=Math.min(mobile?row.width:320,end-start-16);
+      const left=mobile?row.left:rect.right-width;
       const top=viewport?.offsetTop || 0,bottom=top+(viewport?.height || innerHeight);
       const header=cost.closest("#shopBonusProgramPage")?.querySelector(".shop-bonus-program-page-header");
       const safeTop=Math.max(top,header?.getBoundingClientRect().bottom || 0)+8;
       const spaceAbove=rect.top-20-safeTop,spaceBelow=bottom-rect.bottom-20;
       details.style.width=width+"px";
       const above=spaceAbove>=spaceBelow || (details.offsetHeight>0 && details.scrollHeight+2<=spaceAbove);
-      details.style.left=Math.max(8,Math.min(left,document.documentElement.clientWidth-width-8))+"px";
+      details.style.left=Math.max(start+8,Math.min(left,end-width-8))+"px";
       details.style.top=(above?rect.top-20:rect.bottom+12)+"px";
       details.style.translate=above?"0 -100%":"none";
       details.toggleAttribute("data-below",!above);
       details.style.setProperty("--offer-room",Math.max(0,above?spaceAbove:spaceBelow)+"px");
       details.style.transformOrigin=above?"bottom center":"top center";
     }
-    details.onbeforetoggle=event=>{
-      details.reposition=event.newState==="open"?positionOffer:null;
-      details.reposition?.();
-      if(details.reposition)requestAnimationFrame(()=>details.reposition?.());
-    };
+    details.reposition=positionOffer;
+    open.addEventListener("click",()=>{
+      if(details.matches(":popover-open"))return;
+      positionOffer();
+      requestAnimationFrame(()=>{
+        if(details.matches(":popover-open"))positionOffer();
+      });
+    });
     details.querySelector(".plan-enroll").onclick=()=>{
       if (details.matches(":popover-open")) details.hidePopover();
       openPlan(plan.id);
@@ -24381,7 +24386,7 @@ function updateCartBadge() {
         const edge=panel.getBoundingClientRect().top,bar=header.getBoundingClientRect();
         const scrolled=cover.hidden || edge<=bar.bottom;
         page.classList.toggle("subscription-scrolled",scrolled);
-        const popover=panel.querySelector(".meal-offer-details");
+        const popover=panel.querySelector(".meal-offer-details:popover-open");
         if(popover?.reposition){
           const anchor=popover.parentElement.getBoundingClientRect();
           if(anchor.bottom<=bar.bottom || anchor.top>=innerHeight)popover.hidePopover();
@@ -24390,6 +24395,7 @@ function updateCartBadge() {
       };
       host.addEventListener("scroll",syncHeader,{passive:true});
       window.visualViewport?.addEventListener("resize",syncHeader);
+      window.visualViewport?.addEventListener("scroll",syncHeader);
       const observer = new ResizeObserver(syncHeader);
       content.syncPurchasedHeader=syncHeader;
       content.drawPurchases=()=>{
@@ -24407,6 +24413,7 @@ function updateCartBadge() {
         observer.disconnect();
         host.removeEventListener("scroll",syncHeader);
         window.visualViewport?.removeEventListener("resize",syncHeader);
+        window.visualViewport?.removeEventListener("scroll",syncHeader);
         actions.replaceWith(headerSpacer);
         page.classList.remove("subscription-scrolled");
         delete page.releaseSubscriptionHeader;
