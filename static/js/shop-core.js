@@ -16176,29 +16176,39 @@ async function initAddresses() {
     strip.scrollLeft=next;
   }
 
-  function bindCategoryChipsWheelScroll() {
-    if (!elCatChips || elCatChips.dataset.wheelBound === "1") return;
-    const tabletMq = window.matchMedia("(min-width: 769px) and (max-width: 1199px)");
-    const onWheel = (event) => {
-      if (!tabletMq.matches) return;
-      const scroller = elCatChips;
-      const maxScrollLeft = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
-      if (maxScrollLeft <= 0) return;
+  function bindCategoryChipsWheelScroll(strip = elCatChips) {
+    if (!strip || strip.dataset.wheelBound === "1") return;
+    strip.dataset.wheelBound = "1";
+    const tabletMq = isKsoCatalogCache && window.matchMedia("(min-width: 769px) and (max-width: 1199px)");
+    strip.addEventListener("wheel", event => {
+      if (!event.ctrlKey && (!tabletMq || tabletMq.matches)) scrollCardsOnWheel(event);
+    }, { passive: false });
+    if (isKsoCatalogCache) return;
 
-      const deltaX = Number(event.deltaX || 0);
-      const deltaY = Number(event.deltaY || 0);
-      const primaryDelta = Math.abs(deltaX) > Math.abs(deltaY) ? deltaX : deltaY;
-      if (!primaryDelta) return;
-
-      const current = scroller.scrollLeft || 0;
-      const next = Math.max(0, Math.min(maxScrollLeft, current + primaryDelta));
-      if (Math.abs(next - current) < 0.5) return;
-
+    let drag = null;
+    let moved = false;
+    strip.addEventListener("pointerdown", event => {
+      moved = false;
+      if (event.pointerType !== "mouse" || event.button !== 0 || strip.scrollWidth <= strip.clientWidth) return;
+      drag = { id: event.pointerId, x: event.clientX, left: strip.scrollLeft };
+      event.target.setPointerCapture(event.pointerId);
+    });
+    strip.addEventListener("pointermove", event => {
+      if (drag?.id !== event.pointerId) return;
+      const dx = event.clientX - drag.x;
+      if (!moved && Math.abs(dx) < 5) return;
+      moved = true;
+      strip.scrollLeft = drag.left - dx;
+    });
+    strip.addEventListener("lostpointercapture", event => {
+      if (drag?.id === event.pointerId) drag = null;
+    });
+    strip.addEventListener("click", event => {
+      if (!moved || !event.detail) return;
+      moved = false;
       event.preventDefault();
-      scroller.scrollLeft = next;
-    };
-    elCatChips.addEventListener("wheel", onWheel, { passive: false });
-    elCatChips.dataset.wheelBound = "1";
+      event.stopImmediatePropagation();
+    }, true);
   }
 
   // -----------------------------
@@ -16815,6 +16825,7 @@ async function initAddresses() {
 
     const chips = document.createElement("div");
     chips.className = "shop-subcategory-chips no-scrollbar";
+    if (!onSelect && !isKsoCatalogCache) bindCategoryChipsWheelScroll(chips);
 
     const makeChip = (child, label) => {
       const childId = Number(child?.id || 0);
@@ -17168,7 +17179,7 @@ async function initAddresses() {
     return JSON.stringify(item.combo_id ? [Number(item.combo_id),(item.selections || []).map(keyFor)] : keyFor(item));
   }
 
-  function bindFavoriteButtonsForCartRow(buttons, buildSnapshot, { afterToggle } = {}) {
+  function bindFavoriteButtonsForCartRow(buttons, buildSnapshot, { afterToggle, favoritesRequest } = {}) {
     const allButtons = (Array.isArray(buttons) ? buttons : []).filter(Boolean);
     if (!allButtons.length) return;
     if (isSnapshotCustomerRestricted(typeof buildSnapshot === 'function' ? buildSnapshot() : null, 'favorites_disabled')) {
@@ -17176,7 +17187,7 @@ async function initAddresses() {
       return;
     }
 
-    const details=allButtons.some(btn=>btn.matches('#shopSheetFavBtn,#shopDetailsPageFavoriteBtn,.shop-pd-fav,.shop-product-hero-fav'));
+    const details=allButtons.some(btn=>btn.matches('#shopSheetFavBtn,#shopDetailsPageFavoriteBtn,.shop-pd-fav,.shop-product-hero-fav,.plan-dish-favorite'));
     const findSaved=()=>{
       if(!favoritesCacheState.items.length)return null;
       const snapshot=buildSnapshot(true);
@@ -17207,7 +17218,7 @@ async function initAddresses() {
     const tokenAtOpen=getCustomerToken();
     let pendingFavorites;
     if(details && tokenAtOpen && !tokenAtOpen.startsWith('g_') && !favoritesCacheState.loaded){
-      pendingFavorites=fetchFavoritesList();
+      pendingFavorites=favoritesRequest || fetchFavoritesList();
       pendingFavorites.then(()=>{
         if(!isBusy && getCustomerToken()===tokenAtOpen && allButtons.some(btn=>btn.isConnected && btn.refreshFavorite===refresh)){
           refresh();
@@ -22366,6 +22377,11 @@ function updateCartBadge() {
         && checkoutScheduleAllows({hours:point.storeHours},date,minute);
     }
     const custom = plan.mode==="custom";
+    function confirmPlan(trigger,options){
+      const host=trigger.closest("#shopDetailsPage,#appModal");
+      if (!host?.isConnected) return false;
+      return window.AppModal.confirm({...options,host,appearance:"subscription-time"});
+    }
     const quantity=items=>items.reduce((sum,item)=>sum+Number(item.qty ?? 1),0);
     const validItems=day=>day.items.length && (!custom || (quantity(day.items)>=plan.minItems && (!plan.items || quantity(day.items)<=plan.items)));
     const validDays=()=>plan.flexible ? deliveries.length>=plan.minDays && (!plan.maxDays || deliveries.length<=plan.maxDays) : deliveries.length===limit;
@@ -22684,7 +22700,7 @@ function updateCartBadge() {
       remove.innerHTML='<i class="fas fa-xmark" aria-hidden="true"></i>';
       remove.onclick=async()=>{
         const count=deliveries.filter(day=>dayMode(day)===key).length;
-        if (count && !await window.AppModal.confirm({
+        if (count && !await confirmPlan(remove,{
           title:key==="pickup"?"Убрать самовывоз?":"Убрать адрес из подписок?",
           message:label+" · Выбранные даты в этом плане будут сняты ("+count+")."+(key==="pickup"?"":" Адрес останется в адресной книге."),
           saveText:"Убрать"})) return;
@@ -22977,11 +22993,10 @@ function updateCartBadge() {
       if (canDeselect(day,preset)) {
         deliveries.splice(deliveries.indexOf(day),1);
       } else {
-        const host=view.closest("#shopDetailsPage,#appModal");
         const today=date===deliveryToday(preset);
         const address=modeLabels[mode];
         if(today && !canAssignDate(date,preset)){
-          await window.AppModal.confirm({host,appearance:"subscription-time",title:"На сегодня доставка закрыта",
+          await confirmPlan(view,{title:"На сегодня доставка закрыта",
             message:address+"\n\nНа сегодня нет доступных интервалов. Выберите другой день.",
             showCancel:false,saveText:"Понятно"});
           return;
@@ -23002,7 +23017,7 @@ function updateCartBadge() {
         let slot=preset.slot;
         if (!slot || !slotAvailable({date,address:preset.address},slot)) {
           const options=intervals.filter(s=>slotAvailable({date,address:preset.address},s));
-          const choice=await window.AppModal.confirm({host,appearance:"subscription-time",title:slot?"Выберите другое время":"Время самовывоза",
+          const choice=await confirmPlan(view,{title:slot?"Выберите другое время":"Время самовывоза",
             message:slot?(today?"Сегодня":dayTitle({date}))+" интервал "+slotLabel(slot)+" уже недоступен.\n\n"+address+"\nВыберите время только на этот день.":dayTitle({date}),
             choices:options.map(s=>({label:slotLabel(s),value:slotLabel(s),shine:true}))});
           if (!choice || !view.isConnected || availabilityDisposed || presets.get(mode)!==preset || token!==getCustomerToken() || planScope!==checkoutSettingsScope()) return;
@@ -23021,7 +23036,7 @@ function updateCartBadge() {
       syncDays();
       saveDraft();
     };
-    action.textContent="Проверить выбранные дни →";
+    action.textContent="Следующий шаг →";
     function updateTotal() {
       planQuote=null;
       const complete=validDays();
@@ -23029,7 +23044,7 @@ function updateCartBadge() {
       for (const entry of dayRows.values()) entry.fee.textContent="";
       summaryBox.hidden=!ready;
       action.disabled=!complete;
-      if (!ready) return;
+      if (!ready && !custom) return;
       const gross=roundSubscriptionPrice(deliveries.reduce((sum,day)=>sum+Number(day.total || 0),0));
       let original=offer.original || gross, total=offer.total;
       if (custom || lunch) {
@@ -23037,11 +23052,9 @@ function updateCartBadge() {
         total=gross;
         if (lunch && plan.special) total=plan.pricingMode==='fixed_meal' ? roundSubscriptionPrice(plan.price/plan.count)*deliveries.length : plan.price;
         else if (plan.discountType==="percent") total-=gross*Math.min(100,plan.discount)/100;
-        else if (plan.discountType==="fixed") total=Math.max(0,total-plan.discount);
+        else if (ready && plan.discountType==="fixed") total=Math.max(0,total-plan.discount);
       }
       total=roundSubscriptionPrice(total);
-      const rows=[createCartPricingSummaryRow("Сумма товаров",subscriptionMoney(original))];
-      if(original>total) rows.push(createCartPricingSummaryRow("Ваша выгода","−"+subscriptionMoney(original-total),"plan-saving"));
       // Round cumulative shares so the final line includes any remaining kopecks.
       function distribute(amount,weights) {
         const sum=weights.reduce((a,b)=>a+b,0);
@@ -23056,6 +23069,19 @@ function updateCartBadge() {
       }
       const equalDays=lunch && ['fixed_meal','fixed_plan'].includes(plan.pricingMode);
       const subtotals=distribute(total,deliveries.map(day=>equalDays?1:Number(day.total || 0)));
+      if (custom) deliveries.forEach((day,i)=>{
+        const price=dayRows.get(day)?.price;
+        if (!price) return;
+        price.textContent=day.items.length?subscriptionMoney(subtotals[i]):"";
+        if (subtotals[i]<roundSubscriptionPrice(day.total)) {
+          const old=document.createElement("del");
+          old.textContent=subscriptionMoney(day.total);
+          price.prepend(old);
+        }
+      });
+      if (!ready) return;
+      const rows=[createCartPricingSummaryRow("Сумма товаров",subscriptionMoney(original))];
+      if(original>total) rows.push(createCartPricingSummaryRow("Ваша выгода","−"+subscriptionMoney(original-total),"plan-saving"));
       if (equalDays) rows.push(createCartPricingSummaryRow(plan.pricingMode==='fixed_meal'
         ? deliveries.length+' × '+subscriptionMoney(total/deliveries.length) : 'Стоимость подписки',subscriptionMoney(total)));
       let shipping=0;
@@ -23108,11 +23134,12 @@ function updateCartBadge() {
       step.querySelector("footer button").onclick = ()=>back();
       return {options:step.children[1],back};
     }
+    const dishTotal=day=>day.items.reduce((sum,item)=>sum+roundSubscriptionPrice(roundSubscriptionPrice(item.price)*Number(item.qty || 1)),0);
     async function showItems(day,refresh) {
       let changedId;
       const selection = custom ? {
         onSave(id,item) {
-          const index = day.items.findIndex(p=>p.id===id);
+          const index = day.items.findIndex(p=>Number(p.id)===id);
           const nextQty=quantity(day.items)-Number(day.items[index]?.qty ?? (index<0?0:1))+Number(item.qty ?? 1);
           if (plan.items && nextQty>plan.items) {
             showToast("Можно выбрать до "+plan.items+" шт. на день");
@@ -23137,33 +23164,126 @@ function updateCartBadge() {
         for (const item of day.items) options.append(createMealRow(item,()=>step.openProduct(item.id,{...item,subscriptionPreview:true},{preview:true})));
         return;
       }
+      let dirty=false;
+      step.dispose=()=>{if (dirty) {refresh();syncCopyButtons();}};
+      const summary=document.createElement("div");
+      summary.className="plan-dish-summary";
+      step.querySelector("footer").prepend(summary);
+      const pending=new Set();
+      function updateSummary(){
+        const count=quantity(day.items);
+        summary.textContent="Выбрано "+count+(plan.items?" из "+plan.items:"")+" · "+subscriptionMoney(day.total || 0);
+        const full=!!plan.items && count>=plan.items;
+        if (options.classList.contains("is-full")===full) return;
+        options.classList.toggle("is-full",full);
+        for (const button of options.querySelectorAll(".is-plus,.shop-pd-option-product-choose")) button.disabled=full;
+      }
+      updateSummary();
       function replaceItem(id) {
         for (const row of options.querySelectorAll('[data-meal-id="'+id+'"]')) row.replaceWith(cardFor(row.product));
-        refresh();
+        if (clipboard?.source===day) clipboard=null;
+        dirty=true;
+        day.total=dishTotal(day);
+        updateSummary();
       }
       function cardFor(product) {
         const id=Number(product.id);
         const selected=day.items.find(p=>Number(p.id)===id);
         const row=createMealRow(selected || product,()=>{
-          if (selected) return step.openProduct(id,{...selected,subscriptionPreview:true},{preview:true});
-          if (plan.items && quantity(day.items)>=plan.items) return alert("Можно выбрать до "+plan.items+" шт. на день");
-          return step.openProduct(id);
+          if (!selected && plan.items && quantity(day.items)>=plan.items) return showToast("Можно выбрать до "+plan.items+" шт. на день");
+          return step.openProduct(id,selected || null);
         },!!selected,!selected);
+        row.setAttribute("role","group");
+        row.removeAttribute("tabindex");
         row.dataset.mealId=id;
         row.product=product;
+        const price=row.querySelector(".shop-combo-candidate-price");
+        price.className="plan-photo-price";
+        if (selected) price.textContent=subscriptionMoney(roundSubscriptionPrice(roundSubscriptionPrice(selected.price)*(selected.qty || 1)));
+        const edit=document.createElement("button");
+        edit.type="button";
+        edit.className="plan-dish-edit";
+        edit.setAttribute("aria-label","Изменить состав блюда");
+        edit.innerHTML='<i class="fas fa-pen" aria-hidden="true"></i>';
+        const spin=document.createElement("div");
+        spin.className="plan-dish-controls";
+        spin.onclick=e=>e.stopPropagation();
+        const heart=document.createElement("button");
+        heart.type="button";
+        heart.className="plan-dish-favorite";
+        heart.setAttribute("aria-label","Избранное");
+        heart.innerHTML='<i class="far fa-heart"></i><i class="fas fa-heart"></i>';
+        row.append(price,edit,heart,spin);
+        let config=selected || getProductPassport(id)?.defaultConfig || getUpsellDefaultConfigCacheEntry(id)?.data;
+        const snapshot=()=>{
+          const unitPrice=Number(selected?.price ?? product.display_price ?? product.price);
+          return buildFavoriteSnapshotFromResolvedItem({...config,product,product_id:id,qty:1},
+            {pricing:{unitPrice,lineTotal:unitPrice}});
+        };
+        if (!config) heart.addEventListener("click",async event=>{
+          if (config) return;
+          event.stopImmediatePropagation();
+          heart.disabled=true;
+          try {
+            await window.SharedProductDetails.prepareSelections([id],{pricingOnly:true});
+            config=window.SharedProductDetails.getSelection(id).configuration;
+            heart.disabled=false;
+            if (heart.isConnected && token===getCustomerToken()) heart.click();
+          } catch(error) {
+            heart.disabled=false;
+            console.error(error);
+            showToast("Не удалось загрузить состав блюда");
+          }
+        });
+        bindFavoriteButtonsForCartRow([heart],snapshot,{favoritesRequest,afterToggle:()=>{
+          for (const button of sections.querySelectorAll('[data-meal-id="'+id+'"] .plan-dish-favorite')) button.refreshFavorite?.();
+          if (!favoriteIds || getCachedFavorites().some(f=>!f.combo_id && Number(f.product_id || f.item.product_id || f.item.id)===id)) return;
+          favoriteIds.delete(id);
+          for (const card of sections.querySelectorAll('[data-meal-id="'+id+'"]')) {
+            const grid=card.parentElement;
+            card.remove();
+            if (grid.childElementCount) continue;
+            grid.refreshFavorites();
+          }
+          if (!sections.childElementCount) sections.textContent="В избранном нет доступных блюд подписки";
+        }});
+        const full=options.classList.contains("is-full");
         if (selected) {
-          const remove=document.createElement("button");
-          remove.type="button";
-          remove.className="plan-dish-remove";
-          remove.setAttribute("aria-label","Убрать блюдо");
-          remove.innerHTML=buildSiteMenuIconHtml({icon_path:"M6 6l12 12M18 6L6 18"});
-          remove.onclick=e=>{
-            e.stopPropagation();
-            day.items.splice(day.items.indexOf(selected),1);
+          spin.innerHTML='<button type="button" class="shop-pd-option-product-spin-btn is-minus" aria-label="Уменьшить">−</button><span class="shop-pd-option-product-value"></span><button type="button" class="shop-pd-option-product-spin-btn is-plus" aria-label="Увеличить">+</button>';
+          const qty=Number(selected.qty || 1);
+          spin.children[1].textContent=qty;
+          spin.lastChild.disabled=full;
+          spin.firstChild.onclick=()=>{
+            if (qty===1) day.items.splice(day.items.indexOf(selected),1);
+            else selected.qty=qty-1;
             saveDraft();
             replaceItem(id);
           };
-          row.append(remove);
+          spin.lastChild.onclick=()=>{
+            if (selection.onSave(id,{...selected,qty:qty+1})!==false) selection.onReturn();
+          };
+        } else {
+          spin.innerHTML='<button type="button" class="shop-pd-option-product-choose">Выбрать</button>';
+          spin.firstChild.disabled=full;
+          spin.firstChild.onclick=async()=>{
+            if (pending.has(id)) return;
+            pending.add(id);
+            try {
+              const details=window.SharedProductDetails;
+              await details.prepareSelections([id],{pricingOnly:true});
+              if (!row.isConnected || token!==getCustomerToken() || planScope!==checkoutSettingsScope()) return;
+              const {configuration,passport}=details.getSelection(id);
+              const chosen=new Map((configuration.option_items || []).map(o=>[Number(o.id),Number(o.qty ?? o.quantity ?? 1)]));
+              if ((passport.optionGroups || passport.options || []).some(group=>{
+                const min=Math.max(Number(group.min_select)||0,Number(group.is_required)===1?1:0);
+                return min>(group.items || []).reduce((n,o)=>n+(chosen.get(Number(o.id))||0),0);
+              })) return row.click();
+              const item={...configuration,product_id:id,type:"product",title:product.name || product.title,
+                photo:safePhotos(product)[0],price:details.getSelectionPresentation(id,configuration).price,qty:1};
+              if (selection.onSave(id,item)!==false) selection.onReturn();
+            } catch(error) {console.error(error);showToast("Не удалось добавить блюдо");}
+            finally {pending.delete(id);}
+          };
         }
         return row;
       }
@@ -23175,27 +23295,66 @@ function updateCartBadge() {
         if (!step.isConnected) return;
         options.replaceChildren();
       }
-      for (const category of getVisibleCategories()) {
-        const productsFor=id=>getCatalogDisplayList(category,state.productsByCategory,id).filter(p=>isProductAvailable(p));
-        const all=productsFor(0);
-        if (!all.length) continue;
-        const title=document.createElement("h2");
-        renderCategorySectionHeader(title,category);
-        const grid=document.createElement("div");
-        grid.className="meal-cards plan-dishes";
-        options.append(title);
-        if (getCategoryChildren(category).length) {
-          const chips=document.createElement("div");
-          renderCategorySubcategoryRow(chips,category,id=>{
-            grid.replaceChildren(...(id?productsFor(id):all).map(cardFor));
-            if (!grid.childElementCount) grid.textContent="Нет доступных блюд";
-          });
-          options.append(chips);
+      let favoritesRequest=token && !token.startsWith("g_") && !favoritesCacheState.loaded ? fetchFavoritesList() : null;
+      favoritesRequest?.catch(error=>{favoritesRequest=null;console.error(error);});
+      const tabs=document.createElement("div");
+      tabs.className="plan-dish-tabs";
+      tabs.innerHTML='<button type="button" aria-pressed="true">Меню подписки</button><button type="button" aria-pressed="false">♡ Избранное</button>';
+      const sections=document.createElement("div");
+      sections.className="plan-dish-sections";
+      options.classList.add("plan-dish-picker");
+      options.append(tabs,sections);
+      let favoriteIds=null;
+      tabs.firstChild.onclick=()=>renderMenu(null);
+      tabs.lastChild.onclick=async()=>{
+        if (favoriteIds || tabs.lastChild.disabled) return;
+        tabs.lastChild.disabled=true;
+        try {
+          const favorites=await (!favoritesCacheState.loaded && favoritesRequest || fetchFavoritesList());
+          if (step.isConnected && token===getCustomerToken()) renderMenu(new Set(favorites.filter(f=>!f.combo_id && !f.favorites_disabled).map(f=>Number(f.product_id || f.item.product_id || f.item.id))));
+        } catch(error) {console.error(error);showToast("Не удалось загрузить избранное");}
+        finally {tabs.lastChild.disabled=false;}
+      };
+      renderMenu(null);
+      function renderMenu(ids){
+        if (sections.childElementCount && favoriteIds===ids) return;
+        favoriteIds=ids;
+        tabs.firstChild.setAttribute("aria-pressed",String(!ids));
+        tabs.lastChild.setAttribute("aria-pressed",String(!!ids));
+        sections.replaceChildren();
+        step.scrollTop=0;
+        for (const category of getVisibleCategories()) {
+          const productsFor=id=>getCatalogDisplayList(category,state.productsByCategory,id).filter(p=>isProductAvailable(p) && (!ids || ids.has(Number(p.id))));
+          const all=productsFor(0);
+          if (!all.length) continue;
+          const title=document.createElement("h2");
+          renderCategorySectionHeader(title,category);
+          const grid=document.createElement("div");
+          grid.className="meal-cards plan-dishes";
+          sections.append(title);
+          let chips;
+          grid.refreshFavorites=()=>{
+            if (all.some(p=>ids.has(Number(p.id)))) {
+              grid.textContent="Нет доступных блюд";
+              return;
+            }
+            title.remove();
+            chips?.remove();
+            grid.remove();
+          };
+          if (getCategoryChildren(category).length) {
+            chips=document.createElement("div");
+            renderCategorySubcategoryRow(chips,category,id=>{
+              grid.replaceChildren(...productsFor(id).map(cardFor));
+              if (!grid.childElementCount) grid.textContent="Нет доступных блюд";
+            });
+            sections.append(chips);
+          }
+          grid.append(...all.map(cardFor));
+          sections.append(grid);
         }
-        grid.append(...all.map(cardFor));
-        options.append(grid);
+        if (!sections.childElementCount) sections.textContent=ids?"В избранном нет доступных блюд подписки":"Нет доступных блюд";
       }
-      if (!options.childElementCount) options.textContent="Нет доступных блюд";
     }
     function chooseAddress(day,apply,editing=null) {
       const current=()=>token===getCustomerToken() && planScope===checkoutSettingsScope();
@@ -23240,6 +23399,27 @@ function updateCartBadge() {
       }});
     }
     const dayRows=new Map();
+    const menuKey=items=>JSON.stringify(items.map(item=>[
+      favoriteConfigurationKey(item),Number(item.qty || 1)
+    ]).sort(([a],[b])=>a.localeCompare(b)));
+    let clipboard=null;
+    function syncCopyButtons(){
+      if (clipboard && !deliveries.includes(clipboard.source)) clipboard=null;
+      for (const [day,{copy}] of dayRows) {
+        if (!copy) continue;
+        const source=clipboard?.source===day;
+        const pasted=clipboard && !source && clipboard.key===menuKey(day.items);
+        copy.hidden=!clipboard && !day.items.length;
+        copy.parentElement.hidden=copy.hidden;
+        copy.nextElementSibling.hidden=!day.items.length;
+        copy.disabled=!!pasted;
+        copy.classList.toggle("is-done",!!pasted);
+        copy.setAttribute("aria-label",source?"Отменить копирование":pasted?"Меню совпадает":clipboard?"Вставить блюда":"Скопировать блюда");
+        copy.title=copy.getAttribute("aria-label");
+        copy.firstElementChild.className=source?"fas fa-times":pasted?"fas fa-check":clipboard?"fas fa-paste":"far fa-copy";
+      }
+    }
+
     const editingDays=new Map();
     function dayTitle(day){
       const date=new Date(day.date).toLocaleDateString("ru-RU",{weekday:"short",day:"numeric",month:"long",timeZone:"UTC"});
@@ -23261,10 +23441,26 @@ function updateCartBadge() {
         <button type="button" class="plan-thumbs"></button><b></b>`;
       const [edit,time,address,thumbs] = row.querySelectorAll("button");
       const image = row.firstElementChild;
+      const heading=row.querySelector("strong");
+      let block=row,dateTile;
+      if (custom) {
+        block=document.createElement("div");
+        block.className="plan-delivery-block";
+        dateTile=document.createElement("time");
+        dateTile.innerHTML="<span></span><strong></strong><span></span>";
+        block.append(dateTile,row);
+      }
       function renderDelivery(){
         const editing=editingDays.has(day);
         const value=editingDays.get(day) || day;
-        dayHeading(row.querySelector("strong"),value);
+        if (custom) {
+          const date=new Date(value.date+"T00:00:00Z");
+          dateTile.dateTime=value.date;
+          dateTile.firstChild.textContent=dayTitle(value).split(",")[0];
+          dateTile.children[1].textContent=date.getUTCDate();
+          dateTile.lastChild.textContent=date.toLocaleDateString("ru-RU",{month:"short",timeZone:"UTC"});
+          heading.textContent=value.slot?slotLabel(value.slot):"Время не выбрано";
+        } else dayHeading(heading,value);
         deliveryLabels(address,time,value);
         const expired=value.slot && !slotAvailable(value,value.slot);
         time.hidden=!editing && !!value.slot && !expired;
@@ -23336,9 +23532,55 @@ function updateCartBadge() {
         }
         if (!thumbs.childElementCount) thumbs.append(custom?"Выбрать блюда":"Состав обеда");
         if (day.items.length>4) thumbs.append("+"+(day.items.length-4));
-        if (custom) day.total = day.items.reduce((sum,item)=>sum+roundSubscriptionPrice(roundSubscriptionPrice(item.price)*Number(item.qty || 1)),0);
-        row.lastElementChild.textContent = day.total==null || !day.items.length ? "" : plan.pricingMode==='fixed_meal'
+        if (custom) day.total=dishTotal(day);
+        else row.lastElementChild.textContent = day.total==null || !day.items.length ? "" : plan.pricingMode==='fixed_meal'
           ? subscriptionMoney(day.total)+' → '+subscriptionMoney(plan.price/plan.count) : subscriptionMoney(day.total);
+      }
+      let copy;
+      if (custom) {
+        copy=document.createElement("button");
+        copy.type="button";
+        copy.className="plan-dish-copy";
+        copy.append(document.createElement("i"));
+        const actions=document.createElement("div");
+        actions.className="plan-day-actions";
+        thumbs.before(actions);
+        const tools=document.createElement("div");
+        tools.className="plan-day-tools";
+        const clear=copy.cloneNode(false);
+        clear.title="Очистить блюда";
+        clear.setAttribute("aria-label",clear.title);
+        clear.innerHTML='<i class="fas fa-trash-can" aria-hidden="true"></i>';
+        tools.append(copy,clear);
+        actions.append(thumbs,tools);
+        clear.onclick=async()=>{
+          if (!await confirmPlan(clear,{
+            title:"Очистить блюда?",message:dayTitle(day)+" · Удалить все выбранные блюда этого дня?",saveText:"Очистить"})) return;
+          if (!clear.isConnected || token!==getCustomerToken() || planScope!==checkoutSettingsScope()) return;
+          if (clipboard?.source===day) clipboard=null;
+          day.items=[];
+          refresh();
+          updateTotal();
+          saveDraft();
+          syncCopyButtons();
+        };
+        copy.onclick=async()=>{
+          if (!clipboard) clipboard={source:day,items:structuredClone(day.items),key:menuKey(day.items)};
+          else if (clipboard.source===day) clipboard=null;
+          else {
+            const buffer=clipboard;
+            if (day.items.length && !await confirmPlan(copy,{
+              title:"Заменить блюда?",
+              message:dayTitle(day)+" — заменить выбранные блюда блюдами из доставки «"+dayTitle(buffer.source)+"»?",
+              saveText:"Заменить"})) return;
+            if (clipboard!==buffer || !copy.isConnected || token!==getCustomerToken() || planScope!==checkoutSettingsScope()) return;
+            day.items=structuredClone(buffer.items);
+            refresh();
+            updateTotal();
+            saveDraft();
+          }
+          syncCopyButtons();
+        };
       }
       thumbs.onclick = ()=>showItems(day,()=>{refresh();updateTotal();});
       const slots=date=>intervals.filter(slot=>slotAvailable({date,address:(editingDays.get(day)||day).address},slot));
@@ -23415,8 +23657,8 @@ function updateCartBadge() {
         });
       };
       refresh();
-      dayRows.set(day,{row,index,renderDelivery,fee:row.querySelector('.plan-day-fee')});
-      return row;
+      dayRows.set(day,{row:block,index,copy,renderDelivery,price:row.lastElementChild,fee:row.querySelector('.plan-day-fee')});
+      return block;
     }
     function syncDays() {
       status.textContent="";
@@ -23433,6 +23675,7 @@ function updateCartBadge() {
         if (!entry) list.insertBefore(appendDay(day,index),list.children[index] || null);
         else entry.renderDelivery();
       });
+      if (custom) syncCopyButtons();
       syncDates();
       updateTotal();
     }
@@ -23576,6 +23819,7 @@ function updateCartBadge() {
       status.setAttribute("role","status");
       button.before(status);
       step.dispose=()=>{
+        if (clipboard) {clipboard=null;syncCopyButtons();}
         for (const day of [...editingDays.keys()]) {
           editingDays.delete(day);
           dayRows.get(day)?.renderDelivery();

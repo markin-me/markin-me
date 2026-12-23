@@ -626,9 +626,11 @@ async function sendOrderToPrintBot({ db, order, tenantId, storeId, silentSkipRea
 
   const newStatusId = await findNewStatusId(db, resolvedTenantId, resolvedStoreId);
   const isNewStatus = (newStatusId && statusId === Number(newStatusId)) || isNewByCode || isNewByTitle;
-  if (!isNewStatus) return fail("ORDER_STATUS_NOT_NEW", { statusId, statusCode, statusTitle, newStatusId: Number(newStatusId || 0) || null });
+  const subscriptionPreorder = Number(order.subscription_id) > 0 && statusCode === "preorder";
+  if (!isNewStatus && !subscriptionPreorder) return fail("ORDER_STATUS_NOT_NEW", { statusId, statusCode, statusTitle, newStatusId: Number(newStatusId || 0) || null });
 
   const [configured] = await db.query('SELECT id FROM prod_store_print_rules WHERE tenant_id=? AND store_id=? AND config_version=2 LIMIT 1',[resolvedTenantId,resolvedStoreId]);
+  if (subscriptionPreorder && !configured.length) return fail('PRINT_RULE_NOT_FOUND');
   if (configured.length) {
     const choices=await getPrintChoices(db,resolvedTenantId,resolvedStoreId);
     const autoTimezone=await getStoreTimezone(db,resolvedTenantId,resolvedStoreId);
@@ -640,24 +642,26 @@ async function sendOrderToPrintBot({ db, order, tenantId, storeId, silentSkipRea
     const scheduledRules=choices.rules.filter(rule=>Number(rule.zone_auto_print)===1&&Number(rule.scheduled_auto_print)===1);
     const hours=scheduledRules.length?await loadStorePrintHours(db,resolvedTenantId,resolvedStoreId):null;
     const windows=new Map(scheduledRules.map(rule=>[Number(rule.id),accumulationWindow(hours,rule.scheduled_auto_print_time,createdLocal)]));
-    const timedRules=scheduledRules.filter(rule=>Number(rule.scheduled_print)===1&&(windows.get(Number(rule.id))||(rule.auto_print_date_scope==='today'&&orderDay>createdLocal.slice(0,10))));
+    const timedRules=scheduledRules.filter(rule=>Number(rule.scheduled_print)===1&&(subscriptionPreorder||windows.get(Number(rule.id))||(rule.auto_print_date_scope==='today'&&orderDay>createdLocal.slice(0,10))));
     if(timedRules.length){
       const deferred=timedRules.map(rule=>{
         let due=windows.get(Number(rule.id))?.dueDate||orderDay;
-        if(rule.auto_print_date_scope==='today'&&orderDay>due)due=orderDay;
+        if((subscriptionPreorder||rule.auto_print_date_scope==='today')&&orderDay>due)due=orderDay;
         due=nextRelease(hours,rule.scheduled_auto_print_time,due+' 00:00:00').slice(0,10);
         return [resolvedTenantId,resolvedStoreId,Number(order.id||order.order_id||order.orderId),rule.id,due];
       });
       await db.query(`INSERT INTO print_auto_deferred (tenant_id,store_id,order_id,rule_id,due_date) VALUES ${deferred.map(()=>'(?,?,?,?,?)').join(',')} ON DUPLICATE KEY UPDATE due_date=IF(state='pending',VALUES(due_date),due_date)`,deferred.flat());
       notifyPrintChanged(resolvedTenantId,resolvedStoreId);
     }
+    if (subscriptionPreorder) return timedRules.length > 0;
     const rules=choices.rules.filter(rule=>Number(rule.zone_auto_print)===1&&Number(rule.auto_print)===1&&rule.template_type!=='assembly_batch'&&!windows.get(Number(rule.id))&&(rule.auto_print_date_scope==='all'||(rule.auto_print_date_scope==='today'&&orderDay===today)));
-    if (!rules.length) return true;
+    if (!rules.length) return !order.subscription_id || timedRules.length > 0;
     const documents=[];
     for (const rule of rules) {
       const prepared=await preparePrintDocuments(db,{tenantId:resolvedTenantId,storeId:resolvedStoreId,orderIds:[Number(order.id || order.order_id || order.orderId)],automatic:true,selections:[{template_id:Number(rule.template_id),copies:Number(rule.copies),rule_id:Number(rule.id)}]});
       documents.push(...prepared);
     }
+    if (order.subscription_id && !documents.length && !timedRules.length) return false;
     await enqueueDocuments(db,{tenantId:resolvedTenantId,storeId:resolvedStoreId,documents,automatic:true,requestId:'new-order'});
     return true;
   }
@@ -721,19 +725,6 @@ async function getPrintChoices(db, tenantId, storeId) {
   const [products] = await db.query('SELECT id,production_zone_id FROM prod_products WHERE tenant_id=? AND production_zone_id IS NOT NULL',[tenantId]);
   return {templates,rules,product_zones:products};
 }
-function mergeAssemblyItems(items) {
-  const rows = new Map();
-  const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])) : value;
-  for (const item of items) {
-    const configuration = {...item};
-    for (const key of ['quantity','qty','price','total','total_price','line_total','old_line_total','id','order_id','discount']) delete configuration[key];
-    const key = JSON.stringify(canonical(configuration));
-    const quantity = Number(item.quantity || item.qty || 1);
-    if (rows.has(key)) { rows.get(key).quantity += quantity; rows.get(key).qty = rows.get(key).quantity; }
-    else rows.set(key,{...item,quantity,qty:quantity});
-  }
-  return [...rows.values()];
-}
 async function preparePrintDocuments(db, {tenantId,storeId,orderIds,selections,automatic=false,destination="browser",bulk=false}) {
   if (!Array.isArray(orderIds) || !orderIds.length || orderIds.length > 100 || orderIds.some(id=>!Number.isSafeInteger(id)||id<=0)) throw new Error('BAD_ORDER_IDS');
   if (!Array.isArray(selections) || !selections.length || selections.length > 5 || new Set(selections.map(selection=>Number(selection.template_id))).size !== selections.length) throw new Error('BAD_PRINT_SELECTION');
@@ -778,7 +769,7 @@ async function preparePrintDocuments(db, {tenantId,storeId,orderIds,selections,a
           group.orders.push({id:Number(order.id),comment:String(order.comment || '').trim()});
           group.items.push(...(order.remaining_order?.items || order.items).filter(item=>item.type!=='subscription'));
         }
-        assemblyGroups=[...groups.values()].sort((a,b)=>a.key.localeCompare(b.key)).map(group=>({...group,items:mergeAssemblyItems(group.items)}));
+        assemblyGroups=[...groups.values()].sort((a,b)=>a.key.localeCompare(b.key));
         batchItems=assemblyGroups.flatMap(group=>group.items);
       }
       const ids = batchItems ? [orderIds[0]] : orderIds;

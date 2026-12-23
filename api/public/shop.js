@@ -588,7 +588,12 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
   }
 
   async function deliverPaymentReleaseEffects(order,payload){
-    const actions={print:()=>sendOrderToPrintBot({db,order:payload,tenantId:order.tenant_id,storeId:order.store_id,strictErrors:true}),
+    const actions={print:async()=>{
+        const sent=await sendOrderToPrintBot({db,order:payload,tenantId:order.tenant_id,storeId:order.store_id,strictErrors:true});
+        if(sent===false && payload.subscription_id && ['new','preorder'].includes(payload.status_code)){
+          throw Object.assign(new Error('Subscription print skipped'),{code:'ORDER_PAYMENT_PRINT_SKIPPED'});
+        }
+      },
       telegram:()=>sendNewOrderNotification(order.tenant_id,order.store_id,payload,{db,strictErrors:true}),
       max:()=>sendNewOrderMaxNotification(order.tenant_id,order.store_id,payload,{db,strictErrors:true}),
       push:()=>makeChatTempRouter.sendOrderStatusPush(order.tenant_id,order.store_id,payload,{strictErrors:true,initial:true})};

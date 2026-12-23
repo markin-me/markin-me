@@ -784,20 +784,20 @@ function renderPrintTemplatePreview(type, print = false, context = null) {
       ui.preview.onload = null;
       try {
         const fragments = {
-          "assembly.items_html": '<tr><td class="check"><span class="box"></span></td><td><b>{{ item.variant_label }} {{ item.name }}</b><div class="detail">• {{ item.ingredient_quantity }} {{ item.ingredient_unit }} {{ item.ingredient_name }}</div><div class="detail">• {{ item.option_variant }} {{ item.option_title }}</div><div class="detail">• {{ item.client_composition }}</div></td><td class="qty">{{ item.quantity }}</td></tr>',
+          "assembly.items_html": '<tr><td style="border:0;text-align:left"><b>{{ item.quantity }}&nbsp;х {{ item.variant_label }} {{ item.name }}</b><div class="detail">• {{ item.ingredient_quantity }} {{ item.ingredient_unit }} {{ item.ingredient_name }}</div><div class="detail sub">{{ item.option_variant }} {{ item.option_title }}</div><div class="detail">• {{ item.client_composition }}</div></td></tr>',
           "assembly.comment_html": '<div class="note">{{ order.comment }}</div>',
           "delivery.comment_html": '<div class="note">{{ order.address_comment }}<br>{{ order.comment }}</div>',
           "payment.summary_html": '<div class="pay">{{ payment.summary_html }}</div>',
         };
         fragments["delivery.tear_line_html"] = '<div style="margin-top:6mm;border-top:1px dashed #000"></div>';
         if (type === 'assembly_batch') {
-          fragments["assembly.items_html"] = '<tr><td colspan="3" style="text-align:center;border-top:2px solid #000;border-bottom:2px solid #000;padding:12px 3px;font-size:14px;font-weight:bold">?? ???????: {{ order.time }}</td></tr>' + fragments["assembly.items_html"] + '<tr><td colspan="3" style="padding:6mm 0 2mm;border:0"><div style="border-top:1px dashed #000"></div></td></tr>';
+          fragments["assembly.items_html"] = '<tr><td style="text-align:center;border-top:2px solid #000;border-bottom:2px solid #000;padding:12px 3px;font-size:14px;font-weight:bold">Ко времени {{ order.time }}</td></tr>' + fragments["assembly.items_html"] + '<tr><td style="padding:6mm 0 2mm;border:0"><div style="border-top:1px dashed #000"></div></td></tr>';
         }
         const html = type === "job" ? ui.html.value : ui.html.value.replace(/{{\s*([\w.]+)\s*}}/g, (variable, key) => Object.hasOwn(fragments, key) ? fragments[key] : variable);
         const doc = new DOMParser().parseFromString(html, "text/html");
         if (type === 'assembly_batch') {
           const header = doc.querySelector('header');
-          if (header && header.textContent.trim() === '????? ???? ??????') header.textContent = '????? ???? ?????? ? {{ order.schedule_date }}';
+          if (header && header.textContent.trim() === 'Общий лист сборки') header.textContent = 'Общий лист сборки · {{ order.schedule_date }}';
         }
         const version = String(ui.previewVersion = (ui.previewVersion || 0) + 1);
         doc.documentElement.dataset.printPreviewVersion = version;

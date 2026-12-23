@@ -1,8 +1,8 @@
 ﻿const express = require("express");
 const { buildOrderRefundState } = require("./helpers/orderRefunds");
-const { annotateOrderPackaging, getOrderLabelItems } = require("./helpers/orderStock");
+const { annotateOrderPackaging, getOrderLabelItems, getOrderAssemblyItems } = require("./helpers/orderStock");
 
-function renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName) {
+function renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName, assembly = false) {
   const rows = [];
   const ingredients = Array.isArray(item?.ingredients_display) && item.ingredients_display.length
     ? item.ingredients_display : Array.isArray(item?.ingredients) ? item.ingredients : [];
@@ -14,7 +14,7 @@ function renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyU
     const text = formatQtyUnitName(qty, unit, name);
     rows.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(text)}</div>`);
   }
-  const visit = (selection) => {
+  const visit = (selection, depth = 0) => {
     const options = Array.isArray(selection?.options) ? selection.options
       : (Array.isArray(selection?.option_items) ? selection.option_items : []);
     for (const option of options) {
@@ -24,6 +24,12 @@ function renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyU
       const variantText = variant || (Array.isArray(option.variants) ? option.variants : [])
         .map(row => mergeVariantUnit(row.label || row.value, row.unit || row.unit_label)).filter(Boolean).join(', ');
       const title = String(option.title || option.product_name || option.name || '\u041e\u043f\u0446\u0438\u044f').trim();
+      if (assembly) {
+        const text = [qty === 1 ? '' : qty + ' х', variantText, title].filter(Boolean).join(' ');
+        rows.push(`<div class="receipt-composition-item receipt-composition-item--sub" style="margin-left:${12 + depth * 10}px">${escapeHtml(text)}</div>`);
+        visit(option, depth + 1);
+        continue;
+      }
       const text = variantText ? `${qty > 1 ? qty + ' x ' : ''}${variantText} ${title}` : formatQtyUnitName(qty, option.unit_label || option.unit, title);
       rows.push(`<div class="receipt-composition-item receipt-composition-item--sub">&bull; ${escapeHtml(text)}</div>`);
       visit(option);
@@ -164,6 +170,16 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
     };
   }
 
+  function adjustPrintFonts(html, type) {
+    if (!['receipt', 'assembly', 'assembly_batch'].includes(type)) return html;
+    const offset = type === 'receipt' ? '- 2pt' : '+ 2pt';
+    // Adjust explicit sizes once. Descendants without their own size inherit the result.
+    return html.replace(/<style\b[^>]*>[\s\S]*?<\/style>|<[^>]+\sstyle="[^"]*"[^>]*>/gi, block =>
+      block.replace(/(\bfont(?:-size)?\s*:\s*)(calc\([^()]+\)|[\d.]+(?:px|pt)\b)/gi,
+        (_, property, size) => `${property}calc(${size} ${offset})`)
+    );
+  }
+
   async function buildOrderTemplateHtml(tenantId, storeId, orderId, options = {}) {
     const ids=Array.isArray(orderId)?orderId:[orderId];
     if (!(Number(tenantId) > 0) || !(Number(storeId) > 0) || !ids.length || ids.some(id=>!(Number(id)>0))) {
@@ -301,10 +317,10 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
       const canceled=statusCode!=='delivered';
       const text=!canceled?'ВЫПОЛНЕН · ПОВТОРНАЯ ПЕЧАТЬ':template.document_type==='delivery'?'ОТМЕНЁН · НЕ ДОСТАВЛЯТЬ':['assembly','label'].includes(template.document_type)?'ОТМЕНЁН · НЕ ГОТОВИТЬ':'ЗАКАЗ ОТМЕНЁН';
       const badge=`<div style="text-align:center;font-weight:bold;font-size:${template.document_type==='label'?'7pt':'13px'};border-bottom:1px solid #000;padding-bottom:1mm;margin-bottom:1mm">${escapeHtml(text)}</div>`;
-      const mark=html=>String(html).replace(/<body\b[^>]*>/i,tag=>tag+badge);
+      const mark=html=>adjustPrintFonts(String(html).replace(/<body\b[^>]*>/i,tag=>tag+badge),template.document_type);
       return Array.isArray(rendered)?rendered.map(part=>({...part,html:mark(part.html)})):mark(rendered);
     }
-    return rendered;
+    return adjustPrintFonts(rendered, template.document_type);
   }
 
   async function getActivePrintTemplateHtml(tenantId, documentType) {
@@ -852,7 +868,12 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
 
     function assemblyRow(name, composition, qty) {
       const details = composition.replace(/receipt-composition-item--sub/g, 'sub').replace(/receipt-composition-item--group/g, 'group').replace(/receipt-composition-item/g, 'detail');
-      return `<tr><td class="check"><span class="box"></span></td><td><b>${name}</b>${details}</td><td class="qty">${escapeHtml(qty)}</td></tr>`;
+      return `<tr><td style="border:0;text-align:left"><b>${escapeHtml(qty)}&nbsp;х ${name}</b>${details}</td></tr>`;
+    }
+    function assemblyRows(items) {
+      return getOrderAssemblyItems(items).map(item =>
+        item.type === 'combo' ? renderComboItem(item, true) : renderProductItem(item, true)
+      ).join('');
     }
     function renderComboItem(item, assembly = false) {
       const name = escapeHtml(item?.name || item?.combo_title || "Комбо");
@@ -867,13 +888,15 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
         const variantHead = mergeVariantUnit(sel?.variant_label, sel?.variant_unit);
         const primaryLine = [variantHead, productName].filter(Boolean).join(" ").trim();
         if (primaryLine) {
-          compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--group">1 x ${escapeHtml(primaryLine)}</div>`);
+          const count = Number(sel.quantity ?? sel.qty ?? 1);
+          const prefix = assembly ? (count === 1 ? '' : count + ' х ') : '1 x ';
+          compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--group">${prefix}${escapeHtml(primaryLine)}</div>`);
         }
 
-        compositionLines.push(renderPrintOptionDetails(sel, escapeHtml, mergeVariantUnit, formatQtyUnitName));
+        compositionLines.push(renderPrintOptionDetails(sel, escapeHtml, mergeVariantUnit, formatQtyUnitName, assembly));
       });
 
-      compositionLines.push(renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName));
+      compositionLines.push(renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName, assembly));
       const compositionHtml = compositionLines.some(Boolean)
         ? `<div class="receipt-composition">${compositionLines.join("")}</div>`
         : "";
@@ -925,7 +948,7 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
       }
 
 
-      compositionLines.push(renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName));
+      compositionLines.push(renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName, assembly));
       if (label) return { name, composition: compositionLines.join('').replace(/class="receipt-composition-item receipt-composition-item--sub"/g,'class="label-composition-item"') };
 
       const compositionHtml = compositionLines.some(Boolean)
@@ -1055,7 +1078,7 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
       const collectionMethod = ({cash:'Наличными',card:'Картой'})[payment.method] || paymentTitle;
       paymentRows.push(`<div class="pay"><span>${escapeHtml(collectionMethod)} · К получению</span><span>${escapeHtml(moneyMinor(due))}</span></div>`);
       const data = { ...templateData,
-        assembly: { comment_html: comment(receiptOrder.comment), items_html: receiptItems.map(item => item.type === 'combo' ? renderComboItem(item, true) : renderProductItem(item, true)).join('') },
+        assembly: { comment_html: comment(receiptOrder.comment), items_html: options.documentType === 'assembly' ? assemblyRows(receiptItems) : '' },
         delivery: { ...templateData.delivery, comment_html: comment(comments.join('\n')) },
         payment: { ...templateData.payment, summary_html: paymentRows.join('') }
       };
@@ -1077,17 +1100,17 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
         // Batch metadata belongs to the whole selection, not to the anchor order.
         data.order={...data.order,id:orderIds.join(', '),schedule_text:''};
         data.assembly.comment_html='';
-        const heading=title=>`<tr><td colspan="3" style="padding:12px 3px 8px;text-align:center;border-top:2px solid #000;border-bottom:2px solid #000;break-after:avoid"><b style="font-size:calc(13px + 1pt)">${escapeHtml(title)}</b></td></tr>`;
+        const heading=title=>`<tr><td style="padding:12px 3px 8px;text-align:center;border-top:2px solid #000;border-bottom:2px solid #000;break-after:avoid"><b style="font-size:calc(13px + 1pt)">${escapeHtml(title)}</b></td></tr>`;
         const days=new Map();
         for(const group of groups){if(!days.has(group.date))days.set(group.date,[]);days.get(group.date).push(group);}
         data.assembly.items_html=[...days].map(([date,dayGroups])=>{
           const title=`Общий лист сборки · ${date.split('-').reverse().join('.')}`;
-          const dayHeading=`<tr><td colspan="3" style="text-align:left;padding:10px 0;border:0;break-after:avoid"><b style="font-size:15px">${escapeHtml(title)}</b></td></tr>`;
+          const dayHeading=`<tr><td style="text-align:left;padding:10px 0;border:0;break-after:avoid"><b style="font-size:15px">${escapeHtml(title)}</b></td></tr>`;
           const content=dayGroups.map(group=>{
             const items=group.items.slice().sort((a,b)=>Number(isAutoAddItem(a))-Number(isAutoAddItem(b)));
-            return heading(group.title)+items.map(item=>(item.type==='combo'?renderComboItem(item,true):renderProductItem(item,true)).replace(/<td>/g,'<td style="text-align:left">')).join('');
+            return heading(group.title)+assemblyRows(items);
           }).join('');
-          const tear='<tr><td colspan="3" style="padding:6mm 0 2mm;border:0"><div style="border-top:1px dashed #000"></div></td></tr>';
+          const tear='<tr><td style="padding:6mm 0 2mm;border:0"><div style="border-top:1px dashed #000"></div></td></tr>';
           return dayHeading+content+tear;
         }).join('');
       }
@@ -1150,14 +1173,10 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
         return [{ html, copies: 1 }];
       }
       let documentTemplate = ['assembly','assembly_batch'].includes(options.documentType)
-        ? String(templateHtml).replace(/<thead\b[^>]*>[\s\S]*?<\/thead\s*>/gi, '')
+        ? require('./helpers/printTemplateSamples').normalizeSettingsHtml(options.documentType, templateHtml)
         : templateHtml;
-      if(options.documentType==='assembly_batch'){
-        if(options.assemblyGroups)documentTemplate=documentTemplate.replace(/<header\b[^>]*>\s*Общий лист сборки\s*<\/header>/i,'');
-        documentTemplate=documentTemplate.replace(/<table\b([^>]*)>([\s\S]*?\{\{\s*assembly.items_html\s*\}\}[\s\S]*?)<\/table>/i,(match,attributes,body)=>{
-          const columns='<colgroup><col style="width:22px"><col><col style="width:43px"></colgroup>';
-          return `<table${attributes}>${/<colgroup\b/i.test(body)?'':columns}${body}</table>`;
-        });
+      if(options.documentType==='assembly_batch' && options.assemblyGroups){
+        documentTemplate=documentTemplate.replace(/<header\b[^>]*>\s*Общий лист сборки\s*<\/header>/i,'');
       }
       if(options.documentType==='assembly'){
         documentTemplate=String(documentTemplate).replace('<header>№{{ order.id }} · {{ order.schedule_text }} · {{ delivery.type }}</header>',require('./helpers/printTemplateSamples').getAssemblyHeaderHtml());

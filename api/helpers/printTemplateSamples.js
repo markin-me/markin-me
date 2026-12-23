@@ -28,6 +28,7 @@ function getDeliveryTearLineHtml() {
 function normalizeSettingsHtml(type, html) {
   let result = String(html || '');
   if (type === 'assembly' || type === 'assembly_batch') {
+    result = result.replace('<colgroup><col style="width:22px"><col><col style="width:43px"></colgroup>', '');
     result = result.replace(/<thead\b[^>]*>[\s\S]*?<\/thead\s*>/gi, '');
   }
   if (type === 'assembly') result = result.replace('<header>?{{ order.id }} ? {{ order.schedule_text }} ? {{ delivery.type }}</header>', getAssemblyHeaderHtml());
@@ -42,15 +43,12 @@ function normalizeSettingsHtml(type, html) {
     result = result.replace(/<div class="label-header">\s*<span class="label-order">№\{\{\s*order.id\s*\}\}<\/span>\s*<span class="label-datetime">\{\{\s*order.created_at_short\s*\}\}<\/span>\s*<\/div>\s*<div class="label-schedule">\{\{\s*order.schedule_text\s*\}\}<\/div>/, getLabelHeaderHtml())
       .replace('<div class="label-datetime" style="margin-top:0.5mm;font-size:7pt;font-weight:normal;text-align:center">{{ order.schedule_date }}</div>', '<div class="label-datetime" style="margin-top:0.5mm;font-size:8pt;font-weight:700;text-align:center">{{ order.created_at_short }}</div>');
   }
-  if (type === 'assembly_batch') {
-    result = result.replace(/<table\b([^>]*)>([\s\S]*?\{\{\s*assembly.items_html\s*\}\}[\s\S]*?)<\/table>/i, (match, attributes, body) => `<table${attributes}>${/<colgroup\b/i.test(body) ? '' : '<colgroup><col style="width:22px"><col><col style="width:43px"></colgroup>'}${body}</table>`);
-  }
   return result;
 }
 
 function getDefaultHtml(type) {
   if (!Object.hasOwn(titles, type)) return "";
-  const table = '<table>' + (type==='assembly_batch'?'<colgroup><col style="width:22px"><col><col style="width:43px"></colgroup>':'') + '<tbody>{{ assembly.items_html }}</tbody></table>';
+  const table = '<table><tbody>{{ assembly.items_html }}</tbody></table>';
   const body = type === "delivery"
     ? '<article>' + getAssemblyHeaderHtml({ includeCreatedAt: true }) + '<div>{{ customer.name }} · {{ customer.phone }}</div><div class="address">{{ delivery.address }}</div>{{ delivery.comment_html }}{{ payment.summary_html }}</article>{{ delivery.tear_line_html }}'
     : (type === "assembly" ? getAssemblyHeaderHtml() + '{{ assembly.comment_html }}' : '<header>Общий лист сборки</header>') + table;
@@ -60,7 +58,6 @@ function getDefaultHtml(type) {
 *{box-sizing:border-box}html,body{margin:0;padding:0;color:#000;background:#fff;font:11px Arial,sans-serif}
 body{width:80mm;padding:3mm}header{font-size:15px;font-weight:bold;border-bottom:2px solid #000;padding-bottom:9px;margin-bottom:12px;overflow-wrap:anywhere}
 table{width:100%;border-collapse:collapse;table-layout:fixed}th{text-align:left;font-size:9px;border-bottom:2px solid #000;padding:7px 3px}td{vertical-align:top;border-bottom:1px solid #888;padding:10px 3px;overflow-wrap:anywhere}
-.check{width:22px}.qty{width:43px;text-align:right;white-space:nowrap;font-weight:bold;font-size:13px}.box{display:inline-block;width:13px;height:13px;border:1.5px solid #000}
 .detail{font-size:10px;line-height:1.5;margin:5px 0 0 6px}.detail.sub{margin-left:12px}.note{border-top:1px solid #888;border-bottom:1px solid #888;margin:10px 0;padding:8px 0;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
 .address{font-size:13px;margin:12px 0 7px;line-height:1.5;overflow-wrap:anywhere}.pay{display:flex;justify-content:space-between;gap:8px;margin-top:12px;font-weight:bold;overflow-wrap:anywhere}.pay span:last-child{white-space:nowrap}
 @page{margin:0}thead{display:table-header-group}tr,.note,.pay{break-inside:avoid}
@@ -76,17 +73,18 @@ function note(text) {
 // These are already formatted samples, not a second real-order formatter.
 function rows(batch, detailed) {
   const items = [
-    ["150 г Котлета говяжья", ["200 г Пюре картофельное", "30 г Соус грибной"], batch ? 5 : 3],
+    ["150 г Котлета говяжья", ["200 г Пюре картофельное"], batch ? 5 : 3],
     ["150 г Котлета говяжья", ["150 г Гречка"], batch ? 7 : 2],
     ["120 г Котлета рыбная", ["200 г Гречка"], batch ? 6 : 3],
     ...(batch ? [["120 г Котлета рыбная", ["150 г Пюре картофельное"], 4]] : []),
     ["500 мл Морс ягодный", [], batch ? 8 : 2],
   ];
   if (detailed) items.push(
-    ["350 г Салат с запечёнными овощами и сыром", ["Острый", "20 г Сыр", "30 г Соус чесночный", "2 Дополнительный хлеб"], 1],
-    ["Обеденное комбо", ["1 x 150 г Котлета говяжья", ["200 г Пюре картофельное", "30 г Соус грибной"], "1 x 500 мл Морс ягодный"], 2]
+    ["350 г Салат с запечёнными овощами и сыром", ["Острый", "20 г Сыр", "30 г Соус чесночный", "2 х Дополнительный хлеб"], 1],
+    ["Обеденное комбо", ["150 г Котлета говяжья", ["200 г Пюре картофельное"], "500 мл Морс ягодный"], 2]
   );
-  return items.map(([title, details, qty]) => `<tr><td class="check"><span class="box"></span></td><td><b>${escapeHtml(title)}</b>${details.map(line => Array.isArray(line) ? line.map(sub => `<div class="detail sub">• ${escapeHtml(sub)}</div>`).join("") : `<div class="detail">• ${escapeHtml(line)}</div>`).join("")}</td><td class="qty">${qty}</td></tr>`).join("");
+  items.push(["30 г Соус грибной", [], (batch ? 5 : 3) + (detailed ? 2 : 0)]);
+  return items.map(([title, details, qty]) => `<tr><td style="border:0;text-align:left"><b>${qty}&nbsp;х ${escapeHtml(title)}</b>${details.map(line => Array.isArray(line) ? line.map(sub => `<div class="detail sub">${escapeHtml(sub)}</div>`).join("") : `<div class="detail">${escapeHtml(line)}</div>`).join("")}</td></tr>`).join("");
 }
 
 function getSamples(type) {
