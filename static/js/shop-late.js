@@ -21626,7 +21626,21 @@ function renderSheetAddressList() {
     return `${title} (${promoCode})`;
   }
 
+  function orderSummaryMoney(summary,value=summary.orderTotal){
+    return summary.day ? moneyFmt.format(value)+" ₽" : money(value);
+  }
+
   function buildCanonicalOrderSummaryData(order) {
+    const day=order.subscription_day_pricing;
+    if(day && !Number(order.refunded_total) && !Number(order.paymentSummary?.refundedAmount)){
+      const breakdown=[];
+      const discount=Math.round((day.gross-day.subtotal)*100)/100;
+      if(discount>0)breakdown.push({key:"plan",title:"Скидка по подписке",amount:discount});
+      if(day.redeem>0)breakdown.push({key:"redeem",title:"Списано бонусов",amount:day.redeem});
+      return {day,orderTotal:day.total,deliveryCost:day.shipping,subtotalBeforeDiscounts:Math.max(day.gross,day.subtotal),
+        discountAmount:Math.round((Math.max(0,discount)+day.redeem)*100)/100,breakdown,
+        changeFrom:0,bonusAccrualAmount:null,orderDiscountTitles:[],paymentTitle:order.subscription_title};
+    }
     const orderTotal = roundPrice(Number(order?.total_price || 0));
     const deliveryCost = roundPrice(Number(order?.delivery_cost || 0));
     const itemsPayableAfterAllDiscounts = roundPrice(Math.max(0, orderTotal - deliveryCost));
@@ -21785,7 +21799,9 @@ function renderSheetAddressList() {
   }
 
   function shopOrderPaymentPresentation(order) {
-    if(order.subscription_day>1) return {
+    const paidPlan=order.subscription_id && Number(order.is_paid) && !Number(order.refunded_total) &&
+      !Number(order.paymentSummary?.refundedAmount) && !order.paymentSummary?.amountMismatch && !order.paymentSummary?.anomalies?.length;
+    if(order.subscription_day>1 || paidPlan) return {
       title:Number(order.is_paid)?'Оплачено подпиской':'Ожидает оплаты подписки',
       tone:Number(order.is_paid)?'paid':'unpaid',
       method:order.subscription_title+' · '+order.subscription_day+'/'+order.subscription_days,
@@ -21820,10 +21836,19 @@ function renderSheetAddressList() {
     const receiptLines = deliveryRows.slice(2).map(([label, value]) => label === "Стол" ? "Стол " + value : value);
     if (Number(order?.cutlery_qty) > 0) deliveryRows.push(["Приборы", `${Number(order.cutlery_qty)} шт.`]);
     const customer = { name: String(order?.customer_name || ""), phone: String(order?.customer_phone || ""), photo: String(order?.customer_photo || "") };
-    const items = sortRepeatOrderItemsForDisplay(Array.isArray(order?.items) ? order.items : []);
+    const lines=Array.isArray(order?.items)?order.items:[];
+    const items = sortRepeatOrderItemsForDisplay(summary.day ? lines.filter(item=>item.type!=="subscription").map(item=>({
+      ...item,price:item.subscription_price,line_total:Math.round(item.subscription_price*item.qty*100)/100
+    })):lines);
     const paymentRows = [["Способ оплаты", payment], ["Сумма товаров", money(summary.subtotalBeforeDiscounts)], ["Ваша выгода", money(summary.discountAmount)], ["Доставка", money(summary.deliveryCost)]];
-    if (paymentCode === "cash") {
-      const change = resolveCartPricingChangeState(order, summary.orderTotal, paymentCode);
+    if(summary.day){
+      paymentRows.splice(1,paymentRows.length-1,["Обычная стоимость",orderSummaryMoney(summary,summary.day.gross)],["В подписке",orderSummaryMoney(summary,summary.day.subtotal)]);
+      if(summary.day.redeem>0)paymentRows.push(["Списано бонусов","−"+orderSummaryMoney(summary,summary.day.redeem)]);
+      if(summary.day.shipping>0)paymentRows.push(["Доставка",orderSummaryMoney(summary,summary.day.shipping)]);
+      if(Number(order.subscription_day)===1 && !Number(order.is_paid)) paymentRows.push(["К оплате за всю подписку",orderSummaryMoney(summary,order.total_price)]);
+    }
+    if (paymentCode === "cash" && !paymentPresentation.covered) {
+      const change = resolveCartPricingChangeState(order, summary.day?order.total_price:summary.orderTotal, paymentCode);
       paymentRows.splice(1, 0, ...(change.changeFrom != null
         ? [["Сдача с", money(change.changeFrom)], ["Сдача", money(change.changeAmount)]]
         : [["Сдача", "Без сдачи"]]));
@@ -21954,7 +21979,7 @@ function renderSheetAddressList() {
     const actions=!status.covered && !view.isCached && payment && !payment.paymentSatisfied && !view.isCancelled
       ? '<div class="shop-order-payment-actions">'+(shopOrderOnlineAvailable?'<button type="button" class="control shop-payment-button shop-payment-button--primary" data-shop-order-payment="'+escapeHtml(view.publicId)+'">'+(payment.canPay || !payment.required?(payment.required?'Повторить онлайн-оплату':'Оплатить онлайн'):'Проверить оплату')+'</button>':'')+(!payment.paidAmount && canChangeShopOrderPayment(payment)?'<button type="button" class="control shop-payment-button shop-payment-button--secondary" data-shop-order-change-payment="'+escapeHtml(view.publicId)+'" data-shop-order-change-payment-deadline="'+escapeHtml(payment.methodChangeDeadline)+'">Сменить оплату</button>':'')+'</div>':'';
     const badges='<div class="shop-order-info-row shop-order-payment-badges"><span>Способ оплаты</span><strong class="shop-order-payment-method">'+escapeHtml(status.method)+'</strong></div>';
-    return (view.isCached?'<p role="status">\u041e\u0431\u043d\u043e\u0432\u043b\u044f\u0435\u043c \u0441\u0442\u0430\u0442\u0443\u0441 \u043e\u043f\u043b\u0430\u0442\u044b\u2026</p>':'')+actions+badges+(payment?.paidAmount?renderShopOrderPairs([['Оплачено',money(payment.paidAmount/100)]]):'')+(payment?.refundedAmount?renderShopOrderPairs([['Возвращено',money(payment.refundedAmount/100)],['Осталось после возврата',money(Math.max(0,payment.paidAmount-payment.refundedAmount)/100)]]):'')+(view.isCancelled && payment?.paidAmount>payment?.refundedAmount?'<p>Возврат оплаты не завершён</p>':'')+refunds+view.paymentRows.filter(row=>row[0]!=='Способ оплаты').map(row=>row[0]==='Ваша выгода' && view.summary.discountAmount>0?renderOrderDiscountDetails(view.summary,'shop-order-info-row','shop-order-info-label','shop-order-info-value'):renderShopOrderPairs([row])).join('')+'<div class="shop-order-payment__total"><strong>ИТОГО</strong><strong data-order-total>'+money(view.summary.orderTotal)+'</strong></div>'+bonusSummary.innerHTML;
+    return (view.isCached?'<p role="status">\u041e\u0431\u043d\u043e\u0432\u043b\u044f\u0435\u043c \u0441\u0442\u0430\u0442\u0443\u0441 \u043e\u043f\u043b\u0430\u0442\u044b\u2026</p>':'')+actions+badges+(payment?.paidAmount?renderShopOrderPairs([[view.summary.day?'Оплачено за всю подписку':'Оплачено',money(payment.paidAmount/100)]]):'')+(payment?.refundedAmount?renderShopOrderPairs([['Возвращено',money(payment.refundedAmount/100)],['Осталось после возврата',money(Math.max(0,payment.paidAmount-payment.refundedAmount)/100)]]):'')+(view.isCancelled && payment?.paidAmount>payment?.refundedAmount?'<p>Возврат оплаты не завершён</p>':'')+refunds+view.paymentRows.filter(row=>row[0]!=='Способ оплаты').map(row=>row[0]==='Ваша выгода' && view.summary.discountAmount>0?renderOrderDiscountDetails(view.summary,'shop-order-info-row','shop-order-info-label','shop-order-info-value'):renderShopOrderPairs([row])).join('')+'<div class="shop-order-payment__total"><strong>ИТОГО</strong><strong data-order-total>'+orderSummaryMoney(view.summary)+'</strong></div>'+bonusSummary.innerHTML;
   }
   function renderShopOrderStep(step, index) {
     return `<div class="shop-order-progress__step is-${step.state}" data-order-progress-step="${index}" ${step.state === "current" ? 'aria-current="step"' : ""}><span class="shop-order-progress__node"><i class="fas ${step.state === "completed" ? "fa-check" : step.icon}" aria-hidden="true"></i></span><span data-order-step-label>${escapeHtml(step.title)}</span></div>`;
@@ -22062,13 +22087,13 @@ function renderSheetAddressList() {
       <button type="button" class="shop-order-details-section shop-order-accordion" data-order-preview>
         <span class="shop-order-accordion__button">
           <span class="shop-order-accordion__titles"><strong>Ваш заказ</strong></span>
-          <strong data-order-section-summary>${money(view.summary.orderTotal)}</strong>
+          <strong data-order-section-summary>${orderSummaryMoney(view.summary)}</strong>
           <i class="fas fa-chevron-right shop-order-accordion__chevron" aria-hidden="true"></i>
         </span>
         <span class="shop-profile-order-photos">${renderProfileOrderPhotos(view.items)}</span>
       </button>
       <section class="shop-order-details-section hidden" data-order-products><div class="shop-cart-items"></div></section>
-    ` : `${renderShopOrderAccordion("products", "Товары", "fa-bag-shopping", `${view.items.length} позиций`, money(view.summary.subtotalBeforeDiscounts - view.summary.discountAmount), `<div class="shop-cart-items">${renderSharedReadonlyOrderItemsHtml(view.items, order)}</div>`, true)}${renderShopOrderAccordion("delivery", "Детали получения", "fa-location-dot", view.method, "", renderShopOrderPairs(view.deliveryRows))}`}<section class="shop-order-customer" data-order-customer>${renderShopOrderCustomer(view)}</section>${renderShopOrderAccordion("payment", view.paymentPresentation.title, "fa-wallet", view.payment, money(view.summary.orderTotal), renderShopOrderPayment(view), true, view.paymentPresentation.tone)}${!order?.subscription_id && !order?.privacy_restricted && view.items.length ? `<button type="button" class="control shop-payment-button shop-payment-button--secondary" data-shop-order-repeat><i class="fas fa-rotate-right" aria-hidden="true"></i> \u041f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u044c \u0437\u0430\u043a\u0430\u0437</button>` : ""}</div>`;
+    ` : `${renderShopOrderAccordion("products", "Товары", "fa-bag-shopping", `${view.items.length} позиций`, orderSummaryMoney(view.summary,view.summary.subtotalBeforeDiscounts - view.summary.discountAmount), `<div class="shop-cart-items">${renderSharedReadonlyOrderItemsHtml(view.items, order)}</div>`, true)}${renderShopOrderAccordion("delivery", "Детали получения", "fa-location-dot", view.method, "", renderShopOrderPairs(view.deliveryRows))}`}<section class="shop-order-customer" data-order-customer>${renderShopOrderCustomer(view)}</section>${renderShopOrderAccordion("payment", view.paymentPresentation.title, "fa-wallet", view.payment, orderSummaryMoney(view.summary), renderShopOrderPayment(view), true, view.paymentPresentation.tone)}${!order?.subscription_id && !order?.privacy_restricted && view.items.length ? `<button type="button" class="control shop-payment-button shop-payment-button--secondary" data-shop-order-repeat><i class="fas fa-rotate-right" aria-hidden="true"></i> \u041f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u044c \u0437\u0430\u043a\u0430\u0437</button>` : ""}</div>`;
   }
   renderShopOrderDetails.sequence = 0;
 
@@ -22123,7 +22148,7 @@ function renderSheetAddressList() {
   function updateShopOrderPaymentFooter(order) {
     const view=deriveCustomerOrderView(order),payment=view.paymentSummary;
     const refund=payment?.state==='refunded'?'Возврат':payment?.state==='partially_refunded'?'Частичный возврат':null;
-    const paid=Boolean(payment?.paymentSatisfied && payment.state==='paid');
+    const paid=view.paymentPresentation.covered ? Number(order.is_paid)===1 : Boolean(payment?.paymentSatisfied && payment.state==='paid');
     const canPayOnline=Boolean(!view.paymentPresentation.covered && !view.isCached && shopOrderOnlineAvailable && payment && !payment.paymentSatisfied && !view.isCancelled && (payment.canPay || !payment.required));
     [elMobileOrderTotalBtn,elOrderDetailsTotalBtn].forEach(button=>{
       if(!button)return;
@@ -22135,13 +22160,14 @@ function renderSheetAddressList() {
         button.disabled=true;button.onclick=null;return;
       }
       if(view.paymentPresentation.covered){
-        if(value)value.textContent=view.paymentPresentation.title;
+        if(value)value.textContent=view.paymentPresentation.title+(view.summary.day?" · "+orderSummaryMoney(view.summary):"");
         button.disabled=true;button.onclick=null;return;
       }
       const method = payment?.method || String(order.payment_code || '');
       const offline = !paid && !refund && ['cash','card'].includes(method);
       if(value) {
-        const label = `${refund?refund+' · ':paid?'✓ Оплачено · ':offline?(method==='cash'?'Наличными':'Картой/QR')+' · ':canPayOnline?'Оплатить онлайн · ':''}${money(view.summary.orderTotal)}`;
+        const amount=view.summary.day ? "Вся подписка · "+orderSummaryMoney(view.summary,order.total_price) : orderSummaryMoney(view.summary);
+        const label = `${refund?refund+' · ':paid?'✓ Оплачено · ':offline?(method==='cash'?'Наличными':'Картой/QR')+' · ':canPayOnline?'Оплатить онлайн · ':''}${amount}`;
         value.replaceChildren();
         if (offline) {
           const caption = document.createElement('small');
@@ -22573,22 +22599,22 @@ function renderSheetAddressList() {
         paymentSection.classList.remove('payment-tone-paid','payment-tone-unpaid','payment-tone-processing');
         paymentSection.classList.add('payment-tone-'+next.paymentPresentation.tone);
         text('[data-order-section="payment"] [data-order-section-subtitle]', next.payment);
-        text('[data-order-section="payment"] [data-order-section-summary]', money(next.summary.orderTotal));
+        text('[data-order-section="payment"] [data-order-section-summary]', orderSummaryMoney(next.summary));
       }
       if (previous.itemsSignature !== next.itemsSignature) {
         if (preview) preview.querySelector(".shop-profile-order-photos").innerHTML = renderProfileOrderPhotos(next.items);
         const cart = root.querySelector("[data-order-products] .shop-cart-items");
         if (!preview || cart.hasChildNodes()) cart.innerHTML = renderSharedReadonlyOrderItemsHtml(next.items, order);
         text('[data-order-section="products"] [data-order-section-subtitle]', `${next.items.length} позиций`);
-        text('[data-order-section="products"] [data-order-section-summary]', money(next.summary.subtotalBeforeDiscounts - next.summary.discountAmount));
+        text('[data-order-section="products"] [data-order-section-summary]', orderSummaryMoney(next.summary,next.summary.subtotalBeforeDiscounts - next.summary.discountAmount));
         if (cart.hasChildNodes() && root.__shopBindItems) root.__shopBindItems(order);
       }
       if (preview && previous.totalsSignature !== next.totalsSignature) {
-        text("[data-order-preview] [data-order-section-summary]", money(next.summary.orderTotal));
+        text("[data-order-preview] [data-order-section-summary]", orderSummaryMoney(next.summary));
       }
       if (previous.totalsSignature !== next.totalsSignature && !root.closest(".hidden")) {
-        if (elMobileOrderTotalValue) elMobileOrderTotalValue.textContent = money(next.summary.orderTotal);
-        if (elOrderDetailsTotalValue) elOrderDetailsTotalValue.textContent = money(next.summary.orderTotal);
+        if (elMobileOrderTotalValue) elMobileOrderTotalValue.textContent = orderSummaryMoney(next.summary);
+        if (elOrderDetailsTotalValue) elOrderDetailsTotalValue.textContent = orderSummaryMoney(next.summary);
       }
       if ((previous.paymentSignature !== next.paymentSignature || previous.totalsSignature !== next.totalsSignature) && !root.closest('.hidden')) updateShopOrderPaymentFooter(order);
     });
@@ -28292,7 +28318,7 @@ function renderSheetAddressList() {
       const statusTitle = str(order?.status_title || "");
       const total = Number(order?.total_price ?? order?.total ?? order?.total_amount ?? 0);
       const itemsLen = Array.isArray(order?.items) ? order.items.length : 0;
-      return `${oid}:${updatedAt}:${order.scheduled_at}:${order.slot_end}:${order.subscription_preview?.photo}:${order.address}:${order.pickup_store_address}:${statusId}:${statusTitle}:${total}:${itemsLen}:${order.is_paid}`;
+      return `${oid}:${updatedAt}:${order.scheduled_at}:${order.slot_end}:${order.subscription_preview?.photo}:${order.address}:${order.pickup_store_address}:${statusId}:${statusTitle}:${total}:${itemsLen}:${order.is_paid}:${order.subscription_day_pricing?.total}`;
     }
 
     function getCachedOrderRow(sectionKey, order) {

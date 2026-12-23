@@ -1,6 +1,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const discountHelpers = require('../helpers/discounts');
+const { subscriptionDaySql } = require('../helpers/orderFulfillment');
 const { getCheckoutBenefitsPreviewProvider } = require('../../services/checkout-benefits-preview-provider');
 const { buildCustomerBonusCard } = require('./bonus');
 const {
@@ -2062,7 +2063,7 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
         `SELECT
            o.id, o.public_id, o.customer_id, o.customer_phone,
            DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at,
-           o.total_price, o.items, o.status_id,
+           ${subscriptionDaySql(true)} AS total_price, o.items, o.status_id,
            s.code AS status_code,
            s.title AS status_title,
            s.color AS status_color,
@@ -2231,7 +2232,7 @@ module.exports = function makeAdminClientsRouter({ db, helpers, presenceService,
         `SELECT
            o.id, o.public_id, o.customer_id, o.customer_phone,
            DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at,
-           o.total_price, o.items, o.status_id,
+           ${subscriptionDaySql(true)} AS total_price, o.items, o.status_id,
            s.title AS status_title, s.color AS status_color
          FROM order_orders o
          LEFT JOIN order_statuses s

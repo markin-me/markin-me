@@ -2309,7 +2309,8 @@
 
     renderOrderTabs();
     syncActiveOrderRowState();
-    setInfo(orderFromState || tab.order || null);
+    tab.order=withSubscriptionDelivery(tab.order);
+    setInfo(tab.order || null);
 
     const hasFullOrder = Boolean(
       orderFromState
@@ -2317,13 +2318,13 @@
       && orderFromState.items.length > 0
       && Number(orderFromState.store_id || orderFromState.storeId || 0) > 0
     );
-    if (!hasFullOrder && tab.orderId) {
+    if ((!hasFullOrder || (orderFromState.subscription_id && needsOrderDetailsMetadata(orderFromState))) && tab.orderId) {
       ensureFullOrderById(tab.orderId)
         .then((fullOrder) => {
           if (!fullOrder) return;
           const activeTab = tabsState.tabs.find((item) => item.key === key);
           if (!activeTab || tabsState.activeKey !== key) return;
-          activeTab.order = { ...activeTab.order, ...fullOrder };
+          activeTab.order = withSubscriptionDelivery({ ...activeTab.order, ...fullOrder });
           activeTab.title = buildOrderTabTitle(activeTab.order);
           renderOrderTabs();
           setInfo(activeTab.order);
@@ -2388,7 +2389,29 @@
     return tab;
   }
 
+  function withSubscriptionDelivery(order) {
+    if (!order?.subscription_id || hasOrderRefunds(order)) return order;
+    const matches=row=>Number(row.id)===Number(order.id) && Number(row.subscription_id)===Number(order.subscription_id)
+      && Number(row.store_id)===Number(order.store_id);
+    const delivery=state.scheduleRows?.find(matches) ||
+      tabsState.tabs.find(tab=>tab.type==="subscription" && tab.key==="subscription:"+order.subscription_id)?.deliveries.find(matches);
+    if (!delivery) return order;
+    const pricing=delivery.subscription_day_pricing;
+    const newlyPaid=Number(delivery.is_paid)===1 && !Number(order.is_paid);
+    if (!newlyPaid && (!pricing || order.subscription_day_pricing)) return order;
+    const next={...order};
+    if (pricing) next.subscription_day_pricing=pricing;
+    if (newlyPaid) {
+      next.is_paid=1;
+      next.paymentSummary=delivery.paymentSummary;
+      next.subscription_required_payment_order_id=null;
+    }
+    return next;
+  }
+
   function needsOrderDetailsMetadata(order) {
+    if (order?.subscription_id && (!order.subscription_day_pricing ||
+        order.items?.some(item=>item.type!=="subscription" && item.subscription_price==null))) return true;
     if (Number(order?.subscription_day) === 1 && !Object.prototype.hasOwnProperty.call(order, 'subscription_pricing')) return true;
     return (order?.items || []).some(item => (item.options || item.option_items || [])
       .some(option => option.is_packaging == null && Number(option.id || option.option_item_id) > 0));
@@ -2400,10 +2423,11 @@
     const context = orderDetailsContext(id);
     const fromState = state.orders.find((order) => Number(order?.id) === id) || null;
     if (isFullOrder(fromState) && authoritativeFullOrderRuntimeKeys.has(context.runtimeKey)) {
-      if ((orderDetailsDirty.has(context.runtimeKey) || needsOrderDetailsMetadata(fromState)) && navigator.onLine !== false) {
+      const resolved=withSubscriptionDelivery(fromState);
+      if ((resolved!==fromState || orderDetailsDirty.has(context.runtimeKey) || needsOrderDetailsMetadata(fromState)) && navigator.onLine !== false) {
         revalidateCachedFullOrder(id, { context });
       }
-      return fromState;
+      return resolved;
     }
     const cachedEntry = await readCachedFullOrderEntry(id, {
       allowStale: true,
@@ -2412,13 +2436,15 @@
     if (cachedEntry?.order) {
       if (!isCurrentOrderDetailsContext(context)) return null;
       const currentOrder = state.orders.find((order) => Number(order?.id) === id);
-      const nextOrder = overlayCourierShadowOrder(currentOrder
+      const nextOrder = withSubscriptionDelivery(overlayCourierShadowOrder(currentOrder
         ? mergeOrderPassportPatch(cachedEntry.order, currentOrder)
-        : cachedEntry.order);
+        : cachedEntry.order));
+      const stalePayment=nextOrder.subscription_id && (!cachedEntry.order.subscription_day_pricing ||
+        Number(cachedEntry.order.is_paid)!==Number(nextOrder.is_paid));
       const idx = state.orders.findIndex((order) => Number(order?.id) === id);
       if (idx >= 0) state.orders[idx] = { ...state.orders[idx], ...nextOrder };
       else if (shouldKeepOrderInState(nextOrder)) state.orders.unshift(nextOrder);
-      if ((cachedEntry.stale || orderDetailsDirty.has(context.runtimeKey) || needsOrderDetailsMetadata(nextOrder)) && navigator.onLine !== false) {
+      if ((stalePayment || cachedEntry.stale || orderDetailsDirty.has(context.runtimeKey) || needsOrderDetailsMetadata(nextOrder)) && navigator.onLine !== false) {
         revalidateCachedFullOrder(id, { context });
       }
       return nextOrder;
@@ -2730,7 +2756,7 @@
       ? [{
           id: Number(order.id || 0) || null,
           created_at: order.created_at || null,
-          total_price: Number(order.total_price || 0) || 0,
+          total_price: Number(order.subscription_day_pricing?.total ?? order.total_price ?? 0),
           status_title: String(order.status_title || "").trim(),
         }]
       : [];
@@ -4286,6 +4312,8 @@
   }
 
   function buildOrderPanelDiscountSummary(order) {
+    const day=sharedOrderPanel.subscriptionDayView(order,money);
+    if(day)return day.discount;
     const quote=order?.subscription_pricing;
     if(Number(order?.subscription_day)!==1 || quote?.gross==null || quote.subtotal==null || hasOrderRefunds(order)){
       return buildOrderDiscountSummary(order);
@@ -5003,6 +5031,13 @@
       }
       state.scheduleRows=rows;
       state.scheduleRevision=revision;
+      for (const tab of tabsState.tabs) {
+        if (tab.type!=="order" || !tab.order?.subscription_id) continue;
+        const next=withSubscriptionDelivery(tab.order);
+        if (next===tab.order) continue;
+        tab.order=next;
+        if (tabsState.activeKey===tab.key) setInfo(next);
+      }
       state.scheduleError=false;
       fillTariffs(plans);
       if(cache?.complete)void cache.set(entry,{revision,rows,plans},{ttlMs:ORDERS_WORKSPACE_CACHE_MAX_AGE_MS}).catch(console.error);
@@ -5095,6 +5130,16 @@
       client.textContent=[row.customer_name,row.customer_phone].filter(Boolean).join(' · ');
       progress.textContent=row.starts+' — '+row.ends+' · Получено '+row.delivery_completed+' из '+row.subscription_days+' · Осталось '+(row.subscription_days-row.delivery_completed);
       payment.textContent=money(row.price_total)+' · '+(row.payment_status==='paid'?'Оплачено':row.status==='canceled'?'Отменена':'При первом получении');
+      if(tab.deliveries.length===Number(row.subscription_days) && tab.deliveries.every(d=>d.subscription_day_pricing)){
+        const gross=roundMoney(tab.deliveries.reduce((sum,d)=>sum+Number(d.subscription_day_pricing.gross),0));
+        const subtotal=roundMoney(tab.deliveries.reduce((sum,d)=>sum+Number(d.subscription_day_pricing.subtotal),0));
+        payment.prepend('В подписке '+money(subtotal)+' · Итого ');
+        if(gross>subtotal){
+          const old=document.createElement('del');
+          old.textContent=money(gross);
+          payment.prepend(old,' ');
+        }
+      }
       client.dataset.subscriptionClient='';
       bindSubscriptionClient(panel,row);
       const list=document.createElement('div');
@@ -6293,6 +6338,7 @@
 
   function setInfo(order) {
     if(!tabsState.activeKey?.startsWith('subscription:'))document.querySelectorAll('.subscription-order-tab').forEach(el=>el.remove());
+    order=withSubscriptionDelivery(order);
     syncOrderPaymentFooter(order);
     sharedOrderPayment?.prepare({
       order, apiJson, money, formatDateTimeNumeric, getOrderNumber,
@@ -6378,14 +6424,15 @@
     setTextAll(infoEls.clientExtra, clientExtra);
     setHiddenAll(infoEls.clientExtra, !clientExtra);
 
-    const payTitle = order.payment_title || "?";
+    const dayPrice=sharedOrderPanel.subscriptionDayView(order,money);
+    const payTitle = dayPrice?.paymentLabel || order.payment_title || "?";
     setTextAll(infoEls.payMethod, payTitle);
     const isDelivery = order.method_code === "delivery";
-    const discountSummary = buildOrderPanelDiscountSummary(order);
+    const discountSummary = dayPrice ? dayPrice.discount : buildOrderPanelDiscountSummary(order);
     const deliveryCost = discountSummary.subscriptionShipping ?? Number(order.delivery_cost || 0);
     setTextAll(infoEls.deliveryCost, money(deliveryCost));
     setHiddenAll(infoEls.deliveryRow, discountSummary.subscriptionShipping != null ? deliveryCost<=0 : !isDelivery);
-    setTextAll(infoEls.total, money(order.total_price || 0));
+    setTextAll(infoEls.total, money(dayPrice ? dayPrice.total : order.total_price || 0));
     const bonusSummary = buildOrderBonusSummary(order);
     const showBonusRow = Boolean(bonusSummary.visible);
     const bonusText = `+${money(bonusSummary.amount || 0)}`;
@@ -6418,7 +6465,7 @@
     setTextAll(infoEls.subtotal, money(discountSummary.subtotalBeforeDiscount || 0));
     setTextAll(infoEls.discountAmount, `-${money(discountAmount)}`);
     setTextAll(infoEls.promoCode, promoCode || "?");
-    setHiddenAll(infoEls.subtotalRow, !hasDiscount);
+    setHiddenAll(infoEls.subtotalRow, !dayPrice && !hasDiscount);
     setHiddenAll(infoEls.discountRow, !hasDiscount);
     setHiddenAll(infoEls.promoCodeRow, !hasPromoCode);
 
@@ -6442,7 +6489,8 @@
       btn.setAttribute("aria-expanded", "false");
     });
 
-    const qty = totalQty(order.items || []);
+    const displayItems=dayPrice ? dayPrice.items : order.items || [];
+    const qty = totalQty(displayItems);
     setTextAll(infoEls.deliveryQty, `${qty} шт.`);
 
     const methodTitle = order.method_title || (order.method_code === "pickup" ? "Самовывоз" : "Доставка");
@@ -6487,7 +6535,7 @@
     setTextAll(infoEls.orderCommentText, isCourierWorkspace ? "" : orderComment);
     setHiddenAll(infoEls.orderCommentBlock, isCourierWorkspace ? true : !orderComment);
 
-    setHtmlAll(infoEls.itemsList, orderItemsToHtml(order.items || [], order));
+    setHtmlAll(infoEls.itemsList, (dayPrice?.line || "")+orderItemsToHtml(displayItems, order));
     syncOrderCapabilities();
     
     // Инициализируем листание фото после рендеринга
@@ -7125,12 +7173,14 @@
       );
 
     const payment = String(order.payment_title || "").trim();
-    const totalText = money(Number(order.total_price || 0));
+    const paidDay=order.subscription_day_pricing && Number(order.is_paid) && !hasOrderRefunds(order);
+    const showDay=paidDay || (order.subscription_day>1 && order.subscription_day_pricing && !hasOrderRefunds(order));
+    const totalText = money(Number(showDay ? order.subscription_day_pricing.total : order.total_price || 0));
     const paymentCode = (order.payment_code || "").toLowerCase();
     const isCash = paymentCode.includes("cash");
     const isFullyRefunded = isOrderFullyRefunded(order);
     const paymentIconHtml = renderOrderPaymentIcon(order);
-    const paymentStatusText = order.subscription_day>1 && Number(order.is_paid) && !hasOrderRefunds(order) ? "Оплачено подпиской"
+    const paymentStatusText = paidDay || order.subscription_day>1 && Number(order.is_paid) && !hasOrderRefunds(order) ? "Оплачено подпиской"
       : Number(order.subscription_day)===1 && Number(order.is_paid) && !hasOrderRefunds(order) && payment ? "Оплачено · "+payment
       : order.subscription_day>1 && !Number(order.is_paid) ? "Ожидает оплаты подписки" : order.paymentSummary && window.SharedOrderPayment
       ? window.SharedOrderPayment.stateTitle(order.paymentSummary)
@@ -9587,11 +9637,12 @@
         : receiptOrder.pickup_store_address;
     }
     const isUrgent = receiptOrder.is_urgent || receiptOrder.urgent || receiptOrder.time_option_code === "urgent";
-    const total = parseFloat(receiptOrder.total_price || receiptOrder.total || 0);
-    const deliveryCost = Number(receiptOrder.delivery_cost || 0);
+    const dayPrice=!hasRefunds && (Number(receiptOrder.is_paid) || receiptOrder.subscription_day>1) ? receiptOrder.subscription_day_pricing : null;
+    const total = dayPrice ? dayPrice.total : parseFloat(receiptOrder.total_price || receiptOrder.total || 0);
+    const deliveryCost = Number(dayPrice?.shipping ?? receiptOrder.delivery_cost ?? 0);
     const changeFromRaw = receiptOrder.change_from;
     const changeFrom = Number.isFinite(Number(changeFromRaw)) ? Number(changeFromRaw) : 0;
-    const paidByPlan=receiptOrder.subscription_day>1 && Number(receiptOrder.is_paid)===1 && !hasRefunds;
+    const paidByPlan=(dayPrice || receiptOrder.subscription_day>1) && Number(receiptOrder.is_paid)===1 && !hasRefunds;
     const paymentTitle = paidByPlan ? 'Оплачено подпиской' :
       receiptOrder.subscription_day>1 && !Number(receiptOrder.is_paid) ? 'Ожидает оплаты подписки' :
       receiptOrder.payment_method_title || receiptOrder.payment_title || "";
@@ -9607,7 +9658,7 @@
       return Math.round(n) === n ? String(Math.round(n)) : n.toFixed(2);
     }
 
-    const receiptItems = Array.isArray(receiptOrder.items) ? receiptOrder.items.slice().sort((a, b) => {
+    const receiptItems = Array.isArray(receiptOrder.items) ? (dayPrice?sharedOrderPanel.subscriptionDayView(receiptOrder,money).items:receiptOrder.items.slice()).sort((a, b) => {
       const aAuto = isAutoAddItem(a);
       const bAuto = isAutoAddItem(b);
       if (aAuto && !bAuto) return 1;
@@ -9844,7 +9895,7 @@
     } else {
       itemsHtml = '<div class="receipt-empty">\u0412\u0441\u0435 \u043f\u043e\u0437\u0438\u0446\u0438\u0438 \u0432\u043e\u0437\u0432\u0440\u0430\u0449\u0435\u043d\u044b.</div>';
     }
-    const receiptDiscountSummary = buildOrderDiscountSummary(receiptOrder);
+    const receiptDiscountSummary = dayPrice?buildOrderPanelDiscountSummary(receiptOrder):buildOrderDiscountSummary(receiptOrder);
     const discountAmount = Number(receiptDiscountSummary.totalDiscount || 0);
     const subtotal = Number(receiptDiscountSummary.subtotalBeforeDiscount || 0);
     const receiptPromoCode = String(receiptOrder?.promo_code || "").trim();

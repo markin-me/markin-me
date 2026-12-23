@@ -6,7 +6,7 @@ const {syncAutoAddOrderUsage} = require('../helpers/orderOnlinePricing');
 const customerBonus=require('../helpers/customerBonus');
 const productPassportSnapshots = require("../../services/product-passport-snapshots");
 const { sendOrderToPrintBot, enqueueSingleLabelPrintJob } = require("../printPush");
-const {isOrderEligibleForFulfillment} = require("../helpers/orderFulfillment");
+const {isOrderEligibleForFulfillment,subscriptionDaySql,subscriptionDayPricing} = require("../helpers/orderFulfillment");
 const {getOrderPaymentSummary}=require('../helpers/orderPaymentSummary');
 const {createOrderOnlinePayment}=require('../../data/order-online-payment');
 const {createPaymentCore}=require('../../services/payment-service/src/payment-core');
@@ -1841,7 +1841,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         o.discount_amount,
         o.discounts_json,
         ${hasBenefitsMetaColumn ? "o.benefits_meta_json" : "NULL AS benefits_meta_json"},
-        o.items, o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title, ${subscriptionPaymentOrderSql}, ${subscriptionPricingSql}, o.sale_mode, o.preorder_snapshot_json,
+        o.items, o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title, ${subscriptionPaymentOrderSql}, ${subscriptionDaySql()} AS subscription_day_pricing, ${subscriptionPricingSql}, o.sale_mode, o.preorder_snapshot_json,
         DATE_FORMAT(o.scheduled_at, '%Y-%m-%d %H:%i:%s') AS scheduled_at, ${subscriptionSlotEndSql},
         o.delivery_type_id,
         o.payment_id,
@@ -2009,7 +2009,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       items,
       scheduled_at: r.scheduled_at,
       subscription_slot_end: r.subscription_slot_end,
-      subscription_pricing: parseOrderJsonObject(r.subscription_pricing,null),
+      subscription_day_pricing:subscriptionDayPricing(r),subscription_pricing: parseOrderJsonObject(r.subscription_pricing,null),
       delivery_type_id: r.delivery_type_id,
       payment_id: r.payment_id,
       is_paid: Number(r.is_paid || 0) === 1 ? 1 : 0,
@@ -2065,6 +2065,11 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
   }
 
   // ---------------------------
+  // Subscriptions are fulfilled on the local scheduled date. Money entries retain their payment timestamp.
+  const cashOrderRange = ` AND ((o.subscription_id IS NOT NULL AND o.scheduled_at>=? AND o.scheduled_at<?)
+    OR (o.subscription_id IS NULL AND o.created_at>=? AND o.created_at<?))`;
+  const cashRangeParams=bounds=>[bounds.scheduledStart,bounds.scheduledEndExclusive,bounds.createdStartUtc,bounds.createdEndUtcExclusive];
+
   // Cash period aggregates
   // ---------------------------
   // GET /api/admin/orders/cash-summary
@@ -2078,33 +2083,35 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       const bounds = buildOrderDateBounds(range, storeTimezone);
       const orderFilter = String(req.query.filter || 'all').toLowerCase();
       const filterWhere = orderFilter === 'paid' ? ' AND o.is_paid=1' : orderFilter === 'unpaid' ? ' AND (o.is_paid=0 OR o.is_paid IS NULL)' : '';
-      const baseWhere = `o.tenant_id=? AND o.store_id=? AND o.is_active=1 AND s.code <> 'canceled'${bounds ? ' AND o.created_at >= ? AND o.created_at < ?' : ''}`;
+      const baseWhere = `o.tenant_id=? AND o.store_id=? AND o.is_active=1 AND s.code <> 'canceled'${bounds ? cashOrderRange : ''}`;
       const where = `${baseWhere}${filterWhere}`;
       const baseParams = [tenantId, storeId];
-      if (bounds) baseParams.push(bounds.createdStartUtc, bounds.createdEndUtcExclusive);
+      if (bounds) baseParams.push(...cashRangeParams(bounds));
 
       const [summaryRows] = await db.query(
         `SELECT COUNT(*) AS total_orders,
                 SUM(CASE WHEN s.code='new' THEN 1 ELSE 0 END) AS new_orders,
                 SUM(CASE WHEN s.code='delivered' THEN 1 ELSE 0 END) AS delivered_orders,
-                COALESCE(SUM(CASE WHEN s.code='delivered' THEN o.total_price ELSE 0 END), 0) AS delivered_total,
+                COALESCE(SUM(CASE WHEN s.code='delivered' THEN ${subscriptionDaySql(true)} ELSE 0 END), 0) AS delivered_total,
                 SUM(CASE WHEN o.is_paid=1 THEN 1 ELSE 0 END) AS paid_orders,
                 SUM(CASE WHEN o.is_paid=1 THEN 0 ELSE 1 END) AS unpaid_orders,
-                COALESCE(SUM(CASE WHEN o.is_paid=1 AND (LOWER(COALESCE(p.code,'')) LIKE '%cash%' OR LOWER(COALESCE(p.title,'')) LIKE '%нал%') THEN o.total_price ELSE 0 END), 0) AS cash_paid_total,
-                COALESCE(SUM(CASE WHEN o.is_paid=1 AND (LOWER(COALESCE(p.code,'')) LIKE '%online%' OR LOWER(COALESCE(p.title,'')) LIKE '%онлайн%') THEN o.total_price ELSE 0 END), 0) AS online_paid_total,
-                COALESCE(SUM(CASE WHEN o.is_paid=1 AND NOT (LOWER(COALESCE(p.code,'')) LIKE '%cash%' OR LOWER(COALESCE(p.title,'')) LIKE '%нал%' OR LOWER(COALESCE(p.code,'')) LIKE '%online%' OR LOWER(COALESCE(p.title,'')) LIKE '%онлайн%') THEN o.total_price ELSE 0 END), 0) AS card_paid_total
+                COALESCE(SUM(CASE WHEN o.is_paid=1 AND (LOWER(COALESCE(p.code,'')) LIKE '%cash%' OR LOWER(COALESCE(p.title,'')) LIKE '%нал%') THEN ${subscriptionDaySql(true)} ELSE 0 END), 0) AS cash_paid_total,
+                COALESCE(SUM(CASE WHEN o.is_paid=1 AND (LOWER(COALESCE(p.code,'')) LIKE '%online%' OR LOWER(COALESCE(p.title,'')) LIKE '%онлайн%') THEN ${subscriptionDaySql(true)} ELSE 0 END), 0) AS online_paid_total,
+                COALESCE(SUM(CASE WHEN o.is_paid=1 AND NOT (LOWER(COALESCE(p.code,'')) LIKE '%cash%' OR LOWER(COALESCE(p.title,'')) LIKE '%нал%' OR LOWER(COALESCE(p.code,'')) LIKE '%online%' OR LOWER(COALESCE(p.title,'')) LIKE '%онлайн%') THEN ${subscriptionDaySql(true)} ELSE 0 END), 0) AS card_paid_total
            FROM order_orders o
            LEFT JOIN order_statuses s ON s.tenant_id=o.tenant_id AND s.store_id=o.store_id AND s.id=o.status_id
-           LEFT JOIN order_payments p ON p.tenant_id=o.tenant_id AND p.store_id=o.store_id AND p.id=o.payment_id
+           LEFT JOIN order_orders first_day ON o.subscription_id IS NOT NULL AND first_day.tenant_id=o.tenant_id
+             AND first_day.store_id=o.store_id AND first_day.subscription_id=o.subscription_id AND first_day.subscription_day=1
+           LEFT JOIN order_payments p ON p.tenant_id=o.tenant_id AND p.store_id=o.store_id AND p.id=COALESCE(first_day.payment_id,o.payment_id)
           WHERE ${baseWhere}`,
         baseParams
       );
       const [dayRows] = await db.query(
-        `SELECT DATE_FORMAT(DATE_ADD(o.created_at, INTERVAL ? MINUTE), '%Y-%m-%d') AS day,
+        `SELECT DATE_FORMAT(IF(o.subscription_id IS NULL,DATE_ADD(o.created_at, INTERVAL ? MINUTE),o.scheduled_at), '%Y-%m-%d') AS day,
                 COUNT(*) AS orders_count,
-                COALESCE(SUM(o.total_price), 0) AS total,
+                COALESCE(SUM(${subscriptionDaySql(true)}), 0) AS total,
                 SUM(CASE WHEN s.code='delivered' THEN 1 ELSE 0 END) AS delivered_orders,
-                COALESCE(SUM(CASE WHEN s.code='delivered' THEN o.total_price ELSE 0 END), 0) AS delivered_total,
+                COALESCE(SUM(CASE WHEN s.code='delivered' THEN ${subscriptionDaySql(true)} ELSE 0 END), 0) AS delivered_total,
                 SUM(CASE WHEN o.is_paid=1 THEN 1 ELSE 0 END) AS paid_count,
                 SUM(CASE WHEN o.is_paid=1 THEN 0 ELSE 1 END) AS unpaid_count
            FROM order_orders o
@@ -2115,7 +2122,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       );
       const [stageRows] = await db.query(
         `SELECT s.id AS status_id, s.title AS status_title, COUNT(*) AS orders_count,
-                COALESCE(SUM(o.total_price), 0) AS total
+                COALESCE(SUM(${subscriptionDaySql(true)}), 0) AS total
            FROM order_orders o
            LEFT JOIN order_statuses s ON s.tenant_id=o.tenant_id AND s.store_id=o.store_id AND s.id=o.status_id
           WHERE ${baseWhere}
@@ -2147,6 +2154,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
           ...(bounds?[bounds.createdStartUtc,bounds.createdEndUtcExclusive]:[])]);
       const [undatedRows]=await db.query(`SELECT COUNT(*) AS count FROM order_orders o
         WHERE o.tenant_id=? AND o.store_id=? AND o.is_paid=1 AND o.manual_paid_at IS NULL
+        AND (o.subscription_id IS NULL OR (o.subscription_day=1 AND o.total_price>0))
         AND NOT EXISTS(SELECT 1 FROM payment_payments p WHERE p.tenant_id=o.tenant_id AND p.store_id=o.store_id AND p.order_id=o.id AND p.captured_amount>0)`,[tenantId,storeId]);
       const summary = summaryRows[0] || {};
       res.json({ ok: true, data: {
@@ -2177,14 +2185,15 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       const timezone = await getStoreTimezone(tenantId, storeId);
       const bounds = buildOrderDateBounds(day, timezone);
       const filter = String(req.query.filter || 'all').toLowerCase();
-      let where = `o.tenant_id=? AND o.store_id=? AND o.is_active=1 AND s.code <> 'canceled' AND o.created_at >= ? AND o.created_at < ?`;
-      const params = [tenantId, storeId, bounds.createdStartUtc, bounds.createdEndUtcExclusive];
+      let where = `o.tenant_id=? AND o.store_id=? AND o.is_active=1 AND s.code <> 'canceled'${cashOrderRange}`;
+      const params = [tenantId, storeId, ...cashRangeParams(bounds)];
       if (filter === 'paid') where += ' AND o.is_paid=1';
       else if (filter === 'unpaid') where += ' AND (o.is_paid=0 OR o.is_paid IS NULL)';
       const limit = Math.min(100, Math.max(1, Number(req.query.limit || 50)));
       const offset = Math.max(0, Number(req.query.offset || 0));
       const [rows] = await db.query(`
-        SELECT o.id, o.store_id, o.public_id, DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at,
+        SELECT o.id, o.store_id, o.public_id,o.subscription_id,o.subscription_day,
+          ${subscriptionDaySql()} AS subscription_day_pricing, DATE_FORMAT(o.scheduled_at,'%Y-%m-%d %H:%i:%s') scheduled_at, DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at,
           o.customer_id, o.customer_name, o.customer_phone, o.address, o.comment, o.address_comment,
           o.total_price, o.payment_id, o.is_paid,
         o.payment_projection, o.payment_satisfied_at, o.manual_paid_at, o.online_payment_total, o.online_payment_required, o.online_payment_status, o.status_id, o.delivery_type_id, o.delivery_address_id,
@@ -2205,7 +2214,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         [...params, limit + 1, offset]);
       const hasMore = rows.length > limit;
       const data=await attachRefundDataToOrders(db,tenantId,storeId,rows.slice(0,limit).map(row=>({...row,
-        created_at:helpers.utcToStoreDateTime(row.created_at,timezone),total_price:Number(row.total_price || 0),
+        subscription_day_pricing:subscriptionDayPricing(row),created_at:helpers.utcToStoreDateTime(row.created_at,timezone),total_price:Number(row.total_price || 0),
         is_paid:Number(row.is_paid || 0)===1?1:0,paymentSummary:adminPaymentSummary(row,timezone)})),{storeTimezone:timezone});
       res.json({ ok: true, data, has_more: hasMore, next_offset: hasMore ? offset + limit : null });
     } catch (e) { console.error(e); res.status(500).json({ ok: false, error: "DB_ERROR" }); }
@@ -2350,7 +2359,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
       if(subscriptions){
         const filter=String(req.query.filter||'current');
         const plan=Number(req.query.plan)||0;
-        revision=JSON.stringify(['rows-v2',ordersEvents.getEpoch(),ordersEvents.getCurrentCursor(tenantId,storeId),accessRule,req.user?.userId,filter,plan,search,range]);
+        revision=JSON.stringify(['rows-v3',ordersEvents.getEpoch(),ordersEvents.getCurrentCursor(tenantId,storeId),accessRule,req.user?.userId,filter,plan,search,range]);
         if(!offset && req.query.revision===revision)return res.json({ok:true,unchanged:true,revision});
         if(filter==='current')where+=" AND b.status IN ('active','paused')";
         else if(filter==='all')where+=" AND b.status<>'draft'";
@@ -2390,7 +2399,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
             o.id,
             o.store_id,
             ${subscriptions ? "b.status,b.plan_id,DATE_FORMAT(b.starts_at,'%d.%m.%Y') starts,DATE_FORMAT(b.ends_at,'%d.%m.%Y') ends,b.delivery_completed,b.price_total,b.payment_status," : ''}
-            o.public_id, o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title, ${subscriptionPaymentOrderSql}, o.sale_mode,
+            o.public_id, o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title, ${subscriptionPaymentOrderSql}, ${subscriptionDaySql()} AS subscription_day_pricing, o.sale_mode,
             DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at,
              o.customer_id,
              (SELECT owner.phone FROM cust_customers owner WHERE owner.tenant_id=o.tenant_id AND owner.id=o.customer_id) owner_phone,
@@ -2452,6 +2461,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         const hasMore = listRows.length > listLimit;
         const data = listRows.slice(0, listLimit).map((row) => ({
           ...row,
+          subscription_day_pricing:subscriptionDayPricing(row),
           created_at: helpers.utcToStoreDateTime(row.created_at, storeTimezone),
           total_price: Number(row.total_price || 0),
           is_paid: Number(row.is_paid || 0) === 1 ? 1 : 0,
@@ -2478,7 +2488,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         SELECT
           o.id,
           o.store_id,
-          o.public_id, o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title, ${subscriptionPaymentOrderSql}, ${subscriptionPricingSql},
+          o.public_id, o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title, ${subscriptionPaymentOrderSql}, ${subscriptionDaySql()} AS subscription_day_pricing, ${subscriptionPricingSql},
           DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at,
            o.customer_id,
            (SELECT owner.phone FROM cust_customers owner WHERE owner.tenant_id=o.tenant_id AND owner.id=o.customer_id) owner_phone,
@@ -2593,7 +2603,7 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
 
         return {
           ...r,
-          subscription_pricing: parseOrderJsonObject(r.subscription_pricing,null),
+          subscription_day_pricing:subscriptionDayPricing(r),subscription_pricing: parseOrderJsonObject(r.subscription_pricing,null),
           address_comment: effectiveAddressComment,
           created_at: helpers.utcToStoreDateTime(r.created_at, storeTimezone),
           items,

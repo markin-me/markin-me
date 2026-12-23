@@ -32011,6 +32011,10 @@ body.shop-plan-address-active #shopBonusProgramPage[data-bonus-program-screen="m
 .purchased-delivery{display:grid;gap:3px;min-width:0;text-align:left;padding-right:18px;line-height:1.2}
 .purchased-delivery small{color:var(--payment-color);font-weight:700}
 .purchased-delivery b{display:flex;align-items:center;gap:5px;font-size:14px}
+.purchased-delivery .purchased-slot{flex-wrap:wrap;row-gap:0}
+.purchased-delivery .purchased-slot strong{white-space:nowrap}
+.purchased-day .purchased-delivery .purchased-slot strong{font-size:14px}
+.purchased-day .purchased-face{min-height:min-content}
 .purchased-delivery svg{width:17px;height:17px}
 .purchased-delivery>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 .purchased-delivery::after{content:"›";position:absolute;right:10px;top:50%;transform:translateY(-50%);font-size:22px}
@@ -32120,8 +32124,9 @@ body.page-shop:is(.shop-orders-page-active,.shop-details-page-active) #shopBonus
   .split-day .all-day-orders{align-self:end}
 }
 .split-day .purchased-day h2{margin:6px 0 8px}
-.split-day .purchased-face{height:105px}
-.split-day .purchased-day:has(.all-day-orders) .purchased-face{height:94px}
+.split-day .purchased-face{height:auto;min-height:105px;padding-block:4px}
+.split-day .purchased-delivery{gap:1px}
+.split-day .purchased-day:has(.all-day-orders) .purchased-face{min-height:94px}
 .split-day .purchased-face>:is(img,i){width:74px}
 .all-day-orders{border:0;border-radius:24px;background:#eef8df;color:#28580d;font:inherit;font-weight:750;height:38px;cursor:pointer}
 @media(max-width:768px){
@@ -32137,9 +32142,7 @@ body.page-shop:is(.shop-orders-page-active,.shop-details-page-active) #shopBonus
   .split-day .day-menu{height:calc(var(--menu-height) - 46px);grid-template-rows:minmax(0,1fr) auto}
   .split-day :is(.purchased-day,.day-menu) h2{display:none}
   .split-day:not(.show-menu) .day-menu,.split-day.show-menu .purchased-day{visibility:hidden;pointer-events:none}
-  .split-day .purchased-face{height:105px}
-  .split-day .purchased-day:has(.all-day-orders) .purchased-face{height:90px;padding-block:4px}
-  .split-day .purchased-day:has(.all-day-orders) .purchased-delivery{gap:1px}
+  .split-day .purchased-day:has(.all-day-orders) .purchased-face{min-height:90px}
   .purchased-day .purchased-face>:is(img,i){width:clamp(52px,17vw,80px);height:auto;aspect-ratio:1}
 }
 

@@ -1117,7 +1117,7 @@
         if(!order?.paymentSummary) {host.classList.add('hidden');return;}
         host.classList.remove('hidden');
         var summary=order.paymentSummary;
-        var title=document.createElement('strong');title.textContent='Оплата';host.append(title);
+        var title=document.createElement('strong');title.textContent=order.subscription_id?'Оплата всей подписки':'Оплата';host.append(title);
         var status=document.createElement('p');
         var stateTitle=function(value){return window.SharedOrderPayment?.stateTitle(value) || value.state;};
         status.textContent=stateTitle(summary);
@@ -1334,17 +1334,18 @@
       setAttrAll(infoEls.clientPhone, "data-client-phone", canOpenClientTab ? clientPhoneValue : null);
       setAttrAll(infoEls.clientPhone, "data-client-name", canOpenClientTab ? String(clientName || "").trim() : null);
 
-      setTextAll(infoEls.payMethod, order.payment_title || "—");
+      var planDay=subscriptionDayView(displayOrder,money);
+      setTextAll(infoEls.payMethod, planDay?.paymentLabel || order.payment_title || "—");
       infoEls.payIcon.forEach(function (el) {
         el.innerHTML = renderPaymentIconHtml(order);
       });
 
       var isDelivery = order.method_code === "delivery";
-      var discountSummary = buildOrderDiscountSummary(displayOrder);
+      var discountSummary = planDay ? planDay.discount : buildOrderDiscountSummary(displayOrder);
       var deliveryCost = discountSummary.subscriptionShipping ?? Number(displayOrder && displayOrder.delivery_cost || 0);
       setTextAll(infoEls.deliveryCost, money(deliveryCost));
       setHiddenAll(infoEls.deliveryRow, discountSummary.subscriptionShipping != null ? deliveryCost<=0 : !isDelivery);
-      setTextAll(infoEls.total, money(displayOrder && displayOrder.total_price || 0));
+      setTextAll(infoEls.total, money(planDay ? planDay.total : displayOrder && displayOrder.total_price || 0));
       var bonusSummary = typeof helpers.buildOrderBonusSummary === "function"
         ? (helpers.buildOrderBonusSummary(displayOrder) || buildFallbackBonusSummary(displayOrder))
         : buildFallbackBonusSummary(displayOrder);
@@ -1375,7 +1376,7 @@
       setTextAll(infoEls.subtotal, money(discountSummary.subtotalBeforeDiscount || 0));
       setTextAll(infoEls.discountAmount, "-" + money(discountAmount));
       setTextAll(infoEls.promoCode, promoCode || "—");
-      setHiddenAll(infoEls.subtotalRow, !hasDiscount);
+      setHiddenAll(infoEls.subtotalRow, !planDay && !hasDiscount);
       setHiddenAll(infoEls.discountRow, !hasDiscount);
       setHiddenAll(infoEls.promoCodeRow, !hasPromoCode);
 
@@ -1392,7 +1393,7 @@
       });
       setAttrAll(infoEls.discountInfoBtn, "aria-expanded", "false");
 
-      setTextAll(infoEls.deliveryQty, String(totalQty(displayOrder && displayOrder.items || [])) + " шт.");
+      setTextAll(infoEls.deliveryQty, String(totalQty(planDay ? planDay.items : displayOrder && displayOrder.items || [])) + " шт.");
       setTextAll(infoEls.deliveryType, order.method_title || (order.method_code === "pickup" ? "Самовывоз" : "Доставка") || "—");
       setTextAll(infoEls.deliveryDatetime, formatDateTime(order.created_at) || "—");
       setTextAll(infoEls.deliveryAddressTitle, order.method_code === "pickup" ? "Адрес самовывоза" : "Адрес доставки");
@@ -1450,7 +1451,7 @@
       var refundableTotal = Number(order && order.refundable_total || 0) || 0;
       var isPaid = Number(order && order.is_paid || 0) === 1;
       var hasRefunds = refundedTotal > 0 || Number(order && order.refunds_count || 0) > 0;
-      var displayItems = Array.isArray(displayOrder && displayOrder.items) ? displayOrder.items : [];
+      var displayItems = planDay ? planDay.items : Array.isArray(displayOrder && displayOrder.items) ? displayOrder.items : [];
       setTextAll(infoEls.refundBadge, refundStateTitle || "");
       setTextAll(infoEls.refundState, refundStateTitle || "—");
       setTextAll(infoEls.refundedTotal, refundedTotal > 0 ? ("-" + money(refundedTotal)) : "—");
@@ -1459,7 +1460,7 @@
       setHiddenAll(infoEls.refundBadge, !refundStateTitle);
       setHiddenAll(infoEls.refundStateRow, !hasRefunds);
       setHiddenAll(infoEls.refundedTotalRow, !(refundedTotal > 0));
-      setHiddenAll(infoEls.refundableTotalRow, !isPaid);
+      setHiddenAll(infoEls.refundableTotalRow, !isPaid || !!planDay);
       setHiddenAll(infoEls.refundHistoryBlock, !hasRefunds);
       if (hasRefunds) {
         setHiddenAll(infoEls.changeFromRow, true);
@@ -1477,7 +1478,7 @@
         setHtmlAll(
           infoEls.itemsList,
           displayItems.length
-            ? orderItemsToHtml(displayItems, displayOrder)
+            ? (planDay ? planDay.line : "") + orderItemsToHtml(displayItems, displayOrder)
             : (hasRefunds
               ? '<div class="muted">\u0412\u0441\u0435 \u043f\u043e\u0437\u0438\u0446\u0438\u0438 \u0432\u043e\u0437\u0432\u0440\u0430\u0449\u0435\u043d\u044b.</div>'
               : '<div class="muted">-</div>')
@@ -1495,7 +1496,7 @@
         setHtmlAll(
           infoEls.itemsList,
           displayItems.length
-            ? orderItemsToHtml(displayItems, displayOrder)
+            ? (planDay ? planDay.line : "") + orderItemsToHtml(displayItems, displayOrder)
             : (hasRefunds
               ? '<div class="muted">\u0412\u0441\u0435 \u043f\u043e\u0437\u0438\u0446\u0438\u0438 \u0432\u043e\u0437\u0432\u0440\u0430\u0449\u0435\u043d\u044b.</div>'
               : '<div class="muted">-</div>')
@@ -1774,7 +1775,26 @@
     }};
   }
 
+  function subscriptionDayView(order,money){
+    const day=order?.subscription_day_pricing;
+    if(!day || Number(order.refunded_total)>0 || Number(order.refunds_count)>0)return null;
+    const items=(Array.isArray(order.items)?order.items:[]).filter(item=>item.type!=="subscription").map(item=>({...item,
+      price:item.subscription_price,line_total:Math.round(item.subscription_price*item.qty*100)/100}));
+    const breakdown=[];
+    if(day.gross>day.subtotal)breakdown.push({title:"Скидка по подписке",amount:Math.round((day.gross-day.subtotal)*100)/100});
+    if(day.redeem>0)breakdown.push({title:"Списано бонусов",amount:day.redeem});
+    const line='<div class="order-summary-row">'+(day.gross>day.subtotal?'<del>'+escapeHtml(money(day.gross))+'</del> ':'')+
+      'В подписке · '+escapeHtml(money(day.subtotal))+
+      (Number(order.is_paid)?' · Оплачено подпиской':Number(order.subscription_day)===1?' · К оплате за подписку '+escapeHtml(money(order.total_price)):' · Ожидает оплаты подписки')+'</div>';
+    const paymentLabel=Number(order.is_paid) ? "Подписка · "+money(day.total) :
+      Number(order.subscription_day)>1 ? "Ожидает оплаты подписки" : null;
+    return {items,line,paymentLabel,total:day.total,discount:{subtotalBeforeDiscount:Math.max(day.gross,day.subtotal),
+      totalDiscount:Math.round((Math.max(0,day.gross-day.subtotal)+Number(day.redeem))*100)/100,
+      breakdown,orderDiscountTitles:[],subscriptionShipping:day.shipping}};
+  }
+
   window.SharedOrderPanel = {
+    subscriptionDayView,
     getCustomerCardNode: getCustomerCardNode,
     requireCustomerCardAccess: requireCustomerCardAccess,
     setCustomerLink: setCustomerLink,

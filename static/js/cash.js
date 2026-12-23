@@ -1180,6 +1180,7 @@
     }
 
     function getOrderDisplayTotal(order) {
+      if (order?.subscription_day_pricing && !hasOrderRefunds(order)) return Number(order.subscription_day_pricing.total);
       var displayOrder = getDisplayOrder(order) || order;
       return Number(displayOrder && (displayOrder.total_price != null ? displayOrder.total_price : displayOrder.total) || 0) || 0;
     }
@@ -1555,13 +1556,13 @@
           groups.push(index[dayKey]);
         }
         index[dayKey].items.push(entry);
-        index[dayKey].total += Number(entry && entry.total_price || 0) || 0;
+        index[dayKey].total += getOrderDisplayTotal(entry);
       });
       return groups;
     }
 
     function getEntryDayKey(entry) {
-      var parts = parseLocalDateParts(entry && entry.created_at);
+      var parts = parseLocalDateParts(entry?.subscription_id ? entry.scheduled_at : entry && entry.created_at);
       return parts ? [String(parts.year), String(parts.month).padStart(2, '0'), String(parts.day).padStart(2, '0')].join('-') : '';
     }
 
@@ -2713,8 +2714,8 @@
             paymentStateClass: paymentStateClass,
             paymentTitle: payment,
             paymentIconHtml: renderOrderPaymentIcon(order),
-            totalText: money(Number(order && order.total_price || 0)),
-            statusText: paymentStatusText
+            totalText: money(getOrderDisplayTotal(order)),
+            statusText: order.subscription_id && !hasOrderRefunds(order) ? (isPaidOrder(order)?'Оплачено подпиской':'Ожидает оплаты подписки') : paymentStatusText
           })
           : '';
         var passportState = cashPassportCacheStates.get(String(orderId)) || 'checking';
@@ -2726,7 +2727,7 @@
             orderId: orderId,
             orderNumberText: String(getOrderNumber(order)),
             orderNumberSuffixHtml: '<span class="courier-order-cache-indicator courier-order-cache-indicator--' + passportState + '" data-cash-passport-cache-state aria-label="' + escapeHtml(passportLabels[passportState] || passportLabels.unknown) + '" title="' + escapeHtml(passportLabels[passportState] || passportLabels.unknown) + '"></span>',
-            createdAtText: formatTime(order && order.created_at),
+            createdAtText: formatTime(order?.subscription_id ? order.scheduled_at : order && order.created_at),
             showMultiSelect: false,
             multiSelected: false,
             customerName: customerNameShared,
@@ -3105,7 +3106,7 @@
     function orderMatchesActiveDateRange(order) {
       if (!(getOrderId(order) > 0)) return false;
       if (!state.date.start || !state.date.end) return true;
-      var parts = parseLocalDateParts(order && order.created_at);
+      var parts = parseLocalDateParts(order?.subscription_id ? order.scheduled_at : order && order.created_at);
       if (!parts) return false;
       var key = [String(parts.year || ''), String(parts.month).padStart(2, '0'), String(parts.day).padStart(2, '0')].join('-');
       var startKey = toDateKey(state.date.start);
@@ -3754,10 +3755,12 @@
         return;
       }
       cashOrderPaymentBtnEl.textContent = getPaymentActionLabel(order);
-      cashOrderPaymentBtnEl.disabled = isOrderFullyRefunded(order);
+      if (order.subscription_id) cashOrderPaymentBtnEl.textContent=isPaidOrder(order)?'Оплачено подпиской':order.subscription_day>1?'Ожидает оплаты подписки':'Принять за подписку '+money(order.total_price);
+      cashOrderPaymentBtnEl.disabled = isOrderFullyRefunded(order) || !!(order.subscription_id && (order.subscription_day>1 || isPaidOrder(order)));
     }
 
     function openMarkPaidDialog(order) {
+      if (order?.subscription_id && (order.subscription_day>1 || isPaidOrder(order))) return;
       var orderId = getOrderId(order);
       if (!(orderId > 0) || isOrderFullyRefunded(order)) return;
       if (sharedOrderPayment && typeof sharedOrderPayment.open === 'function') {

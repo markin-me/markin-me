@@ -3815,6 +3815,12 @@
   }
 
   function profileOrderPaymentStatus(order, separateAmount = false) {
+    if(order.subscription_day_pricing && !Number(order.refunded_total) && !Number(order.paymentSummary?.refundedAmount)){
+      const paid=Number(order.is_paid)===1;
+      const amount=moneyFmt.format(order.subscription_day_pricing.total)+" ₽";
+      const text=paid?"Оплачено подпиской":"Ожидает оплаты подписки";
+      return {text:separateAmount?text:text+" · "+amount,amount,paid};
+    }
     if(order.subscription_day>1){
       const payment=window.shopOrderPaymentPresentation(order);
       return {text:payment.title,paid:payment.tone==='paid',refunded:false};
@@ -3863,7 +3869,8 @@
   function patchProfileOrderPayment(card, order) {
     const footer = card.querySelector(".shop-today-order__payment");
     if (footer) {
-      const payment = profileOrderPaymentStatus(order, true);
+      if(order.subscription_day_pricing) card.dayPricing=order.subscription_day_pricing;
+      const payment = profileOrderPaymentStatus(card.dayPricing?{...order,subscription_day_pricing:card.dayPricing}:order,true);
       if (footer.firstChild?.nodeValue !== payment.text) footer.replaceChildren(payment.text);
       footer.classList.toggle("is-paid", payment.paid);
       const amount = footer.querySelector("strong");
@@ -24191,7 +24198,7 @@ function updateCartBadge() {
     const heading=shell?.querySelector(".app-modal-title,.shop-details-page-header-title");
     if(heading)heading.textContent=title;
     const total=result.data.total_price ?? payload.subscription.total;
-    const label=!Number(total)?"К оплате ":result.payment?.status==="paid"?"Оплачено — ":
+    const label=!Number(total)?"Подписка оплачена · К доплате ":result.payment?.status==="paid"?"Оплачено — ":
       payload.payment_code==="online"?"Ожидаем онлайн-оплату — ":"При получении первого заказа за весь период — ";
     const {primary,home}=renderCheckoutReceipt(step,{
       title, name:summary.title, range:summary.range, photo:summary.photo,
@@ -24247,6 +24254,18 @@ function updateCartBadge() {
     return image;
   }
 
+  function purchasedPrices(pricing){
+    const result=document.createElement("b");
+    if (pricing.gross>pricing.subtotal){
+      const old=document.createElement("del");
+      old.className="muted";
+      old.textContent=moneyFmt.format(pricing.gross)+" ₽";
+      result.append(old," ");
+    }
+    result.append("В подписке "+moneyFmt.format(pricing.subtotal)+" ₽");
+    return result;
+  }
+
   function purchasedCard({delivery:d,plan},panel,showPlanTitle=false){
       const card=document.createElement("button");
       card.type="button";
@@ -24256,12 +24275,15 @@ function updateCartBadge() {
       card.setAttribute("aria-current",String(d.order===panel?.selectedOrder));
       const detail=document.createElement("span");
       detail.className="purchased-delivery";
-      detail.innerHTML="<b></b><strong></strong><span></span><small></small>";
+      detail.innerHTML="<b class='purchased-slot'></b><span></span><small></small>";
       detail.firstChild.innerHTML=purchasedPlaceIcon(d.place);
       detail.firstChild.append(purchasedPlaceLabel(d.place));
-      detail.children[1].textContent=d.from+(d.to?" – "+d.to:"");
-      detail.children[2].textContent=d.address || "";
-      detail.lastChild.textContent=[d.completed?"Получен":d.status,plan.payment==="paid"?"Оплачен":"Ожидает оплаты"].filter(Boolean).join(" · ");
+      const time=document.createElement("strong");
+      time.textContent=d.from+(d.to?" – "+d.to:"");
+      detail.firstChild.append(time);
+      detail.children[1].textContent=d.address || "";
+      detail.lastChild.textContent=[d.completed?"Получен":d.status,plan.payment==="paid"?"Оплачено подпиской":"Ожидает оплаты"].filter(Boolean).join(" · ");
+      if(d.pricing) detail.lastChild.before(purchasedPrices(d.pricing));
       if(showPlanTitle){
         const name=document.createElement("strong");
         name.textContent=plan.title;
@@ -24298,7 +24320,7 @@ function updateCartBadge() {
     const groups=new Map(),cards=new Map();
     function deliveries(title,list){
       if(!list.length)return;
-      const key=JSON.stringify([title,list.map(({delivery:d,plan:p})=>[d.order,d.status,d.completed,d.address,d.from,d.to,p.payment])]);
+      const key=JSON.stringify([title,list.map(({delivery:d,plan:p})=>[d.order,d.status,d.completed,d.address,d.from,d.to,p.payment,d.pricing])]);
       if(groups.has(key))return groups.get(key);
       const group=document.createElement("section");
       group.className="purchased-day";
@@ -24401,9 +24423,30 @@ function updateCartBadge() {
         status.textContent=labels[plan.status];
         status.className=plan.status;
       }
-      if(initial || previous.payment!==plan.payment || previous.status!==plan.status){
+      if(initial || previous.payment!==plan.payment || previous.status!==plan.status || previous.refunded_amount!==plan.refunded_amount || previous.paid_amount!==plan.paid_amount){
+        info.querySelector(".plan-purchase-price")?.remove();
+        info.querySelector(".plan-purchase-adjustments")?.remove();
+        if(plan.days.every(day=>day.pricing)){
+          const prices=purchasedPrices(plan.days.reduce((sum,{pricing})=>({
+            gross:sum.gross+Number(pricing.gross),subtotal:sum.subtotal+Number(pricing.subtotal)
+          }),{gross:0,subtotal:0}));
+          prices.className="plan-purchase-price";
+          info.lastChild.before(prices);
+          const shipping=plan.days.reduce((sum,d)=>sum+Number(d.pricing.shipping),0);
+          const redeem=plan.days.reduce((sum,d)=>sum+Number(d.pricing.redeem),0);
+          if(shipping || redeem){
+            const description=document.createElement("span");
+            description.className="plan-purchase-adjustments muted";
+            description.textContent=[shipping?"Доставка +"+moneyFmt.format(shipping)+" ₽":"",
+              redeem?"Бонусы −"+moneyFmt.format(redeem)+" ₽":""].filter(Boolean).join(" · ");
+            info.lastChild.before(description);
+          }
+        }
         info.lastChild.classList.toggle('paid',plan.payment==='paid');
-        info.lastChild.textContent=plan.payment==='paid'?'Оплачено':plan.status==='draft'?'':'Оплата при получении';
+        const refunded=Number(plan.refunded_amount)>0;
+        info.lastChild.textContent=refunded?"Возвращено "+moneyFmt.format(plan.refunded_amount)+" ₽":
+          plan.payment==='paid'?"Оплачена"+(plan.paid_amount==null?"":" · "+moneyFmt.format(plan.paid_amount)+" ₽"):
+          (plan.status==='draft'?'Ожидает оплаты':'Оплата при получении')+(plan.price_total==null?"":" · "+moneyFmt.format(plan.price_total)+" ₽");
       }
       if(initial || previous.done!==plan.done || previous.total!==plan.total){
         const left=archive?plan.done:Math.max(0,plan.total-plan.done);
@@ -24807,7 +24850,7 @@ function updateCartBadge() {
           summary.textContent="Блюда в заказах";
           const amount=document.createElement("b");
           amount.textContent=rows.every(r=>r.delivery.subtotal!=null)
-            ?subscriptionMoney(rows.reduce((sum,r)=>sum+Number(r.delivery.subtotal),0)):"Состав сохранён в заказах";
+            ?moneyFmt.format(rows.reduce((sum,r)=>sum+Number(r.delivery.subtotal),0))+" ₽":"Состав сохранён в заказах";
           summary.append(amount);
           cost.append(summary);
           renderPlans(dates.find(d=>d.available)||dates[0],section);

@@ -59,7 +59,7 @@ const {
 const productPassportSnapshots = require('../../services/product-passport-snapshots');
 const catalogSync = require('../../services/catalog-sync');
 const {createOrderOnlinePayment,paymentError} = require('../../data/order-online-payment');
-const {isOrderEligibleForFulfillment} = require('../helpers/orderFulfillment');
+const {isOrderEligibleForFulfillment,subscriptionDayAmounts,subscriptionDaySql,subscriptionDayPricing} = require('../helpers/orderFulfillment');
 const {getDefaultOptionGroupItems,usesProductPriceSource,applyProductPromoPricing,buildOnlineItemPrices, autoAddFreeQty, loadAutoAddRuleConfig, validateAutoAddOrder, syncAutoAddOrderUsage, normalizeProductConfiguration} = require('../helpers/orderOnlinePricing');
 const {getOrderPaymentSummary,storedProjection,clientPaymentSummary}=require('../helpers/orderPaymentSummary');
 const {
@@ -6274,7 +6274,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
         o.discount_amount,
         o.discounts_json,
         ${hasBenefitsMetaColumn ? 'o.benefits_meta_json' : 'NULL AS benefits_meta_json'},
-        o.items, o.sale_mode,o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title,
+        o.items, o.sale_mode,${subscriptionDaySql()} AS subscription_day_pricing,o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title,
         TIME_FORMAT(d.slot_end,'%H:%i') AS slot_end,
         DATE_FORMAT(o.scheduled_at, '%Y-%m-%d %H:%i:%s') AS scheduled_at,
         o.delivery_type_id,
@@ -6380,7 +6380,7 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       discounts_json: discountsJson,
       benefits_meta: benefitsMeta,
       items,
-      subscription_id:r.subscription_id,subscription_day:r.subscription_day,subscription_days:r.subscription_days,subscription_title:r.subscription_title,
+      subscription_day_pricing:subscriptionDayPricing(r),subscription_id:r.subscription_id,subscription_day:r.subscription_day,subscription_days:r.subscription_days,subscription_title:r.subscription_title,
       scheduled_at: r.scheduled_at, slot_end: r.slot_end,
       delivery_type_id: r.delivery_type_id,
       payment_id: r.payment_id,
@@ -9499,7 +9499,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
            o.id,
            DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_utc,
            DATE_FORMAT(DATE_ADD(o.created_at, INTERVAL 10 MINUTE), '%Y-%m-%dT%H:%i:%sZ') AS payment_method_deadline,
-           o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title,o.total_price,o.items, o.public_id, o.address,
+           ${subscriptionDaySql()} AS subscription_day_pricing,o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title,o.total_price,o.items, o.public_id, o.address,
            o.is_paid,o.online_payment_required,o.online_payment_status,o.online_payment_total,o.payment_projection,o.manual_paid_at,
            COALESCE(NULLIF(TRIM(s.customer_progress_title), ''), s.title) AS status_title, s.code AS status_code, s.icon AS status_icon,
            CASE WHEN COALESCE(s.is_final, 0) = 1
@@ -9553,7 +9553,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           refund_state:r.refund_state,
           refunded_total:r.refunded_total,
           paymentSummary:clientPaymentSummary(r),
-          subscription_id:r.subscription_id,subscription_day:r.subscription_day,subscription_days:r.subscription_days,subscription_title:r.subscription_title,is_paid:Number(r.is_paid),
+          subscription_day_pricing:subscriptionDayPricing(r),subscription_id:r.subscription_id,subscription_day:r.subscription_day,subscription_days:r.subscription_days,subscription_title:r.subscription_title,is_paid:Number(r.is_paid),
           payment_title:r.payment_title || null,
           payment_code: r.payment_code || null,
           items,
@@ -9664,7 +9664,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
            TIME_FORMAT(d.slot_end,'%H:%i') slot_end,
            DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_utc,
            DATE_FORMAT(DATE_ADD(o.created_at, INTERVAL 10 MINUTE), '%Y-%m-%dT%H:%i:%sZ') AS payment_method_deadline,
-           o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title,o.total_price,o.items, o.public_id, o.address,
+           ${subscriptionDaySql()} AS subscription_day_pricing,o.subscription_id,o.subscription_day,o.subscription_days,o.subscription_title,o.total_price,o.items, o.public_id, o.address,
            o.is_paid,o.online_payment_required,o.online_payment_status,o.online_payment_total,o.payment_projection,o.manual_paid_at,
            DATE_FORMAT(o.scheduled_at, '%Y-%m-%d %H:%i:%s') AS scheduled_at,
            t.code AS time_option_code, t.title AS time_option_title,
@@ -9752,7 +9752,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           refund_state:r.refund_state,
           refunded_total:r.refunded_total,
           paymentSummary:clientPaymentSummary(r),
-          subscription_id:r.subscription_id,subscription_day:r.subscription_day,subscription_days:r.subscription_days,subscription_title:r.subscription_title,is_paid:Number(r.is_paid),
+          subscription_day_pricing:subscriptionDayPricing(r),subscription_id:r.subscription_id,subscription_day:r.subscription_day,subscription_days:r.subscription_days,subscription_title:r.subscription_title,is_paid:Number(r.is_paid),
           payment_title:r.payment_title || null,
           payment_code: r.payment_code || null,
           items,
@@ -14366,6 +14366,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const preview=eligible?await customerBonus.quoteReward(db,helpers,rewardOptions):{total:base};
       const accrual=account&&!blocked?money(gift+preview.total):0;
       const quote={gross,subtotal,shipping:money(shipping),total,available,balance:Number(account?.balance||0),redeem,accrual};
+      quote.days=subscriptionDayAmounts(deliveries,quote,cfg);
       if (!submissionId) return res.json({ok:true,data:quote});
       check(total===input.total && redeem===input.redeemed,'Стоимость изменилась. Повторно откройте оформление');
       const payment=cfg.payments.find(p=>p.code===req.body.payment_code);
@@ -14473,7 +14474,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         AND ${visiblePlans} ORDER BY b.id DESC`,scope);
       const hasHistory=versions.length>0 || !!(await db.query(`SELECT 1 FROM mkt_customer_subscriptions
         WHERE tenant_id=? AND store_id=? AND customer_id=? LIMIT 1`,scope))[0].length;
-      const revision=crypto.createHash('sha256').update(JSON.stringify([hasHistory,versions])).digest('hex');
+      const revision=crypto.createHash('sha256').update(JSON.stringify(["day-pricing-v1",hasHistory,versions])).digest('hex');
       if(req.query.revision===revision)return res.json({ok:true,unchanged:true,revision});
       const [rows]=await db.query(`SELECT b.id,b.plan_title_snapshot title,b.delivery_total total,b.delivery_completed done,b.status,b.payment_status,
         JSON_UNQUOTE(JSON_EXTRACT(b.purchase_json,'$.settings.photos[0]')) photo,
@@ -14481,7 +14482,8 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         d.sequence_no day_number,d.order_id,IF(o.pickup_store_id,ps.address,d.address_snapshot) address,d.status delivery_status,
         DATE_FORMAT(d.scheduled_at,'%Y-%m-%d') delivery_date,DATE_FORMAT(d.scheduled_at,'%H:%i') slot_start,
         TIME_FORMAT(d.slot_end,'%H:%i') slot_end,o.pickup_store_id,o.public_id,s.code status_code,s.customer_progress_title,s.title status_title,
-        IF(d.sequence_no=1,o.public_id,NULL) payment_public_id,d.items_json,d.subtotal
+        IF(d.sequence_no=1,o.public_id,NULL) payment_public_id,d.items_json,d.subtotal,o.is_paid,
+        ${subscriptionDaySql()} AS subscription_day_pricing,b.price_total,b.paid_amount,b.refunded_amount
         FROM mkt_customer_subscriptions b JOIN mkt_subscription_deliveries d
         ON d.tenant_id=b.tenant_id AND d.store_id=b.store_id AND d.subscription_id=b.id
         JOIN order_orders o ON o.id=d.order_id AND o.tenant_id=b.tenant_id AND o.store_id=b.store_id AND o.customer_id=b.customer_id
@@ -14492,11 +14494,11 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const groups=new Map();
       for(const r of rows){
         if(!groups.has(r.id))groups.set(r.id,{id:r.id,title:r.title,total:r.total,done:r.done,status:r.status,
-          payment:r.payment_status,photo:r.photo,publicId:r.payment_public_id,days:[]});
+          payment:r.payment_status,price_total:Number(r.price_total),paid_amount:Number(r.paid_amount),refunded_amount:Number(r.refunded_amount),photo:r.photo,publicId:r.payment_public_id,days:[]});
         groups.get(r.id).days.push({date:r.delivery_date,number:r.day_number,order:r.order_id,
           place:r.pickup_store_id?'pickup':r.place||'address',address:r.address,from:r.slot_start,to:r.slot_end,
           completed:r.delivery_status==='completed',status_code:r.status_code,status:r.customer_progress_title||r.status_title,
-          subtotal:r.subtotal,items:safeJsonArray(r.items_json).map(item=>({id:item.product_id||item.id,name:item.name||item.title,
+          pricing:subscriptionDayPricing(r),subtotal:r.subtotal,items:safeJsonArray(r.items_json).map(item=>({id:item.product_id||item.id,name:item.name||item.title,
             title:item.name||item.title,qty:item.qty,price:item.price,photo:item.photo||item.photos?.[0],variant_label:item.variant_label}))});
       }
       const data=[...groups.values()];

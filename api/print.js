@@ -1,5 +1,6 @@
 ﻿const express = require("express");
 const { buildOrderRefundState } = require("./helpers/orderRefunds");
+const { subscriptionDaySql, subscriptionDayPricing } = require("./helpers/orderFulfillment");
 const { annotateOrderPackaging, getOrderLabelItems, getOrderAssemblyItems } = require("./helpers/orderStock");
 
 function renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName, assembly = false) {
@@ -192,7 +193,7 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
       `
       SELECT
         o.id, o.public_id, o.subscription_id, o.subscription_day,
-        TIME_FORMAT(sd.slot_end,'%H:%i') AS subscription_slot_end,
+        ${subscriptionDaySql()} AS subscription_day_pricing,TIME_FORMAT(sd.slot_end,'%H:%i') AS subscription_slot_end,
         DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS created_at,
         o.customer_id, o.customer_name, o.customer_phone,
         o.address, o.comment, o.address_comment, o.cutlery_qty,
@@ -260,6 +261,7 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
       if (Array.isArray(parsed)) discountsJson = parsed;
     } catch {}
 
+    order.subscription_day_pricing=subscriptionDayPricing(order);
     order.items = items;
     await annotateOrderPackaging(db, tenantId, order.items, { components: true });
     order.discounts_json = discountsJson;
@@ -759,11 +761,12 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
         : receiptOrder.pickup_store_address;
     }
     const isUrgent = receiptOrder.is_urgent || receiptOrder.urgent || receiptOrder.time_option_code === "urgent";
-    const total = parseFloat(receiptOrder.total_price || receiptOrder.total || 0);
-    const deliveryCost = Number(receiptOrder.delivery_cost || 0);
+    const dayPrice=!hasRefunds && (Number(receiptOrder.is_paid) || receiptOrder.subscription_day>1) ? receiptOrder.subscription_day_pricing : null;
+    const total = dayPrice ? dayPrice.total : parseFloat(receiptOrder.total_price || receiptOrder.total || 0);
+    const deliveryCost = Number(dayPrice?.shipping ?? receiptOrder.delivery_cost ?? 0);
     const changeFromRaw = receiptOrder.change_from;
     const changeFrom = Number.isFinite(Number(changeFromRaw)) ? Number(changeFromRaw) : 0;
-    const paidByPlan = receiptOrder.subscription_day > 1 && Number(receiptOrder.is_paid) === 1 && !hasRefunds;
+    const paidByPlan = (dayPrice || receiptOrder.subscription_day > 1) && Number(receiptOrder.is_paid) === 1 && !hasRefunds;
     const pendingPlan = receiptOrder.subscription_day > 1 && !Number(receiptOrder.is_paid);
     const paymentTitle = paidByPlan ? 'Оплачено подпиской' : pendingPlan ? 'Ожидает оплаты подписки' :
       receiptOrder.payment_method_title || receiptOrder.payment_title || "";
@@ -778,7 +781,11 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
       return Math.round(numeric) === numeric ? String(Math.round(numeric)) : numeric.toFixed(2);
     }
 
-    const sourceItems = options.items || receiptOrder.items;
+    let sourceItems = options.items || receiptOrder.items;
+    if(dayPrice && Array.isArray(sourceItems)){
+      sourceItems=sourceItems.filter(item=>item.type!=="subscription").map(item=>({...item,
+        price:item.subscription_price,line_total:Math.round(item.subscription_price*item.qty*100)/100}));
+    }
     const receiptItems = Array.isArray(sourceItems)
       ? sourceItems.filter(item=>item.type!=='subscription' || !['assembly','assembly_batch','label'].includes(options.documentType)).sort((a, b) => {
           const aAuto = isAutoAddItem(a);
@@ -986,12 +993,15 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
       itemsHtml = '<div class="receipt-empty">Все позиции возвращены.</div>';
     }
 
-    const receiptDiscountSummary = buildOrderDiscountSummary(receiptOrder);
+    const receiptDiscountSummary = dayPrice ? {
+      subtotalBeforeDiscount:Math.max(dayPrice.gross,dayPrice.subtotal),
+      totalDiscount:Math.max(0,dayPrice.gross-dayPrice.subtotal)+Number(dayPrice.redeem)
+    } : buildOrderDiscountSummary(receiptOrder);
     const discountAmount = Number(receiptDiscountSummary.totalDiscount || 0);
     const subtotal = Number(receiptDiscountSummary.subtotalBeforeDiscount || 0);
     const receiptPromoCode = String(receiptOrder?.promo_code || "").trim();
     const bonusSummary = buildOrderBonusSummary(receiptOrder);
-    const showBonusRow = Boolean(bonusSummary.visible);
+    const showBonusRow = !dayPrice && Boolean(bonusSummary.visible);
     const bonusValue = bonusSummary.blocked && !(bonusSummary.amount > 0)
       ? "0 ₽"
       : `+${money(bonusSummary.amount || 0)}`;
