@@ -618,7 +618,7 @@
       copiedItem.id = Date.now() + Math.floor(Math.random() * 10000);
       copiedItem.qty = 1;
       copiedItem = recalculateCartItemTotals(copiedItem);
-      const limited = enforceProductStockLimitForCartItem(cartItems, copiedItem, { showAlert: true });
+      const limited = enforceProductStockLimitForCartItem(cartItems, copiedItem, { orderId, showAlert: true });
       if (!limited.ok || !limited.item) return;
 
       cartItems.splice(itemIndex + 1, 0, limited.item);
@@ -15763,14 +15763,17 @@
     return buyQty > 0 && rewardQty > 0 ? `${buyQty + rewardQty}=${buyQty}` : text || "";
   }
 
-  function getProductStockLimit(productId) {
+  function getProductStockLimit(productId, orderId = state.rightActiveOrderId) {
     const pid = Number(productId || 0);
     if (!(pid > 0)) return null;
     const stockRaw = state.inventoryByProductId.get(pid)?.stock_qty;
     if (stockRaw == null || stockRaw === "") return null;
     const stockQty = Number(stockRaw);
     if (!Number.isFinite(stockQty)) return null;
-    return Math.max(0, stockQty);
+    const order = state.rightOrders.find(row => Number(row.id) === Number(orderId));
+    const deducted = order?.mode === "edit" && order.editOrderId > 0
+      ? Number(order.editStockDeductions?.[pid] || 0) : 0;
+    return Math.max(0, stockQty + deducted);
   }
 
   function getProductStockLimitMessage(limit) {
@@ -15820,7 +15823,7 @@
     if (String(cartItem?.type || "product") !== "product") return { ok: true, item: cartItem };
     const productId = Number(cartItem?.product_id || 0);
     if (!(productId > 0)) return { ok: true, item: cartItem };
-    const limit = getProductStockLimit(productId);
+    const limit = getProductStockLimit(productId, opts.orderId);
     if (limit == null) return { ok: true, item: cartItem };
     const currentUsage = getRightOrderProductStockUsageInCart(cartItems, productId, opts?.excludeCartItemId);
     const requestedUsagePerUnit = getCartItemProductStockUsagePerUnit(cartItem);
@@ -15949,7 +15952,7 @@
     const order = state.rightOrders[idx] || {};
     const form = order.form && typeof order.form === "object" ? { ...order.form } : {};
     const list = Array.isArray(form.cartItems) ? [...form.cartItems] : [];
-    const limited = enforceProductStockLimitForCartItem(list, cartItem, { showAlert: true });
+    const limited = enforceProductStockLimitForCartItem(list, cartItem, { orderId, showAlert: true });
     if (!limited.ok || !limited.item) return false;
     list.push(limited.item);
     return updateRightOrderCartItems(id, list, { render: false });
@@ -16227,13 +16230,14 @@
       if (existingIndex >= 0) {
         nextItem.id = Number(cartItems[existingIndex]?.id || nextItem.id);
         const limited = enforceProductStockLimitForCartItem(cartItems, nextItem, {
+          orderId,
           excludeCartItemId: nextItem.id,
           showAlert: true,
         });
         if (!limited.ok || !limited.item) return false;
         cartItems[existingIndex] = limited.item;
       } else {
-        const limited = enforceProductStockLimitForCartItem(cartItems, nextItem, { showAlert: true });
+        const limited = enforceProductStockLimitForCartItem(cartItems, nextItem, { orderId, showAlert: true });
         if (!limited.ok || !limited.item) return false;
         cartItems.push(limited.item);
       }
@@ -18317,6 +18321,7 @@
           if (idx >= 0) {
             cartItem.id = cartItemId;
             const limited = enforceProductStockLimitForCartItem(cartItems, cartItem, {
+              orderId,
               excludeCartItemId: cartItemId,
               showAlert: true,
             });
@@ -19091,12 +19096,14 @@
     };
   }
 
+  const liveStockEntries = new WeakSet();
   function applyCatalogPassportToNewOrder(passport) {
     if (!window.CatalogRepository?.isOrderReadyPassport(passport)) return null;
     const product = normalizeNewOrderCatalogProduct(passport.product);
     const productId = Number(product?.id || 0);
     if (!(productId > 0)) return null;
-    const liveInventory = state.inventoryFreshReady ? state.inventoryByProductId.get(productId) : null;
+    const entry = state.inventoryByProductId.get(productId);
+    const liveInventory = state.inventoryFreshReady || liveStockEntries.has(entry) ? entry : null;
     const stockQty = liveInventory
       ? (liveInventory.stock_qty == null ? null : Number(liveInventory.stock_qty))
       : (passport.stock?.stock_qty == null ? null : Number(passport.stock.stock_qty));
@@ -19118,7 +19125,7 @@
         items: Array.isArray(group?.items) ? group.items : [],
       });
     });
-    if (!state.inventoryFreshReady) {
+    if (!state.inventoryFreshReady && !liveInventory) {
       state.inventoryByProductId.set(productId, {
         stock_qty: Number.isFinite(stockQty) ? stockQty : null,
         is_available: product.is_available === 1,
@@ -19135,7 +19142,7 @@
     return product;
   }
 
-  function applyAuthoritativeOrderStockLevels(rows) {
+  function applyAuthoritativeOrderStockLevels(rows, alreadyInvalidated = false) {
     const levels = Array.isArray(rows) ? rows : [];
     for (const row of levels) {
       const productId = Number(row?.product_id || 0);
@@ -19143,8 +19150,10 @@
       const value = row?.stock_qty == null ? null : Number(row.stock_qty);
       const stockQty = Number.isFinite(value) ? value : null;
       const isAvailable = stockQty == null || stockQty > 0;
-      if (state.inventoryByProductId.get(productId)?.stock_qty !== stockQty) invalidateNewOrderEffectiveStockConfigs([productId]);
-      state.inventoryByProductId.set(productId, { stock_qty: stockQty, is_available: isAvailable });
+      if (!alreadyInvalidated && state.inventoryByProductId.get(productId)?.stock_qty !== stockQty) invalidateNewOrderEffectiveStockConfigs([productId]);
+      const entry = { stock_qty: stockQty, is_available: isAvailable };
+      liveStockEntries.add(entry);
+      state.inventoryByProductId.set(productId, entry);
       const cachedProduct = state.productByIdCache.get(productId);
       if (cachedProduct) {
         cachedProduct.stock_qty = stockQty;
@@ -19160,7 +19169,15 @@
       }
       patchVisibleProductInventory(productId);
     }
-    if (levels.length) state.inventoryReady = true;
+    if (levels.length) {
+      if (!alreadyInvalidated) inventoryRequestGeneration += 1;
+      state.inventoryReady = true;
+      const ids = new Set(levels.map(row => Number(row?.product_id)));
+      if (state.rightOrders.some(order => order.form?.cartItems?.some(item => ids.has(Number(item.product_id))))) {
+        reconcileDurableDraftInventory();
+        queueRenderRightOrderTabs();
+      }
+    }
   }
 
   function repositoryProductsForCategory(categoryId) {
@@ -19268,8 +19285,9 @@
       if (product) {
         if (!window.CatalogRepository.getProductPassport(productId)) state.productByIdCache.set(productId, toStableCatalogProduct(product));
         const hasStock = ["stock_qty", "stockQty", "stock"].some((key) => Object.prototype.hasOwnProperty.call(product, key));
-        if (hasStock) {
-          const rawStock = product.stock_qty ?? product.stockQty ?? product.stock;
+        if (hasStock && !state.inventoryByProductId.has(productId)) {
+          const rawStock = product.stock_qty !== undefined ? product.stock_qty
+            : product.stockQty !== undefined ? product.stockQty : product.stock;
           const stockQty = rawStock == null ? null : Number(rawStock);
           state.inventoryByProductId.set(productId, {
             stock_qty: Number.isFinite(stockQty) ? stockQty : null,
@@ -20229,7 +20247,7 @@
     return {
       getConsumed,
       getRemaining: (id) => {
-        const qty = state.inventoryByProductId.get(Number(id))?.stock_qty;
+        const qty = getProductStockLimit(id);
         return qty == null ? Infinity : Math.max(0, Number(qty) - getConsumed(id));
       },
       getItems: () => items().map((item) => ({
@@ -20285,8 +20303,8 @@
       getAggregate: getNewOrderSharedAggregate,
       isAvailable: isProductAvailableFlag,
       getRemaining: (id) => {
-        const stock = state.inventoryByProductId.get(Number(id));
-        return stock?.stock_qty == null ? Infinity : Math.max(0, Number(stock.stock_qty) - getRightOrderProductStockUsageInCart(getNewOrderSharedCartItems(), Number(id)));
+        const qty = getProductStockLimit(id);
+        return qty == null ? Infinity : Math.max(0, qty - getRightOrderProductStockUsageInCart(getNewOrderSharedCartItems(), Number(id)));
       },
       isIngredientBlocked: (id) => state.effectiveStockConfigByProductId.get(Number(id))?.is_fulfillable === false,
       onError: (error) => { console.error("Shared product action failed", error); showNewOrderAlert("Не удалось добавить товар"); },
@@ -21271,7 +21289,7 @@
     const groups = Array.isArray(groupsRaw) ? groupsRaw : [];
     const group = groups[0];
     const values = Array.isArray(group?.values) ? group.values : [];
-    const stockRaw = state.inventoryByProductId.get(pid)?.stock_qty;
+    const stockRaw = getProductStockLimit(pid);
     if (!values.length || stockRaw == null || !Number.isFinite(Number(stockRaw))) return null;
     const product = getProductById(pid);
     const baseUnitId = Number(product?.base_unit_id || product?.unit_id || group?.unit_id || 0);
@@ -22301,6 +22319,7 @@
           const nextItem = recalculateCartItemTotals(item);
           if (rowKind !== "combo" && rowKind !== "option") {
             const limited = enforceProductStockLimitForCartItem(cartItems, nextItem, {
+              orderId,
               excludeCartItemId: nextItem.id,
               showAlert: true,
             });
@@ -22398,6 +22417,7 @@
           }
           item.qty = nextQty;
           const limited = enforceProductStockLimitForCartItem(cartItems, item, {
+            orderId,
             excludeCartItemId: item.id,
             showAlert: action === "right-cart-qty-plus",
           });
@@ -23936,6 +23956,7 @@
   function invalidateNewOrderEffectiveStockConfigs(productIds = null) {
     const ids = productIds || [...effectiveStockRequestGenerationByProductId.keys()];
     for (const id of ids.map(Number).filter(id => id > 0)) {
+      state.effectiveStockConfigByProductId.delete(id);
       effectiveStockVerifiedByProductId.delete(id);
       effectiveStockPendingByProductId.delete(`${newOrderCacheScopeKey()}:${id}`);
       effectiveStockRequestGenerationByProductId.set(id, (effectiveStockRequestGenerationByProductId.get(id) || 0) + 1);
@@ -23947,7 +23968,8 @@
   async function refreshNewOrderEffectiveStockConfigs(productIds) {
     const scope = newOrderCacheScopeKey();
     const ids = [...new Set((Array.isArray(productIds) ? productIds : []).map(Number).filter(id => id > 0))];
-    const candidates = ids.filter(id => effectiveStockVerifiedByProductId.get(id) !== scope);
+    const candidates = ids.filter(id => !effectiveStockRequestGenerationByProductId.has(id)
+      && effectiveStockVerifiedByProductId.get(id) !== scope);
     if (candidates.length && window.CatalogRepository?.readEffectiveStockConfigs) {
       const generations = new Map(candidates.map(id => [id, effectiveStockRequestGenerationByProductId.get(id) || 0]));
       const saved = await window.CatalogRepository.readEffectiveStockConfigs(candidates);
@@ -24137,8 +24159,9 @@
     });
     state.productByIdCache.set(pid, product);
     state.currentProducts = state.currentProducts.map((row) => Number(row?.id || 0) === pid ? product : row);
-    if (detail?.product?.stock != null || detail?.product?.stock_qty != null) {
-      const stockQty = Number(detail.product.stock_qty ?? detail.product.stock);
+    if (detail?.product?.stock !== undefined || detail?.product?.stock_qty !== undefined) {
+      const raw = detail.product.stock_qty !== undefined ? detail.product.stock_qty : detail.product.stock;
+      const stockQty = raw == null ? NaN : Number(raw);
       state.inventoryByProductId.set(pid, {
         stock_qty: Number.isFinite(stockQty) ? stockQty : null,
         is_available: !Number.isFinite(stockQty) || stockQty > 0,
@@ -24156,7 +24179,7 @@
   async function refreshNewOrderInventory(expectedRevision = null) {
     const generation = ++inventoryRequestGeneration;
     try {
-      const json = await apiJson("/api/new-order/inventory");
+      const json = await apiJsonTask("/api/new-order/inventory", { cache: "no-store" });
       const data = json && typeof json.data === "object" ? json.data : null;
       if (!data || generation !== inventoryRequestGeneration) return false;
       const responseRevision = String(data.revision || expectedRevision || "").trim() || null;
@@ -24222,7 +24245,8 @@
       }
       schedulePersistBootstrapSnapshot(0);
       return true;
-    } catch {
+    } catch (error) {
+      console.error("Inventory refresh failed", error);
       if (generation === inventoryRequestGeneration) state.inventoryReady = state.inventoryByProductId.size > 0;
       return false;
     }
@@ -25498,10 +25522,9 @@
           || String(item?.durableDraftIssue || "").startsWith("Запрошено больше текущего остатка");
         if (item?.durableDraftIssue && !isStockIssue) return item;
         const productId = Number(item?.product_id || 0);
-        const limit = getProductStockLimit(productId);
-        if (limit == null) return item;
+        const limit = getProductStockLimit(productId, order.id);
         const requested = getRightOrderProductStockUsageInCart(cartItems, productId);
-        if (requested <= limit + 1e-9) {
+        if (limit == null || requested <= limit + 1e-9) {
           if (!isStockIssue) return item;
           const next = { ...item };
           delete next.durableDraftIssue;
@@ -25805,9 +25828,21 @@
       if (editorWorkspaceReady && isNewOrderEditorSurface()) await persistEditorWorkspace();
       const cached = await readEditorWorkspace();
       const stored = cached?.rightOrders?.find(row => row.mode === 'edit' && Number(row.editOrderId) === Number(order.id));
-      if (stored) return { ...cached, rightActiveOrderId: stored.id };
-      const session = await buildDraftSessionFromOrder(order, opts);
-      return mergeEditorWorkspace(cached, session);
+      const session = stored
+        ? { ...cached, rightActiveOrderId: stored.id }
+        : mergeEditorWorkspace(cached, await buildDraftSessionFromOrder(order, opts));
+      const draft = session.rightOrders.find(row => row.mode === "edit" && Number(row.editOrderId) === Number(order.id));
+      if (draft && navigator.onLine) {
+        const result = await apiJsonTask(`/api/admin/orders/${Number(order.id)}?stock_only=1`, {
+          cache: "no-store",
+          headers: {
+            "x-store-id": String(draft.storeId || getStoreIdFromStorage()),
+            "x-rbac-context": opts.rbacContext === "cash" ? "cash" : "orders",
+          },
+        });
+        draft.editStockDeductions = result.data;
+      }
+      return session;
     },
   };
 
@@ -26038,7 +26073,7 @@
       getStock: id => {
         const entry = state.inventoryByProductId.get(Number(id));
         const passport = entry ? null : window.CatalogRepository?.getProductPassport(id);
-        const qty = entry ? entry.stock_qty : passport?.stock?.stock_qty;
+        const qty = entry ? getProductStockLimit(id) : passport?.stock?.stock_qty;
         return qty === undefined && !passport && !entry ? null : { qty, isUnlimited: qty == null, isAvailable: entry ? entry.is_available : passport?.availability?.is_available !== false };
       },
       request: (url, options) => apiJson(url, { ...options, body: options.body && typeof options.body !== "string" ? JSON.stringify(options.body) : options.body }),
@@ -26077,12 +26112,13 @@
       repositoryInventoryRefreshAgain = true;
       return repositoryInventoryRefreshPromise;
     }
-    repositoryInventoryRefreshPromise = refreshNewOrderInventory().finally(() => {
-      repositoryInventoryRefreshPromise = null;
-      if (repositoryInventoryRefreshAgain) {
+    repositoryInventoryRefreshPromise = (async () => {
+      do {
         repositoryInventoryRefreshAgain = false;
-        void requestRepositoryInventoryRefresh();
-      }
+        await refreshNewOrderInventory();
+      } while (repositoryInventoryRefreshAgain);
+    })().finally(() => {
+      repositoryInventoryRefreshPromise = null;
     });
     return repositoryInventoryRefreshPromise;
   }
@@ -26109,6 +26145,7 @@
 
   let newOrderInventoryRefreshNeeded = false;
   function queueNewOrderStockRefresh(productIds) {
+    inventoryRequestGeneration += 1;
     newOrderInventoryRefreshNeeded = true;
     if (productIds?.length) invalidateNewOrderEffectiveStockConfigs(productIds);
     (Array.isArray(productIds) ? productIds : []).forEach((id) => {
@@ -26162,10 +26199,7 @@
       rightTimingRetry = null;
       void ensureRightTimingConfig();
     }
-    if (event?.type === "online") {
-      requestNewOrderCheckoutSettings();
-      return;
-    }
+    if (event?.type === "online") requestNewOrderCheckoutSettings();
     flushNewOrderStockRefresh();
     if (deferredCheckoutSettings) {
       const deferred = deferredCheckoutSettings;
@@ -26280,8 +26314,10 @@
           });
           return;
         }
-        if (payload?.type === "stock.resync") {
+        if (payload?.type === "ready" || payload?.type === "stock.resync") {
           const visibleIds = [...new Set([
+            ...state.effectiveStockConfigByProductId.keys(),
+            ...state.rightOrders.flatMap(order => (order.form?.cartItems || []).map(item => Number(item.product_id))),
             ...state.currentProducts.map((product) => Number(product?.id || 0)),
             ...[...state.checkoutCategoryProducts.values()].flatMap((products) => Array.isArray(products) ? products : []).map((product) => Number(product?.id || 0)),
           ].filter((id) => id > 0))];
@@ -26292,12 +26328,18 @@
           void loadRightAutoAdd({ force: true }).then(() => renderRightOrderTabs()).catch(console.error);
         }
         if (payload?.type !== "stock.changed") return;
-        if (Array.isArray(payload.stock_levels)) applyAuthoritativeOrderStockLevels(payload.stock_levels);
-        const ids = Array.isArray(payload.affected_product_ids)
-          ? payload.affected_product_ids
-          : (Array.isArray(payload.product_ids) ? payload.product_ids : []);
+        const changed = payload.changed_product_ids || payload.product_ids || [];
+        const levels = Array.isArray(payload.stock_levels) ? payload.stock_levels : [];
+        if (!levels.length && changed.length === 1 && payload.stock_qty !== undefined) {
+          levels.push({ product_id: changed[0], stock_qty: payload.stock_qty });
+        }
+        const ids = [...new Set([...changed, ...(payload.affected_product_ids || []),
+          ...(payload.product_ids || []), ...levels.map(row => row.product_id)])];
         queueNewOrderStockRefresh(ids);
-      } catch {}
+        applyAuthoritativeOrderStockLevels(levels, true);
+      } catch (error) {
+        console.error("Stock socket message failed", error);
+      }
     });
     socket.addEventListener("close", () => {
       if (newOrderStockSocket !== socket) return;

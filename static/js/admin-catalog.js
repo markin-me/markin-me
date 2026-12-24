@@ -200,7 +200,7 @@
       unitId: firstDefined(raw, ["unitId", "unit_id"]),
       baseUnitId: firstDefined(raw, ["baseUnitId", "base_unit_id"]),
       baseQty: firstDefined(raw, ["baseQty", "base_qty"]),
-      stockQty: firstDefined(raw, ["stockQty", "stock_qty", "stock"]),
+      stockQty: firstDefined(raw, ["stock_qty", "stockQty", "stock"]),
       sourceUpdatedAt: firstDefined(raw, ["sourceUpdatedAt", "updated_at"]) ?? null,
       revision: firstDefined(raw, ["revision", "version"]) ?? null,
       cachedAt: Date.now(),
@@ -676,6 +676,9 @@
     const product = id ? productsById.get(id) : null;
     if (!id || !product) return false;
     const patch = stableValue(fields) || {};
+    if (patch.stock_qty !== undefined || patch.stock !== undefined) {
+      patch.stockQty = patch.stock_qty !== undefined ? patch.stock_qty : patch.stock;
+    }
     const previousCategoryIds = uniqueIds([...(product.categoryIds || []), ...(product.category_ids || []), product.categoryId, product.category_id]);
     const hasCategories = Object.prototype.hasOwnProperty.call(patch, 'category_ids') || Object.prototype.hasOwnProperty.call(patch, 'categoryIds');
     Object.keys(patch).forEach((key) => {

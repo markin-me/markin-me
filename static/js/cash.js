@@ -1934,7 +1934,7 @@
       await window.SharedOrderPanel.ensureAdminAsset('newOrder');
       const bridge = window.NewOrderBridge;
       await bridge.ready();
-      const session = await bridge.createSessionFromOrder(order, { title: `№${orderId}`, orderId, preserveStoredLineTotals: true });
+      const session = await bridge.createSessionFromOrder(order, { title: `№${orderId}`, orderId, preserveStoredLineTotals: true, rbacContext: "cash" });
       cashEditingOrderId = Number(orderId);
       for (const id of ['cashCheckoutLeftPane','cashCheckoutCenterPane','cashCheckoutRightPane']) document.getElementById(id)?.classList.remove('hidden');
       document.body.classList.add('cash-checkout-mode');

@@ -763,16 +763,22 @@ async function checkStockAvailabilityForOrderItems({
   storeId,
   items,
   context = null,
+  deductedByProductId = null,
 }) {
   if (context && (context.db !== db || context.tenantId !== Number(tenantId) || context.storeId !== Number(storeId))) {
     throw new Error('STOCK_CONTEXT_SCOPE_MISMATCH');
   }
-  const { normalizedDeductions, productsById } = await buildDeductions({
+  const { normalizedDeductions: requested, productsById } = await buildDeductions({
     db,
     tenantId,
     items,
     context,
   });
+  const normalizedDeductions = deductedByProductId
+    ? requested.map(row => ({
+        ...row, qty: roundQty(row.qty - Number(deductedByProductId[row.productId] || 0)),
+      })).filter(row => row.qty > 0)
+    : requested;
 
   if (!normalizedDeductions.length) {
     return {

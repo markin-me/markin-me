@@ -1687,6 +1687,21 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
     };
   }
 
+  async function readOrderStockDeductions(tenantId, storeId, orderId) {
+    const [rows] = await db.query(
+      `SELECT i.product_id, SUM(i.qty) AS qty
+       FROM order_orders o
+       JOIN prod_stock_documents d ON d.tenant_id=o.tenant_id AND d.store_id=o.store_id
+         AND d.id=o.stock_document_id AND d.type='order' AND d.status='posted'
+       JOIN prod_stock_document_items i ON i.tenant_id=d.tenant_id AND i.document_id=d.id
+       WHERE o.tenant_id=? AND o.store_id=? AND o.id=? AND o.is_active=1
+         AND o.stock_deducted_at IS NOT NULL
+       GROUP BY i.product_id HAVING SUM(i.qty)>0`,
+      [tenantId, storeId, orderId]
+    );
+    return Object.fromEntries(rows.map(row => [row.product_id, Number(row.qty)]));
+  }
+
   async function publishStockChanged(tenantId, storeId, payload = {}) {
     try {
       const changedIds = payload?.product_ids || [];
@@ -2993,6 +3008,10 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         return res.status(400).json({ ok: false, error: "BAD_ID" });
       }
 
+      if (req.query.stock_only === "1") {
+        res.set("Cache-Control", "no-store");
+        return res.json({ ok: true, data: await readOrderStockDeductions(tenantId, storeId, id) });
+      }
       const payload = await fetchOrderPayload(tenantId, storeId, id);
       if (!payload) {
         return res.status(404).json({ ok: false, error: "NOT_FOUND" });
@@ -4874,12 +4893,14 @@ module.exports = function makeAdminOrdersRouter({ db, helpers, ordersEvents, can
         return res.status(400).json({ ok: false, error: "EMPTY_ITEMS" });
       }
 
-      if (!existing?.stock_deducted_at) {
+      {
         const stockCheck = await checkStockAvailabilityForOrderItems({
           db,
           tenantId,
           storeId,
           items,
+          deductedByProductId: existing.stock_deducted_at
+            ? await readOrderStockDeductions(tenantId, storeId, id) : null,
         });
         if (!stockCheck.available) {
           return res.status(409).json({
