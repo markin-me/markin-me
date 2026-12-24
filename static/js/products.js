@@ -314,6 +314,7 @@
   const productPublicationErrors = new Map();
   const productPublicationProgress = new Map();
   const pendingProductPublications = new Set();
+  const PUBLICATION_WAIT_MS = 180000;
   let publicationCheckTimer = null, publicationCheckBusy = false, publicationCheckAgain = false;
   let productPublicationErrorScope = '';
   const productPublicationListeners = new Set();
@@ -1095,6 +1096,7 @@
   const PRODUCTS_PAGE_LIMIT = 80;
   const PRODUCTS_SCROLL_THRESHOLD_PX = 220;
   let productsRequestToken = 0;
+  let savedProductListVersion = 0;
   let productsToolbarSearchTimer = null;
   let unsubscribeProductsCatalog = null;
   let optionGroupsLoadPromise = null;
@@ -1386,10 +1388,10 @@
     });
   }
 
-  function setProductPublicationProgress(ids, phase, error = null) {
+  function setProductPublicationProgress(ids, phase, error = null, background = false) {
     for (const id of ids) {
       const key = Number(id);
-      if (phase) productPublicationProgress.set(key, { phase, error });
+      if (phase) productPublicationProgress.set(key, { phase, error, background });
       else productPublicationProgress.delete(key);
       if (error) productPublicationErrors.set(key, error);
       else productPublicationErrors.delete(key);
@@ -1427,24 +1429,42 @@
       const ids = [...new Set(current.map(entry => entry.productId))];
       for (let offset = 0; offset < ids.length; offset += 100) {
         const batch = ids.slice(offset, offset + 100);
-        const result = await api('/api/admin/catalog/product-passports/status', {
-          method: 'POST', body: JSON.stringify({ ids: batch, publication: true }),
-        });
-        if (scope !== getProductsPassportScope()) throw new Error('CATALOG_SCOPE_CHANGED');
-        if (!result.publication) throw new Error('PUBLICATION_STATUS_MISSING');
-        for (const entry of current.filter(entry => batch.includes(entry.productId))) {
+        const waiting = current.filter(entry => batch.includes(entry.productId) && pendingProductPublications.has(entry));
+        if (!waiting.length) continue;
+        let result;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 30000);
+        try {
+          if (scope !== getProductsPassportScope()) throw new Error('CATALOG_SCOPE_CHANGED');
+          result = await api('/api/admin/catalog/product-passports/status', {
+            method: 'POST', signal: controller.signal, body: JSON.stringify({ ids: batch, publication: true }),
+          });
+          if (scope !== getProductsPassportScope()) throw new Error('CATALOG_SCOPE_CHANGED');
+          if (!/^\d+$/.test(String(result.publication?.published_revision))
+            || !/^\d+$/.test(String(result.publication?.revision)) || !Array.isArray(result.ready_ids)) {
+            throw new Error('PUBLICATION_STATUS_MISSING');
+          }
+        } catch (error) {
+          for (const entry of waiting) if (pendingProductPublications.delete(entry)) entry.reject(error);
+          continue;
+        } finally {
+          clearTimeout(timeout);
+        }
+        for (const entry of waiting) {
           const status = result.publication;
           if (BigInt(status.published_revision) >= BigInt(entry.revision)) {
             pendingProductPublications.delete(entry);
-            entry.resolve(result);
+            const error = result.errors?.[entry.productId];
+            if (error) entry.reject(new Error(error));
+            else if (entry.requirePassport && (!result.ready_ids.includes(entry.productId)
+              || !result.ready_revisions?.[entry.productId])) entry.reject(new Error('PRODUCT_PASSPORT_NOT_PUBLISHED'));
+            else entry.resolve(result);
           } else if (status.status === 'error' && BigInt(status.revision) >= BigInt(entry.revision)) {
             pendingProductPublications.delete(entry);
             entry.reject(new Error(status.error || 'PUBLICATION_FAILED'));
           }
         }
       }
-    } catch (error) {
-      for (const entry of entries) if (pendingProductPublications.delete(entry)) entry.reject(error);
     } finally {
       publicationCheckBusy = false;
       if (publicationCheckAgain) { publicationCheckAgain = false; schedulePublicationCheck(); }
@@ -1454,23 +1474,31 @@
 
   productPublicationListeners.add(schedulePublicationCheck);
 
-  function waitForProductPublication(productId, revision) {
+  function waitForProductPublication(productId, revision, requirePassport = false) {
     if (!/^\d+$/.test(String(revision))) return Promise.reject(new Error('PUBLICATION_REVISION_MISSING'));
     return new Promise((resolve, reject) => {
-      pendingProductPublications.add({ productId: Number(productId), revision,
-        scope: getProductsPassportScope(), resolve, reject });
+      const entry = { productId: Number(productId), revision, requirePassport, scope: getProductsPassportScope(),
+        resolve: value => { clearTimeout(timer); resolve(value); },
+        reject: error => { clearTimeout(timer); reject(error); } };
+      const timer = setTimeout(() => {
+        if (pendingProductPublications.delete(entry)) reject(new Error('За 3 минуты публикация не подтверждена. Проверьте статус повторно.'));
+      }, PUBLICATION_WAIT_MS);
+      pendingProductPublications.add(entry);
       schedulePublicationCheck();
     });
   }
 
-  async function trackProductsPublication(ids, revision) {
+  async function trackProductsPublication(ids, revision, background = false) {
     const scope = getProductsPassportScope();
-    setProductPublicationProgress(ids, 'publishing');
+    setProductPublicationProgress(ids, 'publishing', null, background);
+    const pending = new Map(ids.map(id => [Number(id), productPublicationProgress.get(Number(id))]));
+    const current = id => pending.get(id) === productPublicationProgress.get(id);
     const results = await Promise.allSettled(ids.map(id => waitForProductPublication(id, revision)));
     if (scope !== getProductsPassportScope()) return;
     const ready = [], revisions = {};
     results.forEach((result, index) => {
       const id = Number(ids[index]);
+      if (!current(id)) return;
       if (result.status === 'rejected') setProductPublicationProgress([id], 'error', result.reason.message);
       else if (result.value.ready_ids.includes(id)) {
         ready.push(id);
@@ -1486,14 +1514,15 @@
         });
         if (scope !== getProductsPassportScope()) return;
       }
-      patchProductPassportReady(ready, ready, revisions);
-      setProductPublicationProgress(ready.filter(isProductReadyForStorefront), null);
-      const incomplete = ready.filter(id => !isProductReadyForStorefront(id));
+      const confirmed = ready.filter(current);
+      patchProductPassportReady(confirmed, confirmed, revisions);
+      setProductPublicationProgress(confirmed.filter(isProductReadyForStorefront), null);
+      const incomplete = confirmed.filter(id => !isProductReadyForStorefront(id));
       if (incomplete.length) setProductPublicationProgress(incomplete, 'error', 'PUBLISHED_EDITOR_PASSPORT_NOT_CONFIRMED');
     } catch (error) {
       if (scope === getProductsPassportScope()) {
-        setProductPublicationProgress(ready.filter(isProductReadyForStorefront), null);
-        setProductPublicationProgress(ready.filter(id => !isProductReadyForStorefront(id)), 'error', error.message);
+        setProductPublicationProgress(ready.filter(id => current(id) && isProductReadyForStorefront(id)), null);
+        setProductPublicationProgress(ready.filter(id => current(id) && !isProductReadyForStorefront(id)), 'error', error.message);
       }
     }
   }
@@ -3502,19 +3531,26 @@
     state.productsLoading = true;
     syncProductsBulkFooter();
     const token = productsRequestToken;
-    const prevOffset = state.productsOffset;
+    let prevOffset = state.productsOffset;
     let serverOrderReceived = false;
     try {
-      const qs = buildProductsListQuery(cid, state.productsOffset, PRODUCTS_PAGE_LIMIT);
-      const loadCatalogPage = () => api(`/api/prod_products?${qs.toString()}`);
-      const res = await loadCatalogPage();
-      if (token !== productsRequestToken) return;
+      const pageKey = normalizeCategoryCacheKey(cid);
+      let res, version;
+      do {
+        version = savedProductListVersion;
+        prevOffset = state.productsOffset;
+        const qs = buildProductsListQuery(cid, prevOffset, PRODUCTS_PAGE_LIMIT);
+        res = await api(`/api/prod_products?${qs.toString()}`);
+        if (token !== productsRequestToken || pageKey !== normalizeCategoryCacheKey(state.currentCategoryId)) return;
+      } while (version !== savedProductListVersion);
       serverOrderReceived = true;
 
       const chunkRaw = Array.isArray(res.data) ? res.data : [];
+      const localTail = prevOffset > 0 ? state.products.slice(prevOffset) : [];
       if (window.CatalogRepository) {
         window.CatalogRepository.upsertProducts(chunkRaw, {
           categoryId: cid,
+          notify: false,
           completeness: "summary",
           authoritativeFields: [
             "price", "old_price", "stock_qty", "stockQty", "photos", "photos_json", "photo",
@@ -3546,6 +3582,21 @@
         renderProductsList();
       } else {
         appendProductRowsToList(append);
+        if (localTail.length) {
+          // Locally appended cards do not consume a server page until their IDs arrive.
+          const pageIds = new Set(chunkRaw.map(row => Number(row.id)));
+          const pending = localTail.filter(row => !pageIds.has(Number(row.id)));
+          const local = new Map(localTail.map(row => [Number(row.id), row]));
+          state.products = state.products.slice(0, prevOffset)
+            .concat(chunkRaw.map(row => local.get(Number(row.id)) || row), pending);
+          let anchor = productsList.querySelector(".order-row.combo-row");
+          for (const product of [...chunkRaw, ...pending].reverse()) {
+            const row = productsList.querySelector(`.product-row[data-id="${Number(product.id)}"]`);
+            if (!row) continue;
+            if (local.has(Number(product.id)) && row.nextElementSibling !== anchor) productsList.insertBefore(row, anchor);
+            anchor = row;
+          }
+        }
       }
       setProductsCatalogConnectionState("online");
       if (appendIds.length > 0) {
@@ -3640,7 +3691,9 @@
           await loadCombosForCategory(cid);
           if (token !== productsRequestToken) return;
           renderProductsList();
-          setCachedCategoryProducts(cid, { ...cached, combosReady: true, combosInCategory: state.combosInCategory });
+          setCachedCategoryProducts(cid, { ...cached, products: state.products, productsOffset: state.productsOffset,
+            productsTotal: state.productsTotal, productsHasMore: state.productsHasMore,
+            combosReady: true, combosInCategory: state.combosInCategory });
           schedulePersistProductsCache();
         }
         return;
@@ -7984,8 +8037,8 @@ function openAutoAddGroupModal({ mode, group } = {}) {
     `;
   }
 
-  function productBelongsToCurrentCategory(categoryIds) {
-    const cid = Number(state.currentCategoryId || 0);
+  function productBelongsToCategory(categoryIds, categoryId) {
+    const cid = Number(categoryId || 0);
     if (!(cid > 0)) return false;
     if (Number(state.allCategoryId || 0) === cid) return true;
     const included = new Set(window.CatalogRepository?.getDescendantCategoryIds(cid) || [cid]);
@@ -7994,19 +8047,53 @@ function openAutoAddGroupModal({ mode, group } = {}) {
       .some((id) => included.has(id));
   }
 
+  function matchesProductListSearch(product, query) {
+    return !query || [product.name, product.sku].some(value => String(value ?? "").toLowerCase().includes(query));
+  }
+
+  function savedProductCategoryFields(categoryIds) {
+    const primary = categoryIds.find(id => Number(id) !== Number(state.allCategoryId)) ?? state.allCategoryId;
+    return { categoryIds, category_ids: categoryIds, categoryId: primary, category_id: primary };
+  }
+
+  function syncSavedProductCategories(product, categoryIds) {
+    const currentKey = normalizeCategoryCacheKey(state.currentCategoryId);
+    const id = Number(product.id);
+    state.productsByCategoryCache.forEach((cached, key) => {
+      if (key === currentKey || cached.orderVersion !== 1) return;
+      const separator = key.indexOf("::");
+      const categoryId = Number(key.slice(0, separator));
+      const query = key.slice(separator + 2);
+      const index = cached.productIds.indexOf(id);
+      const belongs = productBelongsToCategory(categoryIds, categoryId) && matchesProductListSearch(product, query);
+      if (!belongs && index < 0) return;
+      const products = cached.products.slice();
+      if (!belongs) products.splice(index, 1);
+      else if (index < 0) products.push(product);
+      else products[index] = { ...products[index], ...product, link_sort_order: products[index].link_sort_order };
+      const delta = products.length - cached.products.length;
+      state.productsByCategoryCache.set(key, { ...cached, products, productIds: products.map(row => Number(row.id)),
+        productsOffset: cached.productsHasMore && (delta > 0 || index >= cached.productsOffset)
+          ? cached.productsOffset : Math.max(0, cached.productsOffset + delta),
+        productsTotal: Math.max(products.length, cached.productsTotal + delta) });
+    });
+    schedulePersistProductsCache(0);
+  }
+
   function upsertSavedProductInList(product, categoryIds, options = {}) {
     if (!product || !productsList) return;
     const productId = Number(product.id || 0);
     if (!(productId > 0)) return;
     if (window.CatalogRepository && options.preserveOrderReady !== true) {
-      window.CatalogRepository.markProductSummary(product, { categoryIds });
+      window.CatalogRepository.markProductSummary(product, { categoryIds, notify: !options.syncCategories });
     }
     const existingIndex = (state.products || []).findIndex((p) => Number(p.id) === productId);
     const previous = existingIndex >= 0 ? state.products[existingIndex] : null;
     const merged = { ...(previous || {}), ...product };
     const shouldKeepInCategory = options.preserveCategoryMembership === true
       ? existingIndex >= 0
-      : productBelongsToCurrentCategory(categoryIds);
+      : productBelongsToCategory(categoryIds, state.currentCategoryId)
+        && matchesProductListSearch(merged, normalizeProductsToolbarQuery(state.productsToolbar?.products?.query || "").toLowerCase());
     const shouldShow = shouldKeepInCategory && filterProductsCollection([merged]).length > 0;
     const existingRow = productsList.querySelector(`.order-row.product-row[data-id="${productId}"]`);
 
@@ -8017,9 +8104,19 @@ function openAutoAddGroupModal({ mode, group } = {}) {
       state.products.splice(existingIndex, 1);
     }
 
+    if (options.syncCategories) {
+      savedProductListVersion++;
+      const delta = Number(shouldKeepInCategory) - Number(existingIndex >= 0);
+      state.productsTotal = Math.max(state.products.length, state.productsTotal + delta);
+      if (!state.productsHasMore || (delta < 0 && existingIndex < state.productsOffset)) {
+        state.productsOffset = Math.max(0, state.productsOffset + delta);
+      }
+      syncSavedProductCategories(product, categoryIds);
+    }
+
     if (!shouldShow) {
       if (existingRow) existingRow.remove();
-      if (options.deferListFinalization !== true) finalizeSavedProductsListUpdate();
+      if (options.deferListFinalization !== true) finalizeSavedProductsListUpdate(false);
       return;
     }
 
@@ -8029,6 +8126,11 @@ function openAutoAddGroupModal({ mode, group } = {}) {
     const nextRow = template.content.firstElementChild;
     if (!nextRow) return;
 
+    if (!options.deferListFinalization) {
+      nextRow.draggable = false;
+      bindProductRowClickHandlers(template.content);
+      bindProductRowInlineEditors(template.content);
+    }
     if (existingRow) {
       existingRow.replaceWith(nextRow);
     } else {
@@ -8036,15 +8138,17 @@ function openAutoAddGroupModal({ mode, group } = {}) {
       if (firstComboRow) firstComboRow.before(nextRow);
       else productsList.appendChild(nextRow);
     }
-    if (options.deferListFinalization !== true) finalizeSavedProductsListUpdate();
+    if (options.deferListFinalization !== true) finalizeSavedProductsListUpdate(false);
   }
 
-  function finalizeSavedProductsListUpdate() {
-    bindProductRowClickHandlers(productsList);
-    bindProductRowInlineEditors(productsList);
-    syncProductRowsSortability();
+  function finalizeSavedProductsListUpdate(bindRows = true) {
+    if (bindRows) {
+      bindProductRowClickHandlers(productsList);
+      bindProductRowInlineEditors(productsList);
+      syncProductRowsSortability();
+      syncProductRowSelectionUI(productsList);
+    }
     syncProductsListEmptyState();
-    syncProductRowSelectionUI(productsList);
     syncProductsBulkFooter();
     setCachedCategoryProducts(state.currentCategoryId, {
       products: state.products,
@@ -8387,7 +8491,9 @@ function openAutoAddGroupModal({ mode, group } = {}) {
               body: JSON.stringify({ [field]: nextValue ? 1 : 0 }),
             });
             if (catalogPatch) window.CatalogRepository.commitProductPatch(catalogPatch);
-            upsertSavedProductInList(product, [state.currentCategoryId]);
+            upsertSavedProductInList(product, getCatalogProductCategoryIds(product), {
+              preserveCategoryMembership: true, preserveOrderReady: true,
+            });
           } catch (e) {
             applyInlineProductValue(product, field, previousValue ? 1 : 0);
             if (catalogPatch) window.CatalogRepository.rollbackProductPatch(catalogPatch);
@@ -8553,23 +8659,41 @@ function openAutoAddGroupModal({ mode, group } = {}) {
 
   async function persistProductOrderFromDom() {
     const categoryId = state.currentCategoryId;
-    const ordered = $$(".order-row.product-row[data-id]", productsList).map((el) => Number(el.dataset.id)).filter(Number.isFinite);
-    const cached = getCachedCategoryProducts(categoryId);
-    const products = state.products.slice();
-    const result = await api("/api/sort/prod_products", {
+    const visible = getProductRowsListInDomOrder().map(row => Number(row.dataset.id));
+    const moved = new Set(visible);
+    const fullKey = `${categoryId}::`;
+    const expectedProductIds = state.products.map(row => Number(row.id)).filter(id => moved.has(id));
+    if (visible.every((id, index) => expectedProductIds[index] === id)) return;
+    const { orderedProductIds: ids } = await api("/api/sort/prod_products", {
       method: "POST",
-      body: JSON.stringify({ category_id: categoryId, orderedProductIds: ordered }),
+      body: JSON.stringify({ category_id: categoryId, orderedProductIds: visible, expectedProductIds }),
     });
-    const positions = new Map(ordered.map((id, index) => [id, index]));
-    const sorted = products.slice().sort((a, b) => (positions.get(Number(a.id)) ?? Number.MAX_SAFE_INTEGER)
-      - (positions.get(Number(b.id)) ?? Number.MAX_SAFE_INTEGER));
-    setCachedCategoryProducts(categoryId, { ...cached, serverOrder: true, products: sorted,
-      productsOffset: cached?.productsOffset ?? sorted.length,
-      productsTotal: cached?.productsTotal ?? sorted.length,
-      productsHasMore: cached?.productsHasMore ?? false });
-    if (Number(state.currentCategoryId) === Number(categoryId)) state.products = sorted;
+    const positions = new Map(ids.map((id, index) => [id, index]));
+    const compare = (a, b) => (positions.get(Number(a.id)) ?? Infinity) - (positions.get(Number(b.id)) ?? Infinity);
+    state.productsByCategoryCache.forEach((cached, cacheKey) => {
+      if (!cacheKey.startsWith(fullKey) || cached.orderVersion !== 1) return;
+      if (cached.productsHasMore || cached.productIds.some(id => !positions.has(id))) {
+        state.productsByCategoryCache.delete(cacheKey);
+        return;
+      }
+      const products = cached.products.slice().sort(compare);
+      state.productsByCategoryCache.set(cacheKey, { ...cached, products, productIds: products.map(row => Number(row.id)) });
+    });
     schedulePersistProductsCache(0);
-    return result;
+    if (Number(categoryId) !== Number(state.currentCategoryId)) return;
+    if (state.productsHasMore || state.productsLoading || state.products.some(row => !positions.has(Number(row.id)))) {
+      await refreshProductsOnly(true);
+      return;
+    }
+    state.products.sort(compare);
+    const rows = new Map(getProductRowsListInDomOrder().map(row => [Number(row.dataset.id), row]));
+    let anchor = productsList.querySelector(".order-row.combo-row");
+    for (let i = state.products.length - 1; i >= 0; i--) {
+      const row = rows.get(Number(state.products[i].id));
+      if (!row) continue;
+      if (row.nextElementSibling !== anchor) productsList.insertBefore(row, anchor);
+      anchor = row;
+    }
   }
 
   function getProductRowsListInDomOrder() {
@@ -8689,16 +8813,33 @@ function openAutoAddGroupModal({ mode, group } = {}) {
     const dragRows = productRowsDragState.dragRows.slice();
     const placeholder = productRowsDragState.placeholder;
     try {
-      if (!cancelled && wasActive && productsList && placeholder && dragRows.length) {
+      if (!cancelled && wasActive && productsList && placeholder?.parentNode === productsList
+        && dragRows.length && dragRows.every(row => row.parentNode === productsList)) {
         dragRows.forEach((row) => productsList.insertBefore(row, placeholder));
+        clearProductRowsDragVisuals();
         if (!productRowsDragState.saving) {
+          const categoryId = state.currentCategoryId;
+          const originalKey = normalizeCategoryCacheKey(categoryId);
           productRowsDragState.saving = true;
           try {
             await persistProductOrderFromDom();
           } catch (e) {
             console.error(e);
             try {
-              await refreshAll();
+              state.productsByCategoryCache.forEach((_, key) => {
+                if (key.startsWith(`${categoryId}::`)) state.productsByCategoryCache.delete(key);
+              });
+              if (normalizeCategoryCacheKey(state.currentCategoryId) === originalKey) {
+                const rows = new Map(getProductRowsListInDomOrder().map(row => [Number(row.dataset.id), row]));
+                const firstCombo = productsList.querySelector(".order-row.combo-row");
+                for (const product of state.products) {
+                  const row = rows.get(Number(product.id));
+                  if (row) productsList.insertBefore(row, firstCombo);
+                }
+              }
+              schedulePersistProductsCache(0);
+              showToast("Не удалось сохранить порядок товаров");
+              if (Number(state.currentCategoryId) === Number(categoryId)) await refreshProductsOnly(true);
             } catch (refreshError) {
               console.error(refreshError);
             }
@@ -8764,7 +8905,7 @@ function openAutoAddGroupModal({ mode, group } = {}) {
         window.removeEventListener("pointermove", moveHandler, true);
         window.removeEventListener("pointerup", upHandler, true);
         window.removeEventListener("pointercancel", upHandler, true);
-        await finishProductRowsDrag(!productRowsDragState.active);
+        await finishProductRowsDrag(upEvent.type === "pointercancel" || !productRowsDragState.active);
       };
 
       productRowsDragState.moveHandler = moveHandler;
@@ -12902,15 +13043,20 @@ function updateOptionGroupSelectionUi() {
     }
   }
 
+  function isProductTabSaving(tab) {
+    if (tab?.savingEditor?.isSaving) return true;
+    if (!['product', 'product-edit'].includes(tab?.type)) return false;
+    const progress = productPublicationProgress.get(Number(tab.id));
+    return !progress?.background && ['saving', 'publishing'].includes(progress?.phase);
+  }
+
   function syncProductTabSaving() {
     const activeTab = tabsState.tabs.find(tab => tab.key === tabsState.activeKey);
     const savingEditor = activeTab?.savingEditor;
     const progress = ['product', 'product-edit'].includes(activeTab?.type) ? productPublicationProgress.get(Number(activeTab.id)) : null;
-    const saving = savingEditor?.isSaving === true || ['saving', 'publishing'].includes(progress?.phase);
+    const saving = isProductTabSaving(activeTab);
     productTabs?.querySelectorAll("[data-tab-close]").forEach(button => {
-      button.disabled = tabsState.tabs.some(tab => tab.key === button.dataset.tabClose
-        && (tab.savingEditor?.isSaving || (['product', 'product-edit'].includes(tab.type)
-          && ['saving', 'publishing'].includes(productPublicationProgress.get(Number(tab.id))?.phase))));
+      button.disabled = tabsState.tabs.some(tab => tab.key === button.dataset.tabClose && isProductTabSaving(tab));
     });
     const overlay = $("#productTabSavingOverlay");
     const footer = $("#productInfoFooter");
@@ -15285,8 +15431,7 @@ function updateOptionGroupSelectionUi() {
     const idx = tabsState.tabs.findIndex((t) => t.key === key);
     if (idx === -1) return;
     const tab = tabsState.tabs[idx];
-    if (tab.savingEditor?.isSaving || (['product', 'product-edit'].includes(tab.type)
-      && ['saving', 'publishing'].includes(productPublicationProgress.get(Number(tab.id))?.phase))) return;
+    if (isProductTabSaving(tab)) return;
     const wasActive = tabsState.activeKey === key;
     if (tab.type === "product") {
       state.productOpenInflight?.delete(`${Number(tab.id)}:0`);
@@ -16901,6 +17046,7 @@ function updateOptionGroupSelectionUi() {
   }
 
   function openProductModal({ mode, product, host, advancedLoading = false, advancedReadyPromise = null, preparedPassport = null } = {}) {
+    const editorScope = getProductsPassportScope();
     const isEdit = mode === "edit";
     const isCreate = mode === "create";
     const isView = mode === "view";
@@ -16940,16 +17086,19 @@ function updateOptionGroupSelectionUi() {
     let advancedHydrationFailed = false;
     let editorDataReady = Promise.resolve();
     let editorInitialSaveSignature = null;
+    let initialCategoryIds = null;
     let editorUserChanged = false;
     let editorUserInteracted = false;
     let publicationRetryAction = null;
     let publicationRetrySignature = null;
     let publicationRetryScope = null;
-    const getEditorSaveSignature = () => JSON.stringify({
+    const getEditorSaveSignature = (omitCategories = false) => JSON.stringify({
       controls: Array.from(wrapper.querySelectorAll('input,select,textarea')).map(control =>
         [control.id, control.name, control.type, control.type === 'checkbox' || control.type === 'radio' ? control.checked : control.value]),
-      draft: Object.fromEntries(Object.entries(draft).filter(([key]) => key !== 'activePhotoIdx' && !key.startsWith('initial'))),
+      draft: Object.fromEntries(Object.entries(draft).filter(([key]) => key !== 'activePhotoIdx' && !key.startsWith('initial')
+        && !(omitCategories && key === 'categories'))),
       ingredients: [...draftIngredients], variants: [...draftVariantDefaultChanges],
+      exclusions: [...draftVariantExclusions],
       optionSettings: [...dirtyOptionSettingGroups], saleMode, preorder: preorderEditor.getSettings(),
     }, (key, value) => value instanceof Map ? [...value] : value instanceof Set ? [...value] : value);
 
@@ -17227,14 +17376,25 @@ function updateOptionGroupSelectionUi() {
       tabKey: tabKey,
       applyBulkCategories: (ids, updatedAt) => {
         draft.categories = new Set(ids.map(Number));
+        initialCategoryIds = new Set(draft.categories);
         if (updatedAt && editorPassport?.product) editorPassport.product.updated_at = updatedAt;
         if (updatedAt && product) product.updated_at = updatedAt;
         renderCategoryChips();
       },
-      canRetryPublication: () => Boolean(publicationRetryAction && navigationState.publicationError
+      canRetryPublication: () => Boolean(publicationRetryAction && publicationRetryScope === getProductsPassportScope() && navigationState.publicationError
         && publicationRetrySignature === getEditorSaveSignature()),
-      retryPublication: () => publicationRetryAction(),
+      retryPublication: () => {
+        if (publicationRetryScope !== getProductsPassportScope()) {
+          showToast("Магазин изменился. Откройте товар заново.");
+          return false;
+        }
+        return publicationRetryAction();
+      },
       onSave: isEditable ? async () => {
+        if (editorScope !== getProductsPassportScope()) {
+          showToast("Магазин изменился. Откройте товар заново.");
+          return false;
+        }
         const selectedAssignmentsForSave = state.selectedProductOptionAssignments;
         let productId = product?.id || draft.createdProductId || null;
         let saveResult = null;
@@ -17255,6 +17415,41 @@ function updateOptionGroupSelectionUi() {
           if (advancedHydrationFailed) {
             showToast('Не удалось загрузить полные данные товара. Повторно откройте карточку перед сохранением.');
             return false;
+          }
+          const categoriesChanged = initialCategoryIds && (draft.categories.size !== initialCategoryIds.size
+            || [...draft.categories].some(id => !initialCategoryIds.has(id)));
+          if (isEdit && categoriesChanged && editorPassport?.product?.updated_at && !publicationRetryAction
+            && !dirtyOptionSettingGroups.size && !pricingConfigEdited && !promoPercentEdited
+            && editorInitialSaveSignature === getEditorSaveSignature(true)) {
+            if (editorScope !== getProductsPassportScope()) return false;
+            const id = Number(productId);
+            const categoryIds = [...draft.categories].map(Number);
+            const result = await api('/api/prod_products/bulk', { method: 'PATCH', body: JSON.stringify({
+              expected_updated_at: editorPassport.product.updated_at, items: [{ id, category_ids: categoryIds }],
+            }) });
+            if (editorScope !== getProductsPassportScope()) return false;
+            const saved = result.data?.find(item => Number(item.id) === id);
+            if (!Array.isArray(saved?.category_ids) || !saved.updated_at) throw new Error('BULK_UPDATE_RESPONSE_INCOMPLETE');
+            const fields = { ...savedProductCategoryFields(saved.category_ids), updated_at: saved.updated_at };
+            window.CatalogRepository.patchProductAuthoritative(id, fields, { notify: false });
+            Object.assign(product, fields);
+            Object.assign(editorPassport.product, fields);
+            editorPassport.editor.categories = getBulkCategoryObjectsByIds(saved.category_ids);
+            navigationState.applyBulkCategories(saved.category_ids, saved.updated_at);
+            if (isCurrentEditor()) state.selectedProductCategories = editorPassport.editor.categories;
+            setCachedProductDetails(id, { product, categories: editorPassport.editor.categories, passport: editorPassport });
+            clearCachedProductView(id);
+            upsertSavedProductInList(product, saved.category_ids, { syncCategories: true, preserveOrderReady: true });
+            document.dispatchEvent(new CustomEvent("catalog:product-updated", {
+              detail: { productId: id, product, categoryIds: saved.category_ids },
+            }));
+            const affected = result.affected_product_ids || [id];
+            if (result.publication_error) setProductPublicationProgress(affected, 'error', result.publication_error);
+            else if (result.publication_revision) {
+              patchProductPassportReady(affected, []);
+              void trackProductsPublication(affected, result.publication_revision, true);
+            }
+            return true;
           }
           if (await navigationState?.refreshRelatedOptions?.() === false) return false;
           const variantConflict = getProductVariantUnitConflict();
@@ -17478,6 +17673,7 @@ function updateOptionGroupSelectionUi() {
           
           // Сохранение товара
           try {
+            if (editorScope !== getProductsPassportScope()) throw new Error('CATALOG_SCOPE_CHANGED');
             if (isEdit || draft.createdProductId) {
               catalogSavePatch = window.CatalogRepository?.patchProductOptimistic(productId, {
                 name: payload.name,
@@ -17490,7 +17686,7 @@ function updateOptionGroupSelectionUi() {
                 sale_mode: payload.sale_mode,
                 preorder_settings_json: payload.preorder_settings_json,
                 stock_qty: payload.stock,
-              }) || null;
+              }, { notify: false }) || null;
               saveResult = await api(`/api/prod_products/${productId}`, { method: "PUT", body: JSON.stringify({
                 ...payload, defer_passport_preparation: false, return_editor_passport: true,
                 defer_dependent_recalc: true, check_dependent_recalc: Boolean(dependentRecalcChanges?.hasChanges),
@@ -17522,6 +17718,7 @@ function updateOptionGroupSelectionUi() {
               saveResult = { ...saveResult, editor_passport: result.data?.[productId],
                 storefront_passports: result.storefront_passports };
             }
+          if (editorScope !== getProductsPassportScope()) throw new Error('CATALOG_SCOPE_CHANGED');
           const optionAssignmentsChanged = true;
           const optionSettingsChanged = dirtyOptionSettingGroups.size > 0;
 
@@ -17544,7 +17741,10 @@ function updateOptionGroupSelectionUi() {
               carbs: payload.nutrition_carbs_100g,
             },
           };
-          upsertSavedProductInList(savedProductForView, payload.category_ids);
+          const savedCategories = savedProductCategoryFields(payload.category_ids);
+          Object.assign(savedProductForView, savedCategories);
+          window.CatalogRepository?.patchProductAuthoritative(productId, savedCategories, { notify: false });
+          upsertSavedProductInList(savedProductForView, payload.category_ids, { syncCategories: true });
           document.dispatchEvent(new CustomEvent("catalog:product-updated", {
             detail: {
               productId,
@@ -17583,7 +17783,7 @@ function updateOptionGroupSelectionUi() {
                 savedStorefrontConfirmation = result.storefront_passports;
                 return result;
               },
-              force: true, priority: true, awaitPersistence: true,
+              force: true, priority: true, awaitPersistence: true, notify: false,
             });
             const confirmedPassport = window.CatalogRepository.getProductPassport(productId);
             if (!window.CatalogRepository.isEditorReadyPassport(confirmedPassport)) throw new Error('PRODUCT_EDITOR_DATA_UNAVAILABLE');
@@ -17696,9 +17896,9 @@ function updateOptionGroupSelectionUi() {
             };
           }
           if (window.CatalogRepository) {
-            const confirmedProduct = savedEditorPassport?.product || { ...payload, id: productId, stock_qty: payload.stock };
-            window.CatalogRepository.patchProductAuthoritative(productId, confirmedProduct);
-            window.CatalogRepository.markProductSummary(confirmedProduct, { categoryIds: payload.category_ids });
+            const confirmedProduct = { ...(savedEditorPassport?.product || { ...payload, id: productId, stock_qty: payload.stock }), ...savedCategories };
+            window.CatalogRepository.patchProductAuthoritative(productId, confirmedProduct, { notify: false });
+            window.CatalogRepository.markProductSummary(confirmedProduct, { categoryIds: payload.category_ids, notify: false });
             {
               const refreshedPassport = await loadSavedEditorPassport();
               const refreshedGroupIds = new Set((refreshedPassport.optionAssignments || [])
@@ -17744,6 +17944,8 @@ function updateOptionGroupSelectionUi() {
             const values = Object.fromEntries(editorPriceFields.filter(key => ui[key]).map(key => [key, ui[key].value]));
             try {
               await window.CatalogRepository.writeEditorPriceSnapshot(productId, values, { rounding: selectionRounding });
+              const savedRow = productsList?.querySelector(`.product-row[data-id="${Number(productId)}"]`);
+              if (savedRow) hydrateProductTablePrices(savedRow);
             } catch (error) {
               console.warn("Saved product price cache write failed", productId, error);
             }
@@ -17850,7 +18052,7 @@ function updateOptionGroupSelectionUi() {
 
           return true;
           };
-          const publicationScope = getProductsPassportScope();
+          const publicationScope = editorScope;
           const publishAndFinish = async (retry = false) => {
             navigationState.publicationError = null;
             publicationError.classList.add('hidden');
@@ -17862,7 +18064,9 @@ function updateOptionGroupSelectionUi() {
               ? (await loadProductsCatalogPassports([productId], { prepareStorefront: true })).storefront_passports
               : savedStorefrontConfirmation;
             if (confirmation?.error) throw new Error(confirmation.message || confirmation.error);
-            const published = await waitForProductPublication(productId, confirmation?.publication_revision);
+            if (publicationScope !== getProductsPassportScope()) throw new Error('CATALOG_SCOPE_CHANGED');
+            const published = await waitForProductPublication(productId, confirmation?.publication_revision,
+              Number(payload.is_active) === 1 && Number(payload.site_visibility) === 1);
             if (publicationScope !== getProductsPassportScope()) throw new Error('CATALOG_SCOPE_CHANGED');
             if (published.ready_ids.includes(Number(productId))) {
               if (window.CatalogRepository.getProductPersistedStorefrontRevision(productId) !== published.ready_revisions[productId]) {
@@ -17892,7 +18096,7 @@ function updateOptionGroupSelectionUi() {
           return await publishAndFinish();
           };
           publicationRetrySignature = getEditorSaveSignature();
-          publicationRetryScope = getProductsPassportScope();
+          publicationRetryScope = editorScope;
           publicationRetryAction = () => finishSavedRequest(true);
           return await finishSavedRequest();
         } catch (e) {
@@ -24905,7 +25109,10 @@ function updateOptionGroupSelectionUi() {
       editorNutritionReady = true;
       applyCompositionPriceValues();
       editorInitialCalculationComplete = true;
-      if (!advancedHydrationFailed && !editorUserChanged) editorInitialSaveSignature = getEditorSaveSignature();
+      if (!advancedHydrationFailed && !editorUserChanged) {
+        editorInitialSaveSignature = getEditorSaveSignature(true);
+        initialCategoryIds = new Set(draft.categories);
+      }
       if (optionPricingReady) {
         wrapper.classList.remove("product-editor-pricing-pending");
         ui.priceBlock?.setAttribute("aria-busy", "false");

@@ -556,8 +556,8 @@ async function persistCatalogEntities(conn, tenantId, storeId, prepared, state =
         dependency_refs_json,content_hash,generated_at,valid_until,record_slot,snapshot_version,published_at,published_slot)
        VALUES ${batch.map(() => "(?,?,?,?,?,?,'ready',?,?,?,CURRENT_TIMESTAMP,?,1,?,CURRENT_TIMESTAMP,?)").join(',')}
        ON DUPLICATE KEY UPDATE
-         record_slot=VALUES(record_slot),
-         snapshot_version=IF(content_hash=VALUES(content_hash),snapshot_version,VALUES(snapshot_version)),
+         record_slot=VALUES(record_slot),status=VALUES(status),
+         snapshot_version=${state ? 'IF(content_hash=VALUES(content_hash),snapshot_version,VALUES(snapshot_version))' : 'VALUES(snapshot_version)'},
          payload_json=IF(content_hash=VALUES(content_hash),payload_json,VALUES(payload_json)),
          dependency_refs_json=IF(content_hash=VALUES(content_hash),dependency_refs_json,VALUES(dependency_refs_json)),
          content_hash=VALUES(content_hash),source_revision=VALUES(source_revision),schema_version=VALUES(schema_version),
@@ -630,11 +630,40 @@ async function markInterruptedCatalogSaves({ tenantId, storeId }) {
   }
 }
 
+async function missingCatalogReferences(tenantId, storeId, catalog) {
+  const [versions] = await configuredDb.query(
+    `SELECT entity_type,entity_id,snapshot_version FROM storefront_catalog_snapshots
+     WHERE tenant_id=? AND store_id=? AND record_slot=1 AND status='ready' AND schema_version=?
+       AND entity_type IN ('product','category','combo','combo_block')`,
+    [tenantId, storeId, CATALOG_SCHEMA_VERSION]);
+  const available = new Map(versions.map(row => [`${row.entity_type}:${row.entity_id}`, row.snapshot_version]));
+  const missing = new Set();
+  for (const [kind, group] of Object.entries(catalog.refs)) {
+    for (const [id, version] of Object.entries(group)) {
+      const key = `${kind}:${id}`;
+      if (!version || available.get(key) !== version) missing.add(key);
+    }
+  }
+  for (const id of catalog.payload.product_ids) if (!catalog.refs.product?.[id]) missing.add(`product:${id}`);
+  for (const id of catalog.payload.combo_ids) {
+    if (!catalog.refs.combo?.[id]) missing.add(`combo:${id}`);
+    for (const block of catalog.payload.combo_inputs[id]) if (!catalog.refs.combo_block?.[block]) missing.add(`combo_block:${block}`);
+  }
+  for (const category of catalog.payload.categories.flatMap(row => [row, ...(row.children || [])])) {
+    if (!catalog.refs.category?.[category.id]) missing.add(`category:${category.id}`);
+  }
+  return missing;
+}
+
 async function queueCatalogBuild({ tenantId, storeId, wait = false }) {
   if (!configuredCatalogBuilder) throw catalogError('CATALOG_BUILDER_UNAVAILABLE');
   const targetRevision = await getCatalogSourceRevision(configuredDb, tenantId, storeId);
   const published = await readPublishedCatalog({ tenantId, storeId, required: false });
-  if (published && published.stateCheckpoint != null && published.source_revision === targetRevision) return published;
+  let repairRoot = null;
+  if (published && published.stateCheckpoint != null && published.source_revision === targetRevision) {
+    if (!wait || !(await missingCatalogReferences(tenantId, storeId, published)).size) return published;
+    repairRoot = published.id;
+  }
   const key = buildGroupKey(tenantId, storeId);
   let entry = pendingCatalogBuilds.get(key);
   if (!entry) {
@@ -645,6 +674,7 @@ async function queueCatalogBuild({ tenantId, storeId, wait = false }) {
     entry = { tenantId, storeId, targetRevision, promise, resolve, reject, previousPublished: published };
     pendingCatalogBuilds.set(key, entry);
   } else if (BigInt(targetRevision) > BigInt(entry.targetRevision)) entry.targetRevision = targetRevision;
+  if (repairRoot) entry.repairRoot = repairRoot;
   entry.retryAfter = 0;
   try {
     await configuredDb.query(
@@ -695,17 +725,29 @@ async function processCatalogBuild([key, entry]) {
   const { tenantId, storeId } = entry;
   const lockName = `storefront-catalog:${Number(tenantId)}:${Number(storeId)}`;
   let jobId, token, buildRevision, lockConnection, ownsLock = false, deferred = false;
+  let lockHeartbeat = null;
   try {
     // Session locks disappear when a process/connection exits. A durable
     // building flag alone cannot tell a live worker from an interrupted one.
     lockConnection = await configuredDb.getDedicatedConnection();
-    const [locks] = await lockConnection.query('SELECT GET_LOCK(?,0) AS acquired', [lockName]);
+    // A half-open TCP connection must not retain the store lock for MySQL's default idle timeout.
+    const lockQuery = (sql, values) => lockConnection.query({ sql, values, timeout: 10000 });
+    await lockQuery('SET SESSION wait_timeout=90');
+    const [locks] = await lockQuery('SELECT GET_LOCK(?,0) AS acquired', [lockName]);
     ownsLock = Number(locks[0]?.acquired) === 1;
     if (!ownsLock) {
       entry.retryAfter = Date.now() + 1000;
       deferred = true;
       return;
     }
+    lockHeartbeat = setInterval(() => {
+      lockQuery('SELECT 1').catch(error => {
+        clearInterval(lockHeartbeat);
+        console.error('Catalog lock connection lost:', tenantId, storeId, error);
+        lockConnection.destroy();
+      });
+    }, 25000);
+    lockHeartbeat.unref?.();
     entry.retryAfter = 0;
     for (;;) {
       const sourceRevision = entry.targetRevision;
@@ -724,7 +766,7 @@ async function processCatalogBuild([key, entry]) {
       }
       const publishedRoot = await readPublishedCatalog({ tenantId, storeId, required: false });
       const previous = publishedRoot?.stateCheckpoint != null ? publishedRoot : null;
-      if (previous?.source_revision === sourceRevision) {
+      if (previous?.source_revision === sourceRevision && previous.id !== entry.repairRoot) {
         // Another process may have completed the same revision before this worker acquired the lock.
         await configuredDb.query(`DELETE FROM storefront_catalog_snapshots WHERE tenant_id=? AND store_id=?
           AND entity_type='catalog' AND record_slot=0 AND source_revision=?`, [tenantId, storeId, sourceRevision]);
@@ -740,7 +782,7 @@ async function processCatalogBuild([key, entry]) {
         return;
       }
       const [jobs] = await configuredDb.query(
-        `SELECT id,status,build_started_at FROM storefront_catalog_snapshots WHERE tenant_id=? AND store_id=?
+        `SELECT id,status,build_started_at,last_error FROM storefront_catalog_snapshots WHERE tenant_id=? AND store_id=?
          AND entity_type='catalog' AND entity_id=0 AND schema_version=? AND record_slot=0 LIMIT 1`,
         [tenantId, storeId, CATALOG_SCHEMA_VERSION]
       );
@@ -752,14 +794,35 @@ async function processCatalogBuild([key, entry]) {
          WHERE id=? AND status IN ('dirty','error','superseded','building')`, [sourceRevision, token, jobId]
       );
       if (!claimed.affectedRows) throw catalogError('CATALOG_PREPARATION_JOB_CHANGED', 409);
-      const previousRecords = previous ? await readCatalogContents({ tenantId, storeId, skipProducts: true }, previous) : new Map();
+      // Check version keys only. A missing published row cannot be reused from memory.
+      const missingProducts = new Set();
+      const repairStructure = Boolean(previous && (previous.id === entry.repairRoot || entry.repairReferences
+        || jobs[0].last_error === 'CATALOG_REFERENCES_INCOMPLETE'));
+      let reusableRefs = previous?.refs;
+      if (repairStructure) {
+        entry.repairReferences = true;
+        reusableRefs = {};
+        const missing = await missingCatalogReferences(tenantId, storeId, previous);
+        for (const key of missing) {
+          if (key.startsWith('product:')) missingProducts.add(Number(key.slice(8)));
+          console.warn('Catalog reference requires repair:', tenantId, storeId, key);
+        }
+        for (const [kind, group] of Object.entries(previous.refs)) {
+          for (const [id, version] of Object.entries(group)) {
+            if (kind !== 'product' && !missing.has(`${kind}:${id}`)) {
+              (reusableRefs[kind] ||= {})[id] = version;
+            }
+          }
+        }
+      }
+      const previousRecords = await readCatalogContents({ tenantId, storeId, skipProducts: true }, { refs: reusableRefs });
       const checkpointRevision = await catalogSync.getManifest({ db: configuredDb, tenantId, storeId });
-      const prepared = await configuredCatalogBuilder(tenantId, storeId, { previous, previousRecords });
+      const prepared = await configuredCatalogBuilder(tenantId, storeId, { previous, previousRecords, missingProducts, repairStructure });
       const stored = prepareCatalogEntities({
         sourceRevision, entities: prepared.entities, previous: previousRecords });
       stored.refs.product ||= {};
       for (const id of prepared.manifest.product_ids) {
-        stored.refs.product[id] ||= previous?.refs.product?.[id];
+        if (!missingProducts.has(Number(id))) stored.refs.product[id] ||= previous?.refs.product?.[id];
         if (!stored.refs.product[id]) throw catalogError('CATALOG_PRODUCTS_INCOMPLETE');
       }
       for (const id of prepared.manifest.combo_ids) {
@@ -804,7 +867,7 @@ async function processCatalogBuild([key, entry]) {
         );
         continue;
       }
-      const [ownership] = await lockConnection.query('SELECT IS_USED_LOCK(?)=CONNECTION_ID() AS owned', [lockName]);
+      const [ownership] = await lockQuery('SELECT IS_USED_LOCK(?)=CONNECTION_ID() AS owned', [lockName]);
       if (Number(ownership[0]?.owned) !== 1) throw catalogError('CATALOG_PUBLICATION_OWNERSHIP_LOST', 409);
       const conn = await configuredDb.getConnection();
       try {
@@ -904,7 +967,12 @@ async function processCatalogBuild([key, entry]) {
     } catch (revisionError) {
       console.error('Catalog preparation revision check failed:', revisionError);
     }
-    if (error.code === 'CATALOG_SAVE_IN_PROGRESS' || error.code === 'CATALOG_CHANGED_DURING_PUBLICATION') {
+    const repairReferences = error.code === 'CATALOG_REFERENCES_INCOMPLETE' && !entry.repairReferences && jobId && token;
+    if (repairReferences) {
+      entry.repairReferences = true;
+      console.warn('Catalog references incomplete, checking stored versions:', tenantId, storeId, error);
+    }
+    if (repairReferences || error.code === 'CATALOG_SAVE_IN_PROGRESS' || error.code === 'CATALOG_CHANGED_DURING_PUBLICATION') {
       try {
         if (jobId && token) await configuredDb.query(
           "UPDATE storefront_catalog_snapshots SET status='dirty',last_error=NULL WHERE id=? AND build_token=? AND status='building'",
@@ -932,11 +1000,9 @@ async function processCatalogBuild([key, entry]) {
     entry.reject(error);
     console.error('Storefront catalog preparation failed:', tenantId, storeId, error);
   } finally {
-    if (lockConnection) {
-      try { if (ownsLock) await lockConnection.query('SELECT RELEASE_LOCK(?)', [lockName]); }
-      catch (error) { console.error('Catalog preparation lock release failed:', error); }
-      finally { await lockConnection.end().catch(error => console.error('Catalog lock connection close failed:', error)); }
-    }
+    clearInterval(lockHeartbeat);
+    // The connection belongs exclusively to this build. Closing it releases GET_LOCK.
+    if (lockConnection) lockConnection.destroy();
     if (!deferred && pendingCatalogBuilds.get(key) === entry) pendingCatalogBuilds.delete(key);
   }
 }

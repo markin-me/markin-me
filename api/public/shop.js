@@ -18081,7 +18081,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     return result;
   }
 
-  async function buildPreparedStorefrontCatalog(tenantId, storeId, { previous: previousCatalog, previousRecords }) {
+  async function buildPreparedStorefrontCatalog(tenantId, storeId, { previous: previousCatalog, previousRecords, missingProducts, repairStructure }) {
     const previous = new Map([...previousRecords.values()].map(row => [`${row.type}:${row.entityId}`, row]));
     const checkpoint = previousCatalog?.payload.checkpoint_revision;
     const [[checkpointRows = []], [changes = []], [dirtyRows = []]] = checkpoint ? await Promise.all([
@@ -18097,7 +18097,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     const changedIds = new Set(changes.filter(change => change.entity_type === 'product').map(change => Number(change.entity_id)));
     const dependencyChanges = new Set(changes.filter(change => change.entity_type === 'product' && change.operation !== 'metadata').map(change => Number(change.entity_id)));
     const dirtyIds = new Set(dirtyRows.map(row => Number(row.product_id)));
-    const productEdit = !validateAll && changedIds.size > 0 && changes.every(change =>
+    const productEdit = !repairStructure && !validateAll && changedIds.size > 0 && changes.every(change =>
       ['product','checkout_settings','promotion'].includes(change.entity_type));
     const categories = productEdit ? previousCatalog.payload.categories : await buildPublicCategoryTree(tenantId);
     const flatCategories = categories.flatMap(category => [category, ...(category.children || [])]);
@@ -18112,17 +18112,30 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     const productInputs = {};
     const loadIds = ids.filter(id => {
       const old = previousCatalog?.payload.product_inputs?.[id];
-      if (validateAll || !old || dirtyIds.has(id) || changedIds.has(id)
+      if (validateAll || !old || missingProducts.has(id) || dirtyIds.has(id) || changedIds.has(id)
           || old.product_ids.some(dependency => dependencyChanges.has(Number(dependency)))) return true;
       productInputs[id] = old;
       return false;
     });
     const passports = await productPassportSnapshots.readPassports({ db, tenantId, storeId, productIds: loadIds, includeRevision: true });
+    // Equal content alone does not guarantee the version referenced by the root still exists.
+    const reusedIds = loadIds.filter(id => !missingProducts.has(id) && passports[id]
+      && previousCatalog?.payload.product_inputs?.[id]?.storefront_revision === passports[id].storefront_revision);
+    if (reusedIds.length) {
+      const [rows] = await db.query(`SELECT entity_id,snapshot_version FROM storefront_catalog_snapshots
+        WHERE tenant_id=? AND store_id=? AND entity_type='product' AND record_slot=1 AND status='ready'
+          AND entity_id IN (?) AND JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.storefront_revision')) IS NOT NULL`,
+        [tenantId, storeId, reusedIds]);
+      const versions = new Map(rows.map(row => [Number(row.entity_id), row.snapshot_version]));
+      for (const id of reusedIds) {
+        if (!versions.get(id) || versions.get(id) !== previousCatalog.refs.product?.[id]) missingProducts.add(id);
+      }
+    }
     const entities = loadIds.map(id => {
       const passport = passports[id];
       if (!passport) throw new Error('CATALOG_PRODUCTS_INCOMPLETE');
       const old = previousCatalog?.payload.product_inputs?.[id];
-      if (old && old.storefront_revision === passport.storefront_revision) {
+      if (old && !missingProducts.has(id) && old.storefront_revision === passport.storefront_revision) {
         productInputs[id] = old;
         return null;
       }

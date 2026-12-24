@@ -715,7 +715,7 @@
     return true;
   }
 
-  function patchProductOptimistic(productId, fields) {
+  function patchProductOptimistic(productId, fields, options = {}) {
     const id = normalizeId(productId);
     if (!id || !productsById.has(id)) return null;
     const version = (mutationVersions.get(id) || 0) + 1;
@@ -744,7 +744,7 @@
       previous,
       foregroundToken: beginForegroundWork(),
     };
-    patchProductRuntime(id, fields);
+    patchProductRuntime(id, fields, options);
     return token;
   }
 
@@ -963,9 +963,10 @@
     merged.orderReady = existingLevel === "order-ready" || existingLevel === "editor-ready";
     merged.editorReady = existingLevel === "editor-ready";
     productsById.set(incoming.id, merged);
+    if (incoming.categoryMembershipReplaces) updateProductCategoryIndex(incoming.id, existing.categoryIds, merged.categoryIds);
     dirtyProducts.add(incoming.id);
     schedulePersist();
-    notify("products", [incoming.id]);
+    if (options.notify !== false) notify("products", [incoming.id]);
     return merged;
   }
 
@@ -1750,7 +1751,7 @@
               }
               if (changedIds.length) notify("products", changedIds);
             } else {
-              upsertPassports(protectedPayload);
+              upsertPassports(protectedPayload, { notify: options.notify });
             }
             if (options.awaitPersistence === true) await flushPersistence();
           } else {

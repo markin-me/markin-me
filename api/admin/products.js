@@ -179,15 +179,22 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       await conn.beginTransaction();
       const catalog = await productPassportSnapshots.readPublishedCatalog({ db: conn, tenantId, storeId, required: false });
       const snapshotIds = ids.map(id => catalog?.refs.product?.[id]).filter(Boolean);
-      const [records] = snapshotIds.length ? await conn.query(`SELECT entity_id,
+      const [records] = snapshotIds.length ? await conn.query(`SELECT entity_id,snapshot_version,
         JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.storefront_revision')) AS storefront_revision
         FROM storefront_catalog_snapshots WHERE tenant_id=? AND store_id=? AND entity_type='product' AND status='ready' AND snapshot_version IN (?)`,
         [tenantId, storeId, snapshotIds]) : [[]];
-      if (records.length !== snapshotIds.length) throw new Error('CATALOG_REFERENCES_INCOMPLETE');
-      if (records.some(row => typeof row.storefront_revision !== 'string')) throw new Error('PRODUCT_PASSPORT_REVISION_MISSING');
-      const readyRevisions = Object.fromEntries(records.map(row => [Number(row.entity_id), row.storefront_revision]));
+      const byId = new Map(records.map(row => [Number(row.entity_id), row]));
+      const readyRevisions = {}, errors = {};
+      for (const id of ids) {
+        const version = catalog?.refs.product?.[id];
+        if (!version) continue;
+        const row = byId.get(id);
+        if (row?.snapshot_version !== version) errors[id] = 'CATALOG_REFERENCES_INCOMPLETE';
+        else if (!row.storefront_revision) errors[id] = 'PRODUCT_PASSPORT_REVISION_MISSING';
+        else readyRevisions[id] = row.storefront_revision;
+      }
       await conn.commit();
-      return { catalog, readyRevisions };
+      return { catalog, readyRevisions, errors };
     } catch (error) {
       await conn.rollback();
       throw error;
@@ -233,11 +240,19 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       db, tenantId, storeId, productIds: selectedIds,
       buildMissing: buildMissing && waitForCatalog, includeRevision: true,
     });
-    const { readyRevisions } = await readPublishedProductRevisions(tenantId, storeId, selectedIds);
+    const { catalog, readyRevisions, errors } = await readPublishedProductRevisions(tenantId, storeId, selectedIds);
+    if (buildMissing && !waitForCatalog && catalog?.source_revision === publicationRevision) {
+      const missing = selectedIds.filter(id => !readyRevisions[id]);
+      if (missing.length) {
+        await productPassportSnapshots.markProductsDirty({ db, tenantId, storeId, productIds: missing,
+          catalogChangeScope: 'store', queueBuild: false });
+        publicationRevision = (await productPassportSnapshots.queueCatalogBuild({ tenantId, storeId })).source_revision;
+      }
+    }
     const confirmed = Object.fromEntries(selectedIds.filter(id => passports[id]
       && passports[id].storefront_revision === readyRevisions[id]).map(id => [id, passports[id]]));
     return { schema_version: productPassportSnapshots.schemaVersion, tenant_id: tenantId, store_id: storeId,
-      product_ids: selectedIds, affected_product_ids: ids, ready_ids: Object.keys(confirmed).map(Number),
+      product_ids: selectedIds, affected_product_ids: ids, ready_ids: Object.keys(confirmed).map(Number), errors,
       ...(buildMissing && !waitForCatalog ? { publication_queued: true } : {}),
       ...(publicationRevision != null ? { publication_revision: String(publicationRevision) } : {}),
       ready_revisions: Object.fromEntries(Object.entries(confirmed).map(([id, passport]) => [id, passport.storefront_revision])) };
@@ -561,6 +576,16 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
         if (payload?.ok === true && req.__catalogBulkChanges
             && (req.__catalogBulkChanges.structuralIds.length || req.__catalogBulkChanges.metadataIds.length)) {
           payload.affected_product_ids = affectedIds;
+          // A category edit already committed a revision per store. The catalog-sync
+          // subscribers above enqueue those revisions without blocking this response.
+          const categoryChange = req.body?.expected_updated_at != null && req.body?.items?.length === 1
+            && Array.isArray(req.body.items[0].category_ids)
+            && req.__catalogPendingChanges.find(change => change.entity_type === 'product' && Number(change.store_id) === Number(storeId));
+          if (categoryChange) {
+            payload.publication_revision = String(categoryChange.revision);
+            productPassportSnapshots.activatePreparedProductsDirty({ tenantId, storeId, productIds: affectedIds });
+            return originalJson(payload);
+          }
           try {
             const [stores] = await db.query('SELECT id FROM ten_stores WHERE tenant_id=?', [tenantId]);
             const publication = await productPassportSnapshots.queueCatalogBuild({ tenantId, storeId });
@@ -574,7 +599,9 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
         try {
           if (payload?.ok === true && ['POST', 'PUT'].includes(req.method) && savedProductId > 0
               && !deferPreparation) {
-            payload.storefront_passports = await prepareStorefrontProductPassports(tenantId, storeId, [savedProductId], { waitForCatalog: false });
+            payload.storefront_passports = await prepareStorefrontProductPassports(tenantId, storeId, [savedProductId], {
+              waitForCatalog: false, saveKey: req.body?.return_editor_passport === true ? catalogSaveKey(req) : null,
+            });
             if (req.body?.return_editor_passport === true) {
               const editor = await buildEditorProductPassports(tenantId, storeId, [savedProductId], payload.storefront_passports);
               payload.editor_passport = editor.data[savedProductId];
@@ -1882,16 +1909,23 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
         const [products] = await db.query('SELECT id FROM prod_products WHERE tenant_id=? AND is_active=1 AND site_visibility=1 ORDER BY id', [tenantId]);
         ids = products.map(product => Number(product.id));
       } else if (ids.length > 100) return res.status(400).json({ ok: false, error: 'TOO_MANY' });
-      const { catalog, readyRevisions } = await readPublishedProductRevisions(tenantId, storeId, ids);
+      const { catalog, readyRevisions, errors } = await readPublishedProductRevisions(tenantId, storeId, ids);
       let publication;
       if (req.body.publication === true) {
+        const missingIds = ids.filter(id => !readyRevisions[id] && !errors[id]);
+        if (missingIds.length) {
+          const [visible] = await db.query(
+            'SELECT id FROM prod_products WHERE tenant_id=? AND id IN (?) AND is_active=1 AND site_visibility=1',
+            [tenantId, missingIds]);
+          for (const row of visible) errors[row.id] = 'PRODUCT_PASSPORT_NOT_PUBLISHED';
+        }
         const [[job]] = await db.query(`SELECT source_revision,status,last_error FROM storefront_catalog_snapshots
           WHERE tenant_id=? AND store_id=? AND entity_type='catalog' AND entity_id=0 AND record_slot IS NOT NULL ORDER BY record_slot LIMIT 1`, [tenantId, storeId]);
         publication = { published_revision: catalog?.source_revision || '0',
           revision: String(job?.source_revision || '0'), status: job?.status || 'missing', error: job?.last_error || null };
       }
       res.set('Cache-Control', 'no-store');
-      return res.json({ ok: true, product_ids: ids, ready_ids: Object.keys(readyRevisions).map(Number), ready_revisions: readyRevisions,
+      return res.json({ ok: true, product_ids: ids, ready_ids: Object.keys(readyRevisions).map(Number), ready_revisions: readyRevisions, errors,
         catalog_revision: catalog?.source_revision || '0',
         schema_version: productPassportSnapshots.schemaVersion, tenant_id: tenantId, store_id: storeId, ...(publication ? { publication } : {}) });
     } catch (error) {
@@ -3002,13 +3036,16 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       const allCategoryId = await helpers.getAllCategoryId(db, tenantId);
       const q = helpers.strOrNull(req.query.q);
       const hasSearch = Boolean(q);
-      const searchSql = hasSearch ? ' AND (p.name LIKE ? OR p.sku LIKE ?)' : '';
-      const searchParams = hasSearch ? [`%${q}%`, `%${q}%`] : [];
+      const listMode = helpers.toBool(req.query.list, false);
+      // The admin list also filters saved rows locally by literal name/SKU substring.
+      const searchSql = !hasSearch ? '' : listMode
+        ? ' AND (LOCATE(CAST(? AS BINARY), CAST(LOWER(p.name) AS BINARY)) OR LOCATE(CAST(? AS BINARY), CAST(LOWER(p.sku) AS BINARY)))'
+        : ' AND (p.name LIKE ? OR p.sku LIKE ?)';
+      const searchParams = !hasSearch ? [] : listMode ? [q.toLowerCase(), q.toLowerCase()] : [`%${q}%`, `%${q}%`];
 
       const categoryId = Number(req.query.category_id || allCategoryId);
       if (!Number.isFinite(categoryId)) return res.status(400).json({ ok: false, error: 'BAD_CATEGORY_ID' });
       const paginationRequested = req.query.limit !== undefined || req.query.offset !== undefined;
-      const listMode = helpers.toBool(req.query.list, false);
       const listSelectFields = `
         p.id, p.tenant_id, p.name, p.sku, p.description_short, p.description,
         p.price, p.old_price, p.promo_enabled, p.promo_title, p.promo_discount_percent, p.cost_price,
@@ -3109,7 +3146,8 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       const matchedCategoryIds = [categoryId, ...(Array.isArray(childRows) ? childRows : []).map((row) => Number(row.id || 0)).filter((id) => Number.isFinite(id) && id > 0)];
       if (matchedCategoryIds.length > 1) {
         const baseSql =
-          `SELECT ${productSelectFields}, MIN(pc.sort_order) AS link_sort_order, MAX(s.qty) AS stock_qty
+          `SELECT ${productSelectFields}, COALESCE(MAX(CASE WHEN pc.category_id=? THEN pc.sort_order END),
+             MIN(CASE WHEN pc.sort_parent_id=? THEN pc.parent_sort_order END), MIN(pc.sort_order)) AS link_sort_order, MAX(s.qty) AS stock_qty
            FROM prod_product_categories pc
            JOIN prod_products p
              ON p.tenant_id = pc.tenant_id AND p.id = pc.product_id
@@ -3117,8 +3155,8 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
              ON s.tenant_id = p.tenant_id AND s.store_id = ? AND s.product_id = p.id
            WHERE pc.tenant_id=? AND pc.category_id IN (?)${searchSql}
            GROUP BY p.id
-           ORDER BY COALESCE(MIN(pc.sort_order), 999999) ASC, p.id ASC`;
-        const baseParams = [storeId, tenantId, matchedCategoryIds, ...searchParams];
+           ORDER BY link_sort_order ASC, p.id ASC`;
+        const baseParams = [categoryId, categoryId, storeId, tenantId, matchedCategoryIds, ...searchParams];
         const [rows] = paginationRequested
           ? await db.query(`${baseSql} LIMIT ? OFFSET ?`, [...baseParams, limit, offset])
           : await db.query(baseSql, baseParams);
@@ -3679,8 +3717,13 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       conn = await db.getConnection();
       await conn.beginTransaction();
       const ids = items.map(item => item.id).sort((a,b)=>a-b);
-      const [rows] = await conn.query(`SELECT id,is_active,site_visibility,fulfillment_mode,production_zone_id,sale_mode,preorder_settings_json FROM prod_products WHERE tenant_id=? AND id IN (${ids.map(()=>'?').join(',')}) ORDER BY id FOR UPDATE`,[tenantId,...ids]);
+      const [rows] = await conn.query(`SELECT id,updated_at,is_active,site_visibility,fulfillment_mode,production_zone_id,sale_mode,preorder_settings_json FROM prod_products WHERE tenant_id=? AND id IN (${ids.map(()=>'?').join(',')}) ORDER BY id FOR UPDATE`,[tenantId,...ids]);
       if (rows.length !== ids.length) invalid('Один из выбранных товаров больше недоступен.');
+      if (req.body.expected_updated_at != null && (rows.length !== 1
+        || new Date(req.body.expected_updated_at).getTime() !== new Date(rows[0].updated_at).getTime())) {
+        await conn.rollback();
+        return res.status(409).json({ ok: false, error: 'PRODUCT_CHANGED_DURING_EDIT' });
+      }
       const current = new Map(rows.map(row=>[Number(row.id),row]));
       const fieldUpdates = new Map();
       const zoneIds = [...new Set(items.map(item => item.production_zone_id).filter(id => Number.isSafeInteger(id) && id > 0))];
@@ -4063,6 +4106,10 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
     if (!Number.isFinite(categoryId)) return res.status(400).json({ ok: false, error: 'BAD_CATEGORY_ID' });
     const norm = ids.map(x => Number(x)).filter(x => Number.isFinite(x));
     if (!norm.length) return res.status(400).json({ ok: false, error: 'EMPTY' });
+    const selected = new Set(norm);
+    const expected = req.body.expectedProductIds;
+    if (selected.size !== ids.length || norm.some(id => !Number.isSafeInteger(id) || id <= 0)
+      || (expected != null && !Array.isArray(expected))) return res.status(400).json({ ok: false, error: 'BAD_PRODUCT_ORDER' });
 
     const conn = await db.getConnection();
     const maxAttempts = 3;
@@ -4070,18 +4117,54 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
         try {
           await conn.beginTransaction();
-          let sort = 0;
-          for (const productId of norm) {
-            await conn.query(
-              `INSERT INTO prod_product_categories (tenant_id, product_id, category_id, sort_order)
-               VALUES (?,?,?,?)
-               ON DUPLICATE KEY UPDATE sort_order=VALUES(sort_order)`,
-              [tenantId, productId, categoryId, sort]
-            );
-            sort += 10;
+          const [categories] = await conn.query(
+            'SELECT id,code FROM prod_categories WHERE tenant_id=? AND (id=? OR parent_id=?) FOR UPDATE',
+            [tenantId, categoryId, categoryId]);
+          const category = categories.find(row => Number(row.id) === categoryId);
+          const isAll = category?.code === 'all';
+          const categoryIds = isAll ? [categoryId] : categories.map(row => Number(row.id));
+          const [links] = category ? await conn.query(
+            `SELECT id,product_id,category_id,sort_order,sort_parent_id,parent_sort_order FROM prod_product_categories
+             WHERE tenant_id=? AND category_id IN (?) FOR UPDATE`, [tenantId, categoryIds]) : [[]];
+          const rows = new Map();
+          for (const link of links) {
+            const id = Number(link.product_id);
+            if (!rows.has(id)) rows.set(id, { id, links: [], minimum: Infinity });
+            const row = rows.get(id);
+            row.links.push(link);
+            row.minimum = Math.min(row.minimum, Number(link.sort_order));
+            if (Number(link.category_id) === categoryId) row.direct = link;
+            else if (Number(link.sort_parent_id) === categoryId && link.parent_sort_order != null) {
+              row.inherited = Math.min(row.inherited ?? Infinity, Number(link.parent_sort_order));
+            }
+          }
+          const position = row => Number(row.direct?.sort_order ?? row.inherited ?? row.minimum);
+          const order = [...rows.values()].sort((a, b) => position(a) - position(b)
+            || (isAll || categoryIds.length > 1 ? a.id - b.id : Number(a.direct.id) - Number(b.direct.id)));
+          const current = order.filter(row => selected.has(row.id));
+          if (current.length !== norm.length || (expected && (expected.length !== current.length
+            || current.some((row, index) => row.id !== Number(expected[index]))))) {
+            await conn.rollback();
+            return res.status(409).json({ ok: false, error: 'PRODUCT_ORDER_CHANGED' });
+          }
+          let index = 0;
+          const orderedProductIds = order.map(row => selected.has(row.id) ? norm[index++] : row.id);
+          for (const [slot, id] of orderedProductIds.entries()) {
+            const sort = slot * 10;
+            const row = rows.get(id);
+            if (row.direct) {
+              if (Number(row.direct.sort_order) !== sort) await conn.query(
+                'UPDATE prod_product_categories SET sort_order=? WHERE tenant_id=? AND id=?',
+                [sort, tenantId, row.direct.id]);
+            } else {
+              const changes = row.links.filter(link => Number(link.sort_parent_id) !== categoryId || link.parent_sort_order !== sort);
+              if (changes.length) await conn.query(
+                'UPDATE prod_product_categories SET sort_parent_id=?,parent_sort_order=? WHERE tenant_id=? AND id IN (?)',
+                [categoryId, sort, tenantId, changes.map(link => link.id)]);
+            }
           }
           await conn.commit();
-          return res.json({ ok: true });
+          return res.json({ ok: true, orderedProductIds });
         } catch (e) {
           try { await conn.rollback(); } catch (_) {}
           const isDeadlock = e && (e.code === 'ER_LOCK_DEADLOCK' || e.errno === 1213 || e.sqlState === '40001');
