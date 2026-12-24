@@ -7362,7 +7362,7 @@
         if (payload.type==='subscription.versions' && socket===subscriptionSocket) syncSubscriptionVersions(payload.versions);
         if(['subscription.progress.changed','subscription.versions','customer.ready','order.updated'].includes(payload.type)){
           const page=document.querySelector('.subscription-plan-detail,.purchased-details')?.purchaseSource ||
-            document.querySelector('#shopBonusProgramPage:not(.hidden) [data-subscription-view]:has(.subscription-calendar-panel)');
+            document.querySelector('#shopBonusProgramPage:not(.hidden) .subscription-calendar-panel')?.closest('[data-subscription-view]');
           if(page && (payload.type!=='order.updated'||page.purchases?.data.some(p=>p.days.some(d=>Number(d.order)===Number(payload.order_id)))))
             void refreshPurchasedPlans(page,true);
         }
@@ -21964,7 +21964,7 @@ function updateCartBadge() {
     const record=await subscriptionRequests.get(storageKey);
     if (key!=='info' && record.rounding!==priceRoundingRuntime.mode+':'+priceRoundingRuntime.precision)return subscriptionResource(key,url);
     if (requestedVersions!==subscriptionVersions && !subscriptionCurrent(key,record)) return subscriptionResource(key,url);
-    const result={...structuredClone(record.data),loadedAt:record.at};
+    const result={...clonePassportValue(record.data),loadedAt:record.at};
     if(key.startsWith('plan:')){
       result.rounding=record.rounding;
       result.expires=record.expires;
@@ -21979,7 +21979,7 @@ function updateCartBadge() {
     const calendar=subscriptionCache.get('calendar');
 
     if (calendar && !subscriptionCurrent('calendar',calendar)) {
-      const content=document.querySelector('#shopBonusProgramPage:not(.hidden) [data-subscription-view]:has(.subscription-calendar-panel)');
+      const content=document.querySelector('#shopBonusProgramPage:not(.hidden) .subscription-calendar-panel')?.closest('[data-subscription-view]');
       if (content) void loadSubscriptionCalendar(content);
     }
     const info=subscriptionCache.get('info');
@@ -23987,7 +23987,7 @@ function updateCartBadge() {
         const update=await window.setupPlanPayment(step,options,submit,quote,subscription,(result,payload)=>{
           if(!valid())return;
           onSelect(null);
-          const page=document.querySelector('#shopBonusProgramPage [data-subscription-view]:has(.subscription-calendar-panel)');
+          const page=document.querySelector('#shopBonusProgramPage .subscription-calendar-panel')?.closest('[data-subscription-view]');
           if(page){
             page.planSelections?.clear();
             page.focusSubscription=result.data.subscription_id;
@@ -24080,8 +24080,21 @@ function updateCartBadge() {
     const [open,details]=offer.children;
     open.firstElementChild.prepend(subscriptionMenuIcon().querySelector('svg,img,i'));
     open.setAttribute("aria-label",plan.title+" · обед за "+subscriptionMoney(price)+" · "+badge);
-    open.popoverTargetElement=details;
     const close=details.querySelector(".meal-offer-close");
+    if (!supportsMealPopover) {
+      details.removeAttribute("popover");
+      const expand = visible => {
+        details.hidden=!visible;
+        open.setAttribute("aria-expanded",String(visible));
+      };
+      expand(false);
+      open.onclick=()=>expand(details.hidden);
+      close.onclick=()=>{ expand(false); open.focus(); };
+      details.querySelector(".plan-enroll").onclick=()=>{ expand(false); openPlan(plan.id); };
+      cost.append(offer,details);
+      return;
+    }
+    open.popoverTargetElement=details;
     close.popoverTargetElement=details;
     close.popoverTargetAction="hide";
     function positionOffer(){
@@ -24229,7 +24242,7 @@ function updateCartBadge() {
         return;
       }
       const focus=Number(result.data.subscription_id);
-      const page=bonus?.querySelector('[data-subscription-view]:has(.subscription-calendar-panel)');
+      const page=bonus?.querySelector('.subscription-calendar-panel')?.closest('[data-subscription-view]');
       if(!page)await openSubscriptionPage({personal:true,focus});
       else {
         page.focusSubscription=focus;
@@ -24626,6 +24639,10 @@ function updateCartBadge() {
   }
 
 
+  const supportsMealPopover = typeof HTMLElement.prototype.showPopover === "function"
+    && "popoverTargetElement" in HTMLButtonElement.prototype
+    && window.CSS?.supports?.("selector(:popover-open)");
+
   async function loadSubscriptionCalendar(content) {
     const panel = content.querySelector(".subscription-calendar-panel");
     const load=content.calendarLoad=Symbol();
@@ -24673,7 +24690,7 @@ function updateCartBadge() {
         const edge=panel.getBoundingClientRect().top,bar=header.getBoundingClientRect();
         const scrolled=cover.hidden || edge<=bar.bottom;
         page.classList.toggle("subscription-scrolled",scrolled);
-        const popover=panel.querySelector(".meal-offer-details:popover-open");
+        const popover=supportsMealPopover && panel.querySelector(".meal-offer-details:popover-open");
         if(popover?.reposition){
           const anchor=popover.parentElement.getBoundingClientRect();
           if(anchor.bottom<=bar.bottom || anchor.top>=innerHeight)popover.hidePopover();

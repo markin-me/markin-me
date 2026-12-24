@@ -32503,6 +32503,11 @@ body.page-shop .meal-plans.shop-products-grid .sp-card .sp-bottom{align-items:ce
 .meal-offer-open s{font-weight:500;opacity:.7}
 .meal-regular b,.meal-offer-open b{font-size:clamp(17px,5.2cqw,25px);font-weight:850;line-height:1.12;white-space:nowrap}
 .meal-offer-details{border-radius:22px;padding:16px;font-size:14px;text-align:left;overscroll-behavior:contain}
+.meal-cost>.meal-offer-details:not([popover]){
+  position:relative;grid-column:1/-1;width:100%;max-height:none;
+  border-radius:22px;text-align:left;font-size:14px;
+}
+.meal-cost>.meal-offer-details:not([popover]):not([hidden]){display:flex;flex-direction:column;gap:8px}
 .meal-offer-details:popover-open{
   display:flex;flex-direction:column;justify-content:flex-start;gap:8px;
   height:max-content;min-height:0;max-height:var(--offer-room);
