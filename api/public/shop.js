@@ -18152,7 +18152,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       for (const category of flatCategories) if (String(category.code).toLowerCase() === 'all') affectedCategories.add(Number(category.id));
     }
     const blockParams = productEdit ? [tenantId, [...affectedBlocks]] : [tenantId];
-    const [[blockRows], [relations]] = productEdit && !affectedBlocks.size ? [[], []] : await Promise.all([
+    const [[blockRows], [relations]] = productEdit && !affectedBlocks.size ? [[[]], [[]]] : await Promise.all([
       db.query(`SELECT b.* FROM prod_combo_blocks b WHERE b.tenant_id=? ${productEdit ? 'AND b.id IN (?)' : ''} AND EXISTS (
         SELECT 1 FROM prod_combo_set_blocks sb JOIN prod_combos c ON c.tenant_id=sb.tenant_id AND c.id=sb.combo_id
         WHERE sb.tenant_id=b.tenant_id AND sb.block_id=b.id AND c.is_active=1) ORDER BY b.sort_order,b.id`, blockParams),
@@ -18199,7 +18199,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     const affectedCombos = productEdit ? previousCatalog.payload.combo_ids.filter(id =>
       previousCatalog.payload.combo_inputs[id].some(block => affectedBlocks.has(block))) : [];
     const comboParams = productEdit ? [tenantId, affectedCombos] : [tenantId];
-    const [[combos], [blockLinks]] = productEdit && !affectedCombos.length ? [[], []] : await Promise.all([
+    const [[combos], [blockLinks]] = productEdit && !affectedCombos.length ? [[[]], [[]]] : await Promise.all([
       db.query(`SELECT * FROM prod_combos WHERE tenant_id=? AND is_active=1
         ${productEdit ? 'AND id IN (?)' : ''} ORDER BY sort_order,id`, comboParams),
       db.query(`SELECT id,combo_id,block_id,sort_order FROM prod_combo_set_blocks WHERE tenant_id=?
