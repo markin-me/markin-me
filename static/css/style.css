@@ -33895,6 +33895,7 @@ body:is(.page-new-order,.new-order-editor-active) .page-col-left > .panel:not(#c
 .app-modal.cash-payment-app-modal .app-modal-body::-webkit-scrollbar{display:none}
 
 .app-modal.cash-payment-app-modal .app-modal-header{
+  flex:none;
   min-height:64px !important;
   padding:12px 16px 4px !important;
 }
@@ -33914,6 +33915,9 @@ body:is(.page-new-order,.new-order-editor-active) .page-col-left > .panel:not(#c
 }
 
 .app-modal.cash-payment-app-modal .app-modal-body{
+  flex:1 1 0;
+  overflow-x:hidden;
+  overscroll-behavior-y:contain;
   padding:0 16px 16px !important;
 }
 
@@ -33922,8 +33926,10 @@ body:is(.page-new-order,.new-order-editor-active) .page-col-left > .panel:not(#c
 }
 
 .app-modal.cash-payment-app-modal .app-modal-footer{
+  flex:none;
   padding:12px 16px 16px !important;
-  border-top:0 !important;
+  border-top:1px solid var(--color-border) !important;
+  background:var(--color-surface);
   display:grid !important;
   grid-template-columns:minmax(0,1fr) minmax(0,1.45fr) !important;
   gap:12px !important;
@@ -35931,10 +35937,17 @@ body.page-clients #appModal.shared-product-presentation[data-mobile-page="1"]{in
     display:none !important;
   }
 
+  body.admin-payment-page-open .page-col:has(> #appModal.cash-payment-app-modal){
+    height:100%;
+    min-height:0;
+    overflow:hidden !important;
+  }
+
   body.admin-payment-page-open #appModal.cash-payment-app-modal{
     position:relative !important;
     inset:auto !important;
-    flex:1 1 auto;
+    flex:1 1 0;
+    min-height:0;
     width:100% !important;
     max-width:none !important;
     height:100% !important;
@@ -35953,7 +35966,7 @@ body.page-clients #appModal.shared-product-presentation[data-mobile-page="1"]{in
   }
 
   body.admin-payment-page-open #appModal.cash-payment-app-modal .app-modal-body{
-    flex:1 1 auto;
+    flex:1 1 0;
     min-height:0;
     padding:12px 16px !important;
     overflow-x:hidden !important;
