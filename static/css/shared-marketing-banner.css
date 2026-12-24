@@ -436,6 +436,10 @@
 .marketing-banner-story-back{position:absolute;top:26px;left:16px;display:grid;place-items:center;width:42px;height:42px;padding:0;border:1px solid #ffffff77;border-radius:50%;background:#ffffffb3;backdrop-filter:blur(10px);color:#1f2937;cursor:pointer;z-index:5}
 .marketing-banner-story-copy{pointer-events:none}.marketing-banner-story-copy button,.marketing-banner-story-description{pointer-events:auto}
 .marketing-banner-story-progress{pointer-events:none}
+.marketing-story-sound,.marketing-story-retry{position:absolute;z-index:4;border:0;border-radius:20px;background:#111a;color:#fff;padding:9px 12px;cursor:pointer}
+.marketing-story-sound{right:14px;top:66px}
+.marketing-story-retry{top:50%;left:50%;transform:translate(-50%,-50%)}
+.marketing-story-sound[hidden],.marketing-story-retry[hidden]{display:none}
 .marketing-banner-empty{position:absolute;inset:40% 16px auto;text-align:center}
 .marketing-banner-story-progress .is-current{overflow:hidden}.marketing-banner-story-progress i{display:block;width:100%;height:100%;background:#fff;transform-origin:left}
 .marketing-banner-story-session{position:absolute;inset:0;height:auto;margin:0;padding:0;z-index:1000}

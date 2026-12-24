@@ -4,6 +4,45 @@ const banners = require('../../services/marketing-banners');
 
 module.exports = function makeAdminBannersRouter({ db, helpers, can, ordersEvents }) {
   const router = express.Router();
+  const fs = require('node:fs/promises');
+  const path = require('node:path');
+  const run = require('node:util').promisify(require('node:child_process').execFile);
+  const receive = require('multer')({
+    dest:require('node:os').tmpdir(),limits:{fileSize:200*1024*1024,files:1,fields:0}
+  }).single('video');
+  router.put('/story-video',(req,res)=>{
+    receive(req,res,async error=>{
+      if(error || !req.file)return res.status(400).json({ok:false,error:error?.code || 'VIDEO_REQUIRED'});
+      const input=req.file.path;
+      const base='/uploads/stories/'+Number(helpers.getTenantId(req))+'/'+require('node:crypto').randomUUID();
+      const output=path.join(__dirname,'../..',base);
+      const opts={windowsHide:true,timeout:300000};
+      try{
+        const binaries=require('ffmpeg-ffprobe-static');
+        const format=/\.webm$/i.test(req.file.originalname) || req.file.mimetype==='video/webm'?'matroska':'mov';
+        const {stdout}=await run(process.env.FFPROBE_PATH || binaries.ffprobePath,[
+          '-v','error','-protocol_whitelist','file','-f',format,
+          '-select_streams','v:0','-show_entries','stream=width,height:format=duration','-of','json',input
+        ],opts);
+        const info=JSON.parse(stdout),duration=Number(info.format?.duration);
+        if(!info.streams?.[0]?.width || !(duration>0 && Number.isFinite(duration)))throw new Error('INVALID_VIDEO');
+        await fs.mkdir(path.dirname(output),{recursive:true});
+        const args=['-nostdin','-v','error','-protocol_whitelist','file','-f',format,'-i',input];
+        for(const width of [480,720]){
+          args.push('-map','0:v:0','-map','0:a:0?','-vf','scale='+width+':'+(width===480?854:1280)+':force_original_aspect_ratio=decrease:force_divisible_by=2',
+            '-c:v','libx264','-threads','2','-preset','veryfast','-crf',width===480?'26':'23','-pix_fmt','yuv420p',
+            '-c:a','aac','-b:a','96k','-movflags','+faststart',output+'-'+width+'.mp4');
+        }
+        args.push('-map','0:v:0','-frames:v','1','-vf','scale=360:640:force_original_aspect_ratio=decrease','-c:v','libwebp','-quality','70',output+'.webp');
+        await run(process.env.FFMPEG_PATH || binaries.ffmpegPath,args,opts);
+        res.json({ok:true,media:{media_type:'video',video_url:base+'-720.mp4',video_mobile_url:base+'-480.mp4',poster_url:base+'.webp',duration_seconds:duration}});
+      }catch(err){
+        console.error('STORY_VIDEO_FAILED',err);
+        await Promise.allSettled(['-480.mp4','-720.mp4','.webp'].map(ext=>fs.unlink(output+ext)));
+        res.status(err.code==='ENOENT'?503:422).json({ok:false,error:err.code==='ENOENT'?'VIDEO_PROCESSOR_UNAVAILABLE':'VIDEO_PROCESSING_FAILED'});
+      }finally{await fs.unlink(input).catch(console.error);}
+    });
+  });
   router.post('/:id/archive',async(req,res)=>{
     try{
       const grant=await can(req.user,'marketing.banners.delete');

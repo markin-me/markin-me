@@ -545,7 +545,7 @@
       stage.append(viewer);
       let index=0,timer=null,remaining=0,started=0,paused=false,disposed=false,progressAnimation=null,pullAnimation=null,closing=false;
       const progress=el('div','marketing-banner-story-progress');
-      const photo=el('img','marketing-banner-story-image');photo.alt='';
+      let photo=el('img','marketing-banner-story-image');photo.alt='';
       const overlay=el('div','marketing-banner-story-copy');
       const caption=el('div','marketing-banner-story-description');
       const actionHost=el('div');overlay.append(caption,actionHost);
@@ -560,7 +560,104 @@
         back.setAttribute('aria-label',nested?'Назад':'Закрыть');back.onclick=exit;viewer.append(back);
       }
       viewer.append(photo,progress,overlay,previous,next);
-      const visible=items.filter(item=>item?.image_url);
+      const visible=items.filter(item=>item?.image_url || item?.video_url);
+      const own=!banner.source && banner.contentType==='stories';
+      const sound=el('button','marketing-story-sound'),retry=el('button','marketing-story-retry');
+      sound.type=retry.type='button';sound.hidden=retry.hidden=true;
+      sound.setAttribute('aria-label','Звук видео');
+      viewer.append(sound,retry);
+      let video=null,muted=true,ready=false,warm=null,poster=null,frame=0;
+      const light=navigator.connection?.saveData || /2g|3g/.test(navigator.connection?.effectiveType || '') || innerWidth<500;
+      const source=item=>light && item.video_mobile_url || item.video_url;
+      sound.onclick=()=>{if(video){video.muted=muted=!muted;sound.textContent=muted?'🔇':'🔊';}};
+      function releaseMedia(){
+        warm?.abort();warm=null;
+        if(poster)poster.removeAttribute('src');
+        poster=null;
+        cancelAnimationFrame(frame);
+        if(video){
+          const old=video;video=null;
+          old.pause();old.removeAttribute('src');old.load();old.remove();
+        }
+        sound.hidden=retry.hidden=true;
+        ready=false;
+      }
+      function prepareNext(){
+        const item=visible[index+1];
+        if(!own || !item || warm || disposed || paused || !ready)return;
+        warm=new AbortController();
+        const signal=warm.signal;
+        poster=new Image();poster.fetchPriority='low';
+        if(item.video_url && navigator.serviceWorker?.controller){
+          poster.onload=()=>{
+            if(!signal.aborted)fetch(source(item),{headers:{Range:'bytes=0-262143'},signal,priority:'low'})
+              .then(response=>response.status===206?response.arrayBuffer():response.body?.cancel())
+              .catch(error=>{if(!signal.aborted)console.warn('Story preload',error);});
+          };
+        }
+        poster.src=item.poster_url || item.image_url;
+      }
+      function failed(){
+        retry.hidden=false;retry.textContent='Повторить';retry.onclick=render;
+      }
+      function playVideo(){
+        const current=video;
+        if(!current || paused || disposed)return;
+        current.play().catch(error=>{
+          if(current!==video || paused || disposed || error.name==='AbortError')return;
+          if(error.name==='NotAllowedError'){
+            retry.hidden=false;retry.textContent='▶';retry.onclick=playVideo;
+          }else failed();
+        });
+      }
+      function showMedia(slide,fill,prepared){
+        const image=prepared || new Image();
+        image.className='marketing-banner-story-image';image.alt='';image.fetchPriority='high';
+        image.onload=null;
+        photo.replaceWith(image);photo=image;
+        if(!own && !slide.video_url){
+          image.src=slide.image_url;
+          ready=true;schedule();if(!paused)progressAnimation.play();
+          return;
+        }
+        if(!slide.video_url){
+          image.onload=()=>{
+            if(disposed || image!==photo || ready)return;
+            ready=true;started=Date.now();
+            if(!paused){schedule();progressAnimation.play();prepareNext();}
+          };
+          image.onerror=()=>{if(image===photo && !disposed)failed();};
+          if(!prepared)image.src=slide.image_url;
+          else if(image.complete){if(image.naturalWidth)image.onload();else failed();}
+          return;
+        }
+        if(!prepared)image.src=slide.poster_url;
+        const current=video=el('video','marketing-banner-story-image');
+        current.playsInline=true;current.muted=muted;current.style.opacity='0';
+        sound.hidden=false;sound.textContent=muted?'🔇':'🔊';
+        image.after(current);
+        fill.style.transform='scaleX(0)';
+        const tick=()=>{
+          if(current!==video || disposed)return;
+          fill.style.transform='scaleX('+Math.min(1,current.currentTime/(current.duration || slide.duration_seconds))+')';
+          if(!current.paused)frame=requestAnimationFrame(tick);
+        };
+        if(current.requestVideoFrameCallback)current.requestVideoFrameCallback(()=>{
+          if(current===video)current.style.opacity='1';
+        });
+        current.onplaying=()=>{
+          if(current!==video || disposed)return;
+          if(paused){current.pause();return;}
+          ready=true;retry.hidden=true;
+          if(!current.requestVideoFrameCallback)current.style.opacity='1';
+          cancelAnimationFrame(frame);tick();prepareNext();
+        };
+        current.onended=()=>{if(current===video && !disposed)move(1);};
+        current.onerror=()=>{if(current===video && !disposed)failed();};
+        current.preload='none';
+        current.src=source(slide);
+        playVideo();
+      }
       const initial=visible.findIndex(slide=>String(slide.id)===String(options.initialSlideId));
       if(initial>=0)index=initial;
       if(!visible.length){viewer.append(el('p','marketing-banner-empty','Пока нет слайдов'));return stage;}
@@ -591,16 +688,19 @@
         replyMessageId ||= 'story-reply-'+Date.now()+'-'+Math.random().toString(36).slice(2);
         const slide=visible[index];
         const snapshot={title:banner.title || data.title || 'История',sourceType:banner.source?.type || 'banner',sourceId:String(banner.source?.id || banner.id || ''),slideId:String(slide.id),
-          slides:visible.map(item=>({id:String(item.id),image_url:item.image_url,description:item.description || '',show_description:item.show_description!==false,show_shadow:item.show_shadow!==false,show_button:false,duration_seconds:item.duration_seconds || 5}))};
+          slides:visible.map(item=>({id:String(item.id),image_url:item.poster_url || item.image_url,description:item.description || '',show_description:item.show_description!==false,show_shadow:item.show_shadow!==false,show_button:false,duration_seconds:item.duration_seconds || 5}))};
         try{await options.onReply({text,messageId:replyMessageId,story:snapshot});input.value='';replyMessageId=null;}
         catch(cause){console.error(cause);error.textContent='Не удалось отправить. Текст сохранён, попробуйте ещё раз.';}
         finally{replyBusy=false;input.disabled=send.disabled=false;send.innerHTML='<i class="fas fa-arrow-up" aria-hidden="true"></i>';if(!disposed)resume();}
       });
-      function dispose(){disposed=true;clearTimeout(timer);progressAnimation?.cancel();pullAnimation?.cancel();document.removeEventListener('visibilitychange',visibility);}
+      function dispose(){disposed=true;releaseMedia();clearTimeout(timer);progressAnimation?.cancel();pullAnimation?.cancel();document.removeEventListener('visibilitychange',visibility);}
       function move(delta){if(index+delta>=visible.length){exit();return;}index=Math.max(0,index+delta);render();}
-      function schedule(){clearTimeout(timer);if(!disposed&&!paused)timer=setTimeout(()=>move(1),remaining);}
+      function schedule(){clearTimeout(timer);if(!disposed&&!paused&&ready&&!video)timer=setTimeout(()=>move(1),remaining);}
       function render(){
-        const slide=visible[index];clearTimeout(timer);progressAnimation?.cancel();photo.src=slide.image_url;
+        const slide=visible[index];
+        const prepared=poster?.getAttribute('src')===(slide.poster_url || slide.image_url)?poster:null;
+        if(prepared)poster=null;
+        clearTimeout(timer);progressAnimation?.cancel();progressAnimation=null;releaseMedia();
         caption.textContent=slide.description || '';caption.hidden=slide.show_description===false;
         overlay.classList.toggle('has-shadow',slide.show_shadow!==false);
         progress.replaceChildren(...visible.map((_,i)=>{const bar=el('span');bar.classList.toggle('is-complete',i<index);bar.classList.toggle('is-current',i===index);return bar;}));
@@ -611,14 +711,15 @@
           control.addEventListener('click',()=>{if(!options.preview)options.onTrack?.(slide,'click');});
           actionHost.append(control);
         }
-        remaining=Math.max(1,Number(slide.duration_seconds)||5)*1000;started=Date.now();paused=document.hidden || replyBusy || document.activeElement===input;schedule();
+        remaining=Math.max(1,Number(slide.duration_seconds)||5)*1000;started=Date.now();paused=suspended || document.hidden || replyBusy || document.activeElement===input;
         const fill=el('i');progress.querySelector('.is-current').append(fill);
-        progressAnimation=fill.animate([{transform:'scaleX(0)'},{transform:'scaleX(1)'}],{duration:remaining,fill:'forwards'});
-        if(paused)progressAnimation.pause();
+        if(!slide.video_url)progressAnimation=fill.animate([{transform:'scaleX(0)'},{transform:'scaleX(1)'}],{duration:remaining,fill:'forwards'});
+        progressAnimation?.pause();
+        showMedia(slide,fill,prepared);
         if(!options.preview)options.onTrack?.(slide,'view');
       }
-      function pause(){if(paused||disposed)return;paused=true;remaining=Math.max(0,remaining-(Date.now()-started));clearTimeout(timer);progressAnimation?.pause();}
-      function resume(){if(suspended||document.hidden||replyBusy||closing||document.activeElement===input||!paused||disposed)return;paused=false;started=Date.now();schedule();progressAnimation?.play();}
+      function pause(){if(paused||disposed)return;paused=true;video?.pause();if(ready && !video)remaining=Math.max(0,remaining-(Date.now()-started));clearTimeout(timer);progressAnimation?.pause();}
+      function resume(){if(suspended||document.hidden||replyBusy||closing||document.activeElement===input||!paused||disposed)return;paused=false;started=Date.now();if(video)playVideo();else if(ready){schedule();progressAnimation?.play();}prepareNext();}
       root.pauseStory=pause;
       root.resumeStory=resume;
       function visibility(){if(document.hidden || !root.isConnected)pause();else resume();}

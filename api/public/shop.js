@@ -21527,6 +21527,15 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         const {banners,...metadata}=data;
         return res.json({ok:true,unchanged:true,data:{...metadata,states:banners.map(item=>({id:item.id,stats:item.stats}))}});
       }
+      // Compare only banners already filtered for this viewer and store.
+      const versions=req.headers['x-banner-versions'];
+      if(versions){
+        const known=new Set(versions.split(','));
+        data.banners=data.banners.map(({stats,...content})=>{
+          const version=require('node:crypto').createHash('sha256').update(JSON.stringify(content)).digest('hex').slice(0,24);
+          return known.has(version)?{id:content.id,version,stats,unchanged:true}:{...content,stats,version};
+        });
+      }
       res.json({ ok: true, data });
     } catch (error) {
       console.error('PUBLIC_BANNERS_READ_FAILED:', error);

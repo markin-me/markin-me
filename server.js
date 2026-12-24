@@ -131,6 +131,7 @@ function getLatestMtimeMs(targetPath) {
 const SERVICE_WORKER_VERSION = (() => {
   const versionRoots = [
     __filename,
+    path.join(__dirname, 'sw.js'),
     path.join(__dirname, 'views', 'layouts'),
     path.join(__dirname, 'views', 'pages'),
     path.join(__dirname, 'views', 'partials'),
@@ -1551,6 +1552,7 @@ const serviceWorkerPrecacheUrls = [
   app.locals.assetUrl('/static/js/orders.js')
 ];
 const serviceWorkerScript = `
+(${require('./sw.js').toString()})();
 var SW_VERSION = ${JSON.stringify(SERVICE_WORKER_VERSION)};
 var STATIC_CACHE = 'admin-static-' + SW_VERSION;
 var PAGE_CACHE = 'admin-pages-' + SW_VERSION;

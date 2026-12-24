@@ -1,3 +1,90 @@
+// Shared by the standalone worker and the worker served by Express.
+function installStoryCache(){
+  const storyCacheName='markinme-story-parts-v1';
+  const storyBlockSize=256*1024;
+  const storyPending=new Map();
+  let storyWrites=0;
+  async function storyBlock(url,start){
+    const key=url+'?block='+start;
+    if(storyPending.has(key))return storyPending.get(key);
+    const task=(async()=>{
+      let cache;
+      try{
+        cache=await caches.open(storyCacheName);
+        const hit=await cache.match(key);
+        if(hit)return {total:Number(hit.headers.get('X-Total')),bytes:new Uint8Array(await hit.arrayBuffer())};
+      }catch(error){console.warn('Story cache read',error);}
+      const end=start+storyBlockSize-1;
+      const response=await fetch(url,{headers:{Range:'bytes='+start+'-'+end},cache:'no-store'});
+      const range=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('Content-Range'));
+      if(response.status!==206 || !range || Number(range[1])!==start)throw new Error('INVALID_VIDEO_RANGE: '+response.status);
+      const total=Number(range[3]),bytes=new Uint8Array(await response.arrayBuffer());
+      if(bytes.length!==Math.min(total-start,storyBlockSize))throw new Error('INCOMPLETE_VIDEO_BLOCK');
+      if(cache){
+        try{
+          await cache.put(key,new Response(bytes,{headers:{'X-Total':String(total)}}));
+          if(storyWrites++%16===0){
+            const keys=await cache.keys();
+            for(const stale of keys.slice(0,Math.max(0,keys.length-784)))await cache.delete(stale);
+          }
+        }catch(error){console.warn('Story cache write',error);}
+      }
+      return {total,bytes};
+    })();
+    storyPending.set(key,task);
+    try{return await task;}finally{storyPending.delete(key);}
+  }
+  async function storyVideoResponse(request,range){
+    const [from,to]=range?range.slice(6).split('-'):['0',''];
+    let position=Number(from),block=position-position%storyBlockSize;
+    let part=await storyBlock(request.url,block);
+    const total=part.total,end=to?Math.min(Number(to),total-1):total-1;
+    if(position>end)return new Response(null,{status:416,headers:{'Content-Range':'bytes */'+total}});
+    const headers={'Content-Type':'video/mp4','Accept-Ranges':'bytes','Content-Length':String(end-position+1)};
+    if(range)headers['Content-Range']='bytes '+position+'-'+end+'/'+total;
+    let cancelled=false;
+    const stream=new ReadableStream({
+      async pull(controller){
+        if(!part)part=await storyBlock(request.url,block);
+        if(cancelled || request.signal.aborted){controller.close();return;}
+        const bytes=part.bytes.subarray(position-block,Math.min(end+1-block,storyBlockSize));
+        controller.enqueue(bytes);
+        position+=bytes.length;
+        if(position>end)controller.close();
+        else{block+=storyBlockSize;part=null;}
+      },
+      cancel(){cancelled=true;}
+    });
+    return new Response(stream,{status:range?206:200,headers});
+  }
+  self.addEventListener('message',event=>{
+    const data=event.data;
+    if(!event.source?.url || new URL(event.source.url).origin!==self.location.origin || !data)return;
+    if(data.type==='shop.stories.remove' && Array.isArray(data.removed)){
+      event.waitUntil((async()=>{
+        const removed=new Set(data.removed);
+        const cache=await caches.open(storyCacheName);
+        for(const key of await cache.keys())if(removed.has(new URL(key.url).pathname))await cache.delete(key);
+      })());
+      return;
+    }
+  });
+  self.addEventListener('fetch',event=>{
+    const request=event.request;
+    if(request.method!=='GET')return;
+    const requestUrl=new URL(request.url);
+    if (requestUrl.origin===self.location.origin && /^\/uploads\/stories\/\d+\/[a-f0-9-]{36}-(480|720)\.mp4$/.test(requestUrl.pathname)) {
+      const range=request.headers.get('Range');
+      if(!range || /^bytes=\d+-\d*$/i.test(range))event.respondWith(storyVideoResponse(request,range));
+      return;
+    }
+  });
+  return storyCacheName;
+}
+
+if(typeof module!=='undefined' && module.exports){
+  module.exports=installStoryCache;
+}else{
 self.addEventListener("install", function (event) {
   event.waitUntil((async function () {
     var coreCache = await caches.open(CORE_CACHE_NAME);
@@ -304,7 +391,7 @@ var HTML_CACHE_NAME = "html-" + SW_VERSION;
 var FONT_CACHE_NAME = "font-" + SW_VERSION;
 var IMAGE_CACHE_NAME = "markinme-images-v1";
 var SHOP_HTML_CACHE_NAME = "shop-shell-v1";
-var ACTIVE_CACHE_NAMES = [CORE_CACHE_NAME, HTML_CACHE_NAME, FONT_CACHE_NAME, IMAGE_CACHE_NAME, SHOP_HTML_CACHE_NAME];
+var ACTIVE_CACHE_NAMES = [installStoryCache(), CORE_CACHE_NAME, HTML_CACHE_NAME, FONT_CACHE_NAME, IMAGE_CACHE_NAME, SHOP_HTML_CACHE_NAME];
 var COURIER_SCREEN_PATH = "/dashboard/courier-screen";
 var CORE_ASSETS = [
   "/static/css/style.css",
@@ -519,4 +606,5 @@ async function warmCourierScreenHtml() {
     return null;
   }
   return null;
+}
 }

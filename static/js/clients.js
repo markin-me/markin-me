@@ -302,15 +302,15 @@
     return `${(size / (1024 * 1024)).toFixed(size < 10 * 1024 * 1024 ? 1 : 0)} MB`;
   }
 
-  async function apiUploadBannerImages(files, { rbacNode } = {}) {
+  async function apiUploadBannerImages(files, { rbacNode, storyVideo=false } = {}) {
     const token = localStorage.getItem('authToken');
     const fd = new FormData();
-    files.forEach((file) => fd.append('images', file));
+    files.forEach((file) => fd.append(storyVideo?'video':'images', file));
     const headers = { 'x-tenant-id': String(tenantId) };
     if (rbacNode) headers['x-rbac-node'] = rbacNode;
     if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch('/api/upload/product-images', {
-      method: 'POST',
+    const res = await fetch(storyVideo?'/api/admin/banners/story-video':'/api/upload/product-images', {
+      method: storyVideo?'PUT':'POST',
       headers,
       body: fd,
     });
@@ -325,6 +325,7 @@
     if (!res.ok || !data || data.ok === false) {
       throw new Error((data && data.error) || `HTTP_${res.status}`);
     }
+    if(storyVideo)return data.media;
     return { urls: data.urls || [], sizes: data.sizes || [] };
   }
 
@@ -616,7 +617,8 @@
         id:String(slide.id || index),image_url:String(slide.image_url || ''),description:String(slide.description || ''),
         button_text:String(slide.button_text || ''),button_color:normalizeBannerColor(slide.button_color,'#ff6b00'),
         button_text_color:normalizeBannerColor(slide.button_text_color,'#ffffff'),
-        duration_seconds:Math.min(60,Math.max(1,Number(slide.duration_seconds) || 5)),
+        duration_seconds:slide.video_url?Number(slide.duration_seconds):Math.min(60,Math.max(1,Number(slide.duration_seconds) || 5)),
+        ...(slide.video_url?{media_type:'video',video_url:slide.video_url,video_mobile_url:slide.video_mobile_url,poster_url:slide.poster_url}:{}),
         show_description:slide.show_description!==false,show_button:slide.show_button!==false,show_shadow:slide.show_shadow!==false,
         event_type:slide.event_type || 'none',event_url:String(slide.event_url || ''),
         action:action(slide.action?.type && slide.action.type!=='none'?slide.action:slide.event_type==='link'?{type:'link',url:slide.event_url}:null),
@@ -16092,6 +16094,7 @@
   });
 
   async function previewActiveBanner(view = {}, snapshot = null) {
+    subscriptionInfoSlidesList?.querySelector('video')?.pause();
     const banner=snapshot || getBannerDraftById(state.activeBannerId);if(!banner)return;
     const storefrontPreview=createMarketingStorefrontPreview();
       if(banner.contentType==='catalog'){
@@ -26975,6 +26978,7 @@
       subscriptionInfoSlidesWrap.classList.remove('hidden');
       subscriptionInfoSlidesFooter?.classList.add('hidden');
     }else if(subscriptionInfoSlidesWrap.parentElement===host){
+      subscriptionInfoSlidesList?.querySelector('video')?.pause();
       subscriptionSlidesHome.insertBefore(subscriptionInfoSlidesWrap,subscriptionSlidesNext);
       subscriptionInfoSlidesWrap.classList.add('hidden');
     }
@@ -26988,7 +26992,12 @@
     if(inline && (force || moved || changed))renderSubscriptionInfoSlides();
     return inline;
   }
+  function storyTime(seconds){
+    return [Math.floor(seconds/60),Math.floor(seconds%60)].map(n=>String(n).padStart(2,'0')).join(':');
+  }
   function renderSubscriptionInfoSlides() {
+    const ownStory=!!getInlineStoryBanner();
+    subscriptionInfoSlidesList?.querySelector('video')?.pause();
     const draft = getStoryEditorDraft();
     if(subscriptionStoriesBannerSwitch){subscriptionStoriesBannerSwitch.checked=draft.stories_use_as_banner;subscriptionStoriesBannerSwitch.closest('label').classList.toggle('hidden',!!getInlineStoryBanner());}
     if (!subscriptionInfoSlidesList || !subscriptionInfoSlideEditor) return;
@@ -27003,12 +27012,14 @@
       const isActive = item.id === activeSubscriptionInfoSlideId;
       const content = `${item.show_description && item.description ? `<span class="subscription-info-slide-preview-description">${escapeHtml(item.description)}</span>` : ''}${item.show_button && item.button_text ? `<span class="subscription-info-slide-preview-button" style="background-color:${escapeHtml(item.button_color)};color:${escapeHtml(item.button_text_color)}">${escapeHtml(item.button_text)}</span>` : ''}`;
       const hasContent = Boolean(content);
-      return `<div class="subscription-info-slide-item ${isActive ? 'is-active' : ''}"><button type="button" class="subscription-info-slide-row ${isActive ? 'is-active' : ''}" data-info-slide-id="${escapeHtml(item.id)}" aria-label="Выбрать слайд" style="background-image:url('${escapeHtml(item.image_url)}')"><span class="subscription-info-slide-preview-content ${item.show_shadow && hasContent ? 'has-shadow' : ''} ${expandedSubscriptionInfoSlideId === item.id ? 'is-expanded' : ''}">${content}</span></button>${isActive ? `<button type="button" class="subscription-info-slide-delete" data-info-slide-delete="${escapeHtml(item.id)}" aria-label="Удалить слайд" title="Удалить слайд"><i class="fas fa-trash"></i></button>` : ''}</div>`;
+      return `<div class="subscription-info-slide-item ${isActive ? 'is-active' : ''}"><button type="button" class="subscription-info-slide-row ${isActive ? 'is-active' : ''}" data-info-slide-id="${escapeHtml(item.id)}" aria-label="Выбрать слайд" style="background-image:url('${escapeHtml(item.poster_url || item.image_url)}')">
+        ${item.video_url?`${isActive?`<video playsinline preload="none" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" poster="${escapeHtml(item.poster_url)}" src="${escapeHtml(item.video_url)}"></video>`:''}<span style="position:absolute;top:10px;right:12px;background:#0009;color:white;padding:3px 7px;border-radius:12px">▶ ${storyTime(item.duration_seconds)}</span>`:''}
+        <span class="subscription-info-slide-preview-content ${item.show_shadow && hasContent ? 'has-shadow' : ''} ${expandedSubscriptionInfoSlideId === item.id ? 'is-expanded' : ''}">${content}</span></button>${isActive ? `<button type="button" class="subscription-info-slide-delete" data-info-slide-delete="${escapeHtml(item.id)}" aria-label="Удалить слайд" title="Удалить слайд"><i class="fas fa-trash"></i></button>` : ''}</div>`;
     }).join('');
     const slide = draft.info_slides.find((item) => item.id === activeSubscriptionInfoSlideId);
     subscriptionInfoSlideEditor.classList.remove('hidden');
     subscriptionInfoSlideEditor.innerHTML = `
-      <div class="subscription-storefront-upload-row"><span>Фото</span>${subscriptionInfoSlideImageUploading ? '<span class="subscription-info-slide-upload-spinner" role="status" aria-label="Загрузка"></span>' : '<label class="product-footer-btn product-footer-cancel" for="subscriptionInfoSlideImageInput">Загрузить</label><input class="hidden" id="subscriptionInfoSlideImageInput" type="file" accept="image/*" data-info-slide-image />'}</div>
+      <div class="subscription-storefront-upload-row"><span>${ownStory?"Фото / видео":"Фото"}</span>${subscriptionInfoSlideImageUploading ? '<span class="subscription-info-slide-upload-spinner" role="status" aria-label="Загрузка"></span>' : '<label class="product-footer-btn product-footer-cancel" for="subscriptionInfoSlideImageInput">Загрузить</label><input class="hidden" id="subscriptionInfoSlideImageInput" type="file" accept="image/*" data-info-slide-image />'}</div>
       <label class="subscription-info-slide-duration"><span>Время показа, секунд</span><input class="control" type="number" min="1" max="60" step="1" data-info-slide-duration value="${slide.duration_seconds}" /></label>
       <label class="switch"><input class="switch-input" type="checkbox" data-info-slide-show-description ${slide.show_description ? 'checked' : ''} /><span class="switch-ui"></span><span class="switch-text">Показывать описание</span></label>
       <label class="switch"><input class="switch-input" type="checkbox" data-info-slide-show-button ${slide.show_button ? 'checked' : ''} /><span class="switch-ui"></span><span class="switch-text">Показывать кнопку</span></label>
@@ -27017,6 +27028,27 @@
       <label class="subscription-inline-reward-field ${slide.show_button && slide.event_type === 'link' ? '' : 'hidden'}"><span>Ссылка</span><span class="discount-inline-value-control subscription-inline-value-control"><input class="control discount-inline-value-input" type="url" maxlength="1000" data-info-slide-event-url value="${escapeHtml(slide.event_url)}" placeholder="https://example.com" /></span></label>
       <label class="subscription-inline-reward-field ${slide.show_description ? '' : 'hidden'}"><span>Описание</span><span class="discount-inline-value-control subscription-inline-value-control subscription-description-control"><textarea class="control discount-inline-value-input" rows="1" data-info-slide-description placeholder="Описание">${escapeHtml(slide.description)}</textarea></span></label>
       <div class="subscription-storefront-three-columns ${slide.show_button ? '' : 'hidden'}"><label class="subscription-inline-reward-field"><span>Текст кнопки</span><span class="discount-inline-value-control subscription-inline-value-control"><input class="control discount-inline-value-input" data-info-slide-button-text value="${escapeHtml(slide.button_text)}" placeholder="Текст кнопки" /></span></label><label class="subscription-inline-reward-field"><span>Цвет кнопки</span><span class="subscription-storefront-color-field"><input type="color" data-info-slide-button-color value="${escapeHtml(slide.button_color)}" /><span>${escapeHtml(slide.button_color)}</span></span></label><label class="subscription-inline-reward-field"><span>Цвет текста кнопки</span><span class="subscription-storefront-color-field"><input type="color" data-info-slide-button-text-color value="${escapeHtml(slide.button_text_color)}" /><span>${escapeHtml(slide.button_text_color)}</span></span></label></div>`;
+    const picker=subscriptionInfoSlideEditor.querySelector('[data-info-slide-image]');
+    if(ownStory && picker){picker.multiple=true;picker.accept='image/*,video/mp4,video/quicktime,video/webm,.mov,.m4v';}
+    if(ownStory && slide.video_url){
+      const video=subscriptionInfoSlidesList.querySelector('video');
+      const controls=document.createElement('div');
+      controls.className='subscription-info-slide-duration';
+      controls.innerHTML='<button type="button" aria-label="Воспроизведение">▶</button><input style="flex:1;min-width:50px" type="range" min="0" step="0.1" value="0" aria-label="Позиция видео"><span></span><button type="button" aria-label="Звук">🔊</button>';
+      subscriptionInfoSlideEditor.querySelector('.subscription-info-slide-duration').replaceWith(controls);
+      const seek=controls.querySelector('input'),[play,sound]=controls.querySelectorAll('button');
+      seek.max=slide.duration_seconds;
+      play.onclick=()=>video.paused?video.play().catch(console.error):video.pause();
+      sound.onclick=()=>{video.muted=!video.muted;sound.textContent=video.muted?'🔇':'🔊';};
+      seek.oninput=()=>{video.currentTime=Number(seek.value);};
+      video.onplay=()=>{play.textContent='Ⅱ';};
+      video.onpause=()=>{play.textContent='▶';};
+      video.ontimeupdate=()=>{
+        seek.value=video.currentTime;
+        controls.querySelector('span').textContent=storyTime(video.currentTime)+' / '+storyTime(slide.duration_seconds);
+      };
+      video.ontimeupdate();
+    }
     const internal=document.createElement('div');internal.className='banner-content-settings';
     const action=slide.action || {type:'none'};
     internal.innerHTML=`<label class="field-label">Внутреннее действие кнопки<select class="control" data-info-slide-internal-action>${[['none','Не выбрано'],['category','Категория'],['collection','Подборка товаров'],['subscription','Подписка']].map(([type,label])=>`<option value="${type}"${action.type===type?' selected':''}>${label}</option>`).join('')}</select></label>${['category','collection'].includes(action.type)?'<button class="btn" type="button" data-info-slide-target>Выбрать цель</button><div class="muted">'+escapeHtml(action.id?'Категория #'+action.id:(action.ids || []).length+' товаров')+'</div>':''}`;
@@ -32339,11 +32371,15 @@
     closeSubscriptionActiveTab();
   });
   if (subscriptionFaqSaveBtn) subscriptionFaqSaveBtn.addEventListener('click', () => saveSubscriptionStorefrontSettings().catch(console.error));
+  function createStorySlide(previousSlide){
+    return { id: `slide-${Date.now()}-${Math.random().toString(36).slice(2)}`, image_url: '', description: '', button_text: '', button_color: '#ff6b00', button_text_color: '#ffffff', show_description: true, show_button: true, show_shadow: true, event_enabled: true, event_type: 'none', event_url: '', duration_seconds: previousSlide?.video_url?5:previousSlide?.duration_seconds || 5 };
+  }
   if (subscriptionInfoSlideAddBtn) subscriptionInfoSlideAddBtn.addEventListener('click', () => {
     const draft=getStoryEditorDraft();
     const previousSlide = draft.info_slides.at(-1);
-    const slide = { id: `slide-${Date.now()}-${Math.random().toString(36).slice(2)}`, image_url: '', description: '', button_text: '', button_color: '#ff6b00', button_text_color: '#ffffff', show_description: true, show_button: true, show_shadow: true, event_enabled: true, event_type: 'none', event_url: '', duration_seconds: previousSlide?.duration_seconds || 5 };
+    const slide=createStorySlide(previousSlide);
     draft.info_slides.push(slide);
+    persistOwnBannerStories();
     activeSubscriptionInfoSlideId = slide.id;
     renderSubscriptionInfoSlides();
   });
@@ -32354,6 +32390,7 @@
       const index = slides.findIndex((item) => item.id === deleteButton.dataset.infoSlideDelete);
       if (index < 0) return;
       slides.splice(index, 1);
+      persistOwnBannerStories();
       activeSubscriptionInfoSlideId = slides[Math.min(index, slides.length - 1)]?.id || null;
       renderSubscriptionInfoSlides();
       return;
@@ -32420,19 +32457,34 @@
     const ownerId=owner?.id || null,scope=bannerScope().namespace,slideId=slide.id;
     const subscriptionDraft=owner?null:state.subscriptionStorefrontSettingsDraft;
     const context=ownerId || 'subscription';
-    const file=event.target.files[0];
+    const files=Array.from(event.target.files);
+    if(owner && owner.slides.length+files.length-1>100){alert('Максимум 100 слайдов');return;}
     subscriptionInfoSlideImageUploading = true;
     renderSubscriptionInfoSlides();
-    const upload=owner?apiUploadBannerImages([file],{rbacNode:'marketing.banners'}).then(result=>({url:result.urls[0]})):uploadTenantAsset('subscription_info_slide_image',file);
+    const upload=owner?(async()=>{
+      const media=[];
+      for(const file of files){
+        const storyVideo=file.type.startsWith('video/') || /\.(mp4|mov|m4v|webm)$/i.test(file.name);
+        const result=await apiUploadBannerImages([file],{rbacNode:'marketing.banners',storyVideo});
+        if(scope!==bannerScope().namespace)return;
+        if(!storyVideo && !result.urls[0])throw new Error('EMPTY_STORY_IMAGE');
+        media.push(storyVideo?{...result,image_url:''}:{image_url:result.urls[0],media_type:'image',poster_url:'',video_url:'',video_mobile_url:''});
+      }
+      return media;
+    })():uploadTenantAsset('subscription_info_slide_image',files[0]);
     upload.then(uploaded=>{
       if(scope!==bannerScope().namespace)return;
       const target=ownerId?getBannerDraftById(ownerId):null;
       if(!ownerId && state.subscriptionStorefrontSettingsDraft!==subscriptionDraft)return;
       const currentSlide=(ownerId?target?.slides:subscriptionDraft?.info_slides)?.find(item=>item.id===slideId);
       if(!currentSlide)return;
-      currentSlide.image_url=String(uploaded.url || '');
-      if(target)persistOwnBannerStories(target);
-    }).catch(error=>{console.error(error);alert('Не удалось загрузить фото слайда.');}).finally(()=>{
+      if(!target){currentSlide.image_url=String(uploaded.url || '');return;}
+      if(!uploaded || target.slides.length+uploaded.length-1>100)throw new Error('INVALID_STORY_BATCH');
+      if(currentSlide.video_url && !uploaded[0].video_url)currentSlide.duration_seconds=5;
+      Object.assign(currentSlide,uploaded[0]);
+      target.slides.splice(target.slides.indexOf(currentSlide)+1,0,...uploaded.slice(1).map(media=>Object.assign(createStorySlide(),media)));
+      persistOwnBannerStories(target);
+    }).catch(error=>{console.error(error);alert('Не удалось загрузить материал слайда. '+error.message);}).finally(()=>{
       subscriptionInfoSlideImageUploading=false;
       if(scope===bannerScope().namespace && (getInlineStoryBanner()?.id || 'subscription')===context)renderSubscriptionInfoSlides();
     });
@@ -33953,6 +34005,7 @@
         alert('Сохранённое содержимое этого баннера изменилось после создания черновика. Черновик сохранён локально; изменения не записаны на сервер.');
         return;
       }
+      if(banner.contentType==='stories' && subscriptionInfoSlideImageUploading){alert('Дождитесь загрузки слайдов');return;}
       const scope=bannerScope();
       bannerPublishingIds.add(banner.id);
       bannerDirty++;

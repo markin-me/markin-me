@@ -46,6 +46,13 @@ async function validateMarketingAction(conn,tenantId,action){
   if(matched.length!==targets.length)fail('BANNER_TARGET_UNAVAILABLE');
   if(action.type==='product' && action.entityType!=='combo' && action.configuration)action.configuration=await require('../api/helpers/orderOnlinePricing').normalizeProductConfiguration(conn,tenantId,action.id,action.configuration);
 }
+function storyVideo(slide) {
+  const match=/^(\/uploads\/stories\/\d+\/[a-f0-9-]{36})-720\.mp4$/.exec(slide.video_url);
+  const duration=Number(slide.duration_seconds);
+  if(!match || !(duration>0 && Number.isFinite(duration)))fail('INVALID_BANNER_VIDEO');
+  return {media_type:'video',image_url:'',video_url:match[0],video_mobile_url:match[1]+'-480.mp4',
+    poster_url:match[1]+'.webp',duration_seconds:duration};
+}
 function normalizeSlides(items) {
   if (!Array.isArray(items) || items.length > 100) fail('INVALID_BANNER_SLIDES');
   return items.map((slide, index) => ({
@@ -54,6 +61,7 @@ function normalizeSlides(items) {
     button_color: /^#[0-9a-f]{6}$/i.test(slide.button_color) ? slide.button_color : '#ff6b00',
     button_text_color: /^#[0-9a-f]{6}$/i.test(slide.button_text_color) ? slide.button_text_color : '#ffffff',
     duration_seconds: Math.min(60,Math.max(1,Number(slide.duration_seconds) || 5)),
+    ...(slide.media_type==='video'?storyVideo(slide):{}),
     show_description: slide.show_description !== false, show_button: slide.show_button !== false, show_shadow: slide.show_shadow !== false,
     event_enabled: slide.show_button !== false, event_type: slide.event_type || 'none', event_url: String(slide.event_url || '').slice(0,1000),
     action: normalizeAction(slide.action || (slide.show_button !== false && slide.event_type === 'link' ? {type:'link',url:slide.event_url} : {})),
@@ -210,6 +218,7 @@ async function saveBanners(db, tenantId, storeId, body, authorize) {
       const previous = existingById.get(banner.id);
       if (JSON.stringify(previous?.source || null) !== JSON.stringify(banner.source)) fail('BANNER_SOURCE_CANNOT_BE_CHANGED');
       if (banner.source && !visible.has(banner.id)) fail('BANNER_SOURCE_UNAVAILABLE',409);
+      if(banner.slides.some(slide=>slide.video_url && !slide.video_url.startsWith('/uploads/stories/'+Number(tenantId)+'/')))fail('INVALID_BANNER_VIDEO');
       const actions = [banner.button.action,...banner.slides.map(slide => slide.action)];
       for(const action of actions)await validateMarketingAction(conn,tenantId,action);
       if (previous && JSON.stringify(normalizeBanner(previous)) === JSON.stringify(banner)) continue;

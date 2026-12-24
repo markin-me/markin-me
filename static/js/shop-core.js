@@ -3985,6 +3985,11 @@
     const worker=navigator.serviceWorker?.controller;if(!worker || !shopBannersSnapshot)return;
     const images=new Set();
     for(const banner of shopBannersSnapshot.banners){
+      if(!banner.source && banner.contentType==='stories'){
+        const cover=banner.previewPhoto || banner.photos?.[0];
+        if(cover)images.add(cover);
+        continue;
+      }
       for(const image of [banner.previewPhoto,banner.contentImage,banner.sourceData?.image_url,...(banner.photos || []),...(banner.resolvedSlides || banner.slides || []).map(slide=>slide.image_url)])if(image)images.add(image);
     }
     worker.postMessage({type:'shop.banners.warm',images:[...images]});
@@ -4175,7 +4180,7 @@
     return ['subscription', 'subscription_stories'].includes(banner.source?.type) || banner.button?.action?.type === 'subscription';
   }
 
-  function renderShopBanners() {
+  function renderShopBanners(changedIds=null) {
     const host = document.getElementById('shopBanners');
     if (!host) return;
     bindShopBannerNavigation(host);
@@ -4183,7 +4188,9 @@
     const banners = (shopBannersSnapshot?.banners || []).filter(banner =>
       subscriptionVisible || !isSubscriptionBanner(banner));
     host.classList.toggle('hidden', !banners.length);
-    host.innerHTML = banners.map(banner => {
+    const previousCards=Array.from(host.querySelectorAll('.shop-banner[data-banner-id]'));
+    const partial=changedIds && previousCards.length===banners.length && previousCards.every((card,i)=>card.dataset.bannerId===banners[i].id);
+    const markup = banner => {
       if (banner.source?.type === 'subscription' && banner.previewMode === 'source') return `<div class="shop-banner shop-banner--subscription" data-banner-id="${escapeHtml(banner.id)}">${buildSubscriptionStorefrontHtml(banner.sourceData)}</div>`;
       const titleBackground = banner.titleBackgroundEnabled
         ? banner.titleBackgroundColor + Math.round(Number(banner.titleBackgroundOpacity) * 2.55).toString(16).padStart(2, '0') : 'transparent';
@@ -4192,9 +4199,15 @@
       const [ratioWidth, ratioHeight] = [16, 9];
       return `<div class="shop-banner" role="button" tabindex="0" data-banner-id="${escapeHtml(banner.id)}" style="--shop-banner-ratio:${escapeHtml(ratio)};--shop-banner-width-factor:${ratioWidth / ratioHeight}">
         ${banner.titlePosition === 'top' ? title : ''}
-        <div class="shop-banner-photos no-scrollbar">${(banner.previewPhoto ? [banner.previewPhoto] : banner.sourceData?.image_url ? [banner.sourceData.image_url] : banner.photos).map(url => `<img src="${escapeHtml(url)}" alt="${escapeHtml(banner.title)}" style="object-fit:${banner.stretchPhoto ? 'cover' : 'contain'}">`).join('')}</div>
+        <div class="shop-banner-photos no-scrollbar">${(banner.previewPhoto ? [banner.previewPhoto] : banner.sourceData?.image_url ? [banner.sourceData.image_url] : banner.contentType==='stories'?banner.photos.slice(0,1):banner.photos).map(url => `<img src="${escapeHtml(url)}" alt="${escapeHtml(banner.title)}" style="object-fit:${banner.stretchPhoto ? 'cover' : 'contain'}">`).join('')}</div>
         ${banner.titlePosition === 'bottom' ? title : ''}</div>`;
-    }).join('');
+    };
+    if(partial){
+      previousCards.forEach((card,i)=>{
+        if(changedIds.has(banners[i].id))card.outerHTML=markup(banners[i]);
+        else card.__syncBannerStats?.(banners[i].stats);
+      });
+    }else host.innerHTML=banners.map(markup).join('');
     host.querySelectorAll('.shop-profile-subscription-storefront').forEach(card => {
       card.style.setProperty('--subscription-scale', String(card.clientWidth / 440));
     });
@@ -4245,6 +4258,7 @@
       }finally{host.__setBannerOpening(false);}
     };
     host.querySelectorAll('[data-banner-id]').forEach(card => {
+      if(partial && !changedIds.has(card.dataset.bannerId))return;
       const banner = banners.find(item => item.id === card.dataset.bannerId);
       const settings=banner.engagement || {},stats=banner.stats || {};
       const cardScope=marketingBannersScope(),mutationKey=cardScope+':'+banner.id;
@@ -4323,7 +4337,7 @@
       }));
       host.querySelectorAll('.shop-profile-subscription-storefront').forEach(card => shopBannersObserver.observe(card));
     }
-    host.__resetBannerAuto();
+    if(!partial)host.__resetBannerAuto();
   }
 
   async function executeMarketingBannerAction(action,{navigate,banner,content:currentContent,onBack}={}) {
@@ -4422,7 +4436,9 @@
           if (cached) { shopBannersSnapshot = cached; renderShopBanners(); }
         } catch (error) { console.error('Banner cache restore failed:', error); }
       }
+      const known=new Map((shopBannersSnapshot?.banners || []).map(item=>[item.id,item]));
       const json = await apiJson('/api/public/banners'+(shopBannersSnapshot?.publication?'?publication='+encodeURIComponent(shopBannersSnapshot.publication):''), { headers: {
+        'x-banner-versions':Array.from(known.values(),item=>item.version).filter(Boolean).join(',') || '-',
         'x-tenant-id': String(tenantId), 'x-store-id': String(getActiveStoreId()), 'x-customer-token':getCustomerToken(),
       } });
       if (scope !== marketingBannersScope()) return;
@@ -4432,6 +4448,15 @@
         return {...banner,stats:state.stats};
       })} : json.data;
       delete data.states;
+      const changedIds=new Set();
+      if(!json.unchanged && Array.isArray(data?.banners)){
+        data.banners=data.banners.map(item=>{
+          if(!item.unchanged){changedIds.add(item.id);return item;}
+          const old=known.get(item.id);
+          if(!old || old.version!==item.version)throw new Error('INVALID_BANNER_VERSION');
+          return {...old,stats:item.stats};
+        });
+      }
       if (Number(data?.customer_id || 0)!==marketingBannerCustomerId()) {
         shopBannersSnapshot = null; shopBannersValidatedScope = ''; renderShopBanners();
         await checkoutSettingsStorage('readwrite', 'marketing-banners:' + scope, null);
@@ -4439,6 +4464,12 @@
       if (!Array.isArray(data?.banners) || Number(data.tenant_id) !== Number(tenantId)
           || Number(data.customer_id || 0)!==marketingBannerCustomerId() || Number(data.store_id) !== Number(getActiveStoreId()) || !/^\d+$/.test(String(data.revision))) throw new Error('INVALID_BANNERS_SCOPE');
       if (BigInt(data.revision) < BigInt(shopBannersSnapshot?.revision || '0')) return;
+      if(!json.unchanged && navigator.serviceWorker?.controller && known.size){
+        const videoPaths=banners=>new Set(banners.flatMap(b=>(b.slides || []).flatMap(s=>s.video_url?[s.video_url,s.video_mobile_url]:[])));
+        const current=videoPaths(data.banners);
+        const removed=[...videoPaths([...known.values()])].filter(url=>url && !current.has(url));
+        if(removed.length)navigator.serviceWorker.controller.postMessage({type:'shop.stories.remove',removed});
+      }
       const changed = JSON.stringify(shopBannersSnapshot) !== JSON.stringify(data);
       shopBannersSnapshot = data;
       shopBannersValidatedScope = scope;
@@ -4447,7 +4478,7 @@
       }
       try { await persistShopBannerSnapshot(); }
       catch (error) { console.error('Banner cache save failed:', error); }
-      if (scope === marketingBannersScope() && changed && !json.unchanged) renderShopBanners();
+      if (scope === marketingBannersScope() && changed && !json.unchanged) renderShopBanners(changedIds);
       warmShopBannerAssets();
     })().finally(() => {
       shopBannerRequests.delete(scope);
