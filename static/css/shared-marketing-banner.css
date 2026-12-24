@@ -434,6 +434,13 @@
 .marketing-banner-story-zone:hover,.marketing-banner-story-zone:active{background:transparent;box-shadow:none}
 .marketing-banner-story-previous{left:0}.marketing-banner-story-next{right:0}
 .marketing-banner-story-back{position:absolute;top:26px;left:16px;display:grid;place-items:center;width:42px;height:42px;padding:0;border:1px solid #ffffff77;border-radius:50%;background:#ffffffb3;backdrop-filter:blur(10px);color:#1f2937;cursor:pointer;z-index:5}
+.marketing-banner-story-copy.is-banner-slide{display:flex;flex-direction:column;justify-content:flex-end}
+.marketing-banner-story-copy.is-banner-slide>div:last-child{text-align:center;flex:none}
+.marketing-banner-story-copy.is-banner-slide .marketing-banner-button{max-width:100%;overflow-wrap:anywhere}
+.is-banner-slide .marketing-banner-story-description:not([hidden]){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;max-height:none;overflow:hidden;line-height:1.25;text-shadow:0 1px 2px #0007;cursor:pointer}
+.marketing-banner-story-copy.is-banner-slide.is-expanded{top:33.333%}
+.is-banner-slide.is-expanded .marketing-banner-story-description:not([hidden]){display:block;min-height:0;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:none}
+.is-banner-slide.is-expanded .marketing-banner-story-description::-webkit-scrollbar{display:none}
 .marketing-banner-story-copy{pointer-events:none}.marketing-banner-story-copy button,.marketing-banner-story-description{pointer-events:auto}
 .marketing-banner-story-progress{pointer-events:none}
 .marketing-story-sound,.marketing-story-retry{position:absolute;z-index:4;border:0;border-radius:20px;background:#111a;color:#fff;padding:9px 12px;cursor:pointer}

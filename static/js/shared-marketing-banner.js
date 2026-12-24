@@ -503,6 +503,10 @@
       el('p','',reward.subscriptions?'Действует на подписку':'Не действует на подписку'));
     return root;
   }
+  function storyDescription(slide,common=''){
+    if(slide.show_description===false)return '';
+    return slide.description?.trim() || common?.trim() || '';
+  }
   function createContent(banner, options={}) {
     const root=el('article','marketing-banner-content');
     const cleanups=[];
@@ -562,6 +566,23 @@
       viewer.append(photo,progress,overlay,previous,next);
       const visible=items.filter(item=>item?.image_url || item?.video_url);
       const own=!banner.source && banner.contentType==='stories';
+      let reading=false;
+      if(own){
+        overlay.classList.add('is-banner-slide');
+        caption.setAttribute('role','button');
+        caption.tabIndex=0;
+        caption.onclick=()=>{
+          if(disposed || (!reading && caption.scrollHeight<=caption.clientHeight+1))return;
+          reading=!reading;
+          overlay.classList.toggle('is-expanded',reading);
+          caption.setAttribute('aria-expanded',String(reading));
+          caption.scrollTop=0;
+          if(reading)pause();else resume();
+        };
+        caption.onkeydown=event=>{
+          if(event.key==='Enter' || event.key===' '){event.preventDefault();caption.click();}
+        };
+      }
       const sound=el('button','marketing-story-sound'),retry=el('button','marketing-story-retry');
       sound.type=retry.type='button';sound.hidden=retry.hidden=true;
       sound.setAttribute('aria-label','Звук видео');
@@ -688,7 +709,7 @@
         replyMessageId ||= 'story-reply-'+Date.now()+'-'+Math.random().toString(36).slice(2);
         const slide=visible[index];
         const snapshot={title:banner.title || data.title || 'История',sourceType:banner.source?.type || 'banner',sourceId:String(banner.source?.id || banner.id || ''),slideId:String(slide.id),
-          slides:visible.map(item=>({id:String(item.id),image_url:item.poster_url || item.image_url,description:item.description || '',show_description:item.show_description!==false,show_shadow:item.show_shadow!==false,show_button:false,duration_seconds:item.duration_seconds || 5}))};
+          slides:visible.map(item=>({id:String(item.id),image_url:item.poster_url || item.image_url,description:own?storyDescription(item,description):item.description || '',show_description:item.show_description!==false,show_shadow:item.show_shadow!==false,show_button:false,duration_seconds:item.duration_seconds || 5}))};
         try{await options.onReply({text,messageId:replyMessageId,story:snapshot});input.value='';replyMessageId=null;}
         catch(cause){console.error(cause);error.textContent='Не удалось отправить. Текст сохранён, попробуйте ещё раз.';}
         finally{replyBusy=false;input.disabled=send.disabled=false;send.innerHTML='<i class="fas fa-arrow-up" aria-hidden="true"></i>';if(!disposed)resume();}
@@ -701,11 +722,20 @@
         const prepared=poster?.getAttribute('src')===(slide.poster_url || slide.image_url)?poster:null;
         if(prepared)poster=null;
         clearTimeout(timer);progressAnimation?.cancel();progressAnimation=null;releaseMedia();
-        caption.textContent=slide.description || '';caption.hidden=slide.show_description===false;
-        overlay.classList.toggle('has-shadow',slide.show_shadow!==false);
+        reading=false;
+        const text=own?storyDescription(slide,description):slide.description || '';
+        const showButton=slide.show_button!==false && !!slide.button_text?.trim();
+        caption.textContent=text;
+        caption.hidden=slide.show_description===false || !text;
+        caption.scrollTop=0;
+        if(own){
+          overlay.classList.remove('is-expanded');
+          caption.setAttribute('aria-expanded','false');
+        }
+        overlay.classList.toggle('has-shadow',slide.show_shadow!==false && (!own || !!text || showButton));
         progress.replaceChildren(...visible.map((_,i)=>{const bar=el('span');bar.classList.toggle('is-complete',i<index);bar.classList.toggle('is-current',i===index);return bar;}));
         actionHost.replaceChildren();
-        if(slide.show_button!==false&&slide.button_text){
+        if(showButton){
           const action=slide.action?.type && slide.action.type!=='none' ? slide.action : slide.event_type==='link' ? {type:'link',url:slide.event_url} : slide.event_type==='notification' ? {type:'notification',slide} : {type:'none'};
           const control=button({text:slide.button_text,color:slide.button_color,textColor:slide.button_text_color},action);
           control.addEventListener('click',()=>{if(!options.preview)options.onTrack?.(slide,'click');});
@@ -719,7 +749,7 @@
         if(!options.preview)options.onTrack?.(slide,'view');
       }
       function pause(){if(paused||disposed)return;paused=true;video?.pause();if(ready && !video)remaining=Math.max(0,remaining-(Date.now()-started));clearTimeout(timer);progressAnimation?.pause();}
-      function resume(){if(suspended||document.hidden||replyBusy||closing||document.activeElement===input||!paused||disposed)return;paused=false;started=Date.now();if(video)playVideo();else if(ready){schedule();progressAnimation?.play();}prepareNext();}
+      function resume(){if(reading||suspended||document.hidden||replyBusy||closing||document.activeElement===input||!paused||disposed)return;paused=false;started=Date.now();if(video)playVideo();else if(ready){schedule();progressAnimation?.play();}prepareNext();}
       root.pauseStory=pause;
       root.resumeStory=resume;
       function visibility(){if(document.hidden || !root.isConnected)pause();else resume();}
@@ -1193,5 +1223,5 @@
     return page;
   }
 
-  window.SharedMarketingBanner=Object.freeze({createRewardContent,renderRewardTicket,rewardSteps,openBonusModal,renderBonusCarousel,showBonusLevel,joinDefaults,createBonusJoinPage,referralIcon,applyBonusDesign,promoScratchHtml,ScratchPromoCode,createActionButton,createSubscriptionContent,createContent,actionFor,buildPromoContent,syncPromoHeader,bindPromoSheetEntrance,bindPromoScroll,openStoryReply,createCollectionContent,resolveCategoryGroups,formatCount,syncEngagement,createEngagement});
+  window.SharedMarketingBanner=Object.freeze({storyDescription,createRewardContent,renderRewardTicket,rewardSteps,openBonusModal,renderBonusCarousel,showBonusLevel,joinDefaults,createBonusJoinPage,referralIcon,applyBonusDesign,promoScratchHtml,ScratchPromoCode,createActionButton,createSubscriptionContent,createContent,actionFor,buildPromoContent,syncPromoHeader,bindPromoSheetEntrance,bindPromoScroll,openStoryReply,createCollectionContent,resolveCategoryGroups,formatCount,syncEngagement,createEngagement});
 })(window);
