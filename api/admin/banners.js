@@ -13,13 +13,22 @@ module.exports = function makeAdminBannersRouter({ db, helpers, can, ordersEvent
   router.put('/story-video',(req,res)=>{
     receive(req,res,async error=>{
       if(error || !req.file)return res.status(400).json({ok:false,error:error?.code || 'VIDEO_REQUIRED'});
-      const input=req.file.path;
-      const base='/uploads/stories/'+Number(helpers.getTenantId(req))+'/'+require('node:crypto').randomUUID();
+      try {
+        res.json({ok:true,media:await processVideo(req.file,helpers.getTenantId(req))});
+      } catch(err) {
+        console.error('STORY_VIDEO_FAILED',err);
+        res.status(err.statusCode || 500).json({ok:false,error:err.message});
+      } finally { await fs.unlink(req.file.path).catch(console.error); }
+    });
+  });
+  async function processVideo(file,tenantId) {
+      const input=file.path;
+      const base='/uploads/stories/'+Number(tenantId)+'/'+require('node:crypto').randomUUID();
       const output=path.join(__dirname,'../..',base);
       const opts={windowsHide:true,timeout:300000};
       try{
         const binaries=require('ffmpeg-ffprobe-static');
-        const format=/\.webm$/i.test(req.file.originalname) || req.file.mimetype==='video/webm'?'matroska':'mov';
+        const format=/\.webm$/i.test(file.originalname) || file.mimetype==='video/webm'?'matroska':'mov';
         const {stdout}=await run(process.env.FFPROBE_PATH || binaries.ffprobePath,[
           '-v','error','-protocol_whitelist','file','-f',format,
           '-select_streams','v:0','-show_entries','stream=width,height:format=duration','-of','json',input
@@ -35,14 +44,74 @@ module.exports = function makeAdminBannersRouter({ db, helpers, can, ordersEvent
         }
         args.push('-map','0:v:0','-frames:v','1','-vf','scale=360:640:force_original_aspect_ratio=decrease','-c:v','libwebp','-quality','70',output+'.webp');
         await run(process.env.FFMPEG_PATH || binaries.ffmpegPath,args,opts);
-        res.json({ok:true,media:{media_type:'video',video_url:base+'-720.mp4',video_mobile_url:base+'-480.mp4',poster_url:base+'.webp',duration_seconds:duration}});
+        return {media_type:'video',video_url:base+'-720.mp4',video_mobile_url:base+'-480.mp4',poster_url:base+'.webp',duration_seconds:duration};
       }catch(err){
-        console.error('STORY_VIDEO_FAILED',err);
-        await Promise.allSettled(['-480.mp4','-720.mp4','.webp'].map(ext=>fs.unlink(output+ext)));
-        res.status(err.code==='ENOENT'?503:422).json({ok:false,error:err.code==='ENOENT'?'VIDEO_PROCESSOR_UNAVAILABLE':'VIDEO_PROCESSING_FAILED'});
-      }finally{await fs.unlink(input).catch(console.error);}
+        await Promise.all(['-480.mp4','-720.mp4','.webp'].map(ext=>fs.rm(output+ext,{force:true}).catch(console.error)));
+        throw Object.assign(new Error(err.code==='ENOENT'?'VIDEO_PROCESSOR_UNAVAILABLE':'VIDEO_PROCESSING_FAILED'),{statusCode:err.code==='ENOENT'?503:422,cause:err});
+      }
+  }
+
+  const receiveMedia=require('multer')({
+    dest:require('node:os').tmpdir(),limits:{fileSize:200*1024*1024,files:113,fields:2,fieldSize:10*1024*1024},
+  }).array('media',113);
+  function parseSave(req,res,next){
+    if(!req.is('multipart/form-data'))return next();
+    receiveMedia(req,res,error=>{
+      if(error)return res.status(400).json({ok:false,error:error.code || 'INVALID_BANNER_MEDIA'});
+      next();
     });
-  });
+  }
+
+  async function prepareMedia(req,tenantId,created){
+    if(!req.files)return req.body || {};
+    const invalid=()=>{throw Object.assign(new Error('INVALID_BANNER_MEDIA'),{statusCode:400});};
+    let body,keys;
+    try{body=JSON.parse(req.body.payload);keys=JSON.parse(req.body.keys);}catch{invalid();}
+    if(!Array.isArray(body?.drafts)||!Array.isArray(keys)||keys.length!==req.files.length||new Set(keys).size!==keys.length)invalid();
+    const images=new Map(),videos=new Map();
+    for(const banner of body.drafts){
+      if(!Array.isArray(banner.slides)||!Array.isArray(banner.photos))invalid();
+      for(const field of ['previewPhoto','contentImage','contentImageOriginal'])images.set(banner[field],true);
+      for(const url of banner.photos)images.set(url,true);
+      for(const slide of banner.slides){
+        images.set(slide.image_url,true);
+        if(slide.video_url)videos.set(slide.video_url,true);
+      }
+    }
+    const [[settings]]=await db.query('SELECT img_webp_quality,img_main_width FROM ten_tenants WHERE id=?',[tenantId]);
+    for(const [index,file] of req.files.entries()){
+      const key=keys[index];
+      if(typeof key!=='string'||!key.startsWith('blob:')||req.aborted)invalid();
+      if(videos.has(key)){
+        const media=await processVideo(file,tenantId);
+        created.push(media.video_url,media.video_mobile_url,media.poster_url);
+        videos.set(key,media);
+      }else if(images.has(key)){
+        if(file.size>20*1024*1024)invalid();
+        const url='/uploads/stories/'+Number(tenantId)+'/'+require('node:crypto').randomUUID()+'.webp';
+        const output=path.join(__dirname,'../..',url);
+        await fs.mkdir(path.dirname(output),{recursive:true});
+        created.push(url);
+        try{
+          await require('sharp')(file.path).rotate().resize({width:Number(settings?.img_main_width)||1200,withoutEnlargement:true})
+            .webp({quality:Number(settings?.img_webp_quality)||82}).toFile(output);
+        }catch(error){throw Object.assign(new Error('IMAGE_CONVERSION_FAILED'),{statusCode:422,cause:error});}
+        images.set(key,url);
+      }else invalid();
+    }
+    const image=url=>typeof images.get(url)==='string'?images.get(url):url;
+    for(const banner of body.drafts){
+      for(const field of ['previewPhoto','contentImage','contentImageOriginal'])banner[field]=image(banner[field]);
+      banner.photos=banner.photos.map(image);
+      banner.photoSizes=Object.fromEntries(Object.entries(banner.photoSizes || {}).map(([key,size])=>[image(key),size]));
+      for(const slide of banner.slides){
+        slide.image_url=image(slide.image_url);
+        const video=videos.get(slide.video_url);
+        if(video && video!==true)Object.assign(slide,video);
+      }
+    }
+    return body;
+  }
   router.post('/:id/archive',async(req,res)=>{
     try{
       const grant=await can(req.user,'marketing.banners.delete');
@@ -155,20 +224,31 @@ module.exports = function makeAdminBannersRouter({ db, helpers, can, ordersEvent
       res.status(500).json({ ok: false, error: 'BANNERS_READ_FAILED' });
     }
   });
-  router.put('/', async (req, res) => {
+  router.put('/', parseSave, async (req, res) => {
     const tenantId = helpers.getTenantId(req), storeId = helpers.getStoreId(req);
+    const created=[];
+    let committed=false,prepared=false;
     try {
-      const data = await banners.saveBanners(db, tenantId, storeId, req.body || {}, async changes => {
+      const body=await prepareMedia(req,tenantId,created);
+      prepared=true;
+      const data = await banners.saveBanners(db, tenantId, storeId, body, async changes => {
         for (const action of ['create', 'delete']) if (changes[action]) {
           const grant = await can(req.user, `marketing.banners.${action}`);
           if (!grant.allowed) throw Object.assign(new Error('FORBIDDEN'), { statusCode: 403 });
         }
       });
+      committed=true;
       await banners.notifyBannersChanged({ db, tenantId, storeId, ordersEvents, prepared:true });
-      res.json({ ok: true, data:await sourceAccess(data,req.user) });
+      res.json({ ok: true, data:await sourceAccess(data,req.user), cleanup_failed:data.cleanup_failed });
     } catch (error) {
       console.error('BANNERS_SAVE_FAILED:', error);
       res.status(error.statusCode || 500).json({ ok: false, error: error.statusCode ? error.message : 'BANNERS_SAVE_FAILED' });
+    } finally {
+      await Promise.all((req.files || []).map(file=>fs.rm(file.path,{force:true}).catch(console.error)));
+      if(!prepared){
+        // These UUID paths were generated here and never handed to the database.
+        await Promise.all(created.map(url=>fs.rm(path.join(__dirname,'../..',url),{force:true}).catch(console.error)));
+      }else if(!committed && created.length)await banners.cleanupBannerMedia(db,tenantId,created);
     }
   });
   return router;

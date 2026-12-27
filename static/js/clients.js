@@ -51,16 +51,25 @@
       "x-rbac-context": "marketing",
       "x-client-card-node": window.SharedOrderPanel.getCustomerCardNode(),
       ...(activeRbacNode ? { "x-rbac-node": activeRbacNode } : {}),
-      ...(opts.body ? { "Content-Type": "application/json" } : {}),
+      ...(opts.body && !(opts.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
       ...(opts.headers || {}),
     };
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }
-    const res = await fetch(url, {
+    const res = opts.onUpload && opts.body instanceof FormData ? await new Promise((resolve,reject)=>{
+      const xhr=new XMLHttpRequest();
+      xhr.open(opts.method,url);
+      for(const [name,value] of Object.entries(headers))xhr.setRequestHeader(name,value);
+      xhr.upload.onprogress=event=>{if(event.lengthComputable)opts.onUpload(Math.floor(event.loaded*100/event.total));};
+      xhr.upload.onload=()=>opts.onUpload(100);
+      xhr.onload=()=>resolve({status:xhr.status,json:async()=>JSON.parse(xhr.responseText)});
+      xhr.onerror=xhr.onabort=()=>reject(new Error('BANNER_UPLOAD_FAILED'));
+      xhr.send(opts.body);
+    }) : await fetch(url, {
       method: opts.method || "GET",
       headers,
-      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      body: opts.body instanceof FormData ? opts.body : opts.body ? JSON.stringify(opts.body) : undefined,
     });
     if (res.status === 401) {
       localStorage.removeItem('authToken');
@@ -302,15 +311,15 @@
     return `${(size / (1024 * 1024)).toFixed(size < 10 * 1024 * 1024 ? 1 : 0)} MB`;
   }
 
-  async function apiUploadBannerImages(files, { rbacNode, storyVideo=false } = {}) {
+  async function apiUploadBannerImages(files, { rbacNode } = {}) {
     const token = localStorage.getItem('authToken');
     const fd = new FormData();
-    files.forEach((file) => fd.append(storyVideo?'video':'images', file));
+    files.forEach((file) => fd.append('images', file));
     const headers = { 'x-tenant-id': String(tenantId) };
     if (rbacNode) headers['x-rbac-node'] = rbacNode;
     if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch(storyVideo?'/api/admin/banners/story-video':'/api/upload/product-images', {
-      method: storyVideo?'PUT':'POST',
+    const res = await fetch('/api/upload/product-images', {
+      method: 'POST',
       headers,
       body: fd,
     });
@@ -325,7 +334,6 @@
     if (!res.ok || !data || data.ok === false) {
       throw new Error((data && data.error) || `HTTP_${res.status}`);
     }
-    if(storyVideo)return data.media;
     return { urls: data.urls || [], sizes: data.sizes || [] };
   }
 
@@ -587,13 +595,62 @@
     bannerSettingsWrite=bannerSettingsWrite.catch(()=>{}).then(()=>scope.set('settings-editor',record));
     return bannerSettingsWrite;
   }
+  // The URL is valid only for this document. Keep the Blob in the existing editor cache.
+  const bannerLocalFiles = new Map();
+  function localBannerFile(file) {
+    const url=URL.createObjectURL(file);
+    bannerLocalFiles.set(url,file);
+    return url;
+  }
+  function bannerMediaKeys(item) {
+    return [...new Set([...(item.photos || []),item.previewPhoto,item.contentImage,item.contentImageOriginal,
+      ...(item.slides || []).flatMap(slide=>[slide.image_url,slide.video_url,slide.poster_url])]
+      .filter(url=>typeof url==='string' && url.startsWith('blob:')))];
+  }
+  function restoreBannerFiles(draft) {
+    const urls=new Map(Object.entries(draft.files || {}).map(([key,file])=>[key,localBannerFile(file)]));
+    if(!urls.size)return;
+    const item=draft.value;
+    const restore=url=>urls.get(url) || url;
+    item.photos=(item.photos || []).map(restore);
+    item.photoSizes=Object.fromEntries(Object.entries(item.photoSizes || {}).map(([url,size])=>[restore(url),size]));
+    for(const field of ['previewPhoto','contentImage','contentImageOriginal'])item[field]=restore(item[field]);
+    for(const slide of item.slides || [])for(const field of ['image_url','video_url','video_mobile_url','poster_url'])slide[field]=restore(slide[field]);
+    draft.files=Object.fromEntries([...urls.values()].map(url=>[url,bannerLocalFiles.get(url)]));
+  }
+  function discardUnusedBannerFiles() {
+    const keep=new Set([...bannerEditorDrafts.values()].flatMap(draft=>Object.keys(draft.files || {})));
+    for(const url of bannerLocalFiles.keys())if(!keep.has(url)){
+      URL.revokeObjectURL(url);
+      bannerLocalFiles.delete(url);
+    }
+  }
+  function bannerSaveBody(body) {
+    const keys=[...new Set(body.drafts.flatMap(bannerMediaKeys))];
+    if(!keys.length)return body;
+    const form=new FormData();
+    form.append('payload',JSON.stringify(body,function(key,value){
+      return key==='poster_url' && this.video_url?.startsWith('blob:')?'':value;
+    }));
+    form.append('keys',JSON.stringify(keys));
+    for(const key of keys){
+      const file=bannerLocalFiles.get(key);
+      if(!file)throw new Error('BANNER_LOCAL_MEDIA_MISSING');
+      form.append('media',file,file.name || 'image.webp');
+    }
+    return form;
+  }
   let bannerDraftWrite = Promise.resolve();
   function persistBannerEditorDrafts() {
     const scope=bannerScope(),value=Object.fromEntries(bannerEditorDrafts);
-    bannerDraftWrite=bannerDraftWrite.catch(()=>{}).then(()=>scope.set('editor-drafts',value));
+    bannerDraftWrite=bannerDraftWrite.catch(()=>{}).then(async()=>{
+      await scope.set('editor-drafts',value);
+      if(scope.namespace===bannerScope().namespace)discardUnusedBannerFiles();
+    });
     return bannerDraftWrite;
   }
   const bannerPublishingIds = new Set();
+  let bannerUploadStatus='';
   function bannerComparable(value) {
     if(!value)return 'null';
     // Compare the current editor schema, not response metadata or retired UI flags.
@@ -695,9 +752,13 @@
     const id=state.editingBannerId;
     if(id && !bannerPublishingIds.has(id)) {
       const previous=bannerEditorDrafts.get(id);
-      bannerEditorDrafts.set(id,{base:previous?.base ?? bannerPublishedDrafts.get(id) ?? null,
-        value:JSON.parse(JSON.stringify(state.bannersDrafts.find(item=>item.id===id)))});
-      void persistBannerEditorDrafts().catch(console.error);
+      const value=JSON.parse(JSON.stringify(state.bannersDrafts.find(item=>item.id===id)));
+      const files=Object.fromEntries(bannerMediaKeys(value).map(url=>[url,bannerLocalFiles.get(url)]));
+      bannerEditorDrafts.set(id,{base:previous?.base ?? bannerPublishedDrafts.get(id) ?? null,value,files});
+      void persistBannerEditorDrafts().catch(error=>{
+        console.error('Banner draft storage failed',error);
+        showToast('Не удалось записать черновик в браузере. Проверьте свободное место перед закрытием страницы.');
+      });
       return;
     }
     bannerDirty++;
@@ -706,14 +767,14 @@
   }
 
   let bannerSavePromise = null;
-  function mergeBannerSave(base, local, latest) {
+  function mergeBannerSave(base, local, latest, publishing) {
     if (!base || String(base.revision) !== local.revision || base.access_key !== latest.access_key) return null;
     const original = new Map(base.drafts.map(item => [item.id, item]));
     const drafts = new Map(latest.drafts.map(item => [item.id, item]));
     for (const item of local.drafts) {
       const before = original.get(item.id);
       original.delete(item.id);
-      if (!bannerPublishingIds.has(item.id) && bannerComparable(before) === bannerComparable(item)) continue;
+      if (!publishing.has(item.id) && bannerComparable(before) === bannerComparable(item)) continue;
       if (bannerComparable(before) !== bannerComparable(drafts.get(item.id))
         || latest.archive?.some(row => row.id === item.id)) return null;
       drafts.set(item.id, item);
@@ -737,15 +798,19 @@
     if (bannerSaving || !bannerDirty || !bannersLoaded) return;
     const cache = bannerScope();
     const version = bannerDirty;
+    const publishing=new Set(bannerPublishingIds);
     const base = bannerServerSnapshot;
     const payload = { revision: bannerRevision, enabled: state.bannersEnabled,
       drafts: state.bannersDrafts.filter(item => item.type === 'hero').map(item =>
-        bannerEditorDrafts.has(item.id) && !bannerPublishingIds.has(item.id) ? bannerPublishedDrafts.get(item.id) : item).filter(Boolean),
+        bannerEditorDrafts.has(item.id) && !publishing.has(item.id) ? bannerPublishedDrafts.get(item.id) : item).filter(Boolean),
       placements: { hero: [...getBannerPlacementsByType('hero')] } };
     bannerSaving = true;
     let saved = false;
     try {
-      const put = body => apiJson('/api/admin/banners', { method: 'PUT', body });
+      const put = body => apiJson('/api/admin/banners', { method: 'PUT', body:bannerSaveBody(body), onUpload(percent){
+        const status=percent<100?'Загрузка файлов '+percent+'%':'Обработка файлов и сохранение…';
+        if(status!==bannerUploadStatus){bannerUploadStatus=status;syncBannerTabSaving();}
+      } });
       let response, request = payload;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
@@ -758,7 +823,7 @@
           if (cache.namespace !== bannerScope().namespace) return false;
           if (version !== bannerDirty || base?.tenant_id !== latest.tenant_id || base?.store_id !== latest.store_id
             || BigInt(latest.revision) < BigInt(bannerRevision)) throw error;
-          const merged = attempt === 0 && mergeBannerSave(base, payload, latest);
+          const merged = attempt === 0 && mergeBannerSave(base, payload, latest, publishing);
           if (!merged) {
             bannerDirty = 0;
             applyBannerSnapshot(latest);
@@ -776,6 +841,12 @@
       if (cache.namespace !== bannerScope().namespace) return;
       bannerRevision = String(data.revision);
       bannerPublishedDrafts=new Map(data.drafts.map(item=>[item.id,item]));
+      for(const id of publishing){
+        const published=bannerPublishedDrafts.get(id);
+        const index=state.bannersDrafts.findIndex(item=>item.id===id);
+        if(published && index>=0)state.bannersDrafts[index]=sanitizeBannerDrafts([structuredClone(published)])[0];
+      }
+      if(response.cleanup_failed)alert('Баннер сохранён. Не все старые файлы удалось удалить. Проверьте журнал сервера.');
       bannerServerSnapshot={...structuredClone(data),stats:[...bannerStats.values()]};
       if (version === bannerDirty) bannerDirty = 0;
       saved = true;
@@ -787,11 +858,15 @@
       return true;
     } catch (error) {
       console.error('Banner save failed:', error);
-      alert(error.status === 409 ? 'Сохранённые данные баннеров обновились после загрузки. Черновик сохранён локально; изменения не записаны на сервер.' : 'Не удалось сохранить баннеры. Изменения не сохранены на сервере.');
+      const hints={VIDEO_PROCESSING_FAILED:'Не удалось обработать видео. Проверьте формат файла.',VIDEO_PROCESSOR_UNAVAILABLE:'Сервер обработки видео недоступен.',
+        IMAGE_CONVERSION_FAILED:'Не удалось обработать фото. Выберите другое изображение.',INVALID_BANNER_MEDIA:'Проверьте размер фото до 20 МБ и видео до 200 МБ.',
+        LIMIT_FILE_SIZE:'Видео должно быть не больше 200 МБ.',BANNER_LOCAL_MEDIA_MISSING:'Файл черновика недоступен. Выберите его заново.'};
+      alert(hints[error.message] || (error.status === 409 ? 'Сохранённые данные баннеров обновились после загрузки. Черновик сохранён локально; изменения не записаны на сервер.' : 'Не удалось подтвердить сохранение. Проверьте связь. Черновик оставлен для повтора.'));
       return false;
     } finally {
       if (cache.namespace !== bannerScope().namespace) return;
       bannerSaving = false;
+      bannerUploadStatus='';
       if (saved && bannerDirty) void saveBannerStorage();
       else if (saved && bannerRefreshWanted) { bannerRefreshWanted = false; void loadBannerStorage().catch(console.error); }
     }
@@ -810,6 +885,7 @@
       bannerLoadPromise = null;
       bannerRefreshWanted = false;
       bannerEditorDrafts=new Map();
+      discardUnusedBannerFiles();
       bannerStats=new Map();
       bannerArchive=[];bannerServerSnapshot=null;bannerJournalPages.clear();bannerJournalCacheEpoch=null;
       bannerStatsTouched.clear();bannerStatsSerial=0;
@@ -829,7 +905,10 @@
         try { cached = (await cache.getEntry('snapshot',{allowStale:true}))?.data; }
         catch (error) { console.error('Banner cache restore failed:', error); }
         if (!current()) return;
-        bannerEditorDrafts=new Map(Object.entries(await cache.get('editor-drafts') || {}));
+        const restored=await cache.get('editor-drafts');
+        if(!current())return;
+        bannerEditorDrafts=new Map(Object.entries(restored || {}));
+        bannerEditorDrafts.forEach(restoreBannerFiles);
         if (cached) { applyBannerSnapshot(cached); bannersLoaded = true; }
       }
       const statsRequestSerial=bannerStatsSerial;
@@ -2239,11 +2318,9 @@
     const canAdd = Math.max(0, 10 - currentPhotos.length);
     const selected = pickBannerImageFiles(files).slice(0, canAdd);
     if (!selected.length) return;
-    const uploadResult = await apiUploadBannerImages(selected, { rbacNode: 'marketing.banners' });
     if(scope!==bannerScope().namespace || !owner || !tabsState.tabs.includes(owner))return;
-    const urls = Array.isArray(uploadResult?.urls) ? uploadResult.urls.filter(Boolean) : [];
-    const sizes = Array.isArray(uploadResult?.sizes) ? uploadResult.sizes : [];
-    if (!urls.length) return;
+    const urls=selected.map(localBannerFile);
+    const sizes=selected.map(file=>file.size);
     state.bannersDrafts = sanitizeBannerDrafts(
       state.bannersDrafts.map((item) => {
         if (String(item?.id || '') !== String(bannerId || '').trim()) return item;
@@ -4945,7 +5022,7 @@
       if(cache.namespace!==bannerScope().namespace)return;
       if(state.bannersDrafts.some(item=>item.id===closedTab.id)){
         const published=bannerPublishedDrafts.get(closedTab.id);
-        state.bannersDrafts=state.bannersDrafts.flatMap(item=>item.id!==closedTab.id?[item]:published?sanitizeBannerDrafts([published]):[]);
+        state.bannersDrafts=state.bannersDrafts.flatMap(item=>item.id!==closedTab.id?[item]:published?sanitizeBannerDrafts([structuredClone(published)]):[]);
         renderBannerFilters();renderBannerPlacement();renderBannerList();
       }
       idx=tabsState.tabs.findIndex(tab=>tab.key===key);
@@ -15629,8 +15706,10 @@
     const photo=banner.previewPhoto || banner.sourceData?.image_url || banner.photos?.[0] || '';
     host.innerHTML=`<label class="banner-cover-upload" aria-label="Загрузить обложку">
       ${photo?`<img src="${escapeHtml(photo)}" alt="Обложка баннера">`:'<span><i class="fas fa-plus" aria-hidden="true"></i><br>Загрузить обложку</span>'}
-      <input type="file" accept="image/*" class="hidden" data-banner-cover-file${editing?'':' disabled'}>
-    </label>${banner.source?`<label class="banner-cover-source"><input type="checkbox" data-banner-cover-source${banner.previewMode==='source'?' checked':''}${editing && banner.sourceReadable!==false?'':' disabled'}> Использовать оформление источника</label>`:''}`;
+      <input type="file" accept="image/*" class="hidden" id="bannerCoverFile" data-banner-cover-file${editing?'':' disabled'}>
+    </label>${editing && banner.previewPhoto?`<div class="subscription-storefront-upload-row story-media-actions">
+      <label class="story-media-choose" for="bannerCoverFile"><i class="fas fa-exchange-alt"></i> Заменить</label>
+      <button type="button" class="story-media-remove" data-remove-cover><i class="fas fa-trash"></i> Удалить</button></div>`:''}${banner.source?`<label class="banner-cover-source"><input type="checkbox" data-banner-cover-source${banner.previewMode==='source'?' checked':''}${editing && banner.sourceReadable!==false?'':' disabled'}> Использовать оформление источника</label>`:''}`;
     bannerCoverResizeObserver?.disconnect();
     if(banner.source?.type==='subscription' && banner.previewMode==='source' && banner.sourceData && subscriptionStorefrontPreview){
       const cover=host.querySelector('.banner-cover-upload');
@@ -15696,10 +15775,7 @@
       if(!current())return;
       const cropped=await cropBannerCover(file,{aspectRatio:3/4,outputWidth:1200,title:'Фото содержимого'});
       if(!cropped || !current())return;
-      const uploaded=await apiUploadBannerImages(replacing?[file,cropped]:[cropped],{rbacNode:'marketing.banners'});
-      if(!current())return;
-      const urls=uploaded.urls;
-      if(!urls?.[0] || replacing && !urls[1])throw new Error('BANNER_CONTENT_UPLOAD_FAILED');
+      const urls=(replacing?[file,cropped]:[cropped]).map(localBannerFile);
       const draft=getBannerDraftById(banner.id);
       if(!draft)return;
       draft.contentImageOriginal=replacing?urls[0]:original;
@@ -15710,6 +15786,13 @@
     }catch(error){console.error('Banner content crop failed:',error);alert('Не удалось подготовить фото содержимого.');}
     finally{bannerContentImageBusy=false;}
   }
+  document.getElementById('bannerCoverSettings')?.addEventListener('click',event=>{
+    if(!event.target.closest('[data-remove-cover]'))return;
+    const banner=getBannerDraftById(state.activeBannerId);
+    if(!banner || state.editingBannerId!==banner.id || bannerCoverBusy)return;
+    banner.previewPhoto='';banner.previewMode='image';
+    persistBannerStorage();renderBannerCoverSettings(banner,true);renderBannerPlacement();
+  });
   document.getElementById('bannerCoverSettings')?.addEventListener('change',event=>{
     const banner=getBannerDraftById(state.activeBannerId);
     if(!banner || state.editingBannerId!==banner.id || bannerCoverBusy)return;
@@ -15744,12 +15827,9 @@
       if(scope!==bannerScope().namespace)return;
       const cropped=await cropBannerCover(file);
       if(!cropped || scope!==bannerScope().namespace || !owner || !tabsState.tabs.includes(owner))return;
-      const uploaded=await apiUploadBannerImages([cropped],{rbacNode:'marketing.banners'});
-      if(scope!==bannerScope().namespace || !tabsState.tabs.includes(owner))return;
       const current=getBannerDraftById(banner.id);
       if(!current)return;
-      if(!uploaded.urls?.[0])throw new Error('BANNER_COVER_UPLOAD_FAILED');
-      current.previewPhoto=uploaded.urls[0];current.previewMode=fromSource?'source':'image';
+      current.previewPhoto=localBannerFile(cropped);current.previewMode=fromSource?'source':'image';
       current.stretchPhoto=true;
       const editing=state.editingBannerId;state.editingBannerId=current.id;
       persistBannerStorage();state.editingBannerId=editing;
@@ -16076,7 +16156,9 @@
       mountMarketingButtonEditor(host.querySelector('.marketing-button-settings'),()=>banner,'banner_action',editing,true);return;
     }
     host.innerHTML=typeSettings+`
-      ${!source&&banner.contentType==='photo'?`<div class="field-label">Фото содержимого — 3:4</div><label class="btn">Загрузить фото<input type="file" accept="image/*" class="hidden" data-banner-asset="contentImage"${disabled}></label>${banner.contentImage?`<div class="banner-content-photo"><img class="banner-content-image" src="${escapeHtml(banner.contentImage)}" alt=""><button type="button" class="btn btn-icon" data-banner-content-crop aria-label="\u041a\u0430\u0434\u0440\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u0435"${disabled}><i class="fas fa-crop-alt" aria-hidden="true"></i></button></div>`:''}`:''}
+      ${!source&&banner.contentType==='photo'?`<div class="field-label">Фото содержимого — 3:4</div><div class="subscription-storefront-upload-row story-media-actions">
+        <label class="story-media-choose">${banner.contentImage?'<i class="fas fa-exchange-alt"></i> Заменить':'Добавить фото'}<input type="file" accept="image/*" class="hidden" data-banner-asset="contentImage"${disabled}></label>
+        ${banner.contentImage?`<button type="button" class="story-media-remove" data-banner-remove-asset="contentImage"${disabled}><i class="fas fa-trash"></i> Удалить</button>`:''}</div>${banner.contentImage?`<div class="banner-content-photo"><img class="banner-content-image" src="${escapeHtml(banner.contentImage)}" alt=""><button type="button" class="btn btn-icon" data-banner-content-crop aria-label="\u041a\u0430\u0434\u0440\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u0435"${disabled}><i class="fas fa-crop-alt" aria-hidden="true"></i></button></div>`:''}`:''}
       <div class="marketing-button-settings"></div>`+previewActions;
     syncDiscountEditorCustomSelects(host,'select[data-banner-field]');syncInlineBannerStories();
     mountMarketingButtonEditor(host.querySelector('.marketing-button-settings'),()=>banner,'banner_action',editing);
@@ -16104,7 +16186,12 @@
       if(file)await updateBannerContentImage(file);
       return;
     }
-    if(asset){try{const uploaded=await apiUploadBannerImages([event.target.files[0]],{rbacNode:'marketing.banners'});if(scope!==bannerScope().namespace)return;banner[asset]=uploaded.urls[0] || '';if(asset==='previewPhoto')banner.previewMode='image';}catch(error){alert('Не удалось загрузить изображение');console.error(error);return;}}
+    if(asset){
+      const file=event.target.files?.[0];
+      if(!file || scope!==bannerScope().namespace)return;
+      banner[asset]=localBannerFile(file);
+      if(asset==='previewPhoto')banner.previewMode='image';
+    }
     const field=event.target.dataset.bannerField;
     if(field==='contentType'){banner.contentType=event.target.value;if(banner.contentType==='catalog')banner.button={...banner.button,enabled:false,action:{type:'product'}};}
     else if(field==='sourcePreview')banner.previewMode=event.target.checked?'source':'image';
@@ -16118,7 +16205,10 @@
     if(event.target.closest('[data-banner-content-crop]'))return updateBannerContentImage();
     if(event.target.closest('[data-banner-source]'))return editBannerSource(banner);
     const remove=event.target.closest('[data-banner-remove-asset]');
-    if(remove && state.editingBannerId===banner.id){banner[remove.dataset.bannerRemoveAsset]='';persistBannerStorage();renderBannerContentSettings(banner,true);}
+    if(remove && state.editingBannerId===banner.id && !bannerContentImageBusy){
+      banner.contentImage='';banner.contentImageOriginal='';
+      persistBannerStorage();renderBannerContentSettings(banner,true);
+    }
   });
 
   async function previewActiveBanner(view = {}, snapshot = null) {
@@ -16203,7 +16293,7 @@
         if(scope===bannerScope().namespace)openImportantMessageModal(banner.source.id);
         return;
       }
-      const content=window.SharedMarketingBanner.createContent(banner,{preview:true,onClose:()=>window.AppModal.close('stories'),
+      const content=window.SharedMarketingBanner.createContent(banner,{preview:true,startWithSound:true,onClose:()=>window.AppModal.close('stories'),
         onAction:action=>previewActiveBanner({navigation:content},{...banner,contentType:'catalog',button:{...banner.button,action}})});
       return window.SharedProductDetails.open({presentation:true,storefrontPreview,title:banner.title,content});
   }
@@ -16282,6 +16372,7 @@
         if(scope.namespace!==bannerScope().namespace)return;
         bannerEditorDrafts.delete(banner.id);await persistBannerEditorDrafts();
         if(banner.archivedAt)bannerStats.delete(banner.id);
+        if(data.cleanup_failed)alert('Баннер удалён. Часть файлов осталась на сервере. Проверьте журнал сервера.');
         applyBannerSnapshot({...data,stats:[...bannerStats.values()]});
         await writeBannerCache(scope,'snapshot',bannerServerSnapshot);
         bannerPublishingIds.delete(banner.id);
@@ -26995,7 +27086,7 @@
     return state.subscriptionStorefrontSettingsDraft;
   }
   function persistOwnBannerStories(banner=getInlineStoryBanner()) {
-    if(!banner)return;
+    if(!banner || banner.archivedAt || bannerPublishingIds.has(banner.id))return;
     const editing=state.editingBannerId;
     state.editingBannerId=banner.id;persistBannerStorage();state.editingBannerId=editing;
   }
@@ -27076,25 +27167,72 @@
       <label class="subscription-inline-reward-field ${slide.show_description ? '' : 'hidden'}"><span>Описание</span><span class="discount-inline-value-control subscription-inline-value-control subscription-description-control"><textarea class="control discount-inline-value-input" rows="1" data-info-slide-description placeholder="Описание">${escapeHtml(slide.description)}</textarea></span></label>
       ${ownStory?'<div class="marketing-button-settings"></div>':`<div class="subscription-storefront-three-columns ${slide.show_button ? '' : 'hidden'}"><label class="subscription-inline-reward-field"><span>Текст кнопки</span><span class="discount-inline-value-control subscription-inline-value-control"><input class="control discount-inline-value-input" data-info-slide-button-text value="${escapeHtml(slide.button_text)}" placeholder="Текст кнопки" /></span></label><label class="subscription-inline-reward-field"><span>Цвет кнопки</span><span class="subscription-storefront-color-field"><input type="color" data-info-slide-button-color value="${escapeHtml(slide.button_color)}" /><span>${escapeHtml(slide.button_color)}</span></span></label><label class="subscription-inline-reward-field"><span>Цвет текста кнопки</span><span class="subscription-storefront-color-field"><input type="color" data-info-slide-button-text-color value="${escapeHtml(slide.button_text_color)}" /><span>${escapeHtml(slide.button_text_color)}</span></span></label></div>`}`;
     const picker=subscriptionInfoSlideEditor.querySelector('[data-info-slide-image]');
-    if(ownStory && picker){picker.multiple=true;picker.accept='image/*,video/mp4,video/quicktime,video/webm,.mov,.m4v';}
+    if(ownStory && picker){
+      const filled=!!(slide.video_url || slide.image_url);
+      picker.multiple=!filled;
+      picker.disabled=!!getInlineStoryBanner().archivedAt;
+      picker.accept='image/*,video/mp4,video/quicktime,video/webm,.mov,.m4v';
+      const row=picker.parentElement;
+      row.classList.add('story-media-actions');
+      const choose=row.querySelector('label');
+      choose.className='story-media-choose';
+      choose.innerHTML=filled?'<i class="fas fa-exchange-alt"></i> Заменить':'<i class="fas fa-plus"></i> Добавить фото или видео';
+      if(filled){
+        const remove=document.createElement('button');
+        remove.type='button';remove.className='story-media-remove';remove.disabled=picker.disabled;
+        remove.innerHTML='<i class="fas fa-trash"></i> Удалить';
+        remove.title='Убрать материал, сохранив слайд и настройки';
+        remove.onclick=()=>{
+          if(slide.video_url)slide.duration_seconds=5;
+          Object.assign(slide,{media_type:'image',image_url:'',video_url:'',video_mobile_url:'',poster_url:''});
+          renderSubscriptionInfoSlides();
+        };
+        row.append(remove);
+      }
+      const duration=subscriptionInfoSlideEditor.querySelector('.subscription-info-slide-duration');
+      if(!filled)duration.hidden=true;
+      else if(!slide.video_url){
+        const input=duration.querySelector('input');
+        for(const delta of [-1,1]){
+          const button=document.createElement('button');
+          button.type='button';button.className='story-media-round';
+          button.disabled=picker.disabled;button.textContent=delta<0?'−':'+';
+          button.setAttribute('aria-label',delta<0?'Уменьшить время показа':'Увеличить время показа');
+          button.onclick=()=>{
+            input.value=Math.min(60,Math.max(1,Number(slide.duration_seconds)+delta));
+            input.dispatchEvent(new Event('input',{bubbles:true}));
+          };
+          if(delta<0)input.before(button);else input.after(button);
+        }
+      }
+    }
     if(ownStory && slide.video_url){
       const video=subscriptionInfoSlidesList.querySelector('video');
       const controls=document.createElement('div');
-      controls.className='subscription-info-slide-duration';
-      controls.innerHTML='<button type="button" aria-label="Воспроизведение">▶</button><input style="flex:1;min-width:50px" type="range" min="0" step="0.1" value="0" aria-label="Позиция видео"><span></span><button type="button" aria-label="Звук">🔊</button>';
+      controls.className='story-media-player';
+      controls.innerHTML=`<button type="button" class="story-media-round" aria-label="Воспроизвести"><i class="fas fa-play"></i></button>
+        <input type="range" min="0" step="0.1" value="0" aria-label="Позиция видео">
+        <span></span>`;
       subscriptionInfoSlideEditor.querySelector('.subscription-info-slide-duration').replaceWith(controls);
-      const seek=controls.querySelector('input'),[play,sound]=controls.querySelectorAll('button');
-      seek.max=slide.duration_seconds;
-      play.onclick=()=>video.paused?video.play().catch(console.error):video.pause();
-      sound.onclick=()=>{video.muted=!video.muted;sound.textContent=video.muted?'🔇':'🔊';};
-      seek.oninput=()=>{video.currentTime=Number(seek.value);};
-      video.onplay=()=>{play.textContent='Ⅱ';};
-      video.onpause=()=>{play.textContent='▶';};
-      video.ontimeupdate=()=>{
+      const seek=controls.querySelector('input'),play=controls.querySelector('button');
+      const update=()=>{
+        const total=Number.isFinite(video.duration)?video.duration:Number(slide.duration_seconds)||0;
+        seek.max=total;seek.disabled=!total;
         seek.value=video.currentTime;
-        controls.querySelector('span').textContent=storyTime(video.currentTime)+' / '+storyTime(slide.duration_seconds);
+        seek.style.setProperty('--played',(total?100*video.currentTime/total:0)+'%');
+        controls.querySelector('span').textContent=storyTime(video.currentTime)+' / '+storyTime(total);
       };
-      video.ontimeupdate();
+      play.onclick=()=>video.paused?video.play().catch(error=>{
+        if(error.name!=='AbortError')showToast('Браузер не смог воспроизвести видео. Проверьте формат файла.');
+      }):video.pause();
+      video.muted=false;
+      seek.oninput=()=>{video.currentTime=Number(seek.value);update();};
+      video.onplay=video.onpause=()=>{
+        play.firstChild.className=video.paused?'fas fa-play':'fas fa-pause';
+        play.setAttribute('aria-label',video.paused?'Воспроизвести':'Пауза');
+      };
+      video.ontimeupdate=video.ondurationchange=update;
+      update();
     }
     if(ownStory){
       const host=subscriptionInfoSlideEditor.querySelector('.marketing-button-settings');
@@ -32510,45 +32648,75 @@
     if (!event.target.matches('[data-info-slide-image]') || !event.target.files?.[0]) return;
     const owner=getInlineStoryBanner();
     const ownerId=owner?.id || null,scope=bannerScope().namespace,slideId=slide.id;
+    const ownerTab=owner && tabsState.tabs.find(tab=>tab.type==='banner' && tab.id===ownerId);
     const subscriptionDraft=owner?null:state.subscriptionStorefrontSettingsDraft;
     const context=ownerId || 'subscription';
     const files=Array.from(event.target.files);
     if(owner && owner.slides.length+files.length-1>100){alert('Максимум 100 слайдов');return;}
     subscriptionInfoSlideImageUploading = true;
     renderSubscriptionInfoSlides();
-    const upload=owner?(async()=>{
-      const media=[];
-      for(const file of files){
-        const storyVideo=file.type.startsWith('video/') || /\.(mp4|mov|m4v|webm)$/i.test(file.name);
-        const result=await apiUploadBannerImages([file],{rbacNode:'marketing.banners',storyVideo});
-        if(scope!==bannerScope().namespace)return;
-        if(!storyVideo && !result.urls[0])throw new Error('EMPTY_STORY_IMAGE');
-        media.push(storyVideo?{...result,image_url:''}:{image_url:result.urls[0],media_type:'image',poster_url:'',video_url:'',video_mobile_url:''});
+    const prepareFile=async file=>{
+      const video=file.type.startsWith('video/') || /\.(mp4|mov|m4v|webm)$/i.test(file.name);
+      if(!video && !isLikelyBannerImageFile(file))throw new Error('Выберите изображение или видео.');
+      if(file.size>(video?200:20)*1024*1024)throw new Error(video?'Видео больше 200 МБ.':'Фото больше 20 МБ.');
+      if(!video)return {file};
+      const probe=document.createElement('video');
+      const url=URL.createObjectURL(file);
+      try{
+        probe.muted=true;probe.playsInline=true;probe.preload='auto';
+        await new Promise(resolve=>{
+          const timer=setTimeout(resolve,5000);
+          probe.onloadeddata=probe.onerror=()=>{clearTimeout(timer);resolve();};
+          probe.src=url;
+        });
+        let poster='';
+        if(probe.videoWidth && probe.readyState>=2){
+          const canvas=document.createElement('canvas');
+          const scale=Math.min(1,300/Math.max(probe.videoWidth,probe.videoHeight));
+          canvas.width=Math.round(probe.videoWidth*scale);canvas.height=Math.round(probe.videoHeight*scale);
+          canvas.getContext('2d').drawImage(probe,0,0,canvas.width,canvas.height);
+          poster=canvas.toDataURL('image/jpeg',0.68);
+        }
+        return {file,video,poster,duration:Number.isFinite(probe.duration)?probe.duration:0};
+      }finally{probe.removeAttribute('src');probe.load();URL.revokeObjectURL(url);}
+    };
+    const prepareFiles=async()=>{
+      const results=[];
+      for(let index=0;index<files.length;index+=2){
+        if(scope!==bannerScope().namespace || !tabsState.tabs.includes(ownerTab))return;
+        results.push(...await Promise.all(files.slice(index,index+2).map(prepareFile)));
       }
-      return media;
-    })():uploadTenantAsset('subscription_info_slide_image',files[0]);
+      return results;
+    };
+    const upload=owner?prepareFiles():uploadTenantAsset('subscription_info_slide_image',files[0]);
     upload.then(uploaded=>{
-      if(scope!==bannerScope().namespace)return;
+      if(scope!==bannerScope().namespace || (ownerId && !tabsState.tabs.includes(ownerTab)))return;
       const target=ownerId?getBannerDraftById(ownerId):null;
       if(!ownerId && state.subscriptionStorefrontSettingsDraft!==subscriptionDraft)return;
       const currentSlide=(ownerId?target?.slides:subscriptionDraft?.info_slides)?.find(item=>item.id===slideId);
       if(!currentSlide)return;
       if(!target){currentSlide.image_url=String(uploaded.url || '');return;}
       if(!uploaded || target.slides.length+uploaded.length-1>100)throw new Error('INVALID_STORY_BATCH');
+      uploaded=uploaded.map(({file,video,poster,duration})=>{
+        const url=localBannerFile(file);
+        return video?{media_type:'video',video_url:url,video_mobile_url:url,poster_url:poster,image_url:'',duration_seconds:duration}
+          :{image_url:url,media_type:'image',poster_url:'',video_url:'',video_mobile_url:''};
+      });
       if(currentSlide.video_url && !uploaded[0].video_url)currentSlide.duration_seconds=5;
       Object.assign(currentSlide,uploaded[0]);
       target.slides.splice(target.slides.indexOf(currentSlide)+1,0,...uploaded.slice(1).map(media=>Object.assign(createStorySlide(),media)));
       persistOwnBannerStories(target);
     }).catch(error=>{console.error(error);alert('Не удалось загрузить материал слайда. '+error.message);}).finally(()=>{
       subscriptionInfoSlideImageUploading=false;
-      if(scope===bannerScope().namespace && (getInlineStoryBanner()?.id || 'subscription')===context)renderSubscriptionInfoSlides();
+      if(scope===bannerScope().namespace && (getInlineStoryBanner() || context==='subscription'))renderSubscriptionInfoSlides();
     });
   });
   if (subscriptionInfoSlidesSaveBtn) subscriptionInfoSlidesSaveBtn.addEventListener('click', () => saveSubscriptionStorefrontSettings().catch(console.error));
   subscriptionStoriesBannerSwitch?.addEventListener('change',()=>{if(state.subscriptionStorefrontSettingsDraft)state.subscriptionStorefrontSettingsDraft.stories_use_as_banner=subscriptionStoriesBannerSwitch.checked;});
   subscriptionInfoSlideEditor?.addEventListener('click',event=>{if(event.target.closest('[data-info-slide-target]')){const slide=getStoryEditorDraft().info_slides.find(item=>item.id===activeSubscriptionInfoSlideId);void openDiscountProductPicker('story_action',slide.action.type==='category'?'category':'product').catch(console.error);}});
   for(const type of ['input','change','click'])subscriptionInfoSlidesWrap?.addEventListener(type,event=>{
-    if(event.composedPath().some(node=>node.classList?.contains('marketing-button-settings')))return;
+    if(event.composedPath().some(node=>node.matches?.('.marketing-button-settings,.story-media-player,[data-info-slide-image],.story-media-choose')))return;
+    if(type==='click' && event.target.closest('.story-media-round'))return;
     queueMicrotask(persistOwnBannerStories);
   });
   if (subscriptionInfoSlidesCancelBtn) subscriptionInfoSlidesCancelBtn.addEventListener('click', () => {
@@ -34041,6 +34209,11 @@
     if(!saving && !savingOverlaysByHost.has(panel))return;
     const overlay=ensureBonusConfigSavingOverlay(panel);
     overlay.classList.add('banner-tab-saving-overlay');
+    if(saving){
+      const files=Object.values(bannerEditorDrafts.get(tab.id)?.files || {});
+      overlay.querySelector('.shop-checkout-sending-text').textContent=files.length
+        ? bannerUploadStatus || `Загрузка файлов (${files.length})…` : 'Сохранение…';
+    }
     overlay.style.setProperty('--banner-tab-saving-top',`${clientTabsHeader?.offsetHeight || 0}px`);
     overlay.style.setProperty('--banner-tab-saving-bottom',`${bannerInfoFooter?.offsetHeight || 0}px`);
     overlay.classList.toggle('hidden',!saving);
@@ -34063,8 +34236,9 @@
         alert('Сохранённое содержимое этого баннера изменилось после создания черновика. Черновик сохранён локально; изменения не записаны на сервер.');
         return;
       }
-      if(banner.contentType==='stories' && subscriptionInfoSlideImageUploading){alert('Дождитесь загрузки слайдов');return;}
+      if(bannerCoverBusy || bannerContentImageBusy || (banner.contentType==='stories' && subscriptionInfoSlideImageUploading)){alert('Дождитесь подготовки файлов.');return;}
       const scope=bannerScope();
+      if(bannerPublishingIds.size){showToast('Дождитесь сохранения другого баннера.');return;}
       bannerPublishingIds.add(banner.id);
       bannerDirty++;
       syncBannerTabSaving();
@@ -34073,9 +34247,7 @@
         if(!saved || scope.namespace!==bannerScope().namespace)return;
         bannerEditorDrafts.delete(banner.id);
         await persistBannerEditorDrafts();
-        const active=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey);
-        if(active?.type==='banner' && active.id===banner.id)state.editingBannerId=null;
-        await loadBannerStorage();
+        renderBannerList();renderBannerPlacement();
         if(scope.namespace!==bannerScope().namespace)return;
         const current=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey);
         if(current?.type==='banner' && current.id===banner.id){

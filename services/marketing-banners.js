@@ -188,6 +188,39 @@ async function archiveBannerRow(conn,tenantId,storeId,row,banner){
   else if(row.source_type)await conn.query(`UPDATE mkt_subscription_storefront_settings SET ${row.source_type==='subscription'?'use_as_banner':'stories_use_as_banner'}=0 WHERE tenant_id=? AND store_id=? AND id=?`,[tenantId,storeId,row.source_id]);
 }
 
+function bannerFiles(banner) {
+  if(!banner)return [];
+  return [...(banner.photos || []),banner.previewPhoto,banner.contentImage,banner.contentImageOriginal,
+    ...(banner.slides || []).flatMap(slide=>[slide.image_url,slide.video_url,slide.video_mobile_url,slide.poster_url])].filter(Boolean);
+}
+
+// Candidates come from the old database row or files created in this request, never from a client deletion list.
+async function cleanupBannerMedia(db,tenantId,candidates) {
+  const fs=require('node:fs/promises'),path=require('node:path');
+  let failed=false;
+  for(const url of new Set(candidates)){
+    const story=/^\/uploads\/stories\/(\d+)\/[a-f0-9-]{36}(?:-(?:480|720)\.mp4|\.webp)$/.exec(url);
+    const legacy=/^\/static\/uploads\/products\/(\d+)\/[a-f0-9]{32}(?:-[a-f0-9]{8})?\.webp$/.exec(url);
+    if(!(story || legacy) || Number((story || legacy)[1])!==Number(tenantId))continue;
+    try{
+      const name=path.basename(url);
+      const [[used]]=await db.query(`SELECT
+        EXISTS(SELECT 1 FROM mkt_banners WHERE tenant_id=? AND (LOCATE(?,content_json)>0 OR LOCATE(?,archive_json)>0))
+        OR EXISTS(SELECT 1 FROM mkt_banner_settings WHERE tenant_id=? AND LOCATE(?,prepared_json)>0)
+        OR EXISTS(SELECT 1 FROM mkt_banner_events WHERE tenant_id=? AND LOCATE(?,banner_json)>0)
+        OR EXISTS(SELECT 1 FROM chat_messages WHERE tenant_id=? AND LOCATE(?,reply_to_json)>0)
+        OR EXISTS(SELECT 1 FROM prod_products WHERE tenant_id=? AND LOCATE(?,photos_json)>0)
+        OR EXISTS(SELECT 1 FROM prod_combos WHERE tenant_id=? AND LOCATE(?,image_url)>0) AS referenced`,
+        [tenantId,name,name,tenantId,name,tenantId,name,tenantId,name,tenantId,name,tenantId,name]);
+      if(Number(used.referenced))continue;
+      const file=path.join(__dirname,'..',url);
+      await fs.rm(file,{force:true});
+      if(legacy)await fs.rm(file.slice(0,-5)+'-thumb.webp',{force:true});
+    }catch(error){failed=true;console.error('BANNER_MEDIA_CLEANUP_FAILED',tenantId,url,error);}
+  }
+  return !failed;
+}
+
 async function saveBanners(db, tenantId, storeId, body, authorize) {
   if (!Array.isArray(body.drafts) || body.drafts.length > 200 || !Array.isArray(body.placements?.hero)
       || !/^\d+$/.test(String(body.revision))) fail('INVALID_BANNERS');
@@ -198,6 +231,7 @@ async function saveBanners(db, tenantId, storeId, body, authorize) {
   if (placements.length > 201) fail('TOO_MANY_BANNER_PLACEMENTS');
   const conn = await db.getConnection();
   let snapshot;
+  const removed=[];
   try {
     await conn.beginTransaction();
     await conn.query(`INSERT IGNORE INTO mkt_banner_settings (tenant_id,store_id,placements_json) VALUES (?,?,'[]')`, [tenantId, storeId]);
@@ -222,6 +256,8 @@ async function saveBanners(db, tenantId, storeId, body, authorize) {
       const actions = [banner.button.action,...banner.slides.map(slide => slide.action)];
       for(const action of actions)await validateMarketingAction(conn,tenantId,action);
       if (previous && JSON.stringify(normalizeBanner(previous)) === JSON.stringify(banner)) continue;
+      const retained=new Set(bannerFiles(banner));
+      removed.push(...bannerFiles(previous).filter(url=>!retained.has(url)));
       await conn.query(
         `INSERT INTO mkt_banners (tenant_id,store_id,banner_id,content_json) VALUES (?,?,?,?)
          ON DUPLICATE KEY UPDATE content_json=VALUES(content_json)`,
@@ -238,6 +274,7 @@ async function saveBanners(db, tenantId, storeId, body, authorize) {
     await conn.commit();
   } catch (error) { await conn.rollback(); throw error; }
   finally { conn.release(); }
+  if(removed.length && !await cleanupBannerMedia(db,tenantId,removed))snapshot.cleanup_failed=true;
   return snapshot;
 }
 
@@ -272,7 +309,9 @@ async function changeBannerArchive(db,tenantId,storeId,bannerId,revision,permane
     await conn.query('UPDATE mkt_banner_settings SET placements_json=?,revision=revision+1 WHERE tenant_id=? AND store_id=?',[JSON.stringify(placements),tenantId,storeId]);
     const result=await readBanners(conn,tenantId,storeId);
     await publishPreparedBanners(conn,tenantId,storeId,result);
-    await conn.commit();return result;
+    await conn.commit();
+    if(permanent && !await cleanupBannerMedia(conn,tenantId,bannerFiles(decode(row.content_json))))result.cleanup_failed=true;
+    return result;
   }catch(error){await conn.rollback();throw error;}finally{conn.release();}
 }
 
@@ -470,4 +509,4 @@ async function recordPromoEvent(db,tenantId,storeId,customerId,viewerKey,id,even
   return {...stats,event_id:eventId};
 }
 
-module.exports = { readBanners, saveBanners, notifyBannersChanged, syncSourceBanner, normalizeAction, normalizeButton, validateMarketingAction, publishPreparedBanners, readPreparedBanners, recordBannerEvent, bannerViewerKey, changeBannerArchive, publishPreparedPromos, readPreparedPromos, readPromoStats, recordPromoEvent, appendPromoEvent };
+module.exports = { readBanners, saveBanners, cleanupBannerMedia, notifyBannersChanged, syncSourceBanner, normalizeAction, normalizeButton, validateMarketingAction, publishPreparedBanners, readPreparedBanners, recordBannerEvent, bannerViewerKey, changeBannerArchive, publishPreparedPromos, readPreparedPromos, readPromoStats, recordPromoEvent, appendPromoEvent };
