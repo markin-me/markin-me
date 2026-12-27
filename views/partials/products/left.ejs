@@ -78,6 +78,31 @@
         </div>
       </div>
 
+      <div class="acc-item" id="productsSubscriptions">
+        <button class="stage-item acc-trigger" type="button" data-acc-trigger data-rbac-node="marketing.subscriptions">
+          <span class="stage-icon"><i class="fas fa-calendar-check"></i></span>
+          <span class="stage-meta stage-text"><b>Подписка</b></span>
+          <span class="acc-chevron"><i class="fas fa-chevron-down"></i></span>
+        </button>
+
+        <div class="acc-panel" data-acc-panel style="max-height:0;">
+          <div class="acc-panel-inner">
+            <button class="stage-item" type="button" id="subscriptionHistoryBtn" data-rbac-node="marketing.subscription_history">
+              <span class="stage-meta stage-text"><b>Журнал событий</b></span>
+            </button>
+            <button class="stage-item" type="button" id="subscriptionSettingsBtn" data-rbac-node="marketing.subscription_plans">
+              <span class="stage-meta stage-text"><b>Настройка подписки</b></span><span class="stage-count" id="subscriptionActiveCount" title="Действующие подписки" hidden></span>
+            </button>
+            <button class="stage-item" type="button" id="subscriptionMenusBtn" data-rbac-node="marketing.subscription_plans">
+              <span class="stage-meta stage-text"><b>Меню для подписки</b></span>
+            </button>
+            <button class="stage-item" type="button" id="subscriptionInfoBtn" data-rbac-node="marketing.subscription_info" data-rbac-also="marketing.subscription_plans">
+              <span class="stage-meta stage-text"><b>Настройки</b></span>
+            </button>
+          </div>
+        </div>
+      </div>
+
     </div>
   </div>
 </div>

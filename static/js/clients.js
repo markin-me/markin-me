@@ -2791,6 +2791,7 @@
   const elBonusReferralsBtn = $("#bonusReferralsBtn");
   const elBonusProgramsBtn = $("#bonusProgramsBtn");
   const elBonusSettingsNavBtn = $("#bonusSettingsNavBtn");
+  const productsSubscriptions = $('#productsSubscriptions');
   const elSubscriptionHistoryBtn = $("#subscriptionHistoryBtn");
   const elSubscriptionSettingsBtn = $("#subscriptionSettingsBtn");
   const elSubscriptionInfoBtn = $("#subscriptionInfoBtn");
@@ -4799,7 +4800,11 @@
   }
 
   let mealPeriodContext = null;
-  function renderTabs() {
+  function renderTabs(activate = false) {
+    if (productsSubscriptions) {
+      $('#productTabs').dispatchEvent(new CustomEvent('subscription-tabs-changed', { detail: { activate: activate === true } }));
+      return;
+    }
     if (!clientTabsHeader || !clientTabs) return;
     const hasTabs = tabsState.tabs.length > 0;
     const isSubscriptionHistoryView = state.currentView === 'subscription-history';
@@ -4810,7 +4815,7 @@
       : state.currentView?.startsWith('bonus-')
       ? tabsState.tabs.filter(tab => tab.type.startsWith('bonus-'))
         : isSubscriptionHistoryView || isSubscriptionSettingsView || isSubscriptionInfoView
-          ? tabsState.tabs.filter(tab => isSubscriptionHistoryView ? tab.type==='subscription-history'
+          ? tabsState.tabs.filter(tab => isSubscriptionHistoryView ? tab.type==='subscription-history' || (productsSubscriptions && ['client','order'].includes(tab.type))
             : isSubscriptionSettingsView ? tab.type==='subscription-plan' : ['subscription-global-settings','subscription-info'].includes(tab.type))
         : tabsState.tabs.filter(tab => !tab.type.startsWith('bonus-') && tab.type !== 'subscription-menu');
     const hasVisibleTabs = visibleTabs.length > 0;
@@ -4853,16 +4858,16 @@
     if (clientInfoWrap) clientInfoWrap.classList.remove("hidden");
   }
 
-  async function setActiveTabKey(key) {
+  async function setActiveTabKey(key, { keepCenter = false } = {}) {
     if (bonusSaving && key !== tabsState.activeKey) return;
     if(promoSaving && key!==tabsState.activeKey)return;
     const tab = tabsState.tabs.find((t) => t.key === key);
     if (!tab) return;
     if (tab.type === 'client' && !await window.SharedOrderPanel.requireCustomerCardAccess(tab.customerCardNode)) return;
-    if (document.body.classList.contains('page-clients')) {
+    if (document.body.classList.contains('page-clients') || productsSubscriptions) {
       const originView = state.currentView;
       window.__adminMobilePages?.rememberRightView('clients:' + key, () => setActiveTabKey(key), () => {
-        if (state.currentView !== originView) switchView(originView);
+        if (!productsSubscriptions && state.currentView !== originView) switchView(originView);
       });
     }
     if (document.body?.classList?.contains('page-chat')) {
@@ -4886,7 +4891,8 @@
     tabsState.activeKey = key;
 
     // Keep center column in sync with active right-side tab.
-    const targetView = tab.retainedView || (tab.type === 'discount' || tab.type === 'discount-promo-code'
+    const historyDetail = productsSubscriptions && ['client', 'order'].includes(tab.type);
+    const targetView = historyDetail ? 'subscription-history' : tab.retainedView || (tab.type === 'discount' || tab.type === 'discount-promo-code'
       ? 'discounts'
       : tab.type === 'category'
         ? 'filter-categories'
@@ -4908,11 +4914,13 @@
             ? 'subscription-info'
           : 'clients');
     const promoPanelTab=tab.type==='campaign-source' || tab.type.startsWith('promo-');
-    if (!promoPanelTab && state.currentView !== targetView) {
+    if (productsSubscriptions) {
+      tab.editorView = targetView;
+    } else if (!promoPanelTab && state.currentView !== targetView) {
       switchView(targetView, true);
     }
 
-    renderTabs();
+    renderTabs(true);
     hideEmptyState();
     if (activationToken !== tabsState.activationToken) return;
 
@@ -4936,7 +4944,11 @@
     }
 
     if (typeof tab.onActivate === "function") {
-      await tab.onActivate();
+      if (keepCenter && ['subscription-history', 'subscription-plan', 'subscription-menu'].includes(tab.type)) {
+        await tab.onActivate({ keepCenter: true });
+      } else {
+        await tab.onActivate();
+      }
       if (activationToken !== tabsState.activationToken) return;
     }
 
@@ -4948,7 +4960,7 @@
     const key = buildTabKey(type, id);
     let tab = tabsState.tabs.find((t) => t.key === key);
     if (!tab) {
-      tab = { key, type, id, title, onActivate };
+      tab = { key, type, id, title, onActivate, openedAt: performance.now() };
       tabsState.tabs.push(tab);
     } else {
       tab.title = title;
@@ -5029,10 +5041,15 @@
       if(idx<0)return;
     }
     const wasActive = tabsState.activeKey === key;
+    const backgroundClose = productsSubscriptions && !document.body.classList.contains('subscriptions-open');
     window.__adminMobilePages?.forgetRightView('clients:' + key);
     tabsState.tabs.splice(idx, 1);
     tabsState.activationToken += 1;
 
+    if (productsSubscriptions && ['subscription-info','subscription-global-settings'].includes(closedTab.type)
+        && !tabsState.tabs.some(tab => ['subscription-info','subscription-global-settings'].includes(tab.type))) {
+      state.subscriptionStorefrontSettingsDraft = null;
+    }
     if (closedTab.type === 'client') {
       if (state.activeClientId === closedTab.id) {
         state.activeClientId = null;
@@ -5086,7 +5103,7 @@
     }
 
     if (wasActive) {
-      const remaining = tabsState.tabs.filter(tab => (closedTab.type.startsWith('subscription-')
+      const remaining = productsSubscriptions ? (backgroundClose ? [] : tabsState.tabs) : tabsState.tabs.filter(tab => (closedTab.type.startsWith('subscription-')
         ? tab.type===closedTab.type || (['subscription-global-settings','subscription-info'].includes(tab.type) && ['subscription-global-settings','subscription-info'].includes(closedTab.type))
         : !tab.type.startsWith('subscription-'))
         && tab.type.startsWith('bonus-') === closedTab.type.startsWith('bonus-'));
@@ -5114,7 +5131,7 @@
         }
         syncDiscountToolbarState();
         updateRightPanel();
-        $$(".order-row.is-active", document).forEach((n) => n.classList.remove("is-active"));
+        $$(".order-row.is-active", productsSubscriptions ? $("#clientsCenterStack") : document).forEach((n) => n.classList.remove("is-active"));
       }
     } else {
       renderTabs();
@@ -5165,7 +5182,7 @@
   }
 
   document.addEventListener('keydown', (e) => {
-    if (!document.body?.classList?.contains('page-clients')) return;
+    if (!document.body.matches('.page-clients, .subscriptions-center, .subscriptions-open')) return;
     if (e.key !== 'Enter' && e.key !== ' ') return;
     const trigger = e.target.closest('a[data-action="open-client"]');
     if (!trigger) return;
@@ -5175,7 +5192,7 @@
   }, true);
 
   document.addEventListener('click', (e) => {
-    if (!document.body?.classList?.contains('page-clients')) return;
+    if (!document.body.matches('.page-clients, .subscriptions-center, .subscriptions-open')) return;
     const trigger = e.target.closest('[data-action="open-client"]');
     if (!trigger) return;
     e.preventDefault();
@@ -25928,7 +25945,7 @@
     tab.draft.days.forEach((day,i)=>refreshMealDay(tab,i));
   }
 
-  function showMealTab(tab) {
+  function showMealTab(tab, { keepCenter = false } = {}) {
     const menu = tab.draft;
     const fieldsWrap = $('.meal-fields',mealForm);
     const details = right$('#mealDateDetails');
@@ -25977,7 +25994,7 @@
     mealForm.scrollTop = 0;
     resetTwoStepButton(right$('#mealDelete'));
     setMealBusy(tab,!!tab.busy);
-    $$('#mealMenusList [data-menu]').forEach(btn=>btn.classList.toggle('is-active',Number(btn.dataset.menu)===(tab.menuId || menu.id)));
+    if (!keepCenter) $$('#mealMenusList [data-menu]').forEach(btn=>btn.classList.toggle('is-active',Number(btn.dataset.menu)===(tab.menuId || menu.id)));
     if (tab.index>=0) requestAnimationFrame(()=>{
       if (activeMealTab()===tab) $('#mealDays',mealForm).children[tab.index]?.scrollIntoView({block:'nearest'});
     });
@@ -26025,7 +26042,7 @@
           tab.validity = menu && (menu.end || menu.start>mealToday()) ? 'period' : 'unlimited';
           tab.index = -1;
         }
-        tab.onActivate = ()=>showMealTab(tab);
+        tab.onActivate = options=>showMealTab(tab,options);
         showMealTab(tab);
       }
     });
@@ -26780,8 +26797,13 @@
   function renderSubscriptionPlans() {
     const counter=document.getElementById('subscriptionActiveCount');
     if(counter){
-      counter.hidden=false;
-      counter.textContent=String(state.subscriptionPlans.reduce((n,p)=>n+Number(p.active_count||0),0));
+      const count = String(state.subscriptionPlans.reduce((n,p)=>n+Number(p.active_count||0),0));
+      if (counter.hidden || counter.textContent !== count) {
+        counter.hidden = false;
+        counter.textContent = count;
+        const panel = counter.closest('.acc-panel.is-open');
+        if (panel) panel.style.maxHeight = panel.scrollHeight + 'px';
+      }
     }
     if (!elSubscriptionPlansList) return;
     elSubscriptionPlansList.innerHTML = '';
@@ -26900,16 +26922,16 @@
       type: 'subscription-history',
       id,
       title: row?.event_type ? row.status : (row?.customer_name || 'Клиент')+' / Подписка',
-      onActivate: () => activateSubscriptionHistoryTab(id,row),
+      onActivate: options => activateSubscriptionHistoryTab(id,row,options),
     });
   }
 
-  async function activateSubscriptionHistoryTab(id,row) {
+  async function activateSubscriptionHistoryTab(id,row,{ keepCenter = false } = {}) {
     state.activeSubscriptionId = Number(id || 0);
     if (row?.event_type) {
       state.activeSubscription={event:row};
       renderSubscriptionHistoryInfo();
-      renderSubscriptionHistory();
+      if (!keepCenter) renderSubscriptionHistory();
       return;
     }
     try {
@@ -26922,7 +26944,7 @@
       state.activeSubscription = null;
     }
     renderSubscriptionHistoryInfo();
-    renderSubscriptionHistory();
+    if (!keepCenter) renderSubscriptionHistory();
   }
 
   function renderSubscriptionHistoryInfo() {
@@ -27005,7 +27027,7 @@
       type: 'subscription-plan',
       id: tabId,
       title: isNew ? 'Новая подписка' : (plan?.title || 'Подписка'),
-      onActivate: () => activateSubscriptionPlanTab(tabId),
+      onActivate: options => activateSubscriptionPlanTab(tabId,options),
     });
   }
 
@@ -27309,6 +27331,10 @@
   }
 
   async function loadSubscriptionStorefrontSettings({isCurrent} = {}) {
+    if (productsSubscriptions && state.subscriptionStorefrontSettingsDraft) {
+      renderSubscriptionStorefrontSettings();
+      return;
+    }
     if (state.subscriptionStorefrontSettingsLoading) return;
     state.subscriptionStorefrontSettingsLoading = true;
     try {
@@ -27387,7 +27413,7 @@
     tab.placeholder = placeholder;
   }
 
-  function activateSubscriptionPlanTab(id) {
+  function activateSubscriptionPlanTab(id, { keepCenter = false } = {}) {
     const isNew = id === 'new';
     const plan = isNew ? null : state.subscriptionPlans.find((item) => Number(item.id) === Number(id));
     state.activeSubscriptionPlanId = isNew ? 'new' : Number(id || 0);
@@ -27395,7 +27421,7 @@
     state.subscriptionPlanDraft = tab?.planDraft || createSubscriptionPlanDraft(plan);
     if (tab) tab.planDraft=state.subscriptionPlanDraft;
     renderSubscriptionPlanEditor();
-    renderSubscriptionPlans();
+    if (!keepCenter) renderSubscriptionPlans();
   }
 
 
@@ -29050,6 +29076,7 @@
   function switchView(viewName, fromTab = false) {
     $('#mealMonthNav')?.classList.toggle('hidden',viewName!=='subscription-menus');
     if (mealPeriodContext) closeDiscountPeriodPopover();
+    if (productsSubscriptions && !fromTab && state.currentView !== viewName) tabsState.activeKey = null;
     const leavingMeals = state.currentView === 'subscription-menus' && viewName !== state.currentView;
     if (leavingMeals) {
       clearTimeout(mealSession?.timer);
@@ -29070,11 +29097,11 @@
     document.getElementById('subscriptionVisibilityControl')?.classList.toggle('hidden', viewName !== 'subscription-settings');
     if (viewName === 'subscription-settings' && state.currentView !== viewName) void syncSubscriptionVisibility();
     state.currentView = viewName;
-    if (!fromTab && (leavingMeals || viewName.startsWith('bonus-') || tabsState.tabs.some(tab => tab.type.startsWith('bonus-')))) renderTabs();
+    if (!productsSubscriptions && !fromTab && (leavingMeals || viewName.startsWith('bonus-') || tabsState.tabs.some(tab => tab.type.startsWith('bonus-')))) renderTabs();
     syncImportantMessagesProgressStream();
     if (elOnlineCount) elOnlineCount.classList.toggle('hidden', viewName !== 'clients');
 
-    $$('[data-view-content]').forEach((el) => {
+    $$('[data-view-content]', $('#clientsCenterStack') || document).forEach((el) => {
       el.classList.toggle('hidden', el.dataset.viewContent !== viewName);
     });
 
@@ -29241,10 +29268,12 @@
   }
 
   function updateRightPanel() {
-    const mealView = state.currentView==='subscription-menus';
-    const deliveryVisible = state.currentView==='subscription-info' && tabsState.activeKey===deliveryKey;
+    const sourceTab=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey);
+    const editorView = productsSubscriptions && sourceTab ? sourceTab.editorView : state.currentView;
+    const mealView = editorView==='subscription-menus';
+    const deliveryVisible = editorView==='subscription-info' && tabsState.activeKey===deliveryKey;
     right$('#subscriptionDelivery')?.classList.toggle('hidden',!deliveryVisible);
-    right$('#subscriptionMenuPanel')?.classList.toggle('hidden', state.currentView !== 'subscription-menus' || !activeMealTab());
+    right$('#subscriptionMenuPanel')?.classList.toggle('hidden', editorView !== 'subscription-menus' || !activeMealTab());
     syncBannerToolbar();
     const bannerSettingsTab=['banner-settings','banner-event'].includes(tabsState.tabs.find(tab=>tab.key===tabsState.activeKey)?.type);
     document.getElementById('bannerEngagementSettings')?.classList.toggle('hidden',!bannerSettingsTab);
@@ -29254,7 +29283,6 @@
     syncDiscountToolbarState();
     syncBannerTabSaving();
     const inlineBannerStories=syncInlineBannerStories();
-    const sourceTab=tabsState.tabs.find(tab=>tab.key===tabsState.activeKey);
     if(state.currentView==='important-messages' && !sourceTab){state.importantMessagesSelectedId=null;state.importantMessagesEditingId=null;renderImportantMessageEditor();}
     const sourceInfo=state.currentView==='banners' && sourceTab?.retainedView==='banners' && ['subscription-global-settings','subscription-info'].includes(sourceTab.type);
     const sourceCampaign=sourceTab?.type==='campaign-source' || sourceTab?.type?.startsWith('promo-');
@@ -29265,9 +29293,9 @@
     const isBonusCardsView = state.currentView === 'bonus-cards';
     const isBonusReferralsView = state.currentView === 'bonus-referrals';
     const isBonusSettingsView = state.currentView === 'bonus-settings';
-    const isSubscriptionHistoryView = state.currentView === 'subscription-history';
-    const isSubscriptionSettingsView = state.currentView === 'subscription-settings';
-    const isSubscriptionInfoView = state.currentView === 'subscription-info' || sourceInfo;
+    const isSubscriptionHistoryView = editorView === 'subscription-history';
+    const isSubscriptionSettingsView = editorView === 'subscription-settings';
+    const isSubscriptionInfoView = editorView === 'subscription-info' || sourceInfo;
     if (state.currentView?.startsWith('bonus-')) {
       const hasBonusTabs = tabsState.tabs.some(tab => tab.type.startsWith('bonus-'));
       clientTabsHeader?.classList.toggle('hidden', !hasBonusTabs);
@@ -29306,8 +29334,8 @@
       if (bonusLevelEmpty) bonusLevelEmpty.classList.toggle('hidden', state.currentView !== 'bonus-cards');
       if (bonusReferralsEmpty) bonusReferralsEmpty.classList.toggle('hidden', state.currentView !== 'bonus-referrals');
       if (bonusSettingsEmpty) bonusSettingsEmpty.classList.toggle('hidden', state.currentView !== 'bonus-settings');
-      if (subscriptionHistoryEmpty) subscriptionHistoryEmpty.classList.toggle('hidden', state.currentView !== 'subscription-history');
-      if (subscriptionPlanEmpty) subscriptionPlanEmpty.classList.toggle('hidden', state.currentView !== 'subscription-settings');
+      if (subscriptionHistoryEmpty) subscriptionHistoryEmpty.classList.toggle('hidden', editorView !== 'subscription-history');
+      if (subscriptionPlanEmpty) subscriptionPlanEmpty.classList.toggle('hidden', editorView !== 'subscription-settings');
       if (subscriptionHistoryInfoWrap) subscriptionHistoryInfoWrap.classList.add('hidden');
       if (subscriptionHistoryInfoFooter) subscriptionHistoryInfoFooter.classList.add('hidden');
       if (subscriptionPlanEditorWrap) subscriptionPlanEditorWrap.classList.add('hidden');
@@ -29354,7 +29382,7 @@
       && hasClientId
       && state.currentView === 'clients';
 
-    if (mealView || state.currentView === 'important-messages' || sourceCampaign || state.currentView === 'bonus-rewards' || isBonusCardsView || isBonusReferralsView || isBonusSettingsView || isSubscriptionHistoryView || isSubscriptionSettingsView || isSubscriptionInfoView) {
+    if (mealView || state.currentView === 'important-messages' || sourceCampaign || state.currentView === 'bonus-rewards' || isBonusCardsView || isBonusReferralsView || isBonusSettingsView || (isSubscriptionHistoryView && !(productsSubscriptions && (isClientTab || isOrderTab))) || isSubscriptionSettingsView || isSubscriptionInfoView) {
       if (clientEmpty) clientEmpty.classList.add('hidden');
       if (clientInfoWrap) clientInfoWrap.classList.add('hidden');
       if (clientOrderInfoWrap) clientOrderInfoWrap.classList.add('hidden');
@@ -29379,8 +29407,8 @@
       if (bonusSettingsEmpty) {
         bonusSettingsEmpty.classList.toggle('hidden', state.currentView !== 'bonus-settings' || !!activeTab);
       }
-      if (subscriptionHistoryEmpty) subscriptionHistoryEmpty.classList.toggle('hidden', state.currentView !== 'subscription-history' || isSubscriptionHistoryTab);
-      if (subscriptionPlanEmpty) subscriptionPlanEmpty.classList.toggle('hidden', state.currentView !== 'subscription-settings' || isSubscriptionPlanTab || isSubscriptionGlobalSettingsTab);
+      if (subscriptionHistoryEmpty) subscriptionHistoryEmpty.classList.toggle('hidden', editorView !== 'subscription-history' || isSubscriptionHistoryTab);
+      if (subscriptionPlanEmpty) subscriptionPlanEmpty.classList.toggle('hidden', editorView !== 'subscription-settings' || isSubscriptionPlanTab || isSubscriptionGlobalSettingsTab);
       const referralOpen = isBonusReferralCardTab && isBonusReferralsView;
       bonusReferralCardInfoWrap?.classList.toggle('hidden', !referralOpen);
       if (referralOpen) {
@@ -31856,7 +31884,7 @@
       if (activeTab?.type === 'client' && Number(activeTab.id) === activeId && clientInfoWrap?.getClientRects().length) void openClientById(activeId).catch(console.error);
     }
   });
-  void window.AdminPersistentCache?.clientData?.ensureSync().catch(console.error);
+  if (!productsSubscriptions) void window.AdminPersistentCache?.clientData?.ensureSync().catch(console.error);
 
   function getCurrentMarketingCardNode() {
     return {
@@ -31868,7 +31896,7 @@
   }
 
   async function selectClient(id, preferredTitle = "", options = {}) {
-    const cardNode = document.body.classList.contains('page-clients')
+    const cardNode = document.body.matches('.page-clients, .subscriptions-center, .subscriptions-open')
       ? getCurrentMarketingCardNode() : window.SharedOrderPanel.getCustomerCardNode();
     if (!await window.SharedOrderPanel.requireCustomerCardAccess(cardNode)) return;
     const clientId = Number(id) || null;
@@ -36030,7 +36058,7 @@
   const isClientPassportBridgeMode = isOrdersBenefitsBridgeMode
     || !!(document.body && document.body.classList.contains("page-cash"));
 
-  if (!isClientPassportBridgeMode) {
+  if (!productsSubscriptions && !isClientPassportBridgeMode) {
     initClientsAccordion();
 
     // Инициализируем кастомный select для логики условий
@@ -36067,7 +36095,7 @@
     updateDiscountRestrictionUi();
   }
 
-  if (!isChatBridgeMode && !isClientPassportBridgeMode) {
+  if (!productsSubscriptions && !isChatBridgeMode && !isClientPassportBridgeMode) {
     const initialClientOpenRequest = getClientOpenRequestFromUrl();
     updateDiscountPromoUi();
     bindMarketingPresence();
@@ -36097,6 +36125,16 @@
   });
   }
   window.__clientsDashboardApi = {
+    get subscriptionTabs() {
+      if (!productsSubscriptions) return null;
+      return {
+        tabs: tabsState.tabs, activeKey: tabsState.activeKey, close: closeTab,
+        activate(key) {
+          if (tabsState.activeKey === key) return renderTabs(true);
+          return setActiveTabKey(key, { keepCenter: true });
+        },
+      };
+    },
     getCustomerCardNode() {
       const tab = tabsState.tabs.find((entry) => entry.key === tabsState.activeKey);
       return tab?.type === 'client' && tab.customerCardNode ? tab.customerCardNode : getCurrentMarketingCardNode();

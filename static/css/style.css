@@ -21051,16 +21051,19 @@ body.page-chat #chatRightTabsHeader .chat-mobile-right-back{
   flex-direction:column;
   gap:6px;
 }
-.clients-accordion .acc-panel-inner .stage-item{
+.clients-accordion .acc-panel-inner .stage-item,
+#productsSubscriptions .acc-panel-inner .stage-item{
   display:flex;
   align-items:center;
   justify-content:space-between;
 }
-.clients-accordion .acc-panel-inner .stage-item .stage-meta{
+.clients-accordion .acc-panel-inner .stage-item .stage-meta,
+#productsSubscriptions .acc-panel-inner .stage-item .stage-meta{
   flex:1;
   min-width:0;
 }
-.clients-accordion .acc-panel-inner .stage-item .stage-count{
+.clients-accordion .acc-panel-inner .stage-item .stage-count,
+#productsSubscriptions .acc-panel-inner .stage-item .stage-count{
   flex-shrink:0;
   margin-left:auto;
 }
@@ -34781,6 +34784,7 @@ body.page-products #productInfoPanel > .product-tab-saving-overlay{
 #mealForm .meal-fields[hidden]{display:none}
 #mealDateDetails small{display:block;color:var(--color-text-muted);margin-top:4px}
 #mealDays{margin-top:16px}
+body.page-products .client-info-panel .subscription-plan-editor > .subscription-plan-form,
 #subscriptionMenuPanel #mealForm,#subscriptionDelivery #mealDeliveryForm{width:100%;max-width:none;box-sizing:border-box;margin:0;padding:10px 6px 12px;flex:1;min-height:0;overflow-y:auto;min-width:0;overflow-x:hidden}
 #mealForm .meal-fields{gap:16px}
 #mealForm :is(.control,.date-filter,.custom-select,.weekdays-selector){width:100%;min-width:0;max-width:none}
@@ -34812,6 +34816,26 @@ body.page-products #productInfoPanel > .product-tab-saving-overlay{
 .meal-row .control,.meal-row span{min-width:0;flex:1;text-align:right}
 :is(#mealDays,#subscriptionItemsGrid.plan-days) .meal-cards{height:auto;gap:8px;align-items:stretch}
 :is(#mealDays,#subscriptionItemsGrid.plan-days) .shop-combo-picker-row{flex:0 0 136px;background:var(--color-surface-2);--color-text:inherit;color:inherit}
+body.page-products .meal-cards .shop-combo-picker-row{
+  display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(88px,auto);
+  align-content:start;gap:0;min-width:0;padding:0;overflow:hidden;border:0;border-radius:28px;
+}
+body.page-products #appModal .meal-cards .shop-combo-picker-row:not(.is-selected){
+  --color-text:#fff;background:rgba(45,44,42,.4);color:#fff;
+}
+body.page-products .meal-cards .shop-combo-picker-row > :is(.cart-thumb,picture),
+body.page-products .meal-cards .shop-combo-picker-row > picture > img{
+  grid-area:1/1;width:100%;height:auto;aspect-ratio:1;display:block;object-fit:contain;
+  background:transparent;border:0;border-radius:28px;
+}
+body.page-products .meal-cards .shop-combo-picker-row > .shop-combo-picker-mid{
+  grid-area:2/1;display:flex;flex-direction:column;gap:8px;min-width:0;padding:8px 2px 14px;text-align:center;
+}
+body.page-products .meal-cards .shop-combo-picker-row .cart-title{
+  flex:0 0 2.4em;height:2.4em;min-height:2.4em;max-height:2.4em;margin:0;
+  font-size:12px;line-height:1.2;-webkit-line-clamp:2;line-clamp:2;overflow-wrap:anywhere;
+}
+body.page-products .meal-cards .shop-combo-candidate-price{font-size:13px;font-weight:700;line-height:1.2;margin-top:0}
 .meal-cards .shop-combo-picker-row>.meal-remove{position:absolute;right:0;top:0;z-index:1;width:36px;height:36px;padding:0;border:0;background:transparent;box-shadow:none;cursor:pointer;color:#334155;font-size:14px;text-shadow:0 0 3px white,0 0 6px white}
 .meal-cards .meal-remove:hover{color:var(--color-primary)}
 #mealPeriod[hidden]{display:none}
@@ -34823,8 +34847,12 @@ body.page-products #productInfoPanel > .product-tab-saving-overlay{
 .meal-cards .cart-title{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;white-space:normal;color:inherit}
 .meal-cards .shop-combo-candidate-price{margin-top:auto}
 #appModal .meal-picker .subscription-picker-product-list.meal-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
-body.page-clients #appModal.shared-product-presentation:has(.meal-picker){--product-header-progress:1}
-body.page-clients #appModal.shared-product-presentation:has(.meal-picker)>.app-modal-header{position:relative;flex:none;inset:auto}
+body.page-products:not(.subscriptions-center) #clientsCenterStack,
+body.page-products:not(.subscriptions-open) .page-col-right > .client-info-panel,
+body.page-products.subscriptions-center .page-col-center > .center-stack:not(#clientsCenterStack),
+body.page-products.subscriptions-open .page-col-right > :is(#productInfoPanel, #variantGroupInfo){display:none!important}
+body:is(.page-clients,.subscriptions-open) #appModal.shared-product-presentation:has(.meal-picker){--product-header-progress:1}
+body:is(.page-clients,.subscriptions-open) #appModal.shared-product-presentation:has(.meal-picker)>.app-modal-header{position:relative;flex:none;inset:auto}
 body.page-clients #appModal.shared-product-presentation[data-mobile-page="1"]{inset:0;width:100%;height:100dvh;max-height:none;max-width:none;border:0;border-radius:0;box-shadow:none;clip-path:none;transform:none;--product-safe-top:env(safe-area-inset-top,0px)}
 #appModal .meal-picker .subscription-item-picker-modal{min-width:0;grid-template-columns:minmax(0,1fr);gap:0}
 #appModal .meal-picker .subscription-picker-category-card{background:#fff;color:#1e293b;border:0}
