@@ -31,7 +31,12 @@ function normalizeSettingsHtml(type, html) {
     result = result.replace('<colgroup><col style="width:22px"><col><col style="width:43px"></colgroup>', '');
     result = result.replace(/<thead\b[^>]*>[\s\S]*?<\/thead\s*>/gi, '');
   }
-  if (type === 'assembly') result = result.replace('<header>?{{ order.id }} ? {{ order.schedule_text }} ? {{ delivery.type }}</header>', getAssemblyHeaderHtml());
+  if (type === 'assembly') {
+    const header = getAssemblyHeaderHtml({ includeCreatedAt: true });
+    result = result.replace('<header>?{{ order.id }} ? {{ order.schedule_text }} ? {{ delivery.type }}</header>', header)
+      .replace('<header>№{{ order.id }} · {{ order.schedule_text }} · {{ delivery.type }}</header>', header)
+      .replace(getAssemblyHeaderHtml(), header);
+  }
   if (type === 'delivery') {
     const header = getAssemblyHeaderHtml({ includeCreatedAt: true });
     result = result.replace('<header>?{{ order.id }} ? {{ order.schedule_text }}</header>', header)
@@ -51,7 +56,7 @@ function getDefaultHtml(type) {
   const table = '<table><tbody>{{ assembly.items_html }}</tbody></table>';
   const body = type === "delivery"
     ? '<article>' + getAssemblyHeaderHtml({ includeCreatedAt: true }) + '<div>{{ customer.name }} · {{ customer.phone }}</div><div class="address">{{ delivery.address }}</div>{{ delivery.comment_html }}{{ payment.summary_html }}</article>{{ delivery.tear_line_html }}'
-    : (type === "assembly" ? getAssemblyHeaderHtml() + '{{ assembly.comment_html }}' : '<header>Общий лист сборки</header>') + table;
+    : (type === "assembly" ? getAssemblyHeaderHtml({ includeCreatedAt: true }) + '{{ assembly.comment_html }}' : '<header>Общий лист сборки</header>') + table;
   return `<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><title>${titles[type]}</title>
 <style>
@@ -69,19 +74,18 @@ function note(text) {
 }
 
 // Display hierarchy follows api/print.js: first variant before name, then
-// additional variants, positive ingredients and options; combo selections one level deeper.
+// additional variants, positive ingredients and options.
 // These are already formatted samples, not a second real-order formatter.
 function rows(batch, detailed) {
   const items = [
-    ["150 г Котлета говяжья", ["200 г Пюре картофельное"], batch ? 5 : 3],
+    ["150 г Котлета говяжья", ["200 г Пюре картофельное"], (batch ? 5 : 3) + (detailed ? 2 : 0)],
     ["150 г Котлета говяжья", ["150 г Гречка"], batch ? 7 : 2],
     ["120 г Котлета рыбная", ["200 г Гречка"], batch ? 6 : 3],
     ...(batch ? [["120 г Котлета рыбная", ["150 г Пюре картофельное"], 4]] : []),
-    ["500 мл Морс ягодный", [], batch ? 8 : 2],
+    ["500 мл Морс ягодный", [], (batch ? 8 : 2) + (detailed ? 2 : 0)],
   ];
   if (detailed) items.push(
-    ["350 г Салат с запечёнными овощами и сыром", ["Острый", "20 г Сыр", "30 г Соус чесночный", "2 х Дополнительный хлеб"], 1],
-    ["Обеденное комбо", ["150 г Котлета говяжья", ["200 г Пюре картофельное"], "500 мл Морс ягодный"], 2]
+    ["350 г Салат с запечёнными овощами и сыром", ["Острый", "20 г Сыр", "30 г Соус чесночный", "2 шт Дополнительный хлеб"], 1]
   );
   items.push(["30 г Соус грибной", [], (batch ? 5 : 3) + (detailed ? 2 : 0)]);
   return items.map(([title, details, qty]) => `<tr><td style="border:0;text-align:left"><b>${qty}&nbsp;х ${escapeHtml(title)}</b>${details.map(line => Array.isArray(line) ? line.map(sub => `<div class="detail sub">${escapeHtml(sub)}</div>`).join("") : `<div class="detail">${escapeHtml(line)}</div>`).join("")}</td></tr>`).join("");
@@ -98,7 +102,7 @@ function getSamples(type) {
     if(type !== 'assembly')return sample;
     const schedule=sample.values['order.schedule_text'];
     const date=schedule.match(/\d{2}\.\d{2}\.\d{4}/);
-    return {...sample,values:{...sample.values,'order.schedule_date':date ? date[0] : '18.10.2026','order.schedule_text':date ? 'Ко времени: '+schedule.slice(-5) : schedule}};
+    return {...sample,values:{...sample.values,'order.created_at_short':'18.10.2026, 11:20','order.schedule_date':date ? date[0] : '18.10.2026','order.schedule_text':date ? date[0]+' · Ко времени: '+schedule.slice(-5) : schedule}};
   });
   const payment = (method, amount) => `<div style="margin-top:12px;text-align:center;font-size:20px;font-weight:bold">${escapeHtml(method.toLocaleUpperCase('ru-RU'))}: ${escapeHtml(amount)}</div>`;
   return [

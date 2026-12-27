@@ -8,10 +8,10 @@ const lockedOptionItemsSql = `
          CASE WHEN g.is_packaging=0 AND s.variant_override_enabled=1 THEN s.default_variant_value_index ELSE oi.default_variant_value_index END AS default_variant_value_index
   FROM prod_option_assignments a
   JOIN prod_option_groups g ON g.tenant_id=a.tenant_id AND g.id=a.group_id AND g.is_active=1
-  JOIN prod_option_items oi ON oi.tenant_id=g.tenant_id AND oi.group_id=g.id
+  JOIN prod_option_items oi ON oi.tenant_id=g.tenant_id AND oi.group_id=g.id AND oi.is_active=1
   LEFT JOIN prod_option_item_product_settings s ON s.tenant_id=oi.tenant_id AND s.group_id=oi.group_id AND s.option_item_id=oi.id AND s.product_id=a.assign_id
   WHERE a.tenant_id=? AND a.assign_id=? AND a.assign_type='product' AND a.is_active=1
-  AND ((g.is_packaging=0 AND s.is_locked=1) OR (g.is_packaging=1 AND oi.is_active=1
+  AND ((g.is_packaging=0 AND s.is_locked=1) OR (g.is_packaging=1
     AND a.id=(SELECT newer.id FROM prod_option_assignments newer
       JOIN prod_option_groups packaging ON packaging.tenant_id=newer.tenant_id AND packaging.id=newer.group_id AND packaging.is_packaging=1 AND packaging.is_active=1
       WHERE newer.tenant_id=a.tenant_id AND newer.assign_type='product' AND newer.assign_id=a.assign_id AND newer.is_active=1
@@ -522,7 +522,8 @@ async function normalizeProductConfiguration(conn, tenantId, productId, configur
     let qty = Number(entry?.quantity ?? entry?.qty);
     const row = rows.find(value => Number(value.ingredient_id) === id);
     // Fixed recipe rows in stored selections follow the current recipe, not an old snapshot.
-    if (storedConfiguration && (!row || (row.is_variable != null && Number(row.is_variable) !== 1))) continue;
+    if (storedConfiguration && !row) continue;
+    if ((storedConfiguration || optionProduct) && row?.is_variable != null && Number(row.is_variable) !== 1) continue;
     if (!row || requested.has(id) || !Number.isFinite(qty) || qty < 0) fail();
     if (storedConfiguration) qty = normalizeStoredIngredientQuantity(row, qty);
     const base = Number(row.quantity || 0), step = Number(row.quantity_step || 1);

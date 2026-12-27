@@ -1159,7 +1159,9 @@ async function annotateOrderPackaging(db, tenantId, items, { components = false 
     const id = Number(option.id || option.option_item_id);
     const row = flags.get(id);
     if (!row) continue;
-    if (option.is_packaging == null) option.is_packaging = Number(row.is_packaging) === 1;
+    if (option.is_packaging == null || (components && Number(row.is_packaging) === 1)) {
+      option.is_packaging = Number(row.is_packaging) === 1;
+    }
     if (components) {
       if (!String(option.title || '').trim()) option.title = option.product_name || option.name || row.option_title || row.target_name;
       const productId = Number(parent.target_product_id || parent.product_id
@@ -1177,13 +1179,13 @@ function getOrderPrintItems(items, assembly) {
   const extras = new Map();
   // Only assembly-relevant fields belong in the key. Option IDs can differ across dishes.
   const configuration = item => [
-    item.type || 'product', item.target_product_id || item.product_id || item.combo_id || item.id,
-    item.product_name || item.name || item.title || item.combo_title,
-    item.variant_id, item.variant_label || item.variantLabel, item.variant_unit || item.variantUnit,
-    item.variants || [], item.ingredients_display || [], item.ingredients || [], item.client_composition || '',
-    Number(item.is_gift_reward || 0), Number(item.auto_add || 0),
-    (item.options || []).map(child => JSON.stringify([child.qty, configuration(child)])).sort(),
-    (item.selections || []).map(child => [Number(child.quantity ?? child.qty ?? 1), configuration(child)])
+    Number(item.target_product_id || item.product_id || item.id),
+    item.product_name || item.name || item.title,
+    item.variants?.length ? item.variants.map(v => [String(v.label || v.value || ''), v.unit || v.unit_label || v.unit_short_title || v.unitLabel || v.unit_title || (v.group_title || v.groupTitle || '').match(/\(([^)]+)\)\s*$/)?.[1] || ''])
+      : item.variant_label || item.variantLabel ? [[item.variant_label || item.variantLabel, item.variant_unit || item.variantUnit || '']] : [],
+    (item.ingredients_display?.length ? item.ingredients_display : item.ingredients || []).map(i =>
+      JSON.stringify([i.ingredient_id, i.ingredient_name || i.name, Number(i.qty ?? i.quantity), i.unit_label || i.unit || i.unitLabel || i.unit_short_title || i.unit_title])).sort(),
+    (item.options || []).map(child => JSON.stringify([child.qty, configuration(child)])).sort()
   ];
   const mergeRow = (group, key, item, quantity) => {
     const existing = group.get(key);
@@ -1191,28 +1193,6 @@ function getOrderPrintItems(items, assembly) {
       existing.quantity += quantity;
       existing.qty = existing.quantity;
     } else group.set(key, { ...item, quantity, qty: quantity });
-  };
-  const add = (group, item, quantity) => {
-    // Count pieces only for standalone assembly rows, after splitting out per-serving options.
-    if (item.type !== 'combo') {
-      const variants = item.variants?.length ? item.variants : [{
-        label: item.variant_label || item.variantLabel, unit: item.variant_unit || item.variantUnit
-      }];
-      const pieces = variants.map(variant => {
-        const value = String(variant.label || variant.value || '').trim();
-        const unit = variant.unit || variant.unit_short_title || variant.unitLabel || variant.unit_title
-          || (variant.group_title || variant.groupTitle || '').match(/\(([^)]+)\)\s*$/)?.[1];
-        const text = /^\d+$/.test(value) && unit ? value + ' ' + unit : value;
-        return Number(text.match(/^(\d+)\s*(?:шт\.?|штук[аи]?)$/i)?.[1] || 0);
-      });
-      const index = pieces.findIndex(count => count > 0);
-      if (index >= 0 && pieces.filter(Boolean).length === 1) {
-        quantity *= pieces[index];
-        item = { ...item, variants: variants.filter((_, i) => i !== index),
-          variant_id: null, variant_label: '', variantLabel: '', variant_unit: '', variantUnit: '' };
-      }
-    }
-    mergeRow(group, JSON.stringify(configuration(item)), item, quantity);
   };
   const splitOptions = (item, quantity) => {
     const components = [];
@@ -1224,8 +1204,6 @@ function getOrderPrintItems(items, assembly) {
         components.push({ ...option, qty, options: splitOptions(option, quantity * qty) });
       } else {
         if (!(Number(option.target_product_id || option.product_id) > 0)) throw new Error('PRINT_OPTION_PRODUCT_UNKNOWN');
-        // Keep the selected option on the dish as well as its separate production label.
-        if (!assembly) components.push({ ...option, qty, options: [] });
         visit({ ...option, quantity: qty, qty }, quantity, true);
       }
     }
@@ -1235,16 +1213,6 @@ function getOrderPrintItems(items, assembly) {
     const quantity = multiplier * Number(item.quantity ?? item.qty ?? 1);
     if (!(quantity > 0)) return;
     if (item.type === 'subscription') return;
-    if (assembly && !separate) {
-      const dish = { ...item, options: splitOptions(item, quantity) };
-      if (item.type === 'combo') {
-        dish.selections = (item.selections || []).map(selection => ({
-          ...selection, options: splitOptions(selection, quantity * Number(selection.quantity ?? selection.qty ?? 1))
-        }));
-      }
-      add(dishes, dish, quantity);
-      return;
-    }
     if (item.type === 'combo') {
       for (const selection of item.selections || []) visit(selection, quantity);
       splitOptions(item, quantity);
@@ -1255,18 +1223,17 @@ function getOrderPrintItems(items, assembly) {
       name: item.product_name || item.name || item.title,
       quantity, qty: quantity,
       variant_label: item.variant_label || item.variantLabel || '',
-      variants: (item.variant_label || item.variantLabel)
+      variants: assembly && item.variants?.length ? item.variants : (item.variant_label || item.variantLabel)
         ? [{ label: item.variant_label || item.variantLabel, unit: item.variant_unit || item.variantUnit }] : (item.variants || []),
       client_composition: '', options: [],
     };
     if (!assembly) labels.push(label);
     label.options = splitOptions(item, quantity);
-    if (assembly) add(extras, { ...label, client_composition: item.client_composition }, quantity);
+    if (assembly) mergeRow(separate ? extras : dishes, JSON.stringify(configuration(label)), { ...label, client_composition: item.client_composition }, quantity);
     return label;
   };
   (items || []).forEach(item => visit(item));
   if (!assembly) return labels;
-  // Merge already counted extras after dishes so standalone rows keep their order.
   for (const [key, extra] of extras) mergeRow(dishes, key, extra, extra.quantity);
   return [...dishes.values()];
 }

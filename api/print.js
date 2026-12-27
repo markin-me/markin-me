@@ -3,7 +3,7 @@ const { buildOrderRefundState } = require("./helpers/orderRefunds");
 const { subscriptionDaySql, subscriptionDayPricing } = require("./helpers/orderFulfillment");
 const { annotateOrderPackaging, getOrderLabelItems, getOrderAssemblyItems } = require("./helpers/orderStock");
 
-function renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName, assembly = false) {
+function renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName, assemblyType = '') {
   const rows = [];
   const ingredients = Array.isArray(item?.ingredients_display) && item.ingredients_display.length
     ? item.ingredients_display : Array.isArray(item?.ingredients) ? item.ingredients : [];
@@ -25,8 +25,10 @@ function renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyU
       const variantText = variant || (Array.isArray(option.variants) ? option.variants : [])
         .map(row => mergeVariantUnit(row.label || row.value, row.unit || row.unit_label)).filter(Boolean).join(', ');
       const title = String(option.title || option.product_name || option.name || '\u041e\u043f\u0446\u0438\u044f').trim();
-      if (assembly) {
-        const text = [qty === 1 ? '' : qty + ' х', variantText, title].filter(Boolean).join(' ');
+      if (assemblyType) {
+        const text = !variantText
+          ? formatQtyUnitName(qty, option.unit_label || option.unit || option.unit_short_title || option.unit_title || 'шт', title)
+          : [qty === 1 ? '' : qty + ' х', variantText, title].filter(Boolean).join(' ');
         rows.push(`<div class="receipt-composition-item receipt-composition-item--sub" style="margin-left:${12 + depth * 10}px">${escapeHtml(text)}</div>`);
         visit(option, depth + 1);
         continue;
@@ -878,9 +880,7 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
       return `<tr><td style="border:0;text-align:left"><b>${escapeHtml(qty)}&nbsp;х ${name}</b>${details}</td></tr>`;
     }
     function assemblyRows(items) {
-      return getOrderAssemblyItems(items).map(item =>
-        item.type === 'combo' ? renderComboItem(item, true) : renderProductItem(item, true)
-      ).join('');
+      return getOrderAssemblyItems(items).map(item => renderProductItem(item, true)).join('');
     }
     function renderComboItem(item, assembly = false) {
       const name = escapeHtml(item?.name || item?.combo_title || "Комбо");
@@ -900,10 +900,10 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
           compositionLines.push(`<div class="receipt-composition-item receipt-composition-item--group">${prefix}${escapeHtml(primaryLine)}</div>`);
         }
 
-        compositionLines.push(renderPrintOptionDetails(sel, escapeHtml, mergeVariantUnit, formatQtyUnitName, assembly));
+        compositionLines.push(renderPrintOptionDetails(sel, escapeHtml, mergeVariantUnit, formatQtyUnitName, assembly && options.documentType));
       });
 
-      compositionLines.push(renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName, assembly));
+      compositionLines.push(renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName, assembly && options.documentType));
       const compositionHtml = compositionLines.some(Boolean)
         ? `<div class="receipt-composition">${compositionLines.join("")}</div>`
         : "";
@@ -955,7 +955,7 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
       }
 
 
-      compositionLines.push(renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName, assembly));
+      compositionLines.push(renderPrintOptionDetails(item, escapeHtml, mergeVariantUnit, formatQtyUnitName, assembly && options.documentType));
       if (label) return { name, composition: compositionLines.join('').replace(/class="receipt-composition-item receipt-composition-item--sub"/g,'class="label-composition-item"') };
 
       const compositionHtml = compositionLines.some(Boolean)
@@ -1099,7 +1099,7 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
         const scheduled=String(receiptOrder.scheduled_at || '').match(/^\d{4}-\d{2}-\d{2}[ T](\d{2}:\d{2})/);
         const asap=['asap','urgent'].includes(String(receiptOrder.time_option_code || '').toLowerCase());
         data.order={...data.order,schedule_date:scheduleDate.split('-').reverse().join('.'),schedule_text:scheduled && !asap ? `Ко времени: ${scheduled[1]}${receiptOrder.subscription_slot_end?'–'+receiptOrder.subscription_slot_end:''}` : (asap && ['label','delivery'].includes(options.documentType)?'Быстрее':receiptOrder.time_option_title || (asap?'Как можно быстрее':''))};
-        if(['label','delivery'].includes(options.documentType) && receiptOrder.scheduled_at
+        if(receiptOrder.scheduled_at
           && scheduleDate!==String(receiptOrder.created_at || '').slice(0,10)){
           data.order.schedule_text=`${data.order.schedule_date} · ${data.order.schedule_text}`;
         }
@@ -1187,9 +1187,6 @@ function createOrderPrintTemplateBuilder({ db, helpers }) {
         : templateHtml;
       if(options.documentType==='assembly_batch' && options.assemblyGroups){
         documentTemplate=documentTemplate.replace(/<header\b[^>]*>\s*Общий лист сборки\s*<\/header>/i,'');
-      }
-      if(options.documentType==='assembly'){
-        documentTemplate=String(documentTemplate).replace('<header>№{{ order.id }} · {{ order.schedule_text }} · {{ delivery.type }}</header>',require('./helpers/printTemplateSamples').getAssemblyHeaderHtml());
       }
       if(options.documentType==='delivery'){
         documentTemplate=require('./helpers/printTemplateSamples').normalizeSettingsHtml('delivery',documentTemplate);

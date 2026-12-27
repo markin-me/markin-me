@@ -19955,6 +19955,9 @@ body.page-chat #chatRightTabsHeader .chat-mobile-right-back{
   min-height:0;
 }
 #optionItemsList .option-item-title{padding:0}
+#optionDisabledItemsCount, #optionItemsList .option-variant-warning{color:var(--color-danger, #b42318);font-size:12px}
+#optionItemsList .option-variant-warning{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#optionItemsList .option-variant-warning .btn{font-size:12px;padding:4px 10px;height:auto}
 #optionItemsList .option-product-line-compact{font-size:12px}
 #optionItemsList .option-product-line-compact > div,
 #optionItemsList .option-items-head > span{min-width:0;overflow-wrap:anywhere}

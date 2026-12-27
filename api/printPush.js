@@ -335,7 +335,7 @@ async function buildProductionLabelJobs(db, { tenantId, storeId, order }) {
     if (!(zoneId > 0)) continue;
     const rule = ruleByZoneId.get(zoneId) || null;
     if (!(rule?.printer_id > 0) || !(rule?.agent_id > 0) || !(rule?.token_id > 0) || !rule?.printer_system_name || !rule?.template_id) {
-      throw new Error("PRINT_PRODUCTION_ROUTE_INVALID");
+      continue;
     }
     const zone = zoneById.get(zoneId) || null;
     const templateHtml = await fetchActivePrintTemplateHtml(db, tenantId, "label", rule.template_id);

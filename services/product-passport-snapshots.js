@@ -455,7 +455,7 @@ async function readPublishedCatalog({ db = configuredDb, tenantId, storeId, cata
     payload: parseSnapshot(row.payload_json), refs: parseSnapshot(row.dependency_refs_json) || {}, hash: row.content_hash };
 }
 
-async function readCatalogRecords({ db = configuredDb, tenantId, storeId, snapshotIds }) {
+async function readCatalogRecords({ db = configuredDb, tenantId, storeId, snapshotIds, refs }) {
   const ids = [...new Set((snapshotIds || []).map(String))];
   const result = new Map();
   const cacheKey = id => `${tenantId}:${storeId}:${CATALOG_SCHEMA_VERSION}:${id}`;
@@ -478,7 +478,18 @@ async function readCatalogRecords({ db = configuredDb, tenantId, storeId, snapsh
       entityId: Number(row.entity_id), revision: String(row.source_revision), payload: parseSnapshot(row.payload_json),
       refs: parseSnapshot(row.dependency_refs_json) || {}, hash: row.content_hash });
   }
-  if (result.size !== ids.length) throw catalogError('CATALOG_REFERENCES_INCOMPLETE', 409);
+  if (result.size !== ids.length) {
+    const unreadable = new Set(ids.filter(id => !result.has(id)));
+    const keys = [];
+    for (const [kind, group] of Object.entries(refs || {})) {
+      for (const [id, version] of Object.entries(group)) {
+        if (unreadable.has(String(version))) keys.push(`${kind}:${id}`);
+      }
+    }
+    throw Object.assign(catalogError('CATALOG_REFERENCES_INCOMPLETE', 409), {
+      missingVersions: [...unreadable], missingEntities: keys,
+    });
+  }
   if (db === configuredDb) for (const id of missing) {
     const record = result.get(id);
     if (!['category', 'product', 'combo', 'combo_block'].includes(record.type)) continue;
@@ -501,7 +512,7 @@ async function readCatalogRecords({ db = configuredDb, tenantId, storeId, snapsh
 async function readCatalogContents(options, catalog) {
   const ids = Object.entries(catalog?.refs || {}).filter(([kind]) => !options.skipProducts || kind !== 'product')
     .flatMap(([, group]) => Object.values(group || {}));
-  return readCatalogRecords({ ...options, snapshotIds: ids });
+  return readCatalogRecords({ ...options, snapshotIds: ids, refs: catalog?.refs });
 }
 
 function prepareCatalogEntities({ sourceRevision, entities, previous = new Map() }) {
@@ -585,9 +596,20 @@ async function holdCatalogSave({ tenantId, storeId, productId, saveKey }) {
   );
 }
 
-async function releaseCatalogSave({ tenantId, storeId, productIds, saveKey = null, deleted = false }) {
+async function releaseCatalogSave({ tenantId, storeId, productIds, saveKey = null, deleted = false, completedEditor = null }) {
   const ids = positiveIds(productIds);
   if (!ids.length) return;
+  if (completedEditor) {
+    // A complete atomic edit supersedes an abandoned legacy save across this tenant's stores.
+    // A renewed hold updates build_started_at, so the DELETE cannot clear a new writer.
+    await completedEditor.query(`DELETE FROM storefront_catalog_snapshots
+      WHERE tenant_id=? AND entity_type='product' AND entity_id IN (?) AND status='building'
+        AND JSON_EXTRACT(dependency_refs_json,'$.save_pending')=true
+        AND last_error='SAVE_INTERRUPTED'
+        AND (build_started_at IS NULL OR build_started_at < CURRENT_TIMESTAMP - INTERVAL 5 MINUTE)`,
+      [tenantId, ids]);
+    return;
+  }
   const pending = `tenant_id=? AND store_id=? AND entity_type='product' AND entity_id IN (?)
        AND status='building' AND JSON_EXTRACT(dependency_refs_json,'$.save_pending')=true`;
   if (saveKey) {
@@ -778,6 +800,14 @@ async function processCatalogBuild([key, entry]) {
           configuredCatalogPublished?.({ tenantId, storeId, catalogId: previous.id, revision: sourceRevision,
             productIds, categoryIds: Object.keys(previous.refs.category || {}).map(Number) });
         }
+        // A save can advance this entry while the already published job is being removed.
+        if (entry.targetRevision !== sourceRevision) {
+          await configuredDb.query(`INSERT INTO storefront_catalog_snapshots
+            (tenant_id,store_id,entity_type,entity_id,schema_version,source_revision,status)
+            VALUES (?,?,'catalog',0,?,?,'dirty') ON DUPLICATE KEY UPDATE status=IF(status='superseded','dirty',status)`,
+            [tenantId, storeId, CATALOG_SCHEMA_VERSION, entry.targetRevision]);
+          continue;
+        }
         entry.resolve(previous);
         return;
       }
@@ -797,12 +827,14 @@ async function processCatalogBuild([key, entry]) {
       // Check version keys only. A missing published row cannot be reused from memory.
       const missingProducts = new Set();
       const repairStructure = Boolean(previous && (previous.id === entry.repairRoot || entry.repairReferences
-        || jobs[0].last_error === 'CATALOG_REFERENCES_INCOMPLETE'));
+        || jobs[0].last_error?.startsWith('CATALOG_REFERENCES_INCOMPLETE')));
       let reusableRefs = previous?.refs;
       if (repairStructure) {
         entry.repairReferences = true;
         reusableRefs = {};
         const missing = await missingCatalogReferences(tenantId, storeId, previous);
+        // A version key alone does not prove that the requested record was readable.
+        for (const key of entry.unreadableEntities || []) missing.add(key);
         for (const key of missing) {
           if (key.startsWith('product:')) missingProducts.add(Number(key.slice(8)));
           console.warn('Catalog reference requires repair:', tenantId, storeId, key);
@@ -826,8 +858,11 @@ async function processCatalogBuild([key, entry]) {
         if (!stored.refs.product[id]) throw catalogError('CATALOG_PRODUCTS_INCOMPLETE');
       }
       for (const id of prepared.manifest.combo_ids) {
-        if (!stored.refs.combo?.[id] || prepared.manifest.combo_inputs[id].some(block => !stored.refs.combo_block?.[block])) {
-          throw catalogError('CATALOG_REFERENCES_INCOMPLETE');
+        const missingBlocks = prepared.manifest.combo_inputs[id]?.filter(block => !stored.refs.combo_block?.[block]);
+        if (!stored.refs.combo?.[id] || !missingBlocks || missingBlocks.length) {
+          throw Object.assign(catalogError('CATALOG_REFERENCES_INCOMPLETE'), {
+            missingEntities: [`combo:${id}`, ...(missingBlocks || []).map(block => `combo_block:${block}`)],
+          });
         }
       }
       const categoryVersions = {};
@@ -967,8 +1002,14 @@ async function processCatalogBuild([key, entry]) {
     } catch (revisionError) {
       console.error('Catalog preparation revision check failed:', revisionError);
     }
-    const repairReferences = error.code === 'CATALOG_REFERENCES_INCOMPLETE' && !entry.repairReferences && jobId && token;
+    // Structural rows are read first, product rows later during state preparation.
+    // Allow one further repair only if that second read exposed different missing versions.
+    const newEntities = error.missingEntities?.filter(id => !entry.unreadableEntities?.has(id)) || [];
+    const repairReferences = error.code === 'CATALOG_REFERENCES_INCOMPLETE' && jobId && token &&
+      (!entry.repairReferences || (newEntities.length && !entry.repairedStateReferences));
     if (repairReferences) {
+      if (entry.repairReferences) entry.repairedStateReferences = true;
+      entry.unreadableEntities = new Set([...(entry.unreadableEntities || []), ...newEntities]);
       entry.repairReferences = true;
       console.warn('Catalog references incomplete, checking stored versions:', tenantId, storeId, error);
     }
@@ -991,7 +1032,7 @@ async function processCatalogBuild([key, entry]) {
         ? `${error.message}:product=${context.product_id}:reason=${context.reason}`
           + (context.option_item_id != null ? `:option=${context.option_item_id}` : '')
           + (context.group_id != null ? `:group=${context.group_id}` : '')
-        : error.message;
+        : error.missingEntities?.length ? `${error.message}:${error.missingEntities.join(',')}` : error.message;
       if (jobId && token) await configuredDb.query(
         "UPDATE storefront_catalog_snapshots SET status='error',last_error=? WHERE id=? AND build_token=? AND status='building'",
         [String(message).slice(0, 1000), jobId, token]

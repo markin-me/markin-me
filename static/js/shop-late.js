@@ -20876,6 +20876,10 @@ function renderSheetAddressList() {
     });
   });
 
+  addressFormView.addEventListener("click", (event) => {
+    if (event.target.closest(".custom-select-trigger")) closeSheetAddressLookupPopover();
+  }, true);
+
   document.addEventListener("click", (event) => {
     const lookupWrap = formGet("lookup-wrap");
     if (!lookupWrap || !lookupWrap.contains(event.target)) {

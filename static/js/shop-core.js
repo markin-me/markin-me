@@ -151,9 +151,10 @@
         wrapEl.classList.remove("is-open");
       }
     };
-    document.removeEventListener("click", wrapEl._csClose);
+    const capture = !!wrapEl.closest(".shop-address-form-view");
+    document.removeEventListener("click", wrapEl._csClose, capture);
     wrapEl._csClose = closeHandler;
-    document.addEventListener("click", closeHandler);
+    document.addEventListener("click", closeHandler, capture);
   }
 
   function initPickupCitySelector() {
@@ -14553,13 +14554,20 @@ function showProductView() {
     const row=comment.closest(".shop-address-form-row") || comment.parentElement;
     const previous=row.nextElementSibling;
     if (previous?.matches(".address-preferences")) {
-      document.removeEventListener("click",previous.querySelector(".custom-select")?._csClose);
+      previous.querySelectorAll(".custom-select").forEach(field=>document.removeEventListener("click",field._csClose,true));
       previous.remove();
     }
     const box=document.createElement("div");
     box.className="address-preferences";
-    box.innerHTML=`<strong>Иконка адреса</strong><div role="group" aria-label="Иконка адреса"></div>
-      <div class="shop-address-form-row"><strong>Удобный интервал доставки</strong>
+    box.innerHTML=`<div class="shop-address-form-row"><strong>Иконка</strong>
+        <div class="custom-select shop-address-city-select address-icon-select">
+          <button type="button" class="custom-select-trigger control" aria-label="Иконка адреса">
+            <span class="custom-select-value"></span><i class="fas fa-chevron-down custom-select-arrow" aria-hidden="true"></i>
+          </button>
+          <div class="custom-select-dropdown hidden" role="group" aria-label="Иконка адреса"></div>
+        </div>
+      </div>
+      <div class="shop-address-form-row"><strong>Интервал доставки</strong>
         <div class="custom-select shop-address-city-select">
           <button type="button" class="custom-select-trigger control" aria-label="Удобный интервал доставки" disabled>
             <span class="custom-select-value">Загружаем…</span>
@@ -14570,9 +14578,11 @@ function showProductView() {
       </div>
       <small>Подставим время при оформлении подписки. Его можно изменить для каждого дня.</small>`;
     row.after(box);
-    const group=box.querySelector("[role=group]"), select=box.querySelector(".custom-select");
+    const [group,select]=box.querySelectorAll(".custom-select");
     const trigger=select.querySelector("button");
-    let icon=a?.address_icon_selected ? a.address_icon : null, intervals=[];
+    const icons={pin:"Метка",home:"Дом",work:"Портфель",building:"Здание",heart:"Сердце",star:"Звезда"};
+    initCustomSelect(group,a?.address_icon_selected ? a.address_icon : "pin",Object.keys(icons));
+    let icon=group.dataset.value, intervals=[];
     if (required) {
       const messages=["Выберите иконку, чтобы различать адреса в календаре.","Выберите удобное время доставки. Для каждого дня его можно изменить."];
       box.querySelectorAll("strong").forEach((title,i)=>{
@@ -14588,22 +14598,24 @@ function showProductView() {
         help.onclick=()=>help.focus({preventScroll:true});
         title.append(" * ",help,tip);
       });
-      box.querySelector("small").textContent="Для подписки выберите иконку и удобный интервал. Время можно изменить для каждого дня.";
+      box.querySelector("small").textContent="Для подписки выберите удобный интервал. Время можно изменить для каждого дня.";
     }
-    for (const [key,label] of Object.entries({pin:"Метка",home:"Дом",work:"Портфель",building:"Здание",heart:"Сердце",star:"Звезда"})) {
-      const button=document.createElement("button");
-      button.type="button";
+    for (const button of group.querySelectorAll(".custom-select-option")) {
+      const key=button.textContent;
       button.style.setProperty("--address-hue",planAddressHue({address_icon:key}));
-      button.setAttribute("aria-label",label);
-      button.setAttribute("aria-pressed",String(key===icon));
+      button.setAttribute("aria-label",icons[key]);
       button.innerHTML=buildSiteMenuIconHtml({icon_path:addressIcons[key]});
-      button.onclick=()=>{
-        icon=key;
-        updatePreferenceSave();
-        for (const b of group.children) b.setAttribute("aria-pressed",String(b===button));
-      };
-      group.append(button);
     }
+    function showIcon() {
+      icon=group.dataset.value;
+      const active=group.querySelector(".is-selected");
+      group.querySelector(".custom-select-value").replaceChildren(active.firstElementChild.cloneNode(true));
+      group.style.setProperty("--address-hue",planAddressHue({address_icon:icon}));
+      group.querySelector("button").setAttribute("aria-label","Иконка адреса, "+icons[icon]);
+      for (const b of group.querySelectorAll(".custom-select-option")) b.setAttribute("aria-pressed",String(b===active));
+    }
+    showIcon();
+    group.addEventListener("change",()=>{showIcon();updatePreferenceSave();});
     comment.readPreferences=()=>({...(icon ? {address_icon:icon} : {}),...(trigger.disabled ? {} :
       {delivery_slot:intervals.find(slot=>deliverySlotLabel(slot)===select.dataset.value) || null})});
     const form=comment.closest(".shop-address-form-view");
@@ -14616,6 +14628,7 @@ function showProductView() {
     }
     function updatePreferenceSave() {
       const slot=comment.readPreferences().delivery_slot;
+      select.classList.toggle("is-empty",!trigger.disabled && !slot);
       if (!required) {
         if (save) save.disabled=false;
         return;
@@ -14650,21 +14663,24 @@ function showProductView() {
       const preferred=a?.delivery_slot && deliverySlotLabel(a.delivery_slot);
       const first=required && intervals.length ? "Выберите интервал" : labels.includes(preferred)?"Не выбран":empty;
       initCustomSelect(select,preferred,[first,...labels]);
-      trigger.addEventListener("click",()=>{
-        if (select.classList.contains("is-open")) return;
-        const bounds=box.closest(".shop-address-form-grid").getBoundingClientRect();
-        const rect=trigger.getBoundingClientRect();
-        const above=rect.top-Math.max(0,bounds.top);
-        const below=Math.min(window.innerHeight,bounds.bottom)-rect.bottom;
-        select.classList.toggle("opens-down",below>above);
-        select.style.setProperty("--interval-space",Math.max(0,above-10,below-10)+"px");
-      },true);
       trigger.disabled=!intervals.length;
       updatePreferenceSave();
     }).catch(error=>{
       console.error(error);
       select.querySelector(".custom-select-value").textContent="Не удалось загрузить интервалы";
     });
+    for (const field of [group,select]) {
+      const control=field.querySelector("button");
+      control.addEventListener("click",()=>{
+        if (field.classList.contains("is-open")) return;
+        const bounds=box.closest(".shop-address-form-grid").getBoundingClientRect();
+        const rect=control.getBoundingClientRect();
+        const above=rect.top-Math.max(0,bounds.top);
+        const below=Math.min(window.innerHeight,bounds.bottom)-rect.bottom;
+        field.classList.toggle("opens-down",below>above);
+        field.style.setProperty("--interval-space",Math.max(0,above-10,below-10)+"px");
+      },true);
+    }
   }
 
   function planAddressHue(address) {

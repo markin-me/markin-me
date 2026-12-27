@@ -2833,13 +2833,14 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
   // ------------------------------
   // small utils (local)
   // ------------------------------
-  function safeJsonArray(v) {
+  function safeJsonArray(v, keepZero = false) {
     if (!v) return [];
-    if (Array.isArray(v)) return v.filter(Boolean);
+    const keep = keepZero ? value => value === 0 || Boolean(value) : Boolean;
+    if (Array.isArray(v)) return v.filter(keep);
     if (typeof v === 'string') {
       try {
         const parsed = JSON.parse(v);
-        return Array.isArray(parsed) ? parsed.filter(Boolean) : [];
+        return Array.isArray(parsed) ? parsed.filter(keep) : [];
       } catch {
         return [];
       }
@@ -16677,7 +16678,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const assignmentDefaultIdx = v.assignment_default_value_index != null ? Number(v.assignment_default_value_index) : null;
       const groupId = Number(v.id);
       const variantData = buildVisibleVariantData(
-        safeJsonArray(v.values),
+        safeJsonArray(v.values, true),
         tiersByGroupId.get(groupId) || [],
         assignmentDefaultIdx != null ? assignmentDefaultIdx : groupDefaultIdx,
         getVariantValueExclusionSet(variantValueExclusionsByScope, pid, groupId)
@@ -16817,7 +16818,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           const assignmentDefaultIdx = va.assignment_default_value_index != null ? Number(va.assignment_default_value_index) : null;
           const groupId = Number(va.variant_group_id);
           const variantData = buildVisibleVariantData(
-            safeJsonArray(va.variant_values),
+            safeJsonArray(va.variant_values, true),
             optionTiersByGroupId.get(groupId) || [],
             assignmentDefaultIdx != null ? assignmentDefaultIdx : groupDefaultIdx,
             getVariantValueExclusionSet(optionVariantValueExclusionsByScope, pid, groupId)
@@ -18292,7 +18293,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     const needed = [...ids.map(id => catalog.refs.product[id]), ...comboIds.map(id => catalog.refs.combo[id]),
       ...blockIds.map(id => catalog.refs.combo_block[id])].filter(version => !records.has(version));
     if (needed.length) {
-      const loaded = await productPassportSnapshots.readCatalogRecords({ db, tenantId, storeId, snapshotIds: needed });
+      const loaded = await productPassportSnapshots.readCatalogRecords({ db, tenantId, storeId, snapshotIds: needed, refs: catalog.refs });
       for (const [version, record] of loaded) records.set(version, record);
     }
     const products = Object.fromEntries(ids.map(id => [id, records.get(catalog.refs.product[id]).payload]));
@@ -19550,9 +19551,11 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         const [settingRows] = await db.query(
           `SELECT product_id, group_id, option_item_id, default_selected, is_locked,
                   variant_override_enabled, default_variant_group_id, default_variant_value_index, configuration_json
-           FROM prod_option_item_product_settings
+           FROM prod_option_item_product_settings settings
            WHERE tenant_id=? AND product_id IN (${ids.map(() => '?').join(',')})
-             AND group_id IN (${Array.from(optionGroupIds).map(() => '?').join(',')})`,
+             AND group_id IN (${Array.from(optionGroupIds).map(() => '?').join(',')})
+             AND EXISTS (SELECT 1 FROM prod_option_items oi WHERE oi.tenant_id=settings.tenant_id
+               AND oi.id=settings.option_item_id AND oi.is_active=1)`,
           [tenantId, ...ids, ...optionGroupIds]
         );
         settingRows.forEach((row) => {

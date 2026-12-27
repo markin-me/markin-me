@@ -31897,10 +31897,17 @@ body.shop-plan-address-active #shopBonusProgramPage[data-bonus-program-screen="m
 .shop-address-form-view .shop-address-form-sr-label,.address-preferences strong{
   font-size:13px;font-weight:700;line-height:1.35;color:var(--color-text);text-align:left;
 }
-.address-preferences{display:grid;gap:8px;grid-column:1/-1;font-size:14px;text-align:left}
-.address-preferences strong{margin-left:3px}
-.address-preferences .shop-address-form-row{gap:6px}
-.address-preferences [role=group]{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:clamp(6px,2vw,12px);margin-bottom:8px}
+.address-preferences{
+  display:grid;grid-template-columns:84px minmax(0,1fr);gap:10px;grid-column:1/-1;
+  padding-top:19px;border-top:1px solid rgba(15,23,42,.12);font-size:14px;text-align:left;
+}
+.address-preferences small{grid-column:1/-1}
+.address-preferences .shop-address-form-row,.address-preferences .custom-select{min-width:0;grid-template-columns:minmax(0,1fr)}
+.address-preferences .address-icon-select [role=group]:not(.hidden){
+  display:grid;grid-template-columns:repeat(3,1fr);gap:8px;width:194px;left:0;right:auto;overflow:auto;
+}
+.address-icon-select .custom-select-value{display:flex;color:hsl(var(--address-hue) 68% 36%)}
+.address-icon-select .custom-select-value svg{width:23px;height:23px}
 .address-preferences [role=group] button{
   display:grid;place-items:center;height:clamp(44px,12vw,54px);padding:0;min-width:0;
   border:1px solid rgba(15,23,42,.07);border-radius:17px;background:#fff;color:#233147;
@@ -31921,8 +31928,26 @@ body.shop-plan-address-active #shopBonusProgramPage[data-bonus-program-screen="m
 .address-preferences [role=group] svg{width:23px;height:23px}
 .address-preferences [role=group] button,.address-symbol,.plan-modes button[data-mode] svg,
 .plan-dates :is([data-mode^="addr-"],[data-mode="pickup"]) button svg{color:hsl(var(--address-hue) 68% 36%)}
-.address-preferences strong{position:relative}
-.shop-address-form-view .shop-address-form-sr-label.address-missing{color:#b52130}
+.shop-address-form-view .shop-address-form-grid:has(.shop-address-form-sr-label){padding-top:10px}
+.shop-address-form-view .shop-address-form-grid:has(.shop-address-form-sr-label) input.control::placeholder{opacity:0}
+.shop-address-form-view :is(.shop-address-form-sr-label,.address-preferences strong){
+  position:absolute;top:0;left:13px;transform:translateY(-50%);z-index:1;
+  margin:0;padding:0 4px;background:var(--color-surface);pointer-events:none;
+  font-size:12px;font-weight:600;white-space:nowrap;transition:top .15s,font-size .15s;
+}
+.shop-address-form-view :is(.shop-address-form-row--full,.shop-address-form-field,.address-preferences .shop-address-form-row):not(:focus-within):not(:has(.is-open)):has(input:placeholder-shown,.custom-select.is-empty,.custom-select-value.is-placeholder) > :is(label,strong):not(.is-missing){
+  top:50%;font-size:clamp(13px,3.8vw,16px);font-weight:500;color:var(--color-text-muted);
+}
+.shop-address-form-view .custom-select:not(.is-open,.is-missing,:focus-within):is(.is-empty,:has(.is-placeholder)) .custom-select-value{visibility:hidden}
+.address-preferences .address-field-help{pointer-events:auto}
+.address-preferences strong:has(.address-field-help:is(:hover,:focus)){z-index:2}
+.address-preferences .address-field-help:is(:hover,:focus)+.address-field-tip{width:min(260px,65vw);left:auto;right:0;white-space:normal}
+@media(max-width:400px){
+  .shop-address-form-view .shop-address-form-field .shop-address-form-sr-label{left:6px}
+  .shop-address-form-view .address-preferences strong{left:5px}
+  .shop-address-form-view .address-preferences .shop-address-form-row:has(.is-empty) > strong{font-size:12px}
+}
+.shop-address-form-view .shop-address-form-sr-label.address-missing{color:#b52130!important}
 .shop-address-form-view .address-missing::after{content:" *"}
 .shop-address-form-view :is([data-a="lookup"],[data-a="street"],[data-a="house"])[aria-invalid="true"],
 .address-preferences [role=group].is-missing,.address-preferences .is-missing .custom-select-trigger{

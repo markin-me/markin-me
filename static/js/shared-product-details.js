@@ -1190,6 +1190,7 @@
     const chips = variantGroups.flatMap((group) => {
       const groupId = Number(group.group_id);
       return (Array.isArray(group.values) ? group.values : []).map((value, index) => {
+        if (group.excluded_value_indexes?.includes(index)) return "";
         const isActive = Number(activeGroupId) === groupId && Number(activeValueIndex) === index;
         const unit = String(group.unit_short_title || "").trim();
         const label = [String(value ?? "").trim(), unit].filter(Boolean).join(" ");
@@ -1200,7 +1201,9 @@
     }).join("");
     const productId = Number(item.target_product_id || item.product_id || item.id);
     const selectedConfiguration = configuration || (activeGroupId != null ? { variant_group_id: Number(activeGroupId), variant_value_index: Number(activeValueIndex) } : null);
-    const presentation = allowConfiguration && !tile && selectionRounding ? window.SharedProductDetails.getSelectionPresentation(productId, selectedConfiguration, includePackaging) : null;
+    // The member picker loads related passports in the queued row refresh below.
+    const presentation = allowConfiguration && !tile && selectionRounding && checkboxKind !== "member"
+      ? window.SharedProductDetails.getSelectionPresentation(productId, selectedConfiguration, includePackaging) : null;
     if (allowConfiguration && !tile && productId > 0) queueSelectionProduct(productId);
     if (compact) {
       const selectionType = getOptionGroupSelectionType();
