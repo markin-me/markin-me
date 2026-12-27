@@ -4223,6 +4223,7 @@
       let pendingNavigation=null;
       const navigate=callback=>{pendingNavigation=callback;if(window.matchMedia('(max-width:768px)').matches)closeStandaloneDetailsPage();else window.AppModal.close('action');};
       const content=window.SharedMarketingBanner.createContent(banner,{
+        startWithSound:true,
         onReply:async payload=>{
           await ensureShopChatLoaded();await window.__shopChatReady;
           return window.sendShopStoryReply({...payload,onSent:()=>new Promise(resolve=>{
@@ -21883,6 +21884,7 @@ function updateCartBadge() {
   window.openShopStoryReply=async (story,{onBack}={})=>{
     await ensureShopLateLoaded();
     const content=window.SharedMarketingBanner.createContent({contentType:'stories',title:story.title,slides:story.slides},{
+      startWithSound:true,
       preview:true,initialSlideId:story.slideId,
       onClose:()=>{if(window.matchMedia('(max-width:768px)').matches)closeStandaloneDetailsPage();else window.AppModal.close('story-reply');},
     });
@@ -22078,6 +22080,7 @@ function updateCartBadge() {
     };
     const track=(slide,eventType)=>apiJson('/api/public/bonus/subscription-info-events',{method:'POST',body:{slide_id:slide.id,event_type:eventType}});
     content=window.SharedMarketingBanner.createContent({contentType:'stories',title:'Что такое подписка',source:{type:'subscription_stories',id:1},resolvedSlides:slides},{
+      startWithSound:true,
       onReply:async payload=>{
         await ensureShopChatLoaded();await window.__shopChatReady;
         return window.sendShopStoryReply({...payload,onSent:async()=>{

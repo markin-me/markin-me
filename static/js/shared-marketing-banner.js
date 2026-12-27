@@ -586,11 +586,12 @@
       const sound=el('button','marketing-story-sound'),retry=el('button','marketing-story-retry');
       sound.type=retry.type='button';sound.hidden=retry.hidden=true;
       sound.setAttribute('aria-label','Звук видео');
-      viewer.append(sound,retry);
-      let video=null,muted=true,ready=false,warm=null,poster=null,frame=0;
+      if(options.startWithSound!==true)viewer.append(sound);
+      viewer.append(retry);
+      let video=null,muted=options.startWithSound!==true,ready=false,warm=null,poster=null,frame=0;
       const light=navigator.connection?.saveData || /2g|3g/.test(navigator.connection?.effectiveType || '') || innerWidth<500;
       const source=item=>light && item.video_mobile_url || item.video_url;
-      sound.onclick=()=>{if(video){video.muted=muted=!muted;sound.textContent=muted?'🔇':'🔊';}};
+      sound.onclick=()=>{if(video){video.muted=muted=!muted;sound.textContent=muted?'🔇':'🔊';if(!retry.hidden && retry.onclick===playVideo)playVideo();}};
       function releaseMedia(){
         warm?.abort();warm=null;
         if(poster)poster.removeAttribute('src');
@@ -627,7 +628,7 @@
         current.play().catch(error=>{
           if(current!==video || paused || disposed || error.name==='AbortError')return;
           if(error.name==='NotAllowedError'){
-            retry.hidden=false;retry.textContent='▶';retry.onclick=playVideo;
+            retry.hidden=false;retry.textContent=muted?'▶':'▶ Воспроизвести';retry.onclick=playVideo;
           }else failed();
         });
       }
