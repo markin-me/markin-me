@@ -14807,22 +14807,27 @@ function updateOptionGroupSelectionUi() {
   let comboSetBlockPickerSavedFooterState = null;
   let comboSetBlockPickerSavedHandlers = null;
 
-  async function openComboSetBlockPicker() {
-    state.comboSetPanel.blockPickerOpen = true;
-    state.comboSetPanel.blockPickerSelection = new Set();
-    state.comboSetPanel.blockPickerSelectedId = null;
-    let res;
-    try {
-      res = await apiGetComboBlocks();
-    } catch (e) {
-      res = { ok: false, data: [] };
+  const mealEditor=document.getElementById("mealForm");
+  if (mealEditor) mealEditor.openComboBlockPicker=(host,entries,selected,change)=>openComboSetBlockPicker({host,entries,selected,change});
+
+  async function openComboSetBlockPicker(embedded) {
+    const picker=embedded ? {blockPickerBlocks:embedded.entries} : state.comboSetPanel;
+    if (!embedded) {
+      picker.blockPickerOpen = true;
+      picker.blockPickerSelection = new Set();
+      picker.blockPickerSelectedId = null;
+      let res;
+      try {
+        res = await apiGetComboBlocks();
+      } catch (e) {
+        res = { ok: false, data: [] };
+      }
+      picker.blockPickerBlocks = res?.ok ? (res.data || []) : [];
     }
-    const blocks = res?.ok ? (res.data || []) : [];
-    state.comboSetPanel.blockPickerBlocks = blocks;
 
     const pickerOverlay = document.createElement("div");
     pickerOverlay.className = "picker-overlay";
-    comboSetBlockPickerOverlay = pickerOverlay;
+    if (!embedded) comboSetBlockPickerOverlay = pickerOverlay;
 
     const pickerContent = document.createElement("div");
     pickerContent.className = "picker-overlay-content";
@@ -14846,10 +14851,10 @@ function updateOptionGroupSelectionUi() {
 
     function renderList() {
       const query = String(searchInput?.value || "").trim().toLowerCase();
-      const blocksFiltered = (state.comboSetPanel?.blockPickerBlocks ?? []).filter(
+      const blocksFiltered = (picker.blockPickerBlocks ?? []).filter(
         (b) => !query || String(b.title || "").toLowerCase().includes(query)
       );
-      const selectedId = state.comboSetPanel?.blockPickerSelectedId ?? null;
+      const selectedId = picker.blockPickerSelectedId ?? null;
       if (!listContent) return;
       if (!blocksFiltered.length) {
         listContent.innerHTML = `<div class="empty-hint">Нет блоков</div>`;
@@ -14857,12 +14862,12 @@ function updateOptionGroupSelectionUi() {
       }
       listContent.innerHTML = blocksFiltered.map((b) => {
         const id = Number(b.id);
-        const selected = Number.isFinite(id) && id === selectedId;
+        const selected = embedded ? embedded.selected.has(id) : Number.isFinite(id) && id === selectedId;
         const title = (b.title || "").trim() || `Блок #${id}`;
         return `
           <div class="option-picker-row ${selected ? "is-selected" : ""}" data-block-id="${id}">
-            <div class="option-picker-title">${escapeHtml(title)}</div>
-            <input class="option-picker-checkbox" type="radio" name="combo-set-block-picker" ${selected ? "checked" : ""} />
+            <div class="option-picker-title">${escapeHtml(title)}${embedded?`<span class="meal-thumbs">${b.photos.map(src=>`<img loading="lazy" alt="" src="${escapeHtml(src)}">`).join('')}${b.products_count>b.photos.length?'+'+(b.products_count-b.photos.length):''}</span>`:''}</div>
+            <input class="option-picker-checkbox" type="${embedded?'checkbox':'radio'}" name="combo-set-block-picker" ${selected ? "checked" : ""} />
           </div>
         `;
       }).join("");
@@ -14870,6 +14875,13 @@ function updateOptionGroupSelectionUi() {
         row.addEventListener("click", () => {
           const id = Number(row.dataset.blockId);
           if (!Number.isFinite(id)) return;
+          if (embedded) {
+            if (embedded.selected.has(id)) embedded.selected.delete(id);
+            else embedded.selected.add(id);
+            row.classList.toggle('is-selected',embedded.selected.has(id));
+            row.querySelector('input').checked=embedded.selected.has(id);
+            return embedded.change();
+          }
           state.comboSetPanel.blockPickerSelectedId = id;
           renderList();
         });
@@ -14878,6 +14890,12 @@ function updateOptionGroupSelectionUi() {
 
     if (searchInput) searchInput.addEventListener("input", renderList);
     renderList();
+    if (embedded) {
+      searchInput.addEventListener("keydown",event=>{if (event.key==="Enter") event.preventDefault();});
+      embedded.host.replaceChildren(searchInput.parentElement,listContent);
+      searchInput.focus();
+      return;
+    }
 
     const productInfoPanel = $("#productInfoPanel");
     if (productInfoPanel) {

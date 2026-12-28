@@ -2849,6 +2849,7 @@
   const elSubscriptionHistoryEmptyHint = $("#subscriptionHistoryEmptyHint");
   const elSubscriptionPlansList = $("#subscriptionPlansList");
   const elSubscriptionPlansEmptyHint = $("#subscriptionPlansEmptyHint");
+  const subscriptionPlansEmptyText = elSubscriptionPlansEmptyHint?.textContent;
   const elBannerPickerOverlay = $("#bannerPickerOverlay");
   const elBannerPickerBackdrop = $("#bannerPickerBackdrop");
   const elBannerPickerTitle = $("#bannerPickerTitle");
@@ -25549,16 +25550,17 @@
         data = session.data;
       }
       if (state.subscriptionPlanDraft !== draft || draft.subscription_mode!=='lunch') return;
-      select.replaceChildren(new Option(data.menus.length ? 'Выберите меню' : 'Сначала создайте меню', ''));
-      const active = data.menus.find(menu => menu.active && !menu.end && menu.weekdays.length===7);
+      const menus=data.menus.filter(m=>m.mode!=='ration');
+      select.replaceChildren(new Option(menus.length ? 'Выберите меню' : 'Сначала создайте меню', ''));
+      const active = menus.find(menu => menu.active && !menu.end && menu.weekdays.length===7);
       select.add(new Option(active?'По расписанию календаря':'По расписанию · требуется основное меню', 'active'));
-      for (const menu of data.menus) {
+      for (const menu of menus) {
         const complete = menu.days.every(day => day.items.length);
         const option = new Option(menu.title + (complete ? ' · Закрепить' : ' · Не заполнено'), menu.id);
         option.disabled = !complete;
         select.add(option);
       }
-      select.value=String(draft.menu_id || (data.menus.length?'active':''));
+      select.value=String(draft.menu_id || (menus.length?'active':''));
       if (select.selectedOptions[0]?.disabled) select.value='';
       const hint = () => {
         right$('#subscriptionMenuHint').textContent = !select.value ? 'Выберите действующее меню' : select.value==='active'
@@ -25580,6 +25582,7 @@
     const start = parseDateKey(menu.start);
     const weekday = day => (day.getDay() + 6) % 7;
     if (!start || date < start || !menu.weekdays.includes(weekday(date))) return -1;
+    if (menu.mode==='ration') return weekday(date);
     if (menu.mode === 'month') return (date.getDate() - 1) % menu.days.length;
     // Count only enabled weekdays before this date, independent of DST.
     const elapsed = (Date.parse(toDateKey(date)) - Date.parse(menu.start)) / 86400000;
@@ -25654,7 +25657,7 @@
     const photos = day.items.slice(0,2).map(item=>mealProductPhoto(item) || '/static/img/placeholder.png');
     const extra = day.items.length-photos.length;
     return `<span class="meal-thumbs">${photos.map(url=>`<img loading="lazy" src="${escapeHtml(url)}" alt="">`).join('')}${extra>0?`<span class="meal-extra">+${extra}</span>`:''}</span>
-          <small>${escapeHtml(menu.title)}</small><small>День ${index+1}</small>
+          ${menu.mode==='ration'?'':`<small>${escapeHtml(menu.title)}</small><small>День ${index+1}</small>`}
           <strong>${money(subscriptionDayTotal(1,day.items))}</strong>`;
   }
 
@@ -25693,6 +25696,15 @@
     const today = mealToday();
     const year = month.getFullYear(), m = month.getMonth();
     const calendar = $('#mealCalendar',mealCenter);
+    const ration=data.menus.find(m=>m.active && m.mode==='ration' && m.start<=today && (!m.end || today<=m.end));
+    $('#mealMonthNav').classList.toggle('hidden',!!ration);
+    $('#mealExpand',mealCenter).classList.toggle('hidden',!!ration);
+    $('.banners-placement-title',mealCenter).textContent=ration?'Рацион питания':'Календарь обедов';
+    if (ration) {
+      calendar.className='date-grid';
+      calendar.innerHTML=ration.days.map((day,i)=>`<button type="button" class="date-cell" data-menu="${ration.id}" data-week="${i}"><b>${mealWeek[i]}</b>${mealDaySummary(day,ration,i)}</button>`).join('');
+      return;
+    }
     $('#mealMonth').textContent = month.toLocaleDateString('ru-RU',{month:'long',year:'numeric'});
     const expand = $('#mealExpand',mealCenter);
     expand.setAttribute('aria-expanded',String(expanded));
@@ -25758,7 +25770,7 @@
       if (journal) renderSubscriptionHistory();
       else if (mealSession?.data) renderMealTable();
     };
-    window.AppModal.open({title:'Фильтры',content:panel,saveText:'Применить',secondarySaveText:'Сбросить',
+    window.AppModal.open({title:'Фильтры',presentationClass:'subscription-picker-panel',showCancel:false,content:panel,saveText:'Применить',secondarySaveText:'Сбросить',
       onSave:()=>apply(false),onSecondarySave:()=>apply(true)});
   });
 
@@ -25783,7 +25795,7 @@
       const enabled=menu.active && menu.start<=today && (!menu.end || today<=menu.end);
       return `<tr tabindex="0" data-menu="${menu.id}" class="${enabled?'is-running':''} ${(tab?.menuId || tab?.id)===menu.id?'is-active':''}">
         <td>${menu.photo_square?`<img class="meal-cover-thumb" src="${escapeHtml(menu.photo_square)}" alt="">`:'<i class="fas fa-utensils meal-cover-thumb"></i>'}</td>
-        <td><strong>${escapeHtml(menu.title)}</strong><br><small>${menu.mode==='month'?'По числам месяца':'Цикл · '+menu.days.length+' дн.'}</small></td>
+        <td><strong>${escapeHtml(menu.title)}</strong><br><small>${menu.mode==='ration'?'Рацион питания':menu.mode==='month'?'По числам месяца':'Цикл · '+menu.days.length+' дн.'}</small></td>
         <td>${menu.end ? formatDiscountPeriodSummary(menu.start,menu.end) : 'Бессрочно'}</td>
         <td>${menu.weekdays.length===7?'Ежедневно':menu.weekdays.map(i=>mealWeek[i]).join(', ')}</td>
         <td>${filled}/${menu.days.length}</td>
@@ -25825,7 +25837,7 @@
       renderMealCalendar();
     } else if (btn.dataset.menu) {
       const menu = mealSession.data.menus.find(entry=>entry.id===Number(btn.dataset.menu));
-      if (menu) openMealTab(menu,btn.dataset.date);
+      if (menu) openMealTab(menu,btn.dataset.date,btn.dataset.week);
     }
   });
 
@@ -25876,12 +25888,12 @@
     return product?.photos?.[0] || item.photo || item.photos?.[0] || '';
   }
 
-  function mealProductCard(item,selected,onOpen,onRemove) {
+  function mealProductCard(item,selected,onOpen,onRemove,content) {
     const id = Number(item.product_id || item.id);
     const product = window.CatalogRepository.getProduct(id);
     const title = [item.variant_label,product?.name || item.title || item.name].filter(Boolean).join(' ');
     const {row,mid} = window.SharedProductDetails.createComboProductRow({
-      photo:mealProductPhoto(item),title,picker:true,selected
+      photo:mealProductPhoto(item),title,picker:true,selected,...content
     });
     row.dataset.mealProduct = id;
     const price = document.createElement('strong');
@@ -25940,7 +25952,316 @@
     strip.scrollLeft = previous;
   }
 
+  right$('#mealTypes')?.addEventListener('click',event=>{
+    const mode=event.target.closest('[data-type]')?.dataset.type,tab=activeMealTab();
+    if (!mode || !tab || tab.busy || tab.date || (tab.draft.mode==='ration')===(mode==='ration')) return;
+    const {days,mode:oldMode,start,end,weekdays}=tab.draft;
+    const previous=tab.otherMenu;
+    tab.otherMenu={days,mode:oldMode,start,end,weekdays,validity:tab.validity};
+    const {validity,...next}=previous || {mode,start:mealToday(),end:null,weekdays:[0,1,2,3,4,5,6],
+      days:mealWeek.map(()=>({items:[]})),validity:'unlimited'};
+    Object.assign(tab.draft,next);
+    tab.validity=validity;
+    tab.index=-1;
+    showMealTab(tab);
+  });
+
+  async function prepareRationPicker(session) {
+    if (session.blockLoading) return session.blockLoading;
+    const repo=window.CatalogRepository;
+    session.blockLoading=(async()=>{
+      await repo.init();
+      if (!repo.hasAllComboBlocks()) await repo.ensureAllCombos({blocksOnly:true,requiredCompleteness:'definition'});
+      if (session!==mealSession) return;
+      const ids=[...new Set(repo.getAllComboBlocks().flatMap(b=>b.products.slice(0,5).map(p=>p.productId)))];
+      const missing=ids.filter(id=>!repo.getProduct(id));
+      for (let i=0;i<missing.length;i+=100) {
+        if (session!==mealSession || session.store!==mealStore()) return;
+        await repo.ensureProducts(missing.slice(i,i+100),{requiredCompleteness:'order-ready',respectVariantVisibility:true});
+      }
+    })().finally(()=>{session.blockLoading=null;});
+    return session.blockLoading;
+  }
+
+  async function rationBlockCards(ids,valid,presets={}) {
+    const repo=window.CatalogRepository;
+    for (let i=0;i<ids.length;i+=100) {
+      await repo.ensureComboBlocks(ids.slice(i,i+100));
+      if (!valid()) return [];
+    }
+    const blocks=ids.map(id=>{
+      const block=repo.getComboBlock(id);
+      if (!block) throw new Error('Комбо-блок №'+id+' больше недоступен');
+      return block;
+    });
+    const pricing={};
+    try {
+      const products=[...new Set(blocks.flatMap(b=>b.products.map(p=>p.productId)))];
+      for (let i=0;i<products.length;i+=100) {
+        if (!valid()) return [];
+        await prepareMealProducts(products.slice(i,i+100),true,pricing);
+      }
+      if (!valid()) return [];
+      return blocks.map(block=>{
+        const items=block.products.map(p=>{
+          const config=p.configuration_json;
+          const product_id=p.productId;
+          const product=repo.getProduct(product_id);
+          const initial=presets[block.id]?.[product_id] ?? config;
+          const display=window.SharedProductDetails.getSelectionPresentation(product_id,initial,true,true);
+          if (!product || display?.price==null) throw new Error('Проверьте паспорт товара №'+product_id);
+          return {product_id,title:product.name,photo:product.photo,block_id:Number(block.id),
+            block_title:block.title,price:display.price,qty:1,initial,content:display.content};
+        });
+        const index=block.products.findIndex(p=>p.isDefault);
+        return {id:Number(block.id),title:block.title,items,initial:items[index<0?0:index]};
+      });
+    } finally {pricing.releaseSource?.();}
+  }
+
+  function editRationTariffs(tab,fields) {
+    const menu=tab.draft;
+    const host=right$('#rationPricing'),nav=host.querySelector('nav');
+    const makeTariff=()=>({id:Date.now(),title:'Новый тариф',description:'',active:true,min_days:1,max_days:null,
+      ration_pricing:{method:'price',value:null},days:mealWeek.map(()=>({items:[]}))});
+    menu.tariffs ??= [{...makeTariff(),id:0,title:menu.title || 'Стандарт',days:menu.days,
+      ration_pricing:menu.ration_pricing || {method:'price',value:null}}];
+    const tariffs=menu.tariffs;
+    const select=id=>{
+      tab.tariffId=id;
+      editRationTariffs(tab,fields);
+      renderRationDays(tab);
+    };
+    const t=tariffs.find(t=>t.id===tab.tariffId) || tariffs[0];
+    tab.tariffId=t.id;
+    menu.days=t.days;
+    menu.ration_pricing=t.ration_pricing;
+    nav.replaceChildren(...tariffs.map(entry=>{
+      const button=document.createElement('button');
+      button.type='button';
+      button.className='subscription-mode-tab'+(entry===t?' is-active':'');
+      button.textContent=entry.title || 'Новый тариф';
+      button.onclick=()=>{if(entry!==t)select(entry.id);};
+      return button;
+    }));
+    const current=nav.querySelector('.is-active');
+    nav.scrollLeft=Math.max(0,current.offsetLeft-nav.firstElementChild.offsetLeft-10);
+    fields.addTariff.onclick=()=>{const entry=makeTariff();tariffs.push(entry);select(entry.id);};
+    fields.removeTariff.disabled=tariffs.length===1;
+    fields.removeTariff.onclick=()=>{
+      if(tariffs.length<2 || !confirm('Удалить тариф «'+t.title+'»?'))return;
+      tariffs.splice(tariffs.indexOf(t),1);select(tariffs[0].id);
+    };
+    fields.tariffTitle.value=t.title;
+    fields.tariffTitle.oninput=e=>{t.title=e.target.value;current.textContent=t.title || 'Новый тариф';};
+    fields.tariffDescription.value=t.description;
+    fields.tariffDescription.oninput=e=>{t.description=e.target.value;};
+    fields.tariffActive.checked=t.active;
+    fields.tariffActive.onchange=e=>{t.active=e.target.checked;};
+    fields.tariffMin.disabled=fields.tariffMax.disabled=false;
+    fields.tariffMin.value=t.min_days;
+    fields.tariffMin.oninput=e=>{t.min_days=Number(e.target.value);};
+    fields.tariffMax.value=t.max_days ?? '';
+    fields.tariffMax.oninput=e=>{t.max_days=e.target.value?Number(e.target.value):null;};
+    const method=fields.rationMethod,amount=fields.rationValue;
+    method.value=t.ration_pricing.method;
+    amount.value=t.ration_pricing.value ?? '';
+    amount.disabled=false;
+    const sync=()=>{
+      amount.max=method.value==='percent'?'100':'';
+      amount.placeholder=method.value==='percent'?'Скидка, %':'Цена за день, ₽';
+      amount.setAttribute('aria-label',amount.placeholder);
+      t.ration_pricing=menu.ration_pricing={method:method.value,value:Number(amount.value)};
+      updateRationSummary(tab);
+    };
+    amount.oninput=sync;
+    method.onchange=()=>{amount.value='';sync();};
+    sync();
+  }
+
+  function updateRationSummary(tab) {
+    const day=tab.draft.days[tab.week ?? 0];
+    const total=subscriptionDayTotal(1,day.items),rule=tab.draft.ration_pricing;
+    const target=right$('#mealDays .ration-total');
+    if (!target) return;
+    target.textContent='Стоимость блюд · '+money(total);
+    if (!rule || !rule.value || !day.items.length) return;
+    const price=rule.method==='price'?rule.value:roundSubscriptionPrice(total*(1-rule.value/100));
+    target.append(' · Рацион '+money(price));
+    if (total>price) target.append(' · Экономия '+money(total-price)+' ('+Math.round((total-price)*100/total)+'%)');
+  }
+
+  function renderRationDays(tab) {
+    const host=right$('#mealDays'),days=tab.draft.days;
+    const index=tab.week ?? 0,day=days[index];
+    void prepareRationPicker(mealSession).catch(error=>console.error('Не удалось подготовить комбо-блоки',error));
+    host.innerHTML=`<nav class="ration-week">${days.map((d,i)=>`<button type="button" aria-pressed="${index===i}">${mealWeek[i]}${mealDaySummary(d,tab.draft,i)}</button>`).join('')}</nav>
+      <section class="meal-row"><strong></strong><span></span><button class="icon-btn" type="button" aria-label="Добавить блоки"><i class="fas fa-plus"></i></button></section>
+      <div class="ration-items"></div><strong class="ration-total"></strong>`;
+    const heading=host.querySelector('section'),list=host.querySelector('.ration-items');
+    const valid=()=>list.isConnected && activeMealTab()===tab && tab.draft.days===days;
+    heading.firstChild.textContent=['Понедельник','Вторник','Среда','Четверг','Пятница','Суббота','Воскресенье'][index];
+    host.querySelectorAll('nav button').forEach((button,i)=>button.onclick=()=>{
+      if (index!==i) {tab.week=i;renderRationDays(tab);}
+    });
+    function update(){
+      host.querySelectorAll('nav button')[index].innerHTML=mealWeek[index]+mealDaySummary(day,tab.draft,index);
+      updateRationSummary(tab);
+    }
+    function append(block) {
+      const group=document.createElement('section');
+      group.innerHTML='<div class="meal-row"><strong></strong><span></span><button type="button" class="icon-btn" aria-label="Убрать блок"><i class="fas fa-trash"></i></button></div><div class="meal-cards banners-placement-track no-scrollbar"></div>';
+      const strip=group.lastChild,price=group.querySelector('span');
+      group.querySelector('strong').textContent=block.title;
+      const position=()=>day.items.findIndex(i=>i.block_id===block.id);
+      group.querySelector('button').onclick=()=>{
+        day.items.splice(position(),1);
+        if (day.presets) delete day.presets[block.id];
+        group.remove();update();
+      };
+      const current=day.items[position()];
+      const chosen=block.items.find(i=>i.product_id===current.product_id) || block.initial;
+      const contents=new Map();
+      const initial=new Map(block.items.map(item=>{
+        contents.set(item.product_id,item.content);
+        delete item.content;
+        const config=item.initial;
+        delete item.initial;
+        return [item.product_id,config];
+      }));
+      if (chosen) day.items[position()]=chosen;
+      price.textContent=chosen?money(chosen.price):'Выберите блюдо';
+      function makeCard(item) {
+        const card=mealProductCard(item,day.items[position()]===item,()=>{
+          strip.querySelector('.is-selected')?.classList.remove('is-selected');
+          card.classList.add('is-selected');
+          day.items[position()]=item;
+          price.textContent=money(item.price);
+          update();
+        },null,contents.get(item.product_id));
+        card.setAttribute('role','group');
+        card.removeAttribute('tabindex');
+        const choose=document.createElement('button');
+        choose.type='button';
+        choose.className='shop-pd-option-product-choose';
+        choose.textContent=money(item.price);
+        choose.setAttribute('aria-label','Выбрать '+item.title);
+        const controls=document.createElement('div');
+        controls.className='plan-dish-controls';
+        controls.append(choose);
+        card.querySelector('.shop-combo-candidate-price').remove();
+        card.append(controls);
+        const pencil=document.createElement('button');
+        pencil.type='button';
+        pencil.className='plan-dish-edit';
+        pencil.setAttribute('aria-label','Настроить '+item.title);
+        pencil.innerHTML='<i class="fas fa-pen" aria-hidden="true"></i>';
+        pencil.onclick=async event=>{
+          event.stopPropagation();
+          pencil.disabled=true;
+          try {
+            const id=item.product_id;
+            const savePreset=next=>{
+              if (!valid() || !card.isConnected) return;
+              const {variant_group_id,variant_value_index,variant_label,ingredients,option_items,option_item_ids}=next;
+              const config={variant_group_id,variant_value_index,variant_label,ingredients,option_items,option_item_ids};
+              const display=window.SharedProductDetails.getSelectionPresentation(id,config,true,true);
+              if (!display) throw new Error('Не удалось получить состав блюда');
+              day.presets ||= {};
+              (day.presets[block.id] ||= {})[id]=config;
+              initial.set(id,config);
+              item.price=display.price;
+              contents.set(id,display.content);
+              card.replaceWith(makeCard(item));
+              if (day.items[position()]===item) {
+                price.textContent=money(item.price);
+                update();
+              }
+            };
+            const owner={};
+            try {
+              await prepareMealProducts([id],false,owner);
+              if (!valid() || !card.isConnected) {owner.releaseSource?.();return;}
+              await window.SharedProductDetails.open({
+                productId:id, product:window.CatalogRepository.getProductPassport(id).product,
+                presentation:true, mobilePage:true, inlineActions:true, mode:'selection', showIngredientControls:false,
+                isCurrent:()=>valid() && group.isConnected,
+                initialValue:{...window.SharedProductDetails.getSelection(id,initial.get(id)).configuration,qty:1},
+                onOpen:modal=>modal.classList.add('subscription-picker-panel'),
+                onBack:()=>{
+                  $('#appModal').classList.remove('subscription-picker-panel');
+                  owner.releaseSource?.();
+                },
+                onSave:savePreset,
+              });
+            } catch(error) {
+              owner.releaseSource?.();
+              throw error;
+            }
+          } catch(error) {alert(error.message);}
+          finally {pencil.disabled=false;}
+        };
+        card.append(pencil);
+        return card;
+      }
+      strip.append(...block.items.map(makeCard));
+      list.append(group);
+    }
+    heading.lastChild.onclick=async()=>{
+      const selected=new Set(),panel=document.createElement('div');
+      panel.className='ration-block-list';
+      const count=()=>{
+        const save=$('#appModalSaveBtn');
+        save.textContent=selected.size?'Добавить · '+selected.size:'Добавить';
+        save.disabled=!selected.size;
+      };
+      window.AppModal.open({title:'Выберите комбо-блоки',presentationClass:'subscription-picker-panel',
+        content:panel,showCancel:false,saveText:'Добавить',onSave:async()=>{
+          if (!selected.size || !valid()) return false;
+          try {
+            const blocks=await rationBlockCards([...selected],()=>valid() && panel.isConnected);
+            if (!valid() || !panel.isConnected) return false;
+            const empty=blocks.find(b=>!b.initial);
+            if (empty) throw new Error('В блоке «'+empty.title+'» нет блюд');
+            for (const block of blocks) {
+              day.items.push(block.initial);
+              append(block);
+            }
+            update();
+          } catch(error) {alert(error.message);return false;}
+        }});
+      count();
+      try {
+        const repo=window.CatalogRepository;
+        if (!repo.hasAllComboBlocks()) {
+          panel.textContent='Загрузка…';
+          await prepareRationPicker(mealSession);
+        }
+        if (!panel.isConnected || !valid()) return;
+        const used=new Set(day.items.map(i=>i.block_id));
+        const entries=repo.getAllComboBlocks().filter(b=>b.products.length && !used.has(b.id))
+          .sort((a,b)=>a.sortOrder-b.sortOrder || a.id-b.id)
+          .map(b=>({id:b.id,title:b.title,products_count:b.products.length,
+            photos:b.products.slice(0,5).map(p=>repo.getProduct(p.productId)?.photo).filter(Boolean)}));
+        await mealForm.openComboBlockPicker(panel,entries,selected,count);
+      } catch(error) {panel.textContent=error.message;}
+    };
+    update();
+    if (day.items.length) {
+      heading.lastChild.disabled=true;
+      list.textContent='Загрузка блюд…';
+      rationBlockCards(day.items.map(i=>i.block_id),valid,day.presets).then(blocks=>{
+        if (!valid()) return;
+        list.replaceChildren();
+        blocks.forEach(append);
+        update();
+      }).catch(error=>{if(valid())list.textContent=error.message;})
+        .finally(()=>{heading.lastChild.disabled=false;});
+    }
+  }
+
   function renderMealDays(tab) {
+    if (tab.draft.mode==='ration') return renderRationDays(tab);
     $('#mealDays',mealForm).replaceChildren(...tab.draft.days.map(()=>document.createElement('div')));
     tab.draft.days.forEach((day,i)=>refreshMealDay(tab,i));
   }
@@ -25949,6 +26270,12 @@
     const menu = tab.draft;
     const fieldsWrap = $('.meal-fields',mealForm);
     const details = right$('#mealDateDetails');
+    const ration=menu.mode==='ration';
+    for (const button of fieldsWrap.querySelectorAll('#mealTypes button'))
+      button.classList.toggle('is-active',(button.dataset.type==='ration')===ration);
+    for (const field of ['#mealMode','#mealLength'])
+      $(field,fieldsWrap).closest('.field-label,label').classList.toggle('hidden',ration);
+    $('#mealWeek',mealForm).classList.toggle('hidden',ration);
     fieldsWrap.disabled = fieldsWrap.hidden = !!tab.date;
     details.hidden = !tab.date;
     right$('#mealDelete').classList.toggle('hidden',!!tab.date);
@@ -25959,6 +26286,9 @@
     } else {
       $$('[data-cover]',mealForm).forEach(node=>renderMealCover(node,menu));
       const fields = mealForm.elements;
+      right$('#rationPricing').classList.toggle('hidden',!ration);
+      if (ration) editRationTariffs(tab,fields);
+      else fields.tariffMin.disabled=fields.tariffMax.disabled=fields.rationValue.disabled=true;
       fields.menuTitle.value = menu.title;
       fields.lengthDays.value = menu.days.length;
       fields.enabled.checked = menu.active;
@@ -25982,7 +26312,7 @@
         $('#mealWeek',mealForm).inert=period.hidden;
       });
       const mode = $('#mealMode',mealForm);
-      mode.innerHTML = createCustomSelect([{value:'cycle',label:'По выбранным дням недели'},{value:'month',label:'С первого числа каждого месяца'}],menu.mode,'banner-editor-select');
+      mode.innerHTML = createCustomSelect([{value:'cycle',label:'По выбранным дням недели'},{value:'month',label:'С первого числа каждого месяца'}],ration?'cycle':menu.mode,'banner-editor-select');
       initCustomSelects(mode);
       $('.custom-select',mode).addEventListener('cs-change',event=>{tab.draft.mode=event.detail.value;});
       if (period.hidden) menu.weekdays=[0,1,2,3,4,5,6];
@@ -25993,7 +26323,7 @@
     renderMealDays(tab);
     mealForm.scrollTop = 0;
     resetTwoStepButton(right$('#mealDelete'));
-    setMealBusy(tab,!!tab.busy);
+    setMealBusy(tab,!!tab.busy,tab.savingMenu);
     if (!keepCenter) $$('#mealMenusList [data-menu]').forEach(btn=>btn.classList.toggle('is-active',Number(btn.dataset.menu)===(tab.menuId || menu.id)));
     if (tab.index>=0) requestAnimationFrame(()=>{
       if (activeMealTab()===tab) $('#mealDays',mealForm).children[tab.index]?.scrollIntoView({block:'nearest'});
@@ -26015,7 +26345,7 @@
     showMealTab(tab);
   });
 
-  async function openMealTab(menu,date) {
+  async function openMealTab(menu,date,week) {
     if (!mealSession?.data && mealSession?.loading) {
       try { await mealSession.loading; }
       catch (error) { alert(error.message); return; }
@@ -26023,7 +26353,24 @@
     }
     if (!mealSession?.data || mealSession.store!==mealStore()) return alert('Откройте раздел заново для загрузки расписания.');
     const id = date ? menu.id+'@'+date : menu?.id || 'new';
-    const title = date ? parseDateKey(date).toLocaleDateString('ru-RU') : menu?.title || 'Новое меню';
+    const session=mealSession;
+    const key=buildTabKey('subscription-menu',id);
+    let recovery;
+    if (!date && !tabsState.tabs.some(t=>t.key===key)) {
+      const request=session.openRequest={};
+      const current=()=>session===mealSession && session.openRequest===request &&
+        session.store===mealStore() && state.currentView==='subscription-menus';
+      const saved=await session.cache.get('failed:'+key).catch(error=>console.error('Не удалось прочитать черновик меню',error));
+      if (!current()) return;
+      if (saved?.draft?.mode==='ration' && saved.originalRevision===menu?.revision) {
+        const restore=await window.AppModal.confirm({title:'Черновик рациона',
+          message:'Предыдущее сохранение не подтверждено. Восстановить настройки «'+saved.draft.title+'»?',
+          saveText:'Восстановить',cancelText:'Пропустить'});
+        if (!current()) return;
+        if (restore) recovery=saved;
+      }
+    }
+    const title = date ? parseDateKey(date).toLocaleDateString('ru-RU') : recovery?.draft.title || menu?.title || 'Новое меню';
     ensureTab({type:'subscription-menu',id,title,retainedView:'subscription-menus',
       onActivate:()=>{
         const tab = activeMealTab();
@@ -26040,19 +26387,60 @@
           tab.draft = menu ? structuredClone(menu) : {title:'',mode:'cycle',start:mealToday(),end:null,active:true,
             weekdays:[0,1,2,3,4,5,6],days:Array.from({length:7},()=>({items:[]}))};
           tab.validity = menu && (menu.end || menu.start>mealToday()) ? 'period' : 'unlimited';
+          if (recovery) Object.assign(tab,recovery);
           tab.index = -1;
         }
+        if (week!=null) tab.week=Number(week);
         tab.onActivate = options=>showMealTab(tab,options);
         showMealTab(tab);
       }
     });
+    const opened=activeMealTab();
+    if (week!=null && opened?.id===id && opened.draft?.mode==='ration' && opened.week!==Number(week)) {
+      opened.week=Number(week);
+      renderRationDays(opened);
+    }
   }
 
-  function setMealBusy(tab,busy) {
-    tab.busy = busy;
+  function mealSaveFeedback(text) {
+    const save=right$('#mealSave');
+    clearTimeout(save.resetTimer);
+    save.textContent=text;
+    save.resetTimer=setTimeout(()=>{save.textContent='Сохранить';},1400);
+  }
+
+  function setMealBusy(tab,busy,saving=false) {
+    tab.busy=busy;
+    tab.savingMenu=busy && saving;
     if (tab!==activeMealTab()) return;
-    mealForm.inert = busy;
-    right$('#mealSave').disabled = right$('#mealDelete').disabled = busy;
+    const save=right$('#mealSave');
+    mealForm.inert=busy;
+    save.disabled=right$('#mealDelete').disabled=busy;
+    const panel=mealForm.parentElement;
+    const overlay=tab.savingMenu ? ensureBonusConfigSavingOverlay(panel) : savingOverlaysByHost.get(panel);
+    if (overlay) overlay.classList.toggle('hidden',!tab.savingMenu);
+    if (tab.savingMenu) {
+      clearTimeout(save.resetTimer);
+      overlay.setAttribute('role','status');
+      overlay.querySelector('.shop-checkout-sending-text').textContent='Сохраняем…';
+      overlay.style.setProperty('--banner-tab-saving-bottom',save.closest('.panel-footer').offsetHeight+'px');
+      save.setAttribute('aria-busy','true');
+      save.textContent='Сохранение…';
+    } else {
+      save.removeAttribute('aria-busy');
+      if (save.textContent==='Сохранение…') save.textContent='Сохранить';
+    }
+  }
+
+  function mealMenuSignature(menu) {
+    const {dayOverrides,wins,revision,days,tariffs,ration_pricing,...settings}=menu;
+    if (menu.mode!=='ration') return JSON.stringify({...settings,days});
+    // Only the chosen dish and presets are editable. Block labels, thumbnails and prices come from the catalog.
+    const plans=tariffs || [{id:0,title:menu.title,description:'',active:true,min_days:1,max_days:null,days,ration_pricing}];
+    return JSON.stringify({...settings,tariffs:plans.map(({days,...plan})=>({...plan,
+      days:days.map(day=>({items:day.items.map(i=>[i.block_id,i.product_id]),presets:day.presets || {}}))
+    }))},(_,value)=>value && typeof value==='object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key=>[key,value[key]])) : value);
   }
 
   mealForm?.addEventListener('input',event=>{
@@ -26182,7 +26570,7 @@
       progress();
     };
     return new Promise(resolve=>{
-      window.AppModal.open({title:'Распределение меню',content,saveText:'Сохранить распределение',cancelText:'Отмена',
+      window.AppModal.open({title:'Распределение меню',presentationClass:'subscription-picker-panel',content,saveText:'Сохранить распределение',showCancel:false,
         onSave:()=>{
           if (selected.size!==rows.length) return false;
           resolve(Object.fromEntries(selected));
@@ -26199,7 +26587,8 @@
     try {
       const {revision,menus}=session.data;
       const menu=changes.toggle ? {...menus.find(m=>m.id===changes.toggle.id),active:changes.toggle.active} : changes.menu;
-      const previous=menu?.active && !menu.end && menus.find(m=>m.active && !m.end && m.id!==menu.id);
+      const previous=menu?.active && menus.find(m=>m.active && m.id!==menu.id &&
+        (m.mode==='ration' || !m.end && (!menu.end || menu.mode==='ration')));
       if (previous) {
         if (!await window.AppModal.confirm({title:'Смена основного меню',message:`Заменить «${previous.title}» на «${menu.title}»? Временные меню сохранятся.`,saveText:'Сменить меню',cancelText:'Отмена'})) return;
         changes.replaceId=previous.id;
@@ -26251,12 +26640,14 @@
       }
       const items = tab.draft.days[0].items;
       if (!items.length) return alert('Добавьте хотя бы одно блюдо.');
-      setMealBusy(tab,true);
+      const switched=tab.scheduledId!==tab.menuId;
+      const source=current.dayOverrides?.[tab.date] || current.days[tab.cycleIndex];
+      const changed=JSON.stringify(items)!==JSON.stringify(source.items);
+      if (!switched && !changed) return mealSaveFeedback('Нет изменений');
+      setMealBusy(tab,true,true);
       try {
-        const switched=tab.scheduledId!==tab.menuId;
         const changes=switched ? {choices:{[tab.date]:tab.menuId}} : {};
-        const source=current.dayOverrides?.[tab.date] || current.days[tab.cycleIndex];
-        if (!switched || JSON.stringify(items)!==JSON.stringify(source.items)) changes.dayChange={menuId:tab.menuId,date:tab.date,items};
+        if (changed) changes.dayChange={menuId:tab.menuId,date:tab.date,items};
         const data = await saveMealChanges(changes);
         if (!data) return;
         const saved = data.menus.find(entry=>entry.id===tab.menuId);
@@ -26288,6 +26679,33 @@
     const menu = {...tab.draft};
     delete menu.dayOverrides;
     delete menu.wins;
+    if (menu.mode!=='ration') {
+      delete menu.tariffs;
+      delete menu.ration_pricing;
+    } else if (!remove && menu.tariffs) {
+      for (const tariff of menu.tariffs) {
+        const invalidDay=tariff.days.findIndex(day=>!day.items.length || day.items.some(item=>!item.product_id));
+        let message='';
+        if (!tariff.title.trim()) message='Введите название тарифа';
+        else if (!(tariff.ration_pricing.value>0) || (tariff.ration_pricing.method==='percent' && tariff.ration_pricing.value>100))
+          message='Проверьте цену или скидку тарифа «'+tariff.title+'»';
+        else if (!Number.isInteger(tariff.min_days) || tariff.min_days<1 || (tariff.max_days!=null &&
+          (!Number.isInteger(tariff.max_days) || tariff.max_days<tariff.min_days))) message='Проверьте количество дней тарифа «'+tariff.title+'»';
+        else if (menu.active && tariff.active && invalidDay>=0) {
+          tab.week=invalidDay;
+          message='Заполните рацион «'+tariff.title+'» на '+mealWeek[invalidDay];
+        }
+        if (message) {
+          tab.tariffId=tariff.id;
+          editRationTariffs(tab,mealForm.elements);
+          renderRationDays(tab);
+          return alert(message);
+        }
+      }
+      const first=menu.tariffs.find(t=>t.active) || menu.tariffs[0];
+      menu.days=first.days;
+      menu.ration_pricing=first.ration_pricing;
+    }
     if (!remove && tab.validity==='unlimited') {
       const today = mealToday();
       // Keep the cycle anchor when editing an existing open-ended menu.
@@ -26297,10 +26715,15 @@
     } else if (!remove && !menu.end && !(savedMenu && !savedMenu.end && savedMenu.start===menu.start && menu.start>mealToday())) {
       return alert('Выберите дату окончания периода или режим «Бессрочно».');
     }
-    setMealBusy(tab,true);
+    if (!remove && savedMenu && mealMenuSignature(menu)===mealMenuSignature(savedMenu)) return mealSaveFeedback('Нет изменений');
+    const cache=mealSession.cache, recoveryKey='failed:'+tab.key;
+    let confirmed=false;
+    setMealBusy(tab,true,true);
     try {
       const data = await saveMealChanges(remove?{deleteId:tab.id}:{menu});
       if (!data) return;
+      confirmed=true;
+      void cache.remove(recoveryKey).catch(error=>console.error('Не удалось удалить черновик меню',error));
       if (remove) {
         setMealBusy(tab,false);
         await closeTab(tab.key);
@@ -26320,16 +26743,22 @@
         if (oldKey!==tab.key) window.__adminMobilePages?.forgetRightView('clients:' + oldKey);
         if (oldKey!==tab.key && tabsState.activeKey===tab.key) await setActiveTabKey(tab.key);
         else renderTabs();
-        if (activeMealTab()===tab) {
-          const save = right$('#mealSave');
-          save.textContent = 'Сохранено';
-          clearTimeout(save.resetTimer);
-          save.resetTimer = setTimeout(()=>{save.textContent='Сохранить';},1400);
-        }
+        if (activeMealTab()===tab) mealSaveFeedback('Сохранено');
       }
       if (state.currentView==='subscription-menus') renderMealOverview();
-    } catch (error) { alert(error.message); }
-    finally { setMealBusy(tab,false); }
+    } catch (error) {
+      console.error('Subscription menu save failed',error);
+      const reason=error.message==='AUTH_ERROR' ? 'Сервер не смог проверить авторизацию.' : error.message;
+      if (confirmed) return alert('Меню сохранено, но не удалось обновить экран. '+reason);
+      let stored=false;
+      if (!remove && menu.mode==='ration') {
+        const {draft,originalRevision,tariffId,week,validity}=tab;
+        stored=await cache.set(recoveryKey,{draft,originalRevision,tariffId,week,validity})
+          .catch(err=>{console.error('Не удалось записать черновик меню',err);return false;});
+      }
+      alert('Сервер не подтвердил сохранение меню. '+reason+(stored
+        ? ' Черновик записан в браузере.' : ' Черновик остался в этой вкладке.'));
+    } finally { setMealBusy(tab,false); }
   }
 
   mealForm?.addEventListener('submit',event=>{
@@ -26534,6 +26963,7 @@
   $('#subscriptionDeliveryBtn')?.addEventListener('click',()=>openSubscriptionInfoTab('delivery','Настройка доставки',''));
 
   function subscriptionModeText(plan) {
+    if (plan?.settings?.subscription_mode === 'ration') return 'Рацион питания';
     if (plan?.settings?.subscription_mode === 'lunch') return 'Обед дня · ' + plan.delivery_count + ' дн.';
     return String(plan?.settings?.subscription_mode || 'custom') === 'ready'
       ? 'Готовая подписка'
@@ -26615,7 +27045,7 @@
     } catch (error) {
       console.error('Failed to load subscription history:', error);
       state.subscriptionHistoryLoaded = false;
-      showToast('Не удалось загрузить журнал подписок');
+      showBonusLevelRequirementsValidationMessage('Не удалось загрузить журнал подписок. '+error.message);
       if (!error.status || error.status>=500) state.journalRetry=setTimeout(()=>{
         if (store===mealStore() && state.currentView==='subscription-history') void loadSubscriptionHistory(true,before);
       },15000);
@@ -26658,10 +27088,19 @@
         await cache.set('plans',json).catch(error=>console.error('Subscription cache',error));
       }
       state.subscriptionPlansLoaded = true;
+      if (elSubscriptionPlansEmptyHint) {
+        elSubscriptionPlansEmptyHint.textContent=subscriptionPlansEmptyText;
+        elSubscriptionPlansEmptyHint.classList.toggle('hidden',state.subscriptionPlans.length>0);
+      }
     } catch (error) {
       console.error('Failed to load subscription plans:', error);
       state.subscriptionPlansLoaded=false;
-      showToast('Не удалось обновить подписки');
+      if (state.currentView==='subscription-settings' && state.planScope===scope && store===mealStore() && elSubscriptionPlansEmptyHint) {
+        elSubscriptionPlansEmptyHint.textContent=error.message==='AUTH_ERROR'
+          ? 'Не удалось обновить тарифы. Сервер не смог проверить авторизацию.'
+          : 'Не удалось обновить тарифы. '+error.message;
+        elSubscriptionPlansEmptyHint.classList.remove('hidden');
+      }
       if (!error.status || error.status>=500) state.planRetry=setTimeout(()=>{if(state.currentView==='subscription-settings' && state.planScope===scope) void loadSubscriptionPlans(true);},15000);
     } finally {
       state.subscriptionPlansLoading = false;
@@ -26828,9 +27267,9 @@
       row.innerHTML = `
         <img class="meal-cover-thumb" src="${escapeHtml(photo || '/static/img/placeholder.png')}" alt="">
         <strong>${escapeHtml(plan.title)} <small class="stage-count" title="Действующие подписки">${Number(plan.active_count||0)}</small></strong>
-        <span>${escapeHtml(ready ? 'Готовая' : plan.settings?.subscription_mode === 'lunch' ? 'Обед дня' : 'Клиент выбирает сам')}</span>
+        <span>${escapeHtml(ready ? 'Готовая' : plan.settings?.subscription_mode==='ration'?'Рацион питания':plan.settings?.subscription_mode === 'lunch' ? 'Обед дня' : 'Клиент выбирает сам')}</span>
         <span>${escapeHtml(String(days))}</span>
-        <span>${plan.settings?.pricing_mode==='fixed_meal'?money(plan.settings.meal_price)+'/обед<br>':''}${ready || special ? (plan.settings?.day_count_mode==='customer_select'?'от ':'')+money(plan.price_total) : plan.settings?.subscription_mode==='lunch' ? 'По меню' : 'По составу'}</span>
+        <span>${plan.settings?.pricing_mode==='fixed_meal'?money(plan.settings.meal_price)+(plan.settings.subscription_mode==='ration'?'/день<br>':'/обед<br>'):''}${ready || special ? (plan.settings?.day_count_mode==='customer_select'?'от ':'')+money(plan.price_total) : plan.settings?.subscription_mode==='lunch' ? 'По меню' : 'По составу'}</span>
         <span>${escapeHtml(benefits.join(' · ') || '—')}</span>
         <label class="switch subscription-plan-list-status" title="${plan.is_active ? 'Активна' : 'Неактивна'}">
           <input class="switch-input" type="checkbox" data-subscription-plan-status="${Number(plan.id || 0)}" ${plan.is_active ? 'checked' : ''} />
@@ -26900,7 +27339,7 @@
       bonus_reward_type: ['none', 'percent', 'fixed'].includes(String(plan?.bonus_reward_type || '')) ? plan.bonus_reward_type : 'none',
       bonus_reward_value: Number(plan?.bonus_reward_value || 0),
       menu_id: plan?.settings?.menu_id || null,
-      subscription_mode: ['ready', 'custom', 'lunch'].includes(String(plan?.settings?.subscription_mode || '')) ? plan.settings.subscription_mode : 'custom',
+      subscription_mode: ['ready', 'custom', 'lunch','ration'].includes(String(plan?.settings?.subscription_mode || '')) ? plan.settings.subscription_mode : 'custom',
       day_count_mode: ['fixed', 'customer_select'].includes(String(plan?.settings?.day_count_mode || '')) ? plan.settings.day_count_mode : 'fixed',
       discount_reward_type: ['none', 'percent', 'fixed'].includes(String(plan?.settings?.discount_reward_type || '')) ? plan.settings.discount_reward_type : 'none',
       discount_reward_value: Number(plan?.settings?.discount_reward_value || 0),
@@ -27463,13 +27902,24 @@
   function setSubscriptionPlanMode(mode) {
     if (!state.subscriptionPlanDraft) state.subscriptionPlanDraft = createSubscriptionPlanDraft();
     if (state.subscriptionPlanDraft.subscription_mode===mode) return;
+    if (mode==='ration') {
+      Object.assign(state.subscriptionPlanDraft,{day_count_mode:'customer_select',pricing_mode:'fixed_meal',minDays:1,unlimitedDays:true});
+      right$('#planMinDays').value=1;
+      right$('#planUnlimitedDays').checked=true;
+    }
     state.subscriptionPlanDraft.subscription_mode = mode;
     syncSubscriptionPlanModeUi();
   }
 
   function syncSubscriptionPlanModeUi() {
     const mode = state.subscriptionPlanDraft?.subscription_mode || 'custom';
-    const lunch = mode === 'lunch';
+    const lunch = mode === 'lunch',ration=mode==='ration';
+    if (ration) {
+      subscriptionPlanCustomerSelectDaysSwitch.checked=true;
+      mealPricingMode.value='fixed_meal';
+    }
+    mealPricingMode.closest('label').classList.toggle('hidden',ration);
+    right$('#mealPriceField').firstChild.textContent=ration?'Цена рациона за день, ₽':'Цена одного обеда, ₽';
     right$('#subscriptionMenuField')?.classList.toggle('hidden', !lunch);
     right$('#planItemsRange').classList.toggle('hidden',mode!=='custom' || !subscriptionPlanExactItemsSwitch.checked);
     const flexible=mode!=='ready' && subscriptionPlanCustomerSelectDaysSwitch.checked;
@@ -27484,13 +27934,13 @@
       state.subscriptionPlanDraft.pricing_mode='menu';
     }
     right$('#planSpecialField').classList.toggle('hidden',mode!=='ready');
-    right$('#mealPricing').classList.toggle('hidden',!lunch);
+    right$('#mealPricing').classList.toggle('hidden',!lunch && !ration);
     if (lunch) loadPlanMenuOptions(state.subscriptionPlanDraft);
     $$('[data-subscription-mode]', subscriptionPlanModeTabs || document).forEach((button) => {
       button.classList.toggle('is-active', button.dataset.subscriptionMode === mode);
     });
     subscriptionItemsSection.classList.toggle('hidden',mode!=='ready');
-    if (subscriptionDayCountModeField) subscriptionDayCountModeField.classList.toggle('hidden', mode === 'ready');
+    if (subscriptionDayCountModeField) subscriptionDayCountModeField.classList.toggle('hidden', mode === 'ready' || ration);
     if (subscriptionPlanExactItemsField) subscriptionPlanExactItemsField.classList.toggle('hidden', mode !== 'custom');
     if (subscriptionPlanDeliveryCountField) {
       const hideDaysInput = flexible;
@@ -27595,11 +28045,11 @@
   mealPricingMode?.addEventListener('change',syncPlanPricingFields);
   function syncPlanPricingFields() {
     const mode = state.subscriptionPlanDraft.subscription_mode;
-    const perMeal=mode==='lunch' && mealPricingMode.value==='fixed_meal';
+    const perMeal=['lunch','ration'].includes(mode) && mealPricingMode.value==='fixed_meal';
     mealPrice.disabled=!perMeal;
     right$('#mealPriceField').classList.toggle('hidden',!perMeal);
-    if (mode==='lunch') updateMealPriceHint();
-    const special = mode==='lunch' ? mealPricingMode.value!=='menu' : mode==='ready' && planSpecial.checked;
+    if (['lunch','ration'].includes(mode)) updateMealPriceHint();
+    const special = ['lunch','ration'].includes(mode) ? mealPricingMode.value!=='menu' : mode==='ready' && planSpecial.checked;
     subscriptionPlanDiscountRewardValueInput.closest('label').classList.toggle('hidden',special);
     subscriptionPlanPriceRow.classList.toggle('hidden',perMeal || (mode!=='ready' && !special));
     subscriptionPlanOldPriceTotalInput.closest('label').classList.toggle('hidden',mode!=='ready');
@@ -27693,6 +28143,7 @@
     if (picker?.mealDay) {
       document.getElementById('appModalTitle').textContent = title;
       picker.setBack(showBack ? onBack : null);
+      $('#appModalCloseBtn').setAttribute('aria-label',showBack?'Назад':'Закрыть');
       return;
     }
     window.AdminBenefitsModal?.show({
@@ -27895,8 +28346,12 @@
         product:window.CatalogRepository.getProductPassport(productId).product,
         initialValue:window.SharedProductDetails.getSelection(productId,item).configuration,
         isCurrent:()=>state.subscriptionItemPicker===picker,
-        onOpen:(_,close)=>{picker.close=close;},
-        onBack:()=>{picker.close=null;if(state.subscriptionItemPicker===picker)closeSubscriptionItemPicker();},
+        onOpen:(modal,close)=>{picker.close=close;modal.classList.add('subscription-picker-panel');},
+        onBack:()=>{
+          $('#appModal').classList.remove('subscription-picker-panel');
+          picker.close=null;
+          if(state.subscriptionItemPicker===picker)closeSubscriptionItemPicker();
+        },
         onSave:nextItem=>{
           const tab = mealDayOwner(mealDay);
           if (tab) {
@@ -28525,14 +28980,14 @@
     window.SharedProductDetails?.prefetch?.(productIds).catch(console.error);
   }
 
-  async function prepareMealProducts(ids,pricingOnly=false) {
+  async function prepareMealProducts(ids,pricingOnly=false,owner=null) {
     const repo = window.CatalogRepository;
-    const picker = state.subscriptionItemPicker;
+    const picker = owner || state.subscriptionItemPicker;
     const ensurePassports = keys=>repo.ensureProducts(keys,{
       requiredCompleteness:'order-ready',awaitPersistence:true,respectVariantVisibility:true,
     });
     await Promise.all([ensurePassports(ids),window.SharedProductDetails.preload(),ensureDiscountPickerTenantPriceRoundingSettings()]);
-    if (picker!==state.subscriptionItemPicker) return;
+    if (!owner && picker!==state.subscriptionItemPicker) return;
     picker.releaseSource ||= window.SharedProductDetails.configure({
       getPassport:id=>{
         const passport = repo.getProductPassport(id);
@@ -28633,8 +29088,12 @@
       await window.SharedProductDetails.open({
         title:'Добавить блюда', presentation:true, mobilePage:true, content:frame.root,
         isCurrent:()=>picker===state.subscriptionItemPicker,
-        onOpen:(_,close)=>{picker.close=close;},
-        onBack:()=>{picker.close=null;if(picker===state.subscriptionItemPicker)closeSubscriptionItemPicker();},
+        onOpen:(modal,close)=>{picker.close=close;modal.classList.add('subscription-picker-panel');},
+        onBack:()=>{
+          $('#appModal').classList.remove('subscription-picker-panel');
+          picker.close=null;
+          if(picker===state.subscriptionItemPicker)closeSubscriptionItemPicker();
+        },
         selection:{
           onSave(productId,item) {
             if (!picker.selectedItems.has(productId) && picker.selectedItems.size>=getSubscriptionPickerItemsPerOrder()) {
@@ -28963,8 +29422,8 @@
   async function saveSubscriptionPlan() {
     const draft = state.subscriptionPlanDraft;
     if (draft.uploading) return alert('Дождитесь загрузки фото');
-    const perMeal=draft.subscription_mode==='lunch' && mealPricingMode.value==='fixed_meal';
-    const special=draft.subscription_mode==='lunch' ? mealPricingMode.value!=='menu' : draft.subscription_mode==='ready' && planSpecial.checked;
+    const perMeal=['lunch','ration'].includes(draft.subscription_mode) && mealPricingMode.value==='fixed_meal';
+    const special=['lunch','ration'].includes(draft.subscription_mode) ? mealPricingMode.value!=='menu' : draft.subscription_mode==='ready' && planSpecial.checked;
     const custom=draft.subscription_mode==='custom';
     const flexible=draft.subscription_mode!=='ready' && subscriptionPlanCustomerSelectDaysSwitch.checked;
     const limited=custom && subscriptionPlanExactItemsSwitch.checked;
@@ -28977,7 +29436,7 @@
     if (limited && !validRange(limits.min_items,limits.max_items)) return alert('Проверьте количество товаров от и до');
     if (!flexible && !validRange(1,Number(subscriptionPlanDeliveryCountInput.value))) return alert('Укажите количество дней');
     if (draft.subscription_mode==='ready') renderSubscriptionItemsGrid();
-    if (perMeal && !(roundSubscriptionPrice(mealPrice.value)>0)) return alert('Укажите цену обеда');
+    if (perMeal && !(roundSubscriptionPrice(mealPrice.value)>0)) return alert(draft.subscription_mode==='ration'?'Укажите цену рациона':'Укажите цену обеда');
     const planPrice=perMeal ? roundSubscriptionPrice(roundSubscriptionPrice(mealPrice.value)*(flexible?limits.min_days:Number(subscriptionPlanDeliveryCountInput.value))) : special || draft.subscription_mode==='ready' ? roundSubscriptionPrice(subscriptionPlanPriceTotalInput.value || 0) : 0;
     if (special && !(planPrice>0)) return alert('Укажите спеццену за весь план');
     if (draft.subscription_mode==='ready' && subscriptionPlanActiveSwitch.checked && draft.days.some(day=>!day.items.length)) return alert('Добавьте товары во все дни подписки');
@@ -29003,7 +29462,7 @@
         ...limits,
         subscription_mode: state.subscriptionPlanDraft?.subscription_mode || 'custom',
         photos:draft.photo_square ? [draft.photo_square] : [], special_price:special,
-        ...(lunch ? {menu_id:menuId,pricing_mode:mealPricingMode.value,meal_price:perMeal?roundSubscriptionPrice(mealPrice.value):undefined} : {}),
+        ...(['lunch','ration'].includes(draft.subscription_mode) ? {menu_id:lunch?menuId:'active',pricing_mode:mealPricingMode.value,meal_price:perMeal?roundSubscriptionPrice(mealPrice.value):undefined} : {}),
         day_count_mode: flexible ? 'customer_select' : 'fixed',
         discount_reward_type: special ? 'none' : getSubscriptionRewardPayloadType('discount', subscriptionPlanDiscountRewardValueInput?.value),
         discount_reward_value: special ? 0 : subscriptionPlanDiscountRewardValueInput?.value || 0,
@@ -32892,7 +33351,7 @@
       discount_reward_value:subscriptionPlanDiscountRewardValueInput.value
     });
     if (draft.subscription_mode==='ready') showPlanSavings();
-    if (draft.subscription_mode==='lunch') updateMealPriceHint();
+    if (['lunch','ration'].includes(draft.subscription_mode)) updateMealPriceHint();
   }
   subscriptionPlanForm?.addEventListener('input',rememberPlanFields);
   subscriptionPlanForm?.addEventListener('change',rememberPlanFields);

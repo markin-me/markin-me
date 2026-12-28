@@ -272,7 +272,9 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
   ) {
     variantState.groupId = editVariantGroupId;
     variantState.selectedIndex = editVariantValueIndex;
-    variantState.label = runtime.str(seedItem.variant_label || seedItem?.variant?.label || seedItem?.variant?.value || "");
+    variantState.label = renderOptions?.canUseComboVariant
+      ? formatVariantValueLabelByIndex(editVariantValueIndex)
+      : runtime.str(seedItem.variant_label || seedItem?.variant?.label || seedItem?.variant?.value || "");
   }
 
   // Restore ingredient quantities from cart if editing
@@ -970,6 +972,7 @@ optionGroups.forEach((group) => {
     if (!Array.isArray(variants) || !variants.length) return true;
     const idx = Number(variantIndex);
     if (!Number.isFinite(idx) || idx < 0) return false;
+    if (renderOptions?.canUseComboVariant) return renderOptions.canUseComboVariant(idx, formatVariantValueLabelByIndex(idx));
     const qtyForCheck = Math.max(1, Number(desiredQty || qty || 1));
     return canUseDraftQtyLocal(qtyForCheck, { variantIndex: idx });
   }
@@ -1187,13 +1190,17 @@ optionGroups.forEach((group) => {
     refreshVariantAvailabilityUi();
   };
 
+  // Only filter the controls. Pricing and the submitted selection keep required components.
+  const rationProduct=prefillItem?.rationProduct===true;
+  const visibleGroups=rationProduct ? optionGroups.filter(group=>!mealPreview && !group.is_packaging &&
+    group.items.some(item=>!item.is_locked) && !(group.selection_type==='single' && group.is_required && group.items.length===1)) : optionGroups;
   const { wrap, actionBtn, basePriceEl, refreshVariantAvailability, refreshNutritionCard, refreshPackaging, refreshPreorder, heroMedia } = runtime.buildProductDetailsContent(
     product,
-    optionGroups,
+    visibleGroups,
     selectionState,
-    ingredients,
+    rationProduct ? ingredients.filter(i=>!mealPreview && (i.is_variable==null || Number(i.is_variable)===1)) : ingredients,
     ingredientState,
-    variants,
+    rationProduct && (mealPreview || variants[0]?.values?.length<=1) ? [] : variants,
     variantState,
     {
       onBack,
@@ -1223,6 +1230,12 @@ optionGroups.forEach((group) => {
       presentation,
       showIngredientControls,
       expandOptions,
+      rationProduct,
+      rationSummary:rationProduct && mealPreview ? [
+        prefillItem.variant_label,
+        ...(prefillItem.ingredients || []).map(ing=>runtime.formatIngredientLineForOrder(ing)),
+        ...runtime.getCatalogProductDefaultLines(product,prefillItem,Infinity)
+      ].filter(Boolean) : [],
       getPreorderConfiguration: () => ({ option_items: runtime.collectSelectedOptionItems(optionGroups, selectionState) }),
     }
   );

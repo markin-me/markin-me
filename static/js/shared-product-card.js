@@ -736,6 +736,52 @@ function getCatalogComboDiscountBadge(combo) {
     return `-${Math.round(discountPercent)}%`;
   }
 
+function prepareComboPickerCategories(orderedPickerProducts, listWrap, context) {
+  const categories = (context.state.categories || window.CatalogRepository?.getAllCategories?.() || [])
+    .filter(category => category.code !== 'all' && Number(category.active ?? category.is_active ?? 1) === 1)
+    .slice().sort((a, b) => Number(a.sort_order ?? a.sortOrder ?? 0) - Number(b.sort_order ?? b.sortOrder ?? 0) || Number(a.id) - Number(b.id));
+  const categoryMap = new Map(categories.map((category, rank) => [Number(category.id), { category, rank }]));
+  for (const entry of orderedPickerProducts) {
+    const id = Number(entry.prod.product_id);
+    const product = context.state.productCache?.get(id) || context.getProductPassport?.(id)?.product || entry.prod;
+    const ids = [...new Set([...(product?.category_ids || product?.categoryIds || []),
+      product?.category_id ?? product?.categoryId].map(Number).filter(id => id > 0))];
+    entry.categoryIds = ids;
+    const paths = ids.map(id => {
+      const path = [], visited = new Set();
+      let current = categoryMap.get(id);
+      while (current && !visited.has(Number(current.category.id))) {
+        visited.add(Number(current.category.id));
+        path.unshift(current);
+        current = categoryMap.get(Number(current.category.parent_id ?? current.category.parentId));
+      }
+      return path;
+    }).filter(path => path.length);
+    entry.categoryPath = paths.sort((a, b) => b.length - a.length || a[a.length - 1].rank - b[b.length - 1].rank)[0] || [];
+  }
+  orderedPickerProducts.sort((a, b) => {
+    const left = a.categoryPath, right = b.categoryPath;
+    if (!left.length || !right.length) return right.length - left.length;
+    for (let index = 0; index < Math.min(left.length, right.length); index += 1) {
+      if (left[index].rank !== right[index].rank) return left[index].rank - right[index].rank;
+    }
+    return left.length - right.length;
+  });
+  let lastCategoryId = null;
+  const appendPickerCard = (card, path) => {
+    const categoryId = Number(path[path.length - 1]?.category.id || 0);
+    if (lastCategoryId !== categoryId) {
+      const heading = document.createElement('div');
+      heading.className = 'shop-combo-picker-category';
+      heading.textContent = path.map(entry => entry.category.name || entry.category.title).join(' \u203a ') || '\u0411\u0435\u0437 \u043a\u0430\u0442\u0435\u0433\u043e\u0440\u0438\u0438';
+      listWrap.appendChild(heading);
+      lastCategoryId = categoryId;
+    }
+    listWrap.appendChild(card);
+  };
+  return appendPickerCard;
+}
+
 function createComboProductRow({ photo, title, description = "", picker = false, selected = false, loading = false }) {
     const row = document.createElement("div");
     row.className = picker ? "cart-row shop-combo-picker-row" : "cart-row shop-combo-row";
@@ -967,7 +1013,7 @@ function createCatalogProductCard(p, overrides = {}) {
     return card;
   }
 
-function getCatalogProductDefaultLines(product, selection = null) {
+function getCatalogProductDefaultLines(product, selection = null, limit = 2) {
     const passport = runtime.getProductPassport?.(product?.id);
     const groups = passport?.optionGroups || passport?.options || [];
     const packagingIds = new Set(groups.filter(group => Number(group.is_packaging ?? group.group?.is_packaging) === 1)
@@ -988,12 +1034,19 @@ function getCatalogProductDefaultLines(product, selection = null) {
             const label = runtime.str(item.variant_label || '').trim();
             return label ? `${label} ${name}` : `${Number(item.qty ?? item.quantity ?? 1)} шт ${name}`;
           }),
-      ].filter(Boolean).slice(0, 2);
+      ].filter(Boolean).slice(0, limit);
     }
     return (Array.isArray(product?.catalog_default_lines) ? product.catalog_default_lines : [])
       .map((line) => runtime.str(line || "").trim())
       .filter(Boolean)
       .slice(0, 2);
+  }
+
+function getMealCardContent(item) {
+    return {
+      title:[item.title,item.variant || item.variant_label].filter(Boolean).join(" · "),
+      description:getCatalogProductDefaultLines(item,item).map(line=>"• "+line).join("\n")
+    };
   }
 
 function getCatalogProductTitle(product) {
@@ -1002,5 +1055,5 @@ function getCatalogProductTitle(product) {
     return [variantLabel, name].filter(Boolean).join(" ") || name;
   }
 
-  return { createComboProductRow, createComboPickerFooter, getPreorderWeekdaysHtml, startComboGridRotation, createComboGridImageNode, applyCardState, createCatalogMediaPill, getCatalogMediaPillLabel, getProductPreorderInfo, getProductPreorderProducts, getProductPreorderDescription, isCatalogProductConfigurable, syncCatalogUnitPriceLabel, catalogMoneyNoKopeks, catalogCenterHtml, syncCatalogProductDiscountBadge, getCatalogProductDiscountBadge, formatCatalogDiscountBadgeAmount, animateNumber, createCatalogComboCard, getCatalogComboDiscountBadge, createCatalogProductCard, getCatalogProductDefaultLines, getCatalogProductTitle };
+  return { prepareComboPickerCategories, createComboProductRow, createComboPickerFooter, getPreorderWeekdaysHtml, startComboGridRotation, createComboGridImageNode, applyCardState, createCatalogMediaPill, getCatalogMediaPillLabel, getProductPreorderInfo, getProductPreorderProducts, getProductPreorderDescription, isCatalogProductConfigurable, syncCatalogUnitPriceLabel, catalogMoneyNoKopeks, catalogCenterHtml, syncCatalogProductDiscountBadge, getCatalogProductDiscountBadge, formatCatalogDiscountBadgeAmount, animateNumber, createCatalogComboCard, getCatalogComboDiscountBadge, createCatalogProductCard, getCatalogProductDefaultLines, getCatalogProductTitle, getMealCardContent };
 });

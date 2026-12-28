@@ -392,7 +392,7 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       await catalogSync.recordTenantChange({
         db, ...deferred,
         tenantId,
-        entityType: blockMatch ? 'combo-block' : 'combo',
+        entityType: /admin\/combo-blocks(?:\/|$)/.test(requestPath) ? 'combo-block' : 'combo',
         entityId,
         operation: method === 'DELETE' ? 'delete' : 'upsert',
       });
@@ -2085,7 +2085,7 @@ module.exports = function makeAdminProductsRouter({ db, helpers, ordersEvents, b
       let blockIds = [...new Set(relations.map((row) => Number(row.block_id)).filter((id) => id > 0))];
       blockIds.push(...requestedBlockIds);
       blockIds = [...new Set(blockIds)];
-      if (!requestedIds.length && !categoryCodes.length) {
+      if (!requestedIds.length && !requestedBlockIds.length && !categoryCodes.length) {
         const [allBlockIds] = await db.query('SELECT id FROM prod_combo_blocks WHERE tenant_id=?', [tenantId]);
         blockIds = allBlockIds.map((row) => Number(row.id)).filter((id) => id > 0);
       }
@@ -6820,6 +6820,16 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
          ORDER BY b.sort_order ASC, b.id ASC`,
         [tenantId]
       );
+      if (req.query.preview==='1' && rows.length) {
+        const [products]=await db.query(`SELECT bp.block_id,p.photos_json
+          FROM prod_combo_block_products bp JOIN prod_products p ON p.tenant_id=bp.tenant_id AND p.id=bp.product_id
+          WHERE bp.tenant_id=? ORDER BY bp.block_id,bp.sort_order,bp.id`,[tenantId]);
+        const previews=new Map(rows.map(row=>[Number(row.id),row.photos=[]]));
+        for (const product of products) {
+          const photos=previews.get(Number(product.block_id));
+          if (photos?.length<5) photos.push(helpers.safeJsonArray(product.photos_json)[0] || '/static/img/placeholder.png');
+        }
+      }
       res.json({ ok: true, data: rows });
     } catch (e) {
       console.error(e);
@@ -6978,6 +6988,11 @@ router.patch('/admin/options/groups/:id', async (req, res) => {
             [tenantId, id, productId, Number(p.sort_order) ?? i, isDefault, p.configuration == null ? null : JSON.stringify(p.configuration)]
           );
         }
+        // The block editor rewrites all links. Keep choices for products still in the block.
+        await conn.query(`DELETE rc FROM mkt_subscription_ration_choices rc
+          LEFT JOIN prod_combo_block_products bp ON bp.tenant_id=rc.tenant_id
+            AND bp.block_id=rc.block_id AND bp.product_id=rc.product_id
+          WHERE rc.tenant_id=? AND rc.block_id=? AND bp.id IS NULL`, [tenantId,id]);
       }
       const [[block]] = await conn.query(
         'SELECT id, title, sort_order, min_select, max_select, created_at, updated_at FROM prod_combo_blocks WHERE id=? LIMIT 1',
