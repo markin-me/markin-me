@@ -531,7 +531,7 @@
     if (body.classList.contains('page-cash')) {
       return document.querySelector('[data-cash-section].is-active')?.getAttribute('data-rbac-node') || 'cash.journal';
     }
-    if (body.classList.contains('page-clients') && window.__clientsDashboardApi?.getCustomerCardNode) {
+    if (body.matches('.page-clients, .subscriptions-open') && window.__clientsDashboardApi?.getCustomerCardNode) {
       return window.__clientsDashboardApi.getCustomerCardNode();
     }
     return 'marketing.clients';

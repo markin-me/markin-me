@@ -1195,6 +1195,7 @@
     editorReferencesDirty = false;
     combosById.clear();
     comboBlocksById.clear();
+    allComboDefinitionsLoaded = false;
     comboRelationsById.clear();
     rebuildComboIndexes();
     productsById.forEach((product, id) => {
@@ -1207,6 +1208,7 @@
       editorPassportIds: [],
       comboIds: [],
       comboBlockIds: [],
+      completeBlockIndex: false,
       comboRelationIds: [],
       coverageTotals: { ...coverageTotals },
       coverageTargets: { ...coverageTargets },
@@ -2060,6 +2062,7 @@
       return new Map(requested.map((id) => [id, getComboBlock(id)]));
     }
     const response = await configuredRequest(`/api/admin/catalog/combos?block_ids=${missing.join(",")}`);
+    if (!scopeIsCurrent(targetScope, generation)) throw new Error("CATALOG_SCOPE_CHANGED");
     (Array.isArray(response?.blocks) ? response.blocks : []).forEach((block) => upsertComboBlock(block, { notify: false }));
     upsertComboBundles(Array.isArray(response?.data) ? response.data : []);
     if (options.awaitPersistence === true) await flushPersistence();
@@ -2069,10 +2072,25 @@
 
   async function ensureAllCombos(options = {}) {
     await init();
-    if (!getAllCombos().length && options.force !== true && uniqueIds(manifest.comboIds).length) {
+    if (options.blocksOnly && !options.force) {
+      if (allComboDefinitionsLoaded) return getAllComboBlocks();
+      if (manifest.completeBlockIndex && scope?.complete) {
+        const ids=uniqueIds(manifest.comboBlockIds);
+        const owner=scope, version=scopeGeneration;
+        const records=await loadPersistentRecords(ids.map(id=>'combo-block:'+id),owner,version);
+        if (!scopeIsCurrent(owner,version)) throw new Error('CATALOG_SCOPE_CHANGED');
+        for (const id of ids) {
+          const block=records.get('combo-block:'+id);
+          if (!comboBlocksById.has(id) && block?.id===id && manifest.comboBlockIds.includes(id)) comboBlocksById.set(id,block);
+        }
+        if (manifest.comboBlockIds.every(id=>comboBlocksById.has(id))) return getAllComboBlocks();
+      }
+    }
+    if (!options.blocksOnly && !getAllCombos().length && options.force !== true && uniqueIds(manifest.comboIds).length) {
       await ensureCombos(manifest.comboIds, options);
     }
     if ((allComboDefinitionsLoaded || !navigator.onLine) && options.force !== true) {
+      if (options.blocksOnly) throw new Error('Для первой загрузки комбо-блоков нужно подключение к серверу');
       await ensureCombos(getAllCombos().map((row) => row.id), options);
       return getAllCombos();
     }
@@ -2092,6 +2110,10 @@
     (Array.isArray(response?.blocks) ? response.blocks : []).forEach((block) => upsertComboBlock(block, { notify: false }));
     upsertComboBundles(bundles);
     allComboDefinitionsLoaded = true;
+    manifest.completeBlockIndex = Array.isArray(response.blocks);
+    metadataDirty = true;
+    schedulePersist();
+    if (options.blocksOnly) return getAllComboBlocks();
     await ensureCombos(bundles.map((row) => row?.combo?.id ?? row?.id), options);
     return getAllCombos();
   }
@@ -2228,7 +2250,10 @@
       for (const productId of uniqueIds(deletes)) await removeProduct(productId);
       for (const comboId of uniqueIds(deleteCombos)) await removeCombo(comboId);
       for (const blockId of uniqueIds(deleteComboBlocks)) await removeComboBlock(blockId);
-      if (refreshComboBlocks.length) await ensureComboBlocks(refreshComboBlocks, { awaitPersistence: true });
+      const changedBlocks=uniqueIds(refreshComboBlocks).filter(id=>!deleteComboBlocks.includes(id));
+      for (let i=0;i<changedBlocks.length;i+=100) {
+        await ensureComboBlocks(changedBlocks.slice(i,i+100), { force:true, awaitPersistence:true });
+      }
       const refreshIds = uniqueIds(refresh).filter((id) => !deletes.includes(id));
       const refreshEditorIds = refreshIds.filter((id) => durableEditorReadyProductIds.has(id));
       const refreshOrderOnlyIds = refreshIds.filter((id) => !refreshEditorIds.includes(id));
@@ -2818,6 +2843,7 @@
     effectiveStockConfigContext, readEffectiveStockConfigs, writeEffectiveStockConfigs, invalidateEffectiveStockConfigs,
     getCombo, getComboForOrder, getAllCombos, getAffectedComboIds, getAffectedComboIdsForBlocks, getComboBlock, getAllComboBlocks, upsertComboBlock, upsertComboBundle, upsertComboBundles, removeCombo, removeComboBlock, ensureComboBlocks,
     ensureCombos, ensureAllCombos, ensureCombosForCategoryCodes, isComboReady,
+    hasAllComboBlocks:()=>allComboDefinitionsLoaded || (manifest.completeBlockIndex && manifest.comboBlockIds.every(id=>comboBlocksById.has(id))),
     startSync, stopSync, reconcile, getSyncState,
     normalizeProduct, normalizeCategory, normalizeCombo, normalizeComboBlock,
   };

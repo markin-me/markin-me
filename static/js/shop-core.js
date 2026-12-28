@@ -6063,8 +6063,8 @@
     const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   }
-  async function subscriptionRequestKey(){
-    const name=checkoutSettingsScope()+":pending-subscription";
+  async function subscriptionRequestKey(kind="pending-subscription"){
+    const name=checkoutSettingsScope()+":"+kind;
     if(!getCustomerToken())return null;
     if(!window.ShopMiniApp?.active)return profileRecordKey(name);
     const customer=(await loadMeBootstrap())?.customer;
@@ -21916,11 +21916,14 @@ function updateCartBadge() {
   function subscriptionCurrent(key,record) {
     if (!record || record.expires<=Date.now()) return false;
     const versions=subscriptionVersions;
+    if (key.startsWith('ration:') && record.catalogId!==preparedCatalogId) return false;
     if(key!=='info' && record.rounding!==priceRoundingRuntime.mode+':'+priceRoundingRuntime.precision)return false;
     if (!versions) return true;
     const saved=record.data.versions;
     if (key==='info') return saved.info===(versions.info || 0);
     if (saved.schedule!==(versions.schedule || 0)) return false;
+    // A directly priced menu is versioned by the schedule, without a separate plan row.
+    if (key.startsWith('plan:ration-')) return saved[key.slice(0,key.lastIndexOf(':'))]===saved.schedule;
     if (key==='calendar' && Object.keys(versions).some(k=>k.startsWith('plan:') && !saved[k])) return false;
     return Object.keys(saved).every(k=>k==='schedule' || saved[k]===versions[k]);
   }
@@ -21957,12 +21960,15 @@ function updateCartBadge() {
     }
     await subscriptionRequests.get(requestKey);
   }
-  async function subscriptionResource(key,url) {
+  async function subscriptionResource(key,url,onMiss,refresh=false) {
     watchSubscription();
     const scope=subscriptionScope;
     const {mode,precision}=getPriceRoundingSettings();
     const storageKey=scope+':subscription:'+(key==='info'?'v1':'v4:'+mode+':'+precision)+':'+key;
     const requestedVersions=subscriptionVersions;
+    const personal=key.startsWith('ration:');
+    const session=personal && getCustomerToken();
+    const catalogId=preparedCatalogId;
     if (!subscriptionRequests.has(storageKey)) {
       const task=(async()=>{
         let record=subscriptionCache.get(key);
@@ -21974,7 +21980,9 @@ function updateCartBadge() {
         if (record && subscriptionSocket?.readyState!==WebSocket.OPEN && Date.now()-subscriptionCheckedAt>60000) {
           void verifySubscriptionCache(scope);
         }
-        if (!subscriptionCurrent(key,record)) {
+        if (refresh || !subscriptionCurrent(key,record)) {
+          if (personal && session!==getCustomerToken()) throw new Error('SUBSCRIPTION_SCOPE_CHANGED');
+          onMiss?.();
           let requestUrl=url;
           if (key==='calendar' && record?.expires>Date.now() && record.data.versions.schedule===(subscriptionVersions?.schedule || 0)) {
             const {versions,local}=record.data;
@@ -21983,7 +21991,10 @@ function updateCartBadge() {
           } else if (key==='calendar' && record) {
             requestUrl+='?days='+record.data.dates.map(d=>d.revision).join(',');
           }
-          const {data}=key==='calendar' ? await apiJson(requestUrl) : await readSubscriptionData(requestUrl,scope);
+          const requestedAt=record?.at;
+          const {data}=key==='calendar' || personal ? await apiJson(requestUrl) : await readSubscriptionData(requestUrl,scope);
+          if (personal && session!==getCustomerToken()) throw new Error('SUBSCRIPTION_SCOPE_CHANGED');
+          if (refresh && requestedAt!==subscriptionCache.get(key)?.at) return subscriptionCache.get(key) || record;
           if (data.delta) {
             const previous=record.data;
             const unchanged=id=>data.versions['plan:'+id] && data.versions['plan:'+id]===previous.versions['plan:'+id];
@@ -22001,6 +22012,7 @@ function updateCartBadge() {
           const at=Date.now();
           const local=data.local && Date.parse(data.local.replace(' ','T')+'Z');
           record={data,at,rounding:mode+':'+precision,expires:data.local ? at+86400000-local%86400000 : Infinity};
+          if (personal) Object.assign(record,{storageKey,catalogId,expires:at+86400000});
           if (scope!==checkoutSettingsScope()) throw new Error('SUBSCRIPTION_SCOPE_CHANGED');
           void checkoutSettingsStorage('readwrite',storageKey,record).catch(error=>console.error('Subscription cache write',error));
         }
@@ -22012,7 +22024,7 @@ function updateCartBadge() {
     }
     const record=await subscriptionRequests.get(storageKey);
     if (key!=='info' && record.rounding!==priceRoundingRuntime.mode+':'+priceRoundingRuntime.precision)return subscriptionResource(key,url);
-    if (requestedVersions!==subscriptionVersions && !subscriptionCurrent(key,record)) return subscriptionResource(key,url);
+    if (requestedVersions!==subscriptionVersions && !subscriptionCurrent(key,record)) return subscriptionResource(key,url,onMiss);
     const result={...clonePassportValue(record.data),loadedAt:record.at};
     if(key.startsWith('plan:')){
       result.rounding=record.rounding;
@@ -22034,7 +22046,7 @@ function updateCartBadge() {
     const info=subscriptionCache.get('info');
     if (info && !subscriptionCurrent('info',info)) subscriptionCache.delete('info');
     for (const [key,record] of subscriptionCache) {
-      if (key.startsWith('plan:') && !subscriptionCurrent(key,record)) subscriptionCache.delete(key);
+      if ((key.startsWith('plan:') || key.startsWith('ration:')) && !subscriptionCurrent(key,record)) subscriptionCache.delete(key);
     }
     window.dispatchEvent(new Event('shop:subscription-versions'));
   }
@@ -22123,7 +22135,7 @@ function updateCartBadge() {
     else{subscriptionStoryCloseFromHistory=cleanup;window.history.pushState({...window.history.state,shopBonusProgramPage:true,shopBonusProgramScreen:'subscription',shopSubscriptionStory:true},'',window.location.href);}
   }
 
-  function CalendarTabs(panel, dates, renderDay) {
+  function CalendarTabs(panel, dates, renderDay, weekly=false) {
     const first = dates.findIndex(day => day.available);
     if (first < 0) {
       panel.textContent = "На ближайшие дни меню пока нет";
@@ -22164,10 +22176,11 @@ function updateCartBadge() {
       tab.setAttribute("role","tab");
       tab.setAttribute("aria-controls",id);
       tab.setAttribute("aria-selected","false");
-      tab.setAttribute("aria-label",label.format(day)+(available ? "" : ", нет меню"));
+      tab.setAttribute("aria-label",weekly ? day.toLocaleDateString('ru-RU',{weekday:'long',timeZone:'UTC'}) : label.format(day)+(available ? "" : ", нет меню"));
       if (date===panel.today) tab.setAttribute("aria-current","date");
       tab.innerHTML = `<span>${["Вс","Пн","Вт","Ср","Чт","Пт","Сб"][day.getUTCDay()]}</span>
         <strong>${day.getUTCDate()}</strong><small></small>`;
+      if (weekly) tab.querySelector('strong').remove();
       const thumbs = tab.lastElementChild;
       for (const item of items.slice(0,2)) {
         const image = new Image();
@@ -22215,7 +22228,7 @@ function updateCartBadge() {
       if (focus) tab.focus({preventScroll:true});
       const left = tab.offsetLeft;
       const right = left+tab.offsetWidth;
-      if (left < strip.scrollLeft || right > strip.scrollLeft+strip.clientWidth) {
+      if ((weekly && strip.scrollWidth>strip.clientWidth) || left < strip.scrollLeft || right > strip.scrollLeft+strip.clientWidth) {
         strip.scrollTo({left:(left+right-strip.clientWidth)/2,behavior:old < 0 || motion.matches ? "auto" : "smooth"});
       }
       edges();
@@ -22252,12 +22265,17 @@ function updateCartBadge() {
       if (Math.abs(dx)>45 && Math.abs(dx)>Math.abs(dy)*1.5) step(dx<0?1:-1);
     },{passive:true});
     strip.onscroll = edges;
+    const selectedIndex=()=>dates.findIndex(day=>day.available && (weekly
+      ? rationWeekday(day.date)===rationWeekday(panel.dataset.selectedDate)
+      : day.date===panel.dataset.selectedDate));
     panel.refreshMarkers=()=>{
       tabs.forEach((tab,i)=>{
         tab.querySelector('.purchased-marker')?.remove();
-        const list=panel.purchasedDays?.get(dates[i].date);
+        const list=calendarOrders(panel,dates[i].date);
         if(!list?.length)return;
         const mark=document.createElement('span');mark.className='purchased-marker';
+        const nearest=list.find(({delivery})=>!delivery.completed && delivery.date>=dates[i].date)?.delivery
+          || list.at(-1).delivery;
         const places=new Map();
         for(const {delivery} of list){
           const place=delivery.place;
@@ -22271,17 +22289,18 @@ function updateCartBadge() {
           if(d.completed)icon.className='done';
           icon.innerHTML=purchasedPlaceIcon(d.place);
           icon.title=purchasedPlaceLabel(d.place)+' · '+d.count;
-          if(d.count>1)icon.append(d.count);
+          icon.classList.toggle('is-nearest',d.place===nearest.place);
+          if(d.count>1)icon.dataset.count=d.count;
           mark.append(icon);
         }
         tab.append(mark);
       });
-      const target=dates.findIndex(day=>day.available && day.date===panel.dataset.selectedDate);
+      const target=selectedIndex();
       if(target>=0 && active>=0 && target!==active)select(target);
       else if(active>=0)renderPurchasedDay(panel,body,dates[active].date);
     };
     panel.refreshMarkers();
-    const previous=dates.findIndex(day=>day.available && day.date===panel.dataset.selectedDate);
+    const previous=selectedIndex();
     select(previous<0?first:previous);
   }
 
@@ -22299,11 +22318,10 @@ function updateCartBadge() {
   function createMealRow(item,open,selected=false,catalog=false) {
     const runtime=getSharedShopProductRuntime();
     const photo=item.photo || safePhotos(item)[0] || safePhotos(state.productCache.get(Number(item.id)))[0];
-    const lines=runtime.getCatalogProductDefaultLines(item,catalog ? null : item);
-    const {row,mid}=runtime.createComboProductRow({
-      picker:true,selected,photo,description:lines.map(line=>"• "+line).join("\n"),
-      title:catalog ? getCatalogProductTitle(item) : [item.title,item.variant || item.variant_label].filter(Boolean).join(" · ")
-    });
+    const content=catalog ? {title:getCatalogProductTitle(item),
+      description:runtime.getCatalogProductDefaultLines(item).map(line=>"• "+line).join("\n")}
+      : runtime.getMealCardContent(item);
+    const {row,mid}=runtime.createComboProductRow({picker:true,selected,photo,...content});
     const price=document.createElement("strong");
     price.className="shop-combo-candidate-price";
     const amount=item.display_price ?? item.price;
@@ -22318,6 +22336,291 @@ function updateCartBadge() {
     };
     row.onkeydown=e=>{if(e.target===row && ["Enter"," "].includes(e.key)){e.preventDefault();row.click();}};
     return row;
+  }
+
+  const rationWeekday=date=>(new Date(date).getUTCDay()+6)%7;
+  const rationTotal=items=>roundSubscriptionPrice(items.reduce((sum,item)=>sum+item.price,0));
+  async function loadRation(schedule,onChanged,tariffId=0) {
+    const token=getCustomerToken(),scope=checkoutSettingsScope();
+    const profile=!token || token.startsWith('g_') ? 'guest' : await subscriptionRequestKey('ration');
+    if (!profile || token!==getCustomerToken() || scope!==checkoutSettingsScope()) throw new Error('SUBSCRIPTION_SCOPE_CHANGED');
+    const cacheKey='ration:'+profile+':'+tariffId;
+    const url='/api/public/shop/subscription-ration?tariff_id='+tariffId;
+    let data=await subscriptionResource(cacheKey,url);
+    if (schedule!=null && data.versions.schedule!==schedule) {
+      if (token!==getCustomerToken() || scope!==checkoutSettingsScope()) throw new Error('SUBSCRIPTION_SCOPE_CHANGED');
+      data=await subscriptionResource(cacheKey,url,null,true);
+      if (data.versions.schedule!==schedule) throw new Error('MENU_CHANGED');
+    }
+    if (token!==getCustomerToken() || scope!==checkoutSettingsScope()) throw new Error('SUBSCRIPTION_SCOPE_CHANGED');
+    const cached=subscriptionCache.get(cacheKey);
+    if (onChanged && cached && Date.now()-cached.at>60000) {
+      void subscriptionResource(cacheKey,url,null,true).then(()=>{
+        const current=subscriptionCache.get(cacheKey);
+        if (token===getCustomerToken() && scope===checkoutSettingsScope() && current && current!==cached &&
+            JSON.stringify(current.data)!==JSON.stringify(cached.data)) onChanged();
+      }).catch(error=>console.error('Subscription ration refresh',error));
+    }
+    for (const day of data.week) {
+      day.blocks={...data.blocks};
+      for (const [blockId,presets] of Object.entries(day.presets || {})) {
+        day.blocks[blockId]=data.blocks[blockId].map(item=>{
+          const preset=presets[item.id]?.choice;
+          return preset ? {...item,...preset.configuration,price:preset.price} : item;
+        });
+      }
+      day.items=day.items.map(({block_id,id,configuration,price})=>{
+        const base=day.blocks[block_id]?.find(item=>item.id===id);
+        return base && configuration && data.rationPricing?.method==='percent' ? {...base,...configuration,configuration,price} : base;
+      });
+      if (day.items.some(item=>!item)) day.items=[];
+    }
+    await prepareMealOptions(data.week);
+    return {...data,token,scope,cacheKey,catalogId:cached?.catalogId};
+  }
+
+  function applyRationDate(ration,day,previous) {
+    const source=ration.week[rationWeekday(day.date)];
+    const overrides=previous?.rationMenu===ration.menu_id && (previous.rationTariff ?? 0)===ration.tariffId && previous.rationRevision===source.revision
+      ? previous.rationChanges : null;
+    day.rationChanges={};
+    day.rationRevision=source.revision;
+    day.rationMenu=ration.menu_id;
+    day.rationTariff=ration.tariffId;
+    day.items=source.items.map(item=>{
+      const change=overrides?.[item.block_id];
+      const choice=source.blocks[item.block_id].find(p=>p.id===(change?.id ?? change));
+      if (choice && ration.rationPricing?.method==='percent' && change.configuration && change.snapshot===preparedCatalogVersions[choice.id]) {
+        day.rationChanges[item.block_id]=change;
+        return {...choice,...change.configuration,configuration:change.configuration,price:change.price};
+      }
+      if (choice) day.rationChanges[item.block_id]=choice.id;
+      return choice || item;
+    });
+    day.total=rationTotal(day.items);
+    day.available=!!day.items.length;
+  }
+
+  function rationHeader(step) {
+    step.classList.add('ration-step');
+    step.headerProgress=()=>Math.min(1,step.scrollTop/64);
+    step.syncRationHeader=()=>step.closest('#appModal,#shopDetailsPage')?.style.setProperty('--product-header-progress',String(step.headerProgress()));
+    step.addEventListener('scroll',step.syncRationHeader,{passive:true});
+  }
+
+  function subscriptionStep(title,transparent) {
+    const step=document.createElement('div');
+    step.className='subscription-plan-step no-scrollbar';
+    step.innerHTML='<h1></h1><div class="plan-options"></div><footer><button type="button" class="shop-checkout-btn">Вернуться к подписке</button></footer>';
+    step.firstElementChild.textContent=title;
+    if (transparent) rationHeader(step);
+    return step;
+  }
+
+  function createPlanDishCard(product,selected,open,favoritesRequest,afterToggle,ration=false) {
+    const token=getCustomerToken(),id=Number(product.id);
+    const row=createMealRow(selected || product,open,!!selected,!ration && !selected);
+    row.setAttribute("role","group");
+    row.removeAttribute("tabindex");
+    row.dataset.mealId=id;
+    row.product=product;
+    const price=row.querySelector(".shop-combo-candidate-price");
+    price.remove();
+    const edit=document.createElement("button");
+    edit.type="button";
+    edit.className="plan-dish-edit";
+    edit.setAttribute("aria-label","Состав блюда");
+    edit.innerHTML='<i class="fas fa-pen" aria-hidden="true"></i>';
+    const spin=document.createElement("div");
+    spin.className="plan-dish-controls";
+    spin.onclick=e=>e.stopPropagation();
+    const heart=document.createElement("button");
+    heart.type="button";
+    heart.className="plan-dish-favorite";
+    heart.setAttribute("aria-label","Избранное");
+    heart.innerHTML='<i class="far fa-heart"></i><i class="fas fa-heart"></i>';
+    row.append(edit,heart,spin);
+    let config=selected || (ration ? product : null) || getProductPassport(id)?.defaultConfig || getUpsellDefaultConfigCacheEntry(id)?.data;
+    const snapshot=()=>{
+      const unitPrice=Number(selected?.price ?? product.display_price ?? product.price);
+      return buildFavoriteSnapshotFromResolvedItem({...config,product,product_id:id,qty:1},
+        {pricing:{unitPrice,lineTotal:unitPrice}});
+    };
+    if (!config) heart.addEventListener("click",async event=>{
+      if (config) return;
+      event.stopImmediatePropagation();
+      heart.disabled=true;
+      try {
+        await window.SharedProductDetails.prepareSelections([id],{pricingOnly:true});
+        config=window.SharedProductDetails.getSelection(id).configuration;
+        heart.disabled=false;
+        if (heart.isConnected && token===getCustomerToken()) heart.click();
+      } catch(error) {
+        heart.disabled=false;
+        console.error(error);
+        showToast("Не удалось загрузить состав блюда");
+      }
+    });
+    bindFavoriteButtonsForCartRow([heart],snapshot,{favoritesRequest,afterToggle});
+    if (!selected || ration) {
+      const choose=document.createElement('button');
+      choose.type='button';
+      choose.className='shop-pd-option-product-choose';
+      choose.textContent=(selected?'✓ ':'')+price.textContent;
+      choose.setAttribute('aria-label',(selected?'Выбрано, ':'Выбрать, ')+price.textContent);
+      spin.append(choose);
+    }
+    return {row,spin};
+  }
+
+  function configuredRationDish(item,configured) {
+    const {variant_group_id,variant_value_index,variant_label,ingredients,option_items,option_item_ids,price}=configured;
+    const configuration={variant_group_id,variant_value_index,variant_label,ingredients,option_items,option_item_ids};
+    return {...item,...configuration,price,configuration};
+  }
+
+  function openRationProduct(step,ration,item) {
+    const preview=ration.rationPricing?.method!=='percent';
+    return step.openProduct(item.id,{...item,rationProduct:true,subscriptionPreview:preview},{preview});
+  }
+
+  async function replaceRationDish(parent,ration,source,item,commit) {
+    const step=subscriptionStep(item.block_title,true);
+    const list=step.querySelector('.plan-options');
+    list.classList.add('plan-dishes','meal-cards','ration-picker');
+    step.querySelector('footer').remove();
+    let back;
+    const token=getCustomerToken();
+    const favoritesRequest=token && !token.startsWith('g_') && !favoritesCacheState.loaded ? fetchFavoritesList() : null;
+    favoritesRequest?.catch(error=>console.error('Subscription favorites',error));
+    const entries=source.blocks[item.block_id].map(prod=>({prod}));
+    step.classList.add('ration-replacement');
+    const categories=getVisibleCategories().flatMap(category=>[category,
+      ...getCategoryChildren(category).map(child=>({...child,parent_id:category.id}))]);
+    const appendCard=getSharedShopProductRuntime().prepareComboPickerCategories(entries,list,{
+      state:{categories,productCache:state.productCache},getProductPassport
+    });
+    async function choose(candidate) {
+      if (list.inert) return;
+      list.inert=true;
+      try {
+        if (candidate.id!==item.id || candidate.configuration) await commit(candidate);
+        if (step.isConnected) back();
+      } catch(error) {
+        console.error(error);
+        showToast('Не удалось сохранить замену. Проверьте актуальность меню.');
+      } finally {list.inert=false;}
+    }
+    let pending;
+    if (ration.rationPricing?.method==='percent') step.productSelection={
+      onSave(id,configured){
+        const base=entries.find(e=>e.prod.id===Number(id))?.prod;
+        if (!base) return false;
+        pending=configuredRationDish(base,configured);
+      },
+      onReturn(){
+        if (!pending) return;
+        const choice=pending;
+        pending=null;
+        queueMicrotask(()=>{if(step.isConnected) void choose(choice);});
+      }
+    };
+    const groups=new Map();
+    for (const {prod:candidate,categoryPath,categoryIds} of entries) {
+      const selected=candidate.id===item.id ? item : null;
+      const {row,spin}=createPlanDishCard(candidate,selected,()=>
+        openRationProduct(step,ration,selected || candidate),favoritesRequest,null,true);
+      spin.firstChild.onclick=()=>choose(selected || candidate);
+      const category=categoryPath[0]?.category;
+      appendCard(row,categoryPath.slice(0,1));
+      if (category) {
+        if (!groups.has(category)) groups.set(category,[]);
+        groups.get(category).push({row,categoryIds});
+      }
+    }
+    for (const [category,cards] of groups) {
+      const children=getCategoryChildren(category).filter(child=>cards.some(card=>card.categoryIds.includes(Number(child.id))));
+      if (!children.length) continue;
+      const chips=document.createElement('div');
+      renderCategorySubcategoryRow(chips,{...category,children},id=>{
+        for (const card of cards) card.row.hidden=!!id && !card.categoryIds.includes(id);
+      });
+      cards[0].row.before(chips);
+    }
+    if (parent) {
+      back=parent.openContent(step);
+      step.syncRationHeader();
+    }
+    else {
+      await openProductDetails(null,{presentationContent:step,presentationTitle:item.block_title});
+      back=()=>step.closest('#appModal,#shopDetailsPage')?.querySelector('#appModalCloseBtn,#shopDetailsPageBackBtn')?.click();
+    }
+  }
+
+  function rationDish(item,open,configure) {
+    const runtime=getSharedShopProductRuntime();
+    if (configure) {
+      const {row,mid}=runtime.createComboProductRow({
+        photo:item.photo,title:[item.title,item.variant_label].filter(Boolean).join(' · '),
+        description:runtime.getCatalogProductDefaultLines(item,item).map(line=>'• '+line).join('\n')
+      });
+      const label=document.createElement('small');
+      label.textContent=item.block_title;
+      mid.prepend(label);
+      const edit=document.createElement('button');
+      edit.type='button';
+      edit.className='shop-combo-configure';
+      edit.setAttribute('aria-label','Настроить состав');
+      edit.innerHTML='<i class="fas fa-pen" aria-hidden="true"></i>';
+      row.onclick=configure;
+      row.append(edit);
+      const bottom=document.createElement('div');
+      bottom.className='shop-combo-row-bottom';
+      const replace=document.createElement('button');
+      replace.type='button';
+      replace.className='shop-combo-replace';
+      replace.textContent='Заменить';
+      replace.onclick=e=>{e.stopPropagation();return open();};
+      const price=document.createElement('span');
+      price.className='shop-combo-price';
+      price.textContent=subscriptionMoney(item.price);
+      bottom.append(replace,price);
+      mid.append(bottom);
+      return row;
+    }
+    const row=createMealRow(item,open);
+    row.classList.add('ration-dish');
+    const title=document.createElement('strong');
+    title.textContent=item.block_title;
+    const block=document.createElement('section');
+    block.className='ration-dish-block';
+    block.append(title,row);
+    const replace=document.createElement('button');
+    replace.type='button';
+    replace.className='shop-combo-replace';
+    replace.append('Заменить',row.querySelector('.shop-combo-candidate-price'));
+    row.append(replace);
+    return block;
+  }
+
+  function rationPrice(plan,total) {
+    const rule=plan.rationPricing;
+    return roundSubscriptionPrice(rule?.method==='percent'?total*(1-rule.value/100):
+      rule?.method==='price'?rule.value:plan.price/plan.count);
+  }
+
+  function rationCost(host,regular,price,open) {
+    host.innerHTML='<div class="meal-offer"><button type="button" class="meal-offer-open"><span>В подписке</span><span><b></b></span></button></div>';
+    const button=host.querySelector('button');
+    button.querySelector('b').textContent=subscriptionMoney(price);
+    if (regular>price) {
+      const old=document.createElement('s'),badge=document.createElement('strong');
+      old.textContent=subscriptionMoney(regular);
+      badge.textContent='−'+Math.round(100*(regular-price)/regular)+'%';
+      button.lastElementChild.append(old,badge);
+    }
+    button.disabled=!open;
+    button.onclick=open || null;
   }
 
   const pendingPlanWrites=new Map();
@@ -22336,7 +22639,9 @@ function updateCartBadge() {
     const view = document.createElement("div");
     view.purchaseSource=purchaseSource;
     view.className = "subscription-plan-detail no-scrollbar";
-    view.innerHTML = '<div class="plan-message">Загружаем дни доставки…</div>';
+    const showLoading=()=>{
+      if (!view.childElementCount) view.innerHTML='<div class="plan-message">Загружаем дни доставки…</div>';
+    };
     await openProductDetails(null,{presentationContent:view,presentationTitle:summary.title});
     if (!view.isConnected) return;
     const token = getCustomerToken();
@@ -22355,7 +22660,24 @@ function updateCartBadge() {
     if (!draftKey) issues.push("Локальное сохранение недоступно");
     const planKey='plan:'+summary.id+':'+start;
     async function readPlan(){
-      const result=await subscriptionResource(planKey,"/api/public/shop/subscription-calendar?plan_id="+summary.id+"&date="+start);
+      const result=await subscriptionResource(planKey,"/api/public/shop/subscription-calendar?plan_id="+summary.id+"&date="+start,showLoading);
+      if (result.plan.mode==='ration') {
+        const weekly=summary.weeklySelection;
+        result.ration=weekly && weekly.token===getCustomerToken() && weekly.scope===checkoutSettingsScope()
+          && weekly.catalogId===preparedCatalogId && weekly.tariffId===result.plan.tariffId && weekly.revision===result.plan.menuRevision && weekly.versions.schedule===result.versions.schedule
+          ? clonePassportValue(weekly) : await loadRation(result.versions.schedule,null,result.plan.tariffId);
+        if (weekly && weekly.versions.schedule===result.versions.schedule && (!result.ration.token || result.ration.token.startsWith('g_')) && weekly.token===result.ration.token) {
+          const guest=summary.weeklySelection;
+          if (guest?.menu_id===result.ration.menu_id && guest.tariffId===result.ration.tariffId) result.ration.week.forEach((day,i)=>{
+            if (day.revision!==guest.week[i].revision) return;
+            day.items=day.items.map(item=>guest.week[i].items.find(g=>g.block_id===item.block_id &&
+              result.ration.blocks[item.block_id].some(p=>p.id===g.id)) || item);
+          });
+        }
+        if (result.ration.tariffId!==(result.plan.tariffId ?? 0) || result.ration.revision!==result.plan.menuRevision) throw new Error('MENU_CHANGED');
+        for (const day of [...result.choices,...result.deliveries]) applyRationDate(result.ration,day);
+        result.choices=result.choices.filter(day=>day.available);
+      }
       await prepareMealOptions(result.deliveries);
       return result;
     }
@@ -22387,10 +22709,12 @@ function updateCartBadge() {
       if (token!==getCustomerToken() || planScope!==checkoutSettingsScope() ||
           page.versions.schedule!==source.versions.schedule ||
           page.versions['plan:'+plan.id]!==source.versions['plan:'+plan.id]) throw new Error('PLAN_VERSION_MISMATCH');
+      if (source.ration) for (const day of page.choices) applyRationDate(source.ration,day);
       await prepareMealOptions(page.choices);
-      for (const day of page.choices) target.set(day.date,day);
+      for (const day of page.choices) if (!source.ration || day.available) target.set(day.date,day);
     }
-    const lunch = plan.mode==="lunch";
+    const ration=data.ration;
+    const lunch = plan.mode==="lunch" || !!ration;
     const timing = window.SharedOrderItems.orderTiming;
     const slotLabel = deliverySlotLabel;
     const loadedAt = data.loadedAt;
@@ -22511,6 +22835,7 @@ function updateCartBadge() {
       if (byDate.has(previous.date)) {
         if (lunch) Object.assign(day,byDate.get(previous.date));
         else day.date=previous.date;
+        if (ration) applyRationDate(ration,day,previous);
       }
       if (custom) {
         day.items=previous.items.filter(item=>{
@@ -22624,6 +22949,7 @@ function updateCartBadge() {
         date:day.date,slot:day.slot,
         address:day.address && (day.address.pickup ? {pickup:true,storeId:day.address.storeId} :
           {id:day.address.id,localLine:day.address.id ? undefined : formatAddressLine(day.address)}),
+        ...(ration?{rationMenu:day.rationMenu,rationTariff:day.rationTariff,rationRevision:day.rationRevision,rationChanges:day.rationChanges}:{}),
         items:custom ? day.items?.map(item=>({...item,snapshot:item.snapshot || preparedCatalogVersions[item.id]})) : undefined
       });
       const record=structuredClone({mode:plan.mode,revision:data.versions["plan:"+plan.id],schedule:data.versions.schedule,
@@ -22840,6 +23166,23 @@ function updateCartBadge() {
         const key=await context.planDraftKey(session);
         if (!current() || session!==getCustomerToken()) return;
         draftKey=context.draftKey=key;
+        if (ration) {
+          try {
+            const personal=await loadRation(data.versions.schedule,null,ration.tariffId);
+            if (!current() || session!==getCustomerToken()) return;
+            if (personal.menu_id!==ration.menu_id || personal.revision!==ration.revision) throw new Error('MENU_CHANGED');
+            Object.assign(ration,personal);
+            for (const [date,day] of byDate) {
+              applyRationDate(ration,day);
+              if (!day.available) byDate.delete(date);
+            }
+            if (view.purchaseSource?.isConnected) void loadSubscriptionCalendar(view.purchaseSource);
+          } catch(error) {
+            console.error('Subscription ration login',error);
+            status.textContent='Не удалось загрузить ваш рацион. Откройте подписку заново.';
+            return;
+          }
+        }
         if (!key) status.textContent="Локальное сохранение недоступно";
         await refreshPlanPlaces();
         if (current() && session===getCustomerToken()) refreshBonusLevel();
@@ -22880,10 +23223,11 @@ function updateCartBadge() {
     }
     function updateMonthButtons() {
       prev.disabled=plan.flexible ? month<=availabilityData.local.slice(0,7) : months.indexOf(month)<=0;
-      next.disabled=!plan.flexible && (!months.length || month===months.at(-1));
+      next.disabled=plan.menuEnd ? month>=plan.menuEnd.slice(0,7) : !plan.flexible && (!months.length || month===months.at(-1));
     }
     async function moveMonth(step) {
       const key=adjacentMonth(step);
+      if (plan.menuEnd && key>plan.menuEnd.slice(0,7)) return;
       if (!plan.flexible) {
         month=key;
         renderMonth();
@@ -23000,7 +23344,7 @@ function updateCartBadge() {
       const count=selection.length;
       const unit=dayUnit(count);
       calendar.querySelector(".plan-selected-count").textContent="Выбрано "+count+" "+unit+(plan.flexible
-        ? " · от "+plan.minDays+(plan.maxDays?" до "+plan.maxDays:"")+(plan.pricingMode==="fixed_meal"?" · "+subscriptionMoney(count*roundSubscriptionPrice(plan.price/plan.count)):""):" из "+limit);
+        ? " · от "+plan.minDays+(plan.maxDays?" до "+plan.maxDays:"")+(plan.pricingMode==="fixed_meal"?" · "+subscriptionMoney(ration?selection.reduce((sum,d)=>sum+rationPrice(plan,d.total),0):count*roundSubscriptionPrice(plan.price/plan.count)):""):" из "+limit);
     }
     calendar.refreshPlaces=async rows=>{
       if (!rows) rows=await deliveryAddresses();
@@ -23107,7 +23451,8 @@ function updateCartBadge() {
       if (custom || lunch) {
         original=gross;
         total=gross;
-        if (lunch && plan.special) total=plan.pricingMode==='fixed_meal' ? roundSubscriptionPrice(plan.price/plan.count)*deliveries.length : plan.price;
+        if (ration) total=deliveries.reduce((sum,d)=>sum+rationPrice(plan,d.total),0);
+        else if (lunch && plan.special) total=plan.pricingMode==='fixed_meal' ? roundSubscriptionPrice(plan.price/plan.count)*deliveries.length : plan.price;
         else if (plan.discountType==="percent") total-=gross*Math.min(100,plan.discount)/100;
         else if (ready && plan.discountType==="fixed") total=Math.max(0,total-plan.discount);
       }
@@ -23125,7 +23470,7 @@ function updateCartBadge() {
         });
       }
       const equalDays=lunch && ['fixed_meal','fixed_plan'].includes(plan.pricingMode);
-      const subtotals=distribute(total,deliveries.map(day=>equalDays?1:Number(day.total || 0)));
+      const subtotals=ration ? deliveries.map(d=>rationPrice(plan,d.total)) : distribute(total,deliveries.map(day=>equalDays?1:Number(day.total || 0)));
       if (custom) deliveries.forEach((day,i)=>{
         const price=dayRows.get(day)?.price;
         if (!price) return;
@@ -23139,7 +23484,7 @@ function updateCartBadge() {
       if (!ready) return;
       const rows=[createCartPricingSummaryRow("Сумма товаров",subscriptionMoney(original))];
       if(original>total) rows.push(createCartPricingSummaryRow("Ваша выгода","−"+subscriptionMoney(original-total),"plan-saving"));
-      if (equalDays) rows.push(createCartPricingSummaryRow(plan.pricingMode==='fixed_meal'
+      if (equalDays) rows.push(createCartPricingSummaryRow(plan.pricingMode==='fixed_meal' && plan.rationPricing?.method!=='percent'
         ? deliveries.length+' × '+subscriptionMoney(total/deliveries.length) : 'Стоимость подписки',subscriptionMoney(total)));
       let shipping=0;
       for (const [i,day] of deliveries.entries()) {
@@ -23182,17 +23527,72 @@ function updateCartBadge() {
 
     }
     function openStep(title,selection,parent=checkStep || view) {
-      const step = document.createElement("div");
-      step.className = "subscription-plan-step no-scrollbar";
-      step.innerHTML = '<h1></h1><div class="plan-options"></div><footer><button type="button" class="shop-checkout-btn">Вернуться к подписке</button></footer>';
-      step.firstElementChild.textContent = title;
+      const step=subscriptionStep(title,!!ration);
       const back = parent.openContent(step,selection);
+      if (ration) step.syncRationHeader();
       step.planBack=back;
       step.querySelector("footer button").onclick = ()=>back();
       return {options:step.children[1],back};
     }
     const dishTotal=day=>day.items.reduce((sum,item)=>sum+roundSubscriptionPrice(roundSubscriptionPrice(item.price)*Number(item.qty || 1)),0);
     async function showItems(day,refresh) {
+      if (ration) {
+        let editingIndex,changed=false;
+        const {options,back}=openStep('Рацион · '+dayTitle(day),{
+          onSave(id,configured){
+            const item=items[editingIndex];
+            if (item?.id!==Number(id)) return false;
+            if (ration.rationPricing?.method!=='percent') return false;
+            items[editingIndex]=configuredRationDish(item,configured);
+            remember(items[editingIndex]);
+            changed=true;
+          },
+          onReturn(){
+            if (!changed) return;
+            changed=false;
+            rows.children[editingIndex].replaceWith(card(editingIndex));
+            update();
+          }
+        });
+        const rows=document.createElement('div');
+        rows.className='shop-combo-presentation-content ration-rows';
+        const step=options.parentElement;
+        const items=day.items.slice(),changes={...day.rationChanges};
+        function remember({block_id,id,configuration,price}) {
+          changes[block_id]=configuration ? {id,configuration,price,snapshot:preparedCatalogVersions[id]} : id;
+        }
+        const cost=document.createElement('div');
+        cost.className='meal-cost ration-cost';
+        const update=()=>rationCost(cost,rationTotal(items),rationPrice(plan,rationTotal(items)));
+        function card(i) {
+          const item=items[i];
+          const row=rationDish(item,()=>replaceRationDish(step,ration,ration.week[rationWeekday(day.date)],item,choice=>{
+            items[i]=choice;
+            remember(choice);
+            row.replaceWith(card(i));
+            update();
+          }),async ()=>{
+            editingIndex=i;
+            try {await openRationProduct(step,ration,item);}
+            catch(error){console.error(error);showToast('Не удалось открыть состав блюда');}
+          });
+          return row;
+        }
+        rows.append(...items.map((_,i)=>card(i)));
+        options.append(rows,cost);
+        update();
+        const button=step.querySelector('footer button');
+        button.textContent='Сохранить';
+        button.onclick=()=>{
+          day.items=items;
+          day.rationChanges=changes;
+          day.total=rationTotal(items);
+          refresh();
+          saveDraft();
+          back();
+        };
+        return;
+      }
       let changedId;
       const selection = custom ? {
         onSave(id,item) {
@@ -23214,7 +23614,7 @@ function updateCartBadge() {
           changedId=null;
         }
       } : null;
-      const {options} = openStep((custom?"Выбрать блюда":"Состав обеда")+" · "+dayTitle(day),selection);
+      const {options} = openStep((custom?"Выбрать блюда":ration?"Состав рациона":"Состав обеда")+" · "+dayTitle(day),selection);
       const step = options.parentElement;
       if (!custom) {
         options.classList.add("meal-cards","plan-dishes");
@@ -23246,53 +23646,12 @@ function updateCartBadge() {
       function cardFor(product) {
         const id=Number(product.id);
         const selected=day.items.find(p=>Number(p.id)===id);
-        const row=createMealRow(selected || product,()=>{
-          if (!selected && plan.items && quantity(day.items)>=plan.items) return showToast("Можно выбрать до "+plan.items+" шт. на день");
-          return step.openProduct(id,selected || null);
-        },!!selected,!selected);
-        row.setAttribute("role","group");
-        row.removeAttribute("tabindex");
-        row.dataset.mealId=id;
-        row.product=product;
-        const price=row.querySelector(".shop-combo-candidate-price");
-        price.className="plan-photo-price";
-        if (selected) price.textContent=subscriptionMoney(roundSubscriptionPrice(roundSubscriptionPrice(selected.price)*(selected.qty || 1)));
-        const edit=document.createElement("button");
-        edit.type="button";
-        edit.className="plan-dish-edit";
-        edit.setAttribute("aria-label","Изменить состав блюда");
-        edit.innerHTML='<i class="fas fa-pen" aria-hidden="true"></i>';
-        const spin=document.createElement("div");
-        spin.className="plan-dish-controls";
-        spin.onclick=e=>e.stopPropagation();
-        const heart=document.createElement("button");
-        heart.type="button";
-        heart.className="plan-dish-favorite";
-        heart.setAttribute("aria-label","Избранное");
-        heart.innerHTML='<i class="far fa-heart"></i><i class="fas fa-heart"></i>';
-        row.append(price,edit,heart,spin);
-        let config=selected || getProductPassport(id)?.defaultConfig || getUpsellDefaultConfigCacheEntry(id)?.data;
-        const snapshot=()=>{
-          const unitPrice=Number(selected?.price ?? product.display_price ?? product.price);
-          return buildFavoriteSnapshotFromResolvedItem({...config,product,product_id:id,qty:1},
-            {pricing:{unitPrice,lineTotal:unitPrice}});
-        };
-        if (!config) heart.addEventListener("click",async event=>{
-          if (config) return;
-          event.stopImmediatePropagation();
-          heart.disabled=true;
-          try {
-            await window.SharedProductDetails.prepareSelections([id],{pricingOnly:true});
-            config=window.SharedProductDetails.getSelection(id).configuration;
-            heart.disabled=false;
-            if (heart.isConnected && token===getCustomerToken()) heart.click();
-          } catch(error) {
-            heart.disabled=false;
-            console.error(error);
-            showToast("Не удалось загрузить состав блюда");
+        const {row,spin}=createPlanDishCard(product,selected,()=>{
+          if (!selected && plan.items && quantity(day.items)>=plan.items) {
+            return step.openProduct(id,{subscriptionPreview:true},{preview:true});
           }
-        });
-        bindFavoriteButtonsForCartRow([heart],snapshot,{favoritesRequest,afterToggle:()=>{
+          return step.openProduct(id,selected || null);
+        },favoritesRequest,()=>{
           for (const button of sections.querySelectorAll('[data-meal-id="'+id+'"] .plan-dish-favorite')) button.refreshFavorite?.();
           if (!favoriteIds || getCachedFavorites().some(f=>!f.combo_id && Number(f.product_id || f.item.product_id || f.item.id)===id)) return;
           favoriteIds.delete(id);
@@ -23303,7 +23662,7 @@ function updateCartBadge() {
             grid.refreshFavorites();
           }
           if (!sections.childElementCount) sections.textContent="В избранном нет доступных блюд подписки";
-        }});
+        });
         const full=options.classList.contains("is-full");
         if (selected) {
           spin.innerHTML='<button type="button" class="shop-pd-option-product-spin-btn is-minus" aria-label="Уменьшить">−</button><span class="shop-pd-option-product-value"></span><button type="button" class="shop-pd-option-product-spin-btn is-plus" aria-label="Увеличить">+</button>';
@@ -23320,7 +23679,6 @@ function updateCartBadge() {
             if (selection.onSave(id,{...selected,qty:qty+1})!==false) selection.onReturn();
           };
         } else {
-          spin.innerHTML='<button type="button" class="shop-pd-option-product-choose">Выбрать</button>';
           spin.firstChild.disabled=full;
           spin.firstChild.onclick=async()=>{
             if (pending.has(id)) return;
@@ -23500,7 +23858,7 @@ function updateCartBadge() {
       const image = row.firstElementChild;
       const heading=row.querySelector("strong");
       let block=row,dateTile;
-      if (custom) {
+      if (custom || ration) {
         block=document.createElement("div");
         block.className="plan-delivery-block";
         dateTile=document.createElement("time");
@@ -23510,7 +23868,7 @@ function updateCartBadge() {
       function renderDelivery(){
         const editing=editingDays.has(day);
         const value=editingDays.get(day) || day;
-        if (custom) {
+        if (custom || ration) {
           const date=new Date(value.date+"T00:00:00Z");
           dateTile.dateTime=value.date;
           dateTile.firstChild.textContent=dayTitle(value).split(",")[0];
@@ -23578,7 +23936,7 @@ function updateCartBadge() {
         if (photo && image.getAttribute("src")!==photo) image.src=photo;
         image.hidden=!photo;
         thumbs.classList.toggle("is-empty",custom && !day.items.length);
-        thumbs.setAttribute("aria-label",custom?"Выбрать блюда":"Состав обеда");
+        thumbs.setAttribute("aria-label",custom?"Выбрать блюда":ration?"Состав рациона":"Состав обеда");
         thumbs.replaceChildren();
         for (const item of day.items.slice(0,4)) {
           const img = new Image();
@@ -23587,9 +23945,17 @@ function updateCartBadge() {
           img.alt = "";
           thumbs.append(img);
         }
-        if (!thumbs.childElementCount) thumbs.append(custom?"Выбрать блюда":"Состав обеда");
+        if (!thumbs.childElementCount) thumbs.append(custom?"Выбрать блюда":ration?"Состав рациона":"Состав обеда");
         if (day.items.length>4) thumbs.append("+"+(day.items.length-4));
-        if (custom) day.total=dishTotal(day);
+        if (ration) {
+          const price=rationPrice(plan,day.total);
+          row.lastElementChild.textContent=subscriptionMoney(price);
+          if (day.total>price) {
+            const old=document.createElement('del');
+            old.textContent=subscriptionMoney(day.total);
+            row.lastElementChild.prepend(old);
+          }
+        } else if (custom) day.total=dishTotal(day);
         else row.lastElementChild.textContent = day.total==null || !day.items.length ? "" : plan.pricingMode==='fixed_meal'
           ? subscriptionMoney(day.total)+' → '+subscriptionMoney(plan.price/plan.count) : subscriptionMoney(day.total);
       }
@@ -23639,6 +24005,12 @@ function updateCartBadge() {
           syncCopyButtons();
         };
       }
+      if (ration) {
+        const actions=document.createElement('div');
+        actions.className='plan-day-actions';
+        thumbs.before(actions);
+        actions.append(thumbs);
+      }
       thumbs.onclick = ()=>showItems(day,()=>{refresh();updateTotal();});
       const slots=date=>intervals.filter(slot=>slotAvailable({date,address:(editingDays.get(day)||day).address},slot));
       time.onclick = ()=>{
@@ -23681,6 +24053,7 @@ function updateCartBadge() {
           selection:{date:timing.parseShopDateKey(value.date),time:value.slot?slotLabel(value.slot):""},
           openSheet:({title,bodyBuilder,bodyClass})=>{
             const {options,back}=openStep(title);
+            if (ration) options.parentElement.querySelector('footer').remove();
             options.classList.add(bodyClass,"shop-checkout-selection-sheet__body");
             bodyBuilder(options,{close:back});
             options.parentElement.dispose=()=>{refreshTimePicker=null;};
@@ -23714,7 +24087,7 @@ function updateCartBadge() {
         });
       };
       refresh();
-      dayRows.set(day,{row:block,index,copy,renderDelivery,price:row.lastElementChild,fee:row.querySelector('.plan-day-fee')});
+      dayRows.set(day,{row:block,index,copy,renderDelivery,refresh,price:row.lastElementChild,fee:row.querySelector('.plan-day-fee')});
       return block;
     }
     function syncDays() {
@@ -23862,7 +24235,7 @@ function updateCartBadge() {
       }
       const step=checkStep=options.parentElement;
       step.classList.add("plan-check");
-      step.firstElementChild.hidden=true;
+      step.firstElementChild.hidden=!ration;
       if (custom) {
         const rule=document.createElement('small');
         rule.textContent='Товаров в одной доставке · '+itemRule+' шт.';
@@ -23907,6 +24280,15 @@ function updateCartBadge() {
           if(fresh.plan.mode!==plan.mode){
             status.textContent="Тип подписки изменился. Откройте план заново.";
             return false;
+          }
+          if (ration) {
+            Object.assign(ration,fresh.ration);
+            Object.assign(plan,fresh.plan);
+            for (const day of deliveries) {
+              applyRationDate(ration,day,day);
+              dayRows.get(day)?.refresh();
+            }
+            updateTotal();
           }
           const updated=new Map(fresh.choices.map(d=>[d.date,d]));
           const included=new Set(fresh.choices.map(d=>d.date.slice(0,7)));
@@ -23988,7 +24370,7 @@ function updateCartBadge() {
       const subscription={plan_id:plan.id,revision:data.versions['plan:'+plan.id],schedule:data.versions.schedule,
         days:deliveries.map(day=>({date:day.date,from:day.slot.from,to:day.slot.to,
           ...(day.address.pickup?{pickup_store_id:day.address.storeId}:{address_id:day.address.id}),
-          items:custom?day.items.map(({id,qty,variant_group_id,variant_value_index,option_items,option_item_ids,ingredients})=>
+          items:ration?day.items.map(({id,block_id,configuration})=>({id,block_id,configuration})):custom?day.items.map(({id,qty,variant_group_id,variant_value_index,option_items,option_item_ids,ingredients})=>
             ({id,qty,variant_group_id,variant_value_index,option_items,option_item_ids,ingredients})):undefined}))};
       const valid=()=>token===getCustomerToken() && planScope===checkoutSettingsScope();
       let quote=planQuote;
@@ -24340,7 +24722,7 @@ function updateCartBadge() {
       detail.className="purchased-delivery";
       detail.innerHTML="<b class='purchased-slot'></b><span></span><small></small>";
       detail.firstChild.innerHTML=purchasedPlaceIcon(d.place);
-      detail.firstChild.append(purchasedPlaceLabel(d.place));
+      detail.firstChild.append(new Date(d.date+'T00:00:00Z').toLocaleDateString('ru-RU',{day:'numeric',month:'short',timeZone:'UTC'}));
       const time=document.createElement("strong");
       time.textContent=d.from+(d.to?" – "+d.to:"");
       detail.firstChild.append(time);
@@ -24366,6 +24748,8 @@ function updateCartBadge() {
     const view=document.createElement('div');
     view.className='subscription-plan-step purchased-details';
     const inProfile=!!panel.showArchive;
+    const weekday=selectedDate && panel.weeklyOrders && !archive
+      ? new Date(selectedDate).toLocaleDateString('ru-RU',{weekday:'long',timeZone:'UTC'}) : null;
     view.purchaseSource=inProfile ? panel : panel.closest('[data-subscription-view]');
     view.dataset.subscriptionView='';
     const labels={active:'Активная подписка',draft:'Ожидает оплаты',paused:'Приостановлена',completed:'Завершена'};
@@ -24383,7 +24767,7 @@ function updateCartBadge() {
     const groups=new Map(),cards=new Map();
     function deliveries(title,list){
       if(!list.length)return;
-      const key=JSON.stringify([title,list.map(({delivery:d,plan:p})=>[d.order,d.status,d.completed,d.address,d.from,d.to,p.payment,d.pricing])]);
+      const key=JSON.stringify([title,list.map(({delivery:d,plan:p})=>[d.order,d.date,d.status,d.completed,d.address,d.from,d.to,p.payment,d.pricing])]);
       if(groups.has(key))return groups.get(key);
       const group=document.createElement("section");
       group.className="purchased-day";
@@ -24410,6 +24794,14 @@ function updateCartBadge() {
       start.textContent='Оформить подписку';
       start.onclick=panel.startSubscription;
       view.replaceChildren(title,start);
+      return;
+    }
+    if(weekday){
+      const orders=rows.filter(({delivery:d})=>rationWeekday(d.date)===rationWeekday(selectedDate) && (d.date>=today || !d.completed));
+      const group=deliveries("Все заказы · "+orders.length,orders);
+      if(!group)heading.textContent="Нет заказов";
+      if(view.firstChild!==(group || heading))view.replaceChildren(group || heading);
+      for(const [key,node] of groups)if(node!==group)groups.delete(key);
       return;
     }
     const completed=plans.filter(p=>p.status==='completed');
@@ -24573,7 +24965,7 @@ function updateCartBadge() {
       if(view.isConnected)update(...args);
       else panel.updatePlans=null;
     };
-    await openProductDetails(null,{presentationContent:view,presentationTitle:archive?'Архив подписок':'Мои подписки',
+    await openProductDetails(null,{presentationContent:view,presentationTitle:weekday ? 'Заказы · '+weekday : archive?'Архив подписок':'Мои подписки',
       onBack:archive?()=>openPurchasedPlans(panel,selectedDate,false,restoreTop):undefined});
     if(!archive)view.scrollTop=restoreTop;
     for(const day of view.querySelectorAll('[aria-current=date]'))day.parentElement.scrollLeft=day.offsetLeft;
@@ -24610,14 +25002,19 @@ function updateCartBadge() {
     return span;
   }
 
-  function drawPurchasedPlans(content,panel,today){
+  function calendarOrders(panel,date){
+    return panel.weeklyOrders ? panel.weeklyOrders[rationWeekday(date)] : panel.purchasedDays?.get(date);
+  }
+
+  function drawPurchasedPlans(content,panel,today,weekly){
     panel.today=today;
     const plans=content.purchases?.data||[];
     const rows=plans.flatMap(plan=>plan.days.map(delivery=>({plan,delivery})));
     rows.sort(({delivery:a},{delivery:b})=>a.date.localeCompare(b.date)||a.from.localeCompare(b.from)||
       (a.to||'').localeCompare(b.to||'')||a.order-b.order);
-    const previousDay=panel.purchasedDays?.get(panel.dataset.selectedDate)?.find(r=>r.delivery.order===panel.selectedOrder);
+    const previousDay=calendarOrders(panel,panel.dataset.selectedDate)?.find(r=>r.delivery.order===panel.selectedOrder);
     const entries=panel.purchasedDays=new Map();
+    panel.weeklyOrders=weekly ? Array.from({length:7},()=>[]) : null;
     panel.openPlans=date=>openPurchasedPlans(panel,date);
     panel.drawPlans=(render=panel.updatePlans)=>render?.(plans,today,rows);
     panel.drawPlans();
@@ -24626,6 +25023,7 @@ function updateCartBadge() {
       const {date}=row.delivery;
       if(!entries.has(date))entries.set(date,[]);
       entries.get(date).push(row);
+      if(weekly)panel.weeklyOrders[rationWeekday(date)].push(row);
     }
     content.dispatchEvent(new Event('purchases-changed'));
     const visible=[...entries.values()].flat();
@@ -24643,16 +25041,68 @@ function updateCartBadge() {
     content.syncPurchasedHeader?.();
   }
 
+  function renderRationTabs(panel,body,count) {
+    const tabs=document.createElement('div'),list=document.createElement('section');
+    tabs.className='day-tabs';
+    list.className='ration-tariff-list no-scrollbar';
+    const select=key=>{
+      const active=key==='orders' && !count ? 'tariffs' : key;
+      body.dataset.rationTab=active;
+      body.classList.toggle('show-menu',active==='menu');
+      for (const button of tabs.children) button.setAttribute('aria-pressed',String(button.dataset.tab===active));
+    };
+    const add=(key,label)=>{
+      const button=document.createElement('button');
+      button.type='button';
+      button.dataset.tab=key;
+      button.textContent=label;
+      button.onclick=()=>{panel.rationTab=key;select(key);};
+      tabs.append(button);
+    };
+    if (count) add('orders','Заказы · '+count);
+    add('tariffs','Тарифы');
+    add('menu','Меню');
+    for (const tariff of panel.tariffs) {
+      const card=document.createElement('button');
+      card.type='button';
+      card.className='ration-tariff';
+      card.setAttribute('aria-pressed',String(panel.tariffId===tariff.id));
+      const rule=tariff.rationPricing;
+      const price=rule?.method==='percent'?'−'+rule.value+'%':subscriptionMoney(rule?.value ?? tariff.price/tariff.count)+' / день';
+      card.innerHTML='<strong></strong><span></span><small></small><b></b>';
+      card.children[0].textContent=tariff.title;
+      card.children[1].textContent=tariff.description || '';
+      const min=tariff.minDays || 1;
+      card.children[2].textContent=tariff.maxDays ? min+'–'+tariff.maxDays+' дн.' :
+        'От '+min+(min%10===1 && min%100!==11?' дня':' дней');
+      card.lastChild.textContent=price;
+      card.onclick=()=>panel.selectTariff(tariff);
+      list.append(card);
+    }
+    if (panel.revealOrder && count && !panel.rationTab) panel.rationTab='orders';
+    delete panel.revealOrder;
+    panel.rationTab ||= count?'orders':'tariffs';
+    select(panel.rationTab);
+    body.prepend(tabs,list);
+  }
+
   function renderPurchasedDay(panel,body,date){
     const previous=body.querySelector(".purchased-day");
     const sameDay=previous?.dataset.date===date;
     previous?.remove();
     body.querySelector(".day-tabs")?.remove();
-    const rows=panel.purchasedDays?.get(date);
+    body.querySelector(".ration-tariff-list")?.remove();
+    const rows=calendarOrders(panel,date);
+    const tariffs=panel.tariffs?.length;
+    body.classList.toggle('with-tariffs',!!tariffs);
+    if (!tariffs) delete body.dataset.rationTab;
     const menu=body.querySelector(".day-menu");
-    body.classList.toggle("split-day",!!(menu && rows?.length));
+    body.classList.toggle("split-day",!!(menu && (rows?.length || tariffs)));
     if (!sameDay || !rows?.length || panel.revealOrder) body.classList.remove("show-menu");
-    if (!rows?.length) return;
+    if (!rows?.length) {
+      if (tariffs) renderRationTabs(panel,body,0);
+      return;
+    }
     const group=document.createElement("section");
     group.className="purchased-day";
     group.dataset.date=date;
@@ -24662,7 +25112,7 @@ function updateCartBadge() {
     const shown=rows.slice(0,3);
     if(!shown.includes(selected))shown[2]=selected;
     for(const row of shown)group.append(purchasedCard(row,panel));
-    if(rows.length>3){
+    if(rows.length>shown.length){
       const all=document.createElement("button");
       all.type="button";
       all.className="all-day-orders";
@@ -24671,6 +25121,7 @@ function updateCartBadge() {
       group.append(all);
     }
     body.prepend(group);
+    if (tariffs) return renderRationTabs(panel,body,rows.length);
     const tabs=document.createElement("div");
     tabs.className="day-tabs";
     tabs.innerHTML='<button type="button">Заказы · '+rows.length+'</button><button type="button"></button>';
@@ -24698,14 +25149,55 @@ function updateCartBadge() {
     const load=content.calendarLoad=Symbol();
     void refreshPurchasedPlans(content);
     try {
-      const data = await subscriptionResource('calendar','/api/public/shop/subscription-calendar');
+      const data = await subscriptionResource('calendar','/api/public/shop/subscription-calendar',()=>{
+        if(!panel.childElementCount)panel.textContent='Загрузка календаря…';
+      });
       clearTimeout(content.calendarRetry);
       content.retryDelay=0;
       if (!content.isConnected || content.closest("#shopBonusProgramPage")?.classList.contains("hidden")) return;
       const { menu, dates } = data;
+      const tariffs=menu?.tariffs || data.plans.filter(p=>p.mode==='ration');
+      let plan=tariffs.find(t=>t.id===panel.tariffId) || tariffs[0];
+      const fetchWeek=t=>loadRation(data.versions.schedule,()=>{
+        if (content.calendarLoad===load && content.isConnected && plan===t) void loadSubscriptionCalendar(content);
+      },t?.tariffId);
+      let ration=menu?.mode==='ration' ? await fetchWeek(plan) : null;
+      if (ration && !plan && ration.rationPricing) {
+        plan={id:'ration-'+ration.menu_id,title:menu.title,mode:'ration',minDays:1,tariffId:0,rationPricing:ration.rationPricing};
+        tariffs.push(plan);
+      }
+      if (content.calendarLoad!==load) return;
+      panel.tariffs=ration ? tariffs : [];
+      panel.tariffId=plan?.id;
+      const weeks=new Map([[plan?.id,ration]]);
+      panel.selectTariff=async next=>{
+        const request=panel.tariffRequest=Symbol();
+        if (plan?.id===next.id) {
+          if (matchMedia('(max-width:768px)').matches) panel.querySelector('.day-tabs [data-tab=menu]')?.click();
+          return;
+        }
+        try {
+          let week=weeks.get(next.id);
+          if (!week || week.token!==getCustomerToken() || week.catalogId!==preparedCatalogId || Date.now()-week.loadedAt>60000)
+            week=await fetchWeek(next);
+          if (content.calendarLoad!==load || panel.tariffRequest!==request || !panel.isConnected) return;
+          if (week.tariffId!==(next.tariffId ?? 0) || week.menu_id!==menu.id || week.revision!==menu.revision) throw new Error('MENU_CHANGED');
+          weeks.set(next.id,week);
+          plan=next;
+          ration=week;
+          panel.tariffId=next.id;
+          panel.rationTab=matchMedia('(max-width:768px)').matches?'menu':'tariffs';
+          content.renderPurchasedCalendar();
+        } catch(error) {
+          console.error('Subscription tariff',error);
+          showToast('Не удалось загрузить тариф');
+        }
+      };
+      if (ration && (ration.menu_id!==menu.id || ration.revision!==menu.revision)) throw new Error('MENU_CHANGED');
+      panel.classList.toggle('ration-calendar',!!ration);
       if (content.calendarLoad!==load) return;
       if (content.updatePlans?.(data)) return;
-      await prepareMealOptions(dates);
+      if (!ration) await prepareMealOptions(dates);
       if (content.calendarLoad!==load || !content.isConnected || content.closest("#shopBonusProgramPage")?.classList.contains("hidden")) return;
       const cover = content.querySelector("picture");
       content.closest("#shopBonusProgramPage")?.releaseSubscriptionHeader?.();
@@ -24753,7 +25245,7 @@ function updateCartBadge() {
       const observer = new ResizeObserver(syncHeader);
       content.syncPurchasedHeader=syncHeader;
       content.drawPurchases=()=>{
-        drawPurchasedPlans(content,panel,dates[0]?.date);
+        drawPurchasedPlans(content,panel,dates[0]?.date,!!ration);
         actions.hidden=!content.purchases?.hasHistory;
       };
       content.drawPurchases();
@@ -24786,6 +25278,7 @@ function updateCartBadge() {
         const grid = section.lastElementChild;
         const cards = [];
         for (const plan of data.plans) {
+          if (plan.mode==='ration') continue;
           const lunch = plan.mode==="lunch";
           const offer = lunch ? day.offers.find(item=>item.id===plan.id) : {
             days:(plan.count-1)*plan.interval+1, total:plan.mode==="ready"?plan.price:null, original:plan.original
@@ -24853,6 +25346,7 @@ function updateCartBadge() {
         renderMealCost(cost,day,data.plans,id=>planCards.get(id).open());
       }
       content.updatePlans=next=>{
+        if (ration || next.menu?.mode==='ration') return false;
         if (next.versions.schedule!==data.versions.schedule || next.dates[0].date!==dates[0].date) return false;
         const changed=id=>data.versions["plan:"+id]!==next.versions["plan:"+id];
         for (const id of planCards.keys()) if (changed(id)) planCards.delete(id);
@@ -24871,14 +25365,21 @@ function updateCartBadge() {
         return true;
       };
       const menuDates=new Set(dates.map(day=>day.date));
-      const extraDates=()=>[...panel.purchasedDays.keys()].filter(date=>!menuDates.has(date));
+      const extraDates=()=>ration?[]:[...panel.purchasedDays.keys()].filter(date=>!menuDates.has(date));
       const savedItems=date=>(panel.purchasedDays.get(date)||[]).flatMap(({delivery})=>
         delivery.items.map(item=>({...item,order:delivery.order})));
       content.renderPurchasedCalendar=()=>{
-      const visibleDays=dates.map(day=>({...day,available:day.available||panel.purchasedDays?.has(day.date)}));
+      const visibleDays=ration ? dates.slice(0,7).map(d=>{
+        const day={date:d.date,offers:[]};
+        applyRationDate(ration,day);
+        if(tariffs.length || calendarOrders(panel,day.date)?.length)day.available=true;
+        return day;
+      }).sort((a,b)=>rationWeekday(a.date)-rationWeekday(b.date)) :
+        dates.map(day=>({...day,available:day.available||panel.purchasedDays?.has(day.date)}));
       for(const date of extraDates())visibleDays.push({date,available:true,items:savedItems(date),ordersOnly:true});
-      visibleDays.sort((a,b)=>a.date.localeCompare(b.date));
+      if (!ration) visibleDays.sort((a,b)=>a.date.localeCompare(b.date));
       if (!visibleDays.some(day=>day.available)) {
+        if (ration) {panel.textContent='В рационе нет доступных блюд. Проверьте блоки меню.';return;}
         panel.textContent = "На ближайшие дни меню пока нет";
         const section = document.createElement("section");
         section.className = "meal-plan-section";
@@ -24888,7 +25389,7 @@ function updateCartBadge() {
       }
       CalendarTabs(panel,visibleDays,(day,body,section) => {
         panel.dataset.selectedDate=day.date;
-        const saved=day.ordersOnly || !day.items.length;
+        const saved=!ration && (day.ordersOnly || !day.items.length);
         const items=saved?savedItems(day.date):day.items;
         const date = new Date(day.date);
         const weekday = ["Вс","Пн","Вт","Ср","Чт","Пт","Сб"][date.getUTCDay()];
@@ -24900,6 +25401,61 @@ function updateCartBadge() {
         products.addEventListener("wheel",event=>{
           if (!event.ctrlKey && products.scrollWidth>products.clientWidth && Math.abs(event.deltaY)>Math.abs(event.deltaX)) scrollCardsOnWheel(event);
         },{passive:false});
+        if (ration) {
+          const weekday=rationWeekday(day.date);
+          const source=ration.week[weekday];
+          const displayedWeek=ration;
+          body.querySelector('h2').textContent='Рацион на '+['понедельник','вторник','среду','четверг','пятницу','субботу','воскресенье'][weekday];
+          const cost=body.querySelector('.meal-cost');
+          cost.classList.add('ration-cost');
+          const open=async()=>{
+            if (cost.inert) return;
+            cost.inert=true;
+            try {
+              await openSubscriptionDetails({...plan,cover:menu.photo_square,weeklySelection:ration},dates[0].date,null,()=>{},content);
+            } finally {cost.inert=false;}
+          };
+          const update=()=>{
+            if (!items.length) cost.textContent='На этот день нет доступных блюд';
+            else if (plan) rationCost(cost,rationTotal(items),rationPrice(plan,rationTotal(items)),open);
+            else cost.textContent='Цена рациона не настроена';
+          };
+          function card(index) {
+            const item=items[index];
+            const row=rationDish(item,()=>replaceRationDish(null,ration,source,item,async choice=>{
+              if (ration!==displayedWeek || ration.token!==getCustomerToken() || ration.scope!==checkoutSettingsScope()) throw new Error('SCOPE_CHANGED');
+              if (ration.token && !ration.token.startsWith('g_')) {
+                await apiJson('/api/public/shop/subscription-ration',{method:'PUT',body:{
+                  menu_id:ration.menu_id,tariff_id:ration.tariffId,weekday,revision:source.revision,block_id:item.block_id,product_id:choice.id,configuration:choice.configuration}});
+              }
+              if (ration!==displayedWeek || ration.token!==getCustomerToken() || ration.scope!==checkoutSettingsScope()) return;
+              const record=subscriptionCache.get(ration.cacheKey);
+              if (record?.data.menu_id===ration.menu_id && record.data.week[weekday].revision===source.revision) {
+                const saved=record.data.week[weekday].items.find(entry=>entry.block_id===item.block_id);
+                if (saved && ration.token && !ration.token.startsWith('g_')) {
+                  saved.id=choice.id;
+                  saved.configuration=choice.configuration;
+                  saved.price=choice.price;
+                  record.at=Date.now();
+                  void checkoutSettingsStorage('readwrite',record.storageKey,record).catch(error=>console.error('Subscription cache write',error));
+                }
+              }
+              source.items[index]=items[index]=choice;
+              row.replaceWith(card(index));
+              const thumb=panel.querySelectorAll('[role=tab]')[weekday]?.querySelectorAll('small img')[index];
+              if (thumb && choice.photo) thumb.src=choice.photo;
+              update();
+            }));
+            return row;
+          }
+          products.append(...items.map((_,i)=>card(i)));
+          update();
+          const other=data.plans.some(p=>p.mode!=='ration');
+          section.hidden=!other;
+          if (other) renderPlans(day,section);
+          renderPurchasedDay(panel,body,day.date);
+          return;
+        }
         for (const item of items) {
           if(saved){
             const row=createMealRow(item,()=>openPurchasedOrder(item.order,row));
@@ -24926,7 +25482,7 @@ function updateCartBadge() {
           renderPlans(day,section);
         }
         renderPurchasedDay(panel,body,day.date);
-      });
+      },!!ration);
       };
       content.renderPurchasedCalendar();
       const draw=content.drawPurchases;
@@ -24937,7 +25493,7 @@ function updateCartBadge() {
         const selected=panel.dataset.selectedDate;
         const savedChanged=panel.querySelector(".day-menu[data-saved]") &&
           previous?.get(selected)?.map(row=>row.delivery.order).join()!==panel.purchasedDays.get(selected)?.map(row=>row.delivery.order).join();
-        if(savedChanged || previousExtra!==extraDates().join() || dates.some(day=>!day.available && !!previous?.has(day.date)!==!!panel.purchasedDays.has(day.date)))content.renderPurchasedCalendar();
+        if(!ration && (savedChanged || previousExtra!==extraDates().join() || dates.some(day=>!day.available && !!previous?.has(day.date)!==!!panel.purchasedDays.has(day.date))))content.renderPurchasedCalendar();
         else panel.refreshMarkers?.();
       };
     } catch (error) {
@@ -24968,7 +25524,7 @@ function updateCartBadge() {
       if(focus)content.focusSubscription=focus;
       content.dataset.subscriptionView = '';
       content.innerHTML = `<div class="subscription-backdrop"><picture hidden></picture>
-      </div><div class="subscription-calendar-panel">Загрузка календаря…</div>`;
+      </div><div class="subscription-calendar-panel"></div>`;
       showBonusProgramPage({ title, content, screen: "my-subscription", fromCatalog: !returnToProfile, onBack });
       void loadSubscriptionCalendar(content);
       return;

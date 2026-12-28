@@ -65,7 +65,7 @@
     </div>
 
     <div id="subscriptionDelivery" class="banner-settings-panel settings-right-panel-fixed-footer hidden">
-      <form id="mealDeliveryForm" class="settings-panel-scroll subscription-info-list">
+      <form id="mealDeliveryForm" class="no-scrollbar settings-panel-scroll subscription-info-list">
         <div id="mealDeliveryRules"></div>
         <strong>Интервалы доставки</strong>
         <div id="mealIntervals" class="subscription-info-list"></div>
@@ -76,8 +76,12 @@
       </div></div>
     </div>
     <div id="subscriptionMenuPanel" class="banner-settings-panel settings-right-panel-fixed-footer hidden subscription-plan-editor">
-      <form id="mealForm" class="settings-panel-scroll">
+      <form id="mealForm" class="no-scrollbar settings-panel-scroll">
         <fieldset class="meal-fields">
+          <div class="subscription-mode-tabs" id="mealTypes">
+            <button type="button" class="subscription-mode-tab" data-type="cycle">Обед дня</button>
+            <button type="button" class="subscription-mode-tab" data-type="ration">Рацион питания</button>
+          </div>
           <div id="mealCovers">
             <div data-cover="photo_square"></div>
             <div data-cover="photo_wide"></div>
@@ -107,6 +111,20 @@
           </label>
           <div class="weekdays-selector" id="mealWeek"></div>
           <label class="switch"><input type="checkbox" name="enabled" class="switch-input"><span class="switch-ui"></span><span class="switch-text">Меню включено</span></label>
+          <div id="rationPricing" class="hidden">
+            <div class="meal-row"><strong>Тарифы</strong><button type="button" name="addTariff" class="icon-btn" aria-label="Добавить тариф"><i class="fas fa-plus"></i></button></div>
+            <nav class="ration-tariffs no-scrollbar"></nav>
+            <div class="meal-row"><label class="field-label">Название тарифа<input class="control" name="tariffTitle" maxlength="120"></label>
+              <button type="button" name="removeTariff" class="icon-btn" aria-label="Удалить тариф"><i class="fas fa-trash"></i></button></div>
+            <label class="field-label">Условия тарифа<textarea class="control" rows="2" maxlength="1000" name="tariffDescription"></textarea></label>
+            <label class="field-label">Стоимость рациона за день
+              <select class="control" name="rationMethod"><option value="price">Фиксированная цена, ₽</option><option value="percent">Скидка, %</option></select>
+            </label>
+            <input class="control" name="rationValue" type="number" step="0.01" min="0.01" disabled>
+            <div class="tariff-range"><label class="field-label">Дней от<input class="control" name="tariffMin" type="number" min="1"></label>
+              <label class="field-label">Дней до<input class="control" name="tariffMax" type="number" min="1" placeholder="Без ограничений"></label></div>
+            <label class="switch"><input type="checkbox" name="tariffActive" class="switch-input"><span class="switch-ui"></span><span class="switch-text">Тариф включён</span></label>
+          </div>
           <strong>Состав меню</strong>
         </fieldset>
         <button type="button" class="btn" id="mealAllocate" hidden></button>
@@ -125,7 +143,7 @@
     </div>
 
     <div id="subscriptionHistoryInfoWrap" class="banner-settings-panel hidden subscription-right-panel">
-      <div class="subscription-right-content" id="subscriptionHistoryInfoContent"></div>
+      <div class="subscription-right-content no-scrollbar" id="subscriptionHistoryInfoContent"></div>
       <div class="panel-footer hidden" id="subscriptionHistoryInfoFooter">
         <div class="product-footer-actions">
           <button class="product-footer-btn product-footer-cancel is-fullwidth" type="button" id="subscriptionHistoryCloseBtn">Закрыть</button>
@@ -134,7 +152,7 @@
     </div>
 
     <div id="subscriptionPlanEditorWrap" class="banner-settings-panel settings-right-panel-fixed-footer hidden subscription-plan-editor">
-      <form id="subscriptionPlanForm" class="subscription-plan-form settings-panel-scroll">
+      <form id="subscriptionPlanForm" class="no-scrollbar subscription-plan-form settings-panel-scroll">
         <div id="planGallery" data-cover="photo_square"></div>
         <div class="bonus-tariff-settings-grid">
           <div class="bonus-tariff-settings-card">
@@ -160,6 +178,7 @@
                 <button class="subscription-mode-tab is-active" type="button" data-subscription-mode="ready">Готовая подписка</button>
                 <button class="subscription-mode-tab" type="button" data-subscription-mode="custom">Клиент выбирает сам</button>
                 <button class="subscription-mode-tab" type="button" data-subscription-mode="lunch">Обед дня</button>
+                <button class="subscription-mode-tab" type="button" data-subscription-mode="ration">Рацион питания</button>
               </div>
               <div class="hidden subscription-inline-reward-field" id="subscriptionMenuField">
                 <span>Источник меню</span>
@@ -320,7 +339,7 @@
     </div>
 
     <div id="subscriptionGlobalSettingsWrap" class="banner-settings-panel settings-right-panel-fixed-footer hidden subscription-plan-editor">
-      <form id="subscriptionGlobalSettingsForm" class="subscription-plan-form settings-panel-scroll">
+      <form id="subscriptionGlobalSettingsForm" class="no-scrollbar subscription-plan-form settings-panel-scroll">
         <section class="subscription-storefront-preview" id="subscriptionStorefrontPreview">
           <div class="subscription-storefront-preview-copy">
             <strong id="subscriptionStorefrontPreviewTitle">Получайте больше выгоды</strong>
@@ -448,7 +467,7 @@
     </div>
 
     <div id="subscriptionInfoSlidesWrap" class="banner-settings-panel settings-right-panel-fixed-footer hidden subscription-plan-editor">
-      <div class="settings-panel-scroll subscription-info-slides-editor">
+      <div class="settings-panel-scroll no-scrollbar subscription-info-slides-editor">
         <label class="switch"><input class="switch-input" type="checkbox" id="subscriptionStoriesBannerSwitch" /><span class="switch-ui"></span><span>Использовать истории как баннер</span></label>
         <div class="subscription-info-slides-toolbar">
           <div id="subscriptionInfoSlidesList"></div>
@@ -465,7 +484,7 @@
     </div>
 
     <div id="subscriptionFaqWrap" class="banner-settings-panel settings-right-panel-fixed-footer hidden subscription-plan-editor">
-      <div class="settings-panel-scroll subscription-faq-editor">
+      <div class="settings-panel-scroll no-scrollbar subscription-faq-editor">
         <label class="subscription-inline-reward-field">
           <span>Заголовок</span>
           <span class="discount-inline-value-control subscription-inline-value-control">

@@ -30930,7 +30930,7 @@ html.shop-ios-standalone body.page-shop:not(.page-kso) :is(.modal-backdrop, .she
 
 
 /* Product presentation uses the existing mobile page and desktop AppModal. */
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-product-immersive{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-product-immersive{
   --product-header-progress: 0;
   --product-safe-top: 0px;
   --color-text: #fff;
@@ -30955,17 +30955,17 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   flex: 1 1 auto;
   height: 100%;
 }
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) #appModal.shop-product-immersive > .app-modal-body{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) #appModal.shop-product-immersive > .app-modal-body{
   flex: 1 1 auto;
   min-height: 0;
   height: 100%;
   padding: 0;
   overflow: hidden;
 }
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) #appModal.shop-product-immersive > .app-modal-body::after{display:none}
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) #appModal.shop-product-immersive > .app-modal-footer{display:none}
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) #appModal.shop-product-immersive > .app-modal-body::after{display:none}
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) #appModal.shop-product-immersive > .app-modal-footer{display:none}
 @media (min-width: 769px){
-  body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) #appModal.shop-product-immersive{
+  body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) #appModal.shop-product-immersive{
     clip-path: inset(0 round 34px);
   }
 }
@@ -31066,7 +31066,7 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   --color-surface-2:#f3f4f6;
   --color-border:#e5e7eb;
 }
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-product-immersive > :is(.shop-details-page-header,.app-modal-header){
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-product-immersive > :is(.shop-details-page-header,.app-modal-header){
   position: absolute;
   inset: 0 0 auto;
   z-index: 5;
@@ -31145,8 +31145,8 @@ html.shop-ios-standalone body:is(.page-shop,.page-new-order,.new-order-editor-ac
 }
 
 /* Storefront option cards retain the existing selection and pricing handlers. */
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-options-title{display:none}
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd :is(.shop-pd-option-product-title,.shop-packaging-accordion > summary){
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-options-title{display:none}
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd :is(.shop-pd-option-product-title,.shop-packaging-accordion > summary){
   justify-content: flex-start;
   text-align: left;
   font-size: 24px;
@@ -31154,21 +31154,21 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   line-height: 1.2;
   color: var(--color-text);
 }
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd :is(.shop-pd-option-product-title,.shop-packaging-accordion > summary)::before,
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd :is(.shop-pd-option-product-title,.shop-packaging-accordion > summary)::after{display:none}
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-hint{display:none}
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-cards{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd :is(.shop-pd-option-product-title,.shop-packaging-accordion > summary)::before,
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd :is(.shop-pd-option-product-title,.shop-packaging-accordion > summary)::after{display:none}
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-hint{display:none}
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-cards{
   display: grid;
   grid-template-columns: repeat(3,minmax(0,1fr));
   gap: 1px;
   margin-inline: -14px;
   padding-inline: 0;
 }
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-packaging-cards{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-packaging-cards{
   overflow-x: visible;
   cursor: auto;
 }
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title{
   --color-text: #fff;
   --color-text-muted: rgba(255,255,255,.82);
   --color-text-faint: rgba(255,255,255,.7);
@@ -31181,21 +31181,21 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   color: #fff;
   box-shadow: none;
 }
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title.is-selected{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title.is-selected{
   --color-text: #1f2937;
   --color-text-muted: #4b5563;
   --color-text-faint: #6b7280;
   background: #fff;
   color: #1f2937;
 }
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-photo{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-photo{
   border-radius: 28px;
   background: transparent;
 }
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-photo img{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-photo img{
   object-fit: contain;
 }
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-name{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-name{
   margin-inline: 1px;
   color: inherit;
   font-size: clamp(11px,9cqw,14px);
@@ -31208,12 +31208,12 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   -webkit-line-clamp: unset;
   text-overflow: clip;
 }
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-spin{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-spin{
   grid-template-columns: 24px minmax(0,1fr) 24px;
   grid-template-rows: 28px 36px;
   min-height: 64px;
 }
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-prices{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-prices{
   grid-column: 1 / -1;
   grid-row: 1;
   display: grid;
@@ -31221,21 +31221,21 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   align-content: center;
   gap: 2px;
 }
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-spin-center{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-spin-center{
   grid-column: 2;
   grid-row: 2;
   grid-template-rows: auto;
 }
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title.is-read-only .shop-pd-option-product-spin-center{grid-column:1 / -1}
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-spin-center[hidden]{display:none}
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title.is-read-only .shop-pd-option-product-spin-center{grid-column:1 / -1}
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-spin-center[hidden]{display:none}
 .plan-dish-controls .shop-pd-option-product-value,
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-value{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-value{
   font-size: 15px;
   font-weight: 600;
   line-height: 1.2;
 }
 .plan-dish-controls .shop-pd-option-product-spin-btn,
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-spin-btn{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-spin-btn{
   width: 24px;
   height: 32px;
   background: transparent;
@@ -31245,7 +31245,7 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   box-shadow: none;
 }
 .plan-dish-controls .shop-pd-option-product-choose,
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-choose{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-choose{
   height: 32px;
   border-radius: 999px;
   background: #fff;
@@ -31254,7 +31254,7 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
 }
 
 /* Wider touch targets share the existing minus/plus actions. */
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-spin{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-spin{
   grid-template-columns: 32px minmax(0,1fr) 24px;
   grid-template-rows: 18px 44px;
   column-gap: 0;
@@ -31262,22 +31262,22 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   margin-inline: 4px;
   min-height: 62px;
 }
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title{
   grid-template-rows: auto auto 62px;
   aspect-ratio: auto;
 }
 .plan-dish-controls .shop-pd-option-product-spin-btn,
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title :is(.shop-pd-option-product-spin-btn,.shop-pd-option-product-spin-placeholder){
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title :is(.shop-pd-option-product-spin-btn,.shop-pd-option-product-spin-placeholder){
   width: 100%;
   height: 44px;
 }
 .plan-dish-controls .shop-pd-option-product-spin-btn,
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-spin-btn{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-spin-btn{
   font-size: 26px;
   font-weight: 800;
   touch-action: manipulation;
 }
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title button.shop-pd-option-product-spin-center{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title button.shop-pd-option-product-spin-center{
   align-self: stretch;
   width: 100%;
   min-height: 44px;
@@ -31290,14 +31290,14 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   cursor: pointer;
   touch-action: manipulation;
 }
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title button.shop-pd-option-product-spin-center:disabled{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title button.shop-pd-option-product-spin-center:disabled{
   opacity: 1;
   cursor: default;
 }
 
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-reset{display:none}
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-reset{display:none}
 
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-name.is-truncated{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-product-card--photo-title .shop-pd-option-product-name.is-truncated{
   -webkit-mask-image: linear-gradient(#000,#000),linear-gradient(to right,#000 65%,transparent);
   mask-image: linear-gradient(#000,#000),linear-gradient(to right,#000 65%,transparent);
   -webkit-mask-size: 100% 50%,100% 50%;
@@ -31430,11 +31430,11 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
 }
 
 /* Keep independent selection states while sharing the source group's visual grid. */
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-merged-grid > .shop-pd-option-product-block,
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-merged-grid > .shop-pd-option-product-block > .shop-pd-option-product-cards{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-merged-grid > .shop-pd-option-product-block,
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-merged-grid > .shop-pd-option-product-block > .shop-pd-option-product-cards{
   display: contents;
 }
-body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) .shop-pd .shop-pd-option-merged-grid > .shop-pd-option-product-block > .shop-pd-option-product-head{
+body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients,.page-products:where(.subscriptions-open)):not(.page-kso) .shop-pd .shop-pd-option-merged-grid > .shop-pd-option-product-block > .shop-pd-option-product-head{
   display: none;
 }
 
@@ -31555,6 +31555,7 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
 }
 .plan-dishes.meal-cards .shop-combo-picker-row,
 .subscription-calendar-panel .meal-cards .shop-combo-picker-row,
+.ration-items .meal-cards .shop-combo-picker-row,
 .page-clients .meal-cards .shop-combo-picker-row,
 body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) :is(#appModal,#shopDetailsPage) .shop-combo-presentation-content .shop-combo-detail--picker .shop-combo-picker-row{
   --color-text: #fff;
@@ -31572,6 +31573,7 @@ body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.
   color: #fff;
   box-shadow: none;
 }
+.ration-items .meal-cards .shop-combo-picker-row.is-selected,
 .plan-dishes.meal-cards .shop-combo-picker-row.is-selected,
 .page-clients .meal-cards .shop-combo-picker-row.is-selected,
 body:is(.page-shop,.page-new-order,.new-order-editor-active,.page-clients):not(.page-kso) :is(#appModal,#shopDetailsPage) .shop-combo-presentation-content .shop-combo-detail--picker .shop-combo-picker-row.is-selected{
@@ -31817,7 +31819,7 @@ body.page-shop:not(.page-kso) .shop-product-immersive:has(.subscription-plan-det
   backdrop-filter:none;
   -webkit-backdrop-filter:none;
 }
-body.page-shop .shop-product-immersive:has(.subscription-plan-step:not(.purchased-details)) > :is(.shop-details-page-header,.app-modal-header){--product-header-progress:1}
+body.page-shop .shop-product-immersive:has(.subscription-plan-step:not(.purchased-details,.ration-step)) > :is(.shop-details-page-header,.app-modal-header){--product-header-progress:1}
 #appModal.shop-product-immersive:has(.subscription-plan-detail,.subscription-plan-step:not(.purchased-details)) > .app-modal-header > .app-modal-actions{display:contents}
 #appModal.shop-product-immersive:has(.subscription-plan-detail,.subscription-plan-step:not(.purchased-details)) #appModalCloseBtn{
   grid-column:1;grid-row:1;place-self:center;display:grid;place-items:center;padding:0;line-height:1
@@ -31870,7 +31872,20 @@ body.page-shop .shop-product-immersive:has(.subscription-plan-detail,.subscripti
   margin-top:-28px;
   padding:20px 12px 12px;
 }
-.subscription-plan-step:not(.purchased-details)>h1{display:none}
+.subscription-plan-step:not(.purchased-details,.ration-step)>h1{display:none}
+.subscription-plan-step.ration-step>h1{margin:0 12px 20px;font-size:22px}
+.ration-step .ration-rows{display:grid;gap:20px;height:auto;overflow:visible}
+.ration-rows .shop-combo-row{position:relative}
+.ration-rows .shop-combo-mid{align-self:stretch;min-width:0}
+.ration-rows .shop-combo-mid>small{padding-right:24px;color:var(--color-text-muted)}
+.ration-rows .shop-combo-row-bottom .shop-combo-price{margin-left:auto}
+.ration-step .shop-combo-picker-row{cursor:pointer}
+.subscription-plan-step .plan-options.ration-picker{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 1px}
+.ration-picker .shop-category-subcategory-row{grid-column:1/-1}
+.ration-picker .shop-combo-picker-row[hidden]{display:none}
+.ration-picker .plan-dish-favorite[aria-pressed]{outline:none}
+.ration-picker .shop-combo-picker-category{box-sizing:border-box;color:var(--color-text);padding:10px 0 4px;font-size:16px}
+.ration-picker .shop-combo-picker-row.is-selected{outline:2px solid var(--color-primary);outline-offset:-2px}
 .subscription-plan-detail .plan-body:first-child{margin-top:0;padding-top:calc(80px + var(--product-safe-top,0px))}
 .plan-heading{display:grid;gap:16px;justify-items:center;margin-bottom:16px;overflow-wrap:anywhere;text-align:center}
 .plan-heading .shop-combo-detail-caption{white-space:pre-line}
@@ -32116,8 +32131,16 @@ body.page-shop:is(.shop-orders-page-active,.shop-details-page-active) #shopBonus
 .purchased-marker b{display:flex;align-items:center;justify-content:center;background:#eaf6dd;color:#367711;min-width:22px;height:22px;border-radius:14px;padding:0 3px;box-sizing:border-box}
 .purchased-marker b.done{background:#418305;color:white}
 .purchased-marker svg{width:14px;height:14px}
-.purchased-marker:has(b:nth-child(3)) b{min-width:17px;padding:0 1px;font-size:9px}
-.purchased-marker:has(b:nth-child(3)) svg{width:10px}
+.purchased-marker b[data-count]::after{content:attr(data-count)}
+@media(max-width:768px){
+  .subscription-calendar-panel:not(.ration-calendar) .subscription-calendar [role=tab] .purchased-marker{left:0;right:0;justify-content:center}
+  .subscription-calendar-panel:not(.ration-calendar) .purchased-marker b:not(.is-nearest),
+  .subscription-calendar-panel:not(.ration-calendar) .purchased-marker b[data-count]::after{display:none}
+}
+@media(min-width:769px){
+  .purchased-marker:has(b:nth-child(3)) b{min-width:17px;padding:0 1px;font-size:9px}
+  .purchased-marker:has(b:nth-child(3)) svg{width:10px}
+}
 .subscription-calendar [role=tab]:has(.purchased-marker){padding-top:20px}
 .purchased-day{position:relative;display:grid;align-content:start;gap:8px;min-width:0;text-align:left}
 .purchased-day .purchased-face{border:1px solid var(--color-border);cursor:pointer;font:inherit;font-size:13px;text-align:left;min-width:0}
@@ -32144,6 +32167,13 @@ body.page-shop:is(.shop-orders-page-active,.shop-details-page-active) #shopBonus
 }
 .split-day{display:grid;grid-template-columns:minmax(285px,34%) minmax(0,1fr);gap:var(--meal-pad)}
 .split-day .purchased-day{gap:6px}
+.ration-calendar .meal-sheet>[role=tabpanel]{--menu-height:426px;height:var(--menu-height)}
+.ration-calendar .split-day .purchased-day{min-height:0}
+.ration-calendar .split-day .purchased-day:has(.all-day-orders){grid-template-rows:auto repeat(3,minmax(0,1fr)) 38px}
+@media(max-width:768px){
+  .ration-calendar .split-day{grid-template-rows:46px minmax(0,1fr)}
+  .ration-calendar .split-day .purchased-day:has(.all-day-orders){grid-template-rows:repeat(3,minmax(0,1fr)) 38px}
+}
 @media(min-width:769px){
   .split-day .purchased-day:has(.all-day-orders){grid-template-rows:repeat(4,auto) 1fr}
   .split-day .all-day-orders{align-self:end}
@@ -32301,25 +32331,28 @@ body.page-shop .subscription-plan-step .plan-dish-sections .shop-category-subcat
     grid-column:2/-1;white-space:normal;text-wrap:balance;font-size:clamp(15px,4.4vw,17px);line-height:1.15
   }
 }
-.plan-dish-sections .plan-dishes.meal-cards .shop-combo-picker-row{grid-template-rows:auto 68px 44px;outline:none}
-.plan-dish-sections .plan-dishes .cart-sub{max-height:2.3em}
-.plan-dish-edit,.plan-dish-favorite,.plan-photo-price{grid-area:1/1;position:relative;background:white;color:#1f2937;border-radius:999px;border:0;box-shadow:0 1px 5px #0003}
+.plan-dish-sections .plan-dishes.meal-cards .shop-combo-picker-row{outline:none}
+.ration-items .meal-cards .shop-combo-picker-row,
+:is(.plan-dish-sections .plan-dishes,.ration-picker).meal-cards .shop-combo-picker-row{grid-template-rows:auto 68px 44px}
+:is(.plan-dish-sections .plan-dishes,.ration-picker,.ration-items,.ration-dish) .cart-sub{max-height:2.3em}
+.plan-dish-edit,.plan-dish-favorite{grid-area:1/1;position:relative;background:white;color:#1f2937;border-radius:999px;border:0;box-shadow:0 1px 5px #0003}
 .plan-dish-edit,.plan-dish-favorite{justify-self:start;align-self:start;margin:5px;width:32px;height:32px;padding:0;cursor:pointer}
 .plan-dish-favorite{justify-self:end;font-size:16px}
 .plan-dish-favorite.is-active{color:#e33c50}
 .plan-dish-favorite.is-active .far,.plan-dish-favorite:not(.is-active) .fas{display:none}
 .plan-dish-picker .plan-dish-favorite[aria-pressed]{outline:none}
-.plan-photo-price{justify-self:center;align-self:end;margin-bottom:5px;padding:3px 8px;font-size:12px;line-height:1.2}
+.plan-dish-controls .shop-pd-option-product-choose{font-size:14px;font-weight:800}
 .plan-dish-controls{grid-area:3/1;display:grid;align-items:center;grid-template-columns:32px minmax(0,1fr) 32px;margin-inline:4px;text-align:center}
 .plan-dish-controls button{grid-row:1}
 .plan-dish-controls .is-plus{grid-column:3}
 .plan-dish-controls .shop-pd-option-product-value{grid-area:1/2}
 .plan-dish-tabs{position:sticky;top:calc(68px + var(--product-safe-top,env(safe-area-inset-top,0px)));z-index:2;background:var(--color-surface-2)}
 .plan-dish-controls button:disabled{opacity:.45;cursor:default}
+.ration-items .meal-cards .shop-combo-picker-row>.shop-combo-picker-mid,
 :is(.subscription-plan-step,.subscription-calendar-panel) .meal-cards .shop-combo-picker-mid{
   gap:3px;padding:5px 4px 6px;color:inherit;align-self:stretch
 }
-:is(.subscription-plan-step,.subscription-calendar-panel) .meal-cards .cart-sub{
+:is(.subscription-plan-step,.subscription-calendar-panel,.ration-items) .meal-cards .cart-sub{
   display:block;margin:0;font-size:11px;line-height:1.15;color:inherit;white-space:pre;overflow:hidden;text-overflow:ellipsis;opacity:.9
 }
 :is(.subscription-plan-step,.subscription-calendar-panel) .meal-cards .shop-combo-candidate-price{margin-top:auto;color:inherit}
@@ -32418,6 +32451,60 @@ body.page-shop .subscription-plan-step .plan-dish-sections .shop-category-subcat
 .meal-tab-shape::before{right:100%;--corner:left}
 .meal-tab-shape::after{left:100%;--corner:right}
 .meal-tab-shape.is-last::after{display:none}
+.subscription-calendar-panel.ration-calendar{--meal-tab:calc((100% - 6 * var(--meal-gap)) / 7)}
+.ration-calendar .with-tariffs{grid-template-rows:44px minmax(0,1fr);row-gap:0}
+.with-tariffs .day-tabs{grid-area:1/1;display:flex;align-items:start;justify-content:space-evenly}
+.with-tariffs .day-tabs button{border:0;background:none;font:inherit;font-size:clamp(13px,3.5vw,16px);font-weight:800;cursor:pointer;padding:8px 4px;color:var(--color-text-muted)}
+.with-tariffs .day-tabs [aria-pressed=true]{color:var(--color-primary);border-bottom:3px solid currentColor}
+.with-tariffs .purchased-day,.ration-tariff-list{grid-area:2/1;min-height:0;min-width:0}
+.with-tariffs .purchased-day h2{display:none}
+.ration-calendar .with-tariffs .purchased-day:has(.all-day-orders){grid-template-rows:repeat(3,minmax(0,1fr)) 38px}
+.ration-tariff-list{display:grid;gap:8px;align-content:start;overflow-y:auto}
+.ration-tariff{display:grid;grid-template-columns:1fr auto;align-items:center;gap:6px;text-align:left;border:1px solid var(--color-border);border-radius:18px;background:var(--color-surface);color:inherit;font:inherit;font-size:14px;padding:12px 14px;cursor:pointer;overflow-wrap:anywhere}
+.ration-tariff strong,.ration-tariff span{grid-column:1/-1;white-space:pre-line}
+.ration-tariff span:empty{display:none}
+.ration-tariff b{color:#367711}
+.ration-tariff[aria-pressed=true]{border-color:#79aa56;background:#f3fbe9;color:#1f2937}
+.ration-tariff[aria-pressed=true] strong:after{content:'✓';float:right;color:#367711}
+.with-tariffs[data-ration-tab=orders] .ration-tariff-list,.with-tariffs:not([data-ration-tab=orders]) .purchased-day{display:none}
+@media(min-width:769px){
+  .with-tariffs .day-menu{grid-area:1/2/3/3}
+  .with-tariffs .day-tabs [data-tab=menu]{display:none}
+  .with-tariffs[data-ration-tab=menu] [data-tab=tariffs]{color:var(--color-primary);border-bottom:3px solid currentColor}
+}
+@media(max-width:768px){
+  .with-tariffs:not([data-ration-tab=tariffs]) .ration-tariff-list{display:none}
+}
+.ration-calendar .meal-arrows,.ration-calendar .meal-day-navigation::before,.ration-calendar .meal-day-navigation::after{display:none}
+.ration-calendar .meal-day-navigation{padding-inline:0}
+.ration-calendar .subscription-calendar{height:112px}
+.ration-calendar .subscription-calendar [role=tab]{padding-inline:0;min-width:0;font-size:19px;font-weight:800}
+.ration-calendar .day-menu .meal-products{max-height:291px}
+.ration-dish-block{display:grid;grid-template-rows:26px minmax(0,1fr);min-width:0;scroll-snap-align:start}
+.ration-dish-block>strong{font-size:14px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ration-calendar .day-menu .meal-products .ration-dish{
+  --meal-photo-height:153px;grid-template-rows:minmax(0,1fr) 68px 44px;height:100%
+}
+.ration-calendar .day-menu .meal-products .ration-dish>:is(picture,img.cart-thumb),
+.ration-calendar .day-menu .meal-products .ration-dish>picture>img.cart-thumb{height:100%;object-fit:contain}
+.ration-calendar .ration-dish .shop-combo-replace{
+  grid-area:3/1;display:flex;align-items:center;justify-content:space-evenly;align-self:center;
+  gap:4px;padding:0 4px;margin:0 4px;border:0;background:white;color:#1f2937;font-size:12px
+}
+.ration-calendar .meal-products .ration-dish .shop-combo-replace .shop-combo-candidate-price{margin:0;font-size:13px;font-weight:800}
+.meal-cost.ration-cost{grid-template-columns:1fr}
+.meal-cost.ration-cost .meal-offer-open s{display:inline}
+.meal-cost.ration-cost button:disabled{opacity:1;cursor:default}
+@media(max-width:768px){
+  .subscription-calendar-panel.ration-calendar{--meal-gap:3px;--meal-tab:max(92px,calc(26% - var(--meal-gap)))}
+  .ration-calendar .subscription-calendar{height:120px}
+  .ration-calendar .subscription-calendar [role=tab]:has(.purchased-marker){padding-top:27px}
+  .ration-calendar .subscription-calendar small{font-size:12px;padding:0 3px;height:34px}
+  .ration-calendar .subscription-calendar img{width:36px;margin-right:0}
+  .ration-calendar .subscription-calendar img+img{margin-left:-12px}
+  .ration-calendar .purchased-marker:has(b:nth-child(3)) b{min-width:17px;padding:0 1px;font-size:9px}
+  .ration-calendar .purchased-marker:has(b:nth-child(3)) svg{width:10px}
+}
 .meal-sheet{
   position:relative;
   padding:var(--meal-pad);

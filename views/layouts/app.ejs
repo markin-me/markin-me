@@ -185,7 +185,7 @@
   const adminChatHref = '/dashboard/chat?v=' + encodeURIComponent(serviceWorkerVersion || appVersion || '');
   const adminNavItems = [
     { key: 'cash', rbacNodeId: 'cash', href: '/dashboard/cash', icon: 'fa-cash-register', label: 'Касса', ariaLabel: 'Касса', permissionKeys: ['cash.access'] },
-    { key: 'products', rbacNodeId: 'products', href: '/dashboard/products', icon: 'fa-box', label: 'Товары', ariaLabel: 'Товары', permissionKeys: ['products.access'] },
+    { key: 'products', rbacNodeId: 'products', href: '/dashboard/products', icon: 'fa-box', label: 'Товары', ariaLabel: 'Товары', permissionKeys: ['products.access', 'marketing.subscription_history.access', 'marketing.subscription_plans.access', 'marketing.subscription_info.access'] },
     {
       key: 'orders',
       href: '/dashboard/orders',

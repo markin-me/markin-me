@@ -51,6 +51,10 @@ const NAVIGATION_RBAC_NODES = Object.freeze([
   node('products.production', 'products', 'products', 'Производство', null),
   node('production.plan', 'products.production', 'products', 'План', 'production.plan.access'),
   node('production.history', 'products.production', 'products', 'История производства', 'production.history.access'),
+  node('marketing.subscriptions', 'products', 'products', 'Подписка', null),
+  node('marketing.subscription_history', 'marketing.subscriptions', 'products', 'Журнал событий', 'marketing.subscription_history.access', { read: 'marketing.subscription_history.read' }),
+  node('marketing.subscription_plans', 'marketing.subscriptions', 'products', 'Настройка подписки', 'marketing.subscription_plans.access', { read: 'marketing.subscription_plans.read', create: 'marketing.subscription_plans.create', update: 'marketing.subscription_plans.update' }),
+  node('marketing.subscription_info', 'marketing.subscriptions', 'products', 'Настройки', 'marketing.subscription_info.access', { read: 'marketing.subscription_info.read', update: 'marketing.subscription_info.update' }),
 
   node('orders', null, 'orders', 'Заказы', 'orders.access'),
   node('orders.list', 'orders', 'orders', 'Заказы', 'orders.list.access', { read: 'orders.list.read', update: 'orders.list.update' }, [
@@ -86,10 +90,6 @@ const NAVIGATION_RBAC_NODES = Object.freeze([
   node('marketing.referrals', 'marketing.bonus', 'clients', 'Рефералы', 'marketing.referrals.access', { read: 'marketing.referrals.read', update: 'marketing.referrals.update' }),
   node('marketing.bonus_programs', 'marketing.bonus', 'clients', 'Бонусы', 'marketing.bonus_programs.access', { read: 'marketing.bonus_programs.read' }),
   node('marketing.bonus_settings', 'marketing.bonus', 'clients', 'Настройки бонусов', 'marketing.bonus_settings.access', { read: 'marketing.bonus_settings.read', update: 'marketing.bonus_settings.update' }),
-  node('marketing.subscriptions', 'marketing', 'clients', 'Подписка', null),
-  node('marketing.subscription_history', 'marketing.subscriptions', 'clients', 'Журнал событий', 'marketing.subscription_history.access', { read: 'marketing.subscription_history.read' }),
-  node('marketing.subscription_plans', 'marketing.subscriptions', 'clients', 'Настройка подписки', 'marketing.subscription_plans.access', { read: 'marketing.subscription_plans.read', create: 'marketing.subscription_plans.create', update: 'marketing.subscription_plans.update' }),
-  node('marketing.subscription_info', 'marketing.subscriptions', 'clients', 'Настройки', 'marketing.subscription_info.access', { read: 'marketing.subscription_info.read', update: 'marketing.subscription_info.update' }),
   node('marketing.broadcasts', 'marketing', 'clients', 'Promo рассылки', 'marketing.broadcasts.access', { read: 'marketing.broadcasts.read', create: 'marketing.broadcasts.create', update: 'marketing.broadcasts.update', delete: 'marketing.broadcasts.delete' }, [
     { key: 'marketing.broadcasts.send', label: 'Массовая отправка в Telegram и MAX' },
   ]),
@@ -332,7 +332,7 @@ function resolveAdminPermission({ path, method, headers = {}, query = {}, body =
       if (context === 'new-order') return 'new_order.create';
       if (context === 'orders') return 'orders.list.read';
       const selectedNode = NODE_BY_ID.get(settingsNode);
-      if (selectedNode && ['settings', 'clients'].includes(selectedNode.navKey)) return byAction(settingsNode, 'read');
+      if (selectedNode && (['settings', 'clients'].includes(selectedNode.navKey) || selectedNode.parentId === 'marketing.subscriptions')) return byAction(settingsNode, 'read');
       if (context === 'marketing') return 'marketing.clients.read';
     }
     const allowed = new Set(['settings.company', 'settings.site', 'settings.chat', 'settings.system', 'marketing.broadcasts']);

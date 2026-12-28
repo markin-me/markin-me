@@ -400,7 +400,7 @@
 
   let overlayGeneration = 0;
   let closeSelectionOverlay = null;
-  function bindCollectionNavigation({collection,container,shell,title,isCurrent,onStepBack,enterStep,readOnly=false,nested=false,loadCombo,renderCombo,storefrontPreview=null,selection=null}) {
+  function bindCollectionNavigation({collection,container,shell,title,isCurrent,onStepBack,enterStep,readOnly=false,nested=false,loadCombo,renderCombo,storefrontPreview=null,selection=collection.productSelection || null}) {
     let generation=0, productHost=null, disposed=false, scrollTop=0, nestedBack=null;
     const promoPresentation=shell.classList.contains('marketing-promo-presentation') || collection.classList.contains('marketing-banner-photo');
     const titleNode=shell.querySelector('.app-modal-title,.shop-details-page-header-title');
@@ -447,7 +447,7 @@
     };
     shell.addEventListener('click',onClick,true);
     document.addEventListener('keydown',onKey,true);
-    collection.openContent=(next,stepSelection=null)=>{
+    collection.openContent=(next,stepSelection=next.productSelection || null)=>{
       generation++;
       scrollTop=collection.scrollTop;
       productHost=document.createElement('div');
@@ -971,7 +971,7 @@
     });
   }
 
-  function getSelectionPresentation(id, configuration, includePackaging = true) {
+  function getSelectionPresentation(id, configuration, includePackaging = true, mealCard = false) {
     const selection = getSelection(id, getPackagingSelection(id, configuration, includePackaging), includePackaging);
     if (!selection) return null;
     const ui = getRuntime(), product = selection.passport.product;
@@ -1007,7 +1007,9 @@
     const oldPrice = ui.roundPrice(Math.max(originalComparable, unitPrice));
     const label = selection.rows.find(row => row.rowKind === 'product')?.unitLabel || '';
     const title = ui.getCatalogProductTitle({ ...product, default_variant: { ...product.default_variant, variant_label: label } });
-    return { title, price, priceText: ui.money(price), oldPrice: oldPrice > price ? oldPrice : 0,
+    return { title, price, priceText: ui.money(price),
+      ...(mealCard ? {content:ui.getMealCardContent({...chosen,id,title:product.name,variant_label:label || chosen.variant_label})} : {}),
+      oldPrice: oldPrice > price ? oldPrice : 0,
       oldPriceText: oldPrice > price ? ui.money(oldPrice) : '' };
   }
 

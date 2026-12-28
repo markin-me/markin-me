@@ -231,7 +231,7 @@ function normalizePlanPayload(body = {}) {
   const itemsSource = Object.prototype.hasOwnProperty.call(body, 'items_json') ? body.items_json : body.items;
   const settingsSource = Object.prototype.hasOwnProperty.call(body, 'settings_json') ? body.settings_json : body.settings;
   const settings = normalizeJsonObject(settingsSource);
-  settings.subscription_mode = enumValue(settings.subscription_mode, ['ready', 'custom', 'lunch'], 'custom');
+  settings.subscription_mode = enumValue(settings.subscription_mode, ['ready', 'custom', 'lunch', 'ration'], 'custom');
   if (settings.subscription_mode === 'ready') settings.day_count_mode = 'fixed';
   settings.day_count_mode = enumValue(settings.day_count_mode, ['fixed', 'customer_select'], 'fixed');
   settings.discount_reward_type = enumValue(settings.discount_reward_type, ['none', 'percent', 'fixed'], 'none');
@@ -270,6 +270,10 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
     const conn=await db.getConnection();
     try {
       await conn.beginTransaction();
+      if (details.mode==='ration' || type==='plan_status_changed' && details.enabled) {
+        const scope=[helpers.getTenantId(req),helpers.getStoreId(req)];
+        await conn.query('SELECT id FROM ten_stores WHERE tenant_id=? AND id=? FOR UPDATE',scope);
+      }
       const [result]=await write(conn);
       if (result.affectedRows) {
         if (type==='plan_created') plan={...plan,id:result.insertId};
@@ -408,7 +412,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
       requireSchedule(!url || (typeof url === 'string' && /^(?:\/[^/]|https?:\/\/)/i.test(url)), 'Проверьте обложки меню');
     }
     requireSchedule(typeof menu?.title === 'string' && menu.title.trim() && menu.title.length <= 150, 'Введите название меню');
-    requireSchedule(['cycle', 'month'].includes(menu.mode) && typeof menu.active === 'boolean', 'Проверьте режим меню');
+    requireSchedule(['cycle', 'month', 'ration'].includes(menu.mode) && typeof menu.active === 'boolean', 'Проверьте режим меню');
     const date = new Date(menu.start);
     if (menu.end != null) {
       const end = new Date(menu.end);
@@ -418,6 +422,35 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
     requireSchedule(Array.isArray(menu.weekdays) && menu.weekdays.length && menu.weekdays.every(day => Number.isInteger(day) && day >= 0 && day < 7), 'Выберите дни недели');
     requireSchedule(new Set(menu.weekdays).size === menu.weekdays.length, 'Дни недели повторяются');
     requireSchedule(Array.isArray(menu.days) && menu.days.length >= 1 && menu.days.length <= 31, 'Укажите от 1 до 31 дня');
+    if (menu.mode==='ration') {
+      if (menu.tariffs!=null) {
+        const tariffs=menu.tariffs;
+        requireSchedule(Array.isArray(tariffs) && tariffs.length && new Set(tariffs.map(t=>t?.id)).size===tariffs.length,
+          'Проверьте список тарифов');
+        for (const t of tariffs) {
+          requireSchedule(t && Number.isSafeInteger(t.id) && t.id>=0 && typeof t.title==='string' && t.title.trim() &&
+            t.title.length<=120 && typeof t.description==='string' && t.description.length<=1000 && typeof t.active==='boolean',
+            'Проверьте название и условия тарифа');
+          requireSchedule(Number.isSafeInteger(t.min_days) && t.min_days>0 &&
+            (t.max_days==null || Number.isSafeInteger(t.max_days) && t.max_days>=t.min_days),
+            'Проверьте количество дней тарифа «'+t.title+'»');
+          requireSchedule(t.ration_pricing && Number.isFinite(t.ration_pricing.value) && t.ration_pricing.value>0,
+            'Укажите цену или скидку тарифа «'+t.title+'»');
+          validateMenu({...menu,tariffs:null,days:t.days,ration_pricing:t.ration_pricing,active:menu.active && t.active});
+        }
+        requireSchedule(!menu.active || tariffs.some(t=>t.active),'Включите хотя бы один тариф');
+        return;
+      }
+      const rule=menu.ration_pricing;
+      if (rule!=null) requireSchedule(['price','percent'].includes(rule.method) && Number.isFinite(rule.value) && rule.value>0 && (rule.method!=='percent' || rule.value<=100),'Проверьте цену или скидку рациона');
+      requireSchedule(menu.weekdays.length===7 && menu.days.length===7,'Рацион должен охватывать всю неделю');
+      for (const {items} of menu.days) {
+        requireSchedule(Array.isArray(items) && (!menu.active || items.length) &&
+          items.every(i=>Number.isSafeInteger(i.block_id) && i.block_id>0 && Number.isSafeInteger(i.product_id) && i.product_id>0)
+          && new Set(items.map(i=>i.block_id)).size===items.length,'Заполните дни рациона без повторения блоков');
+      }
+      return;
+    }
     for (const day of menu.days) validateMealDay(day,menu.active);
   }
 
@@ -545,7 +578,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
         const day = new Date(date);
         requireSchedule(typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)
           && Number.isFinite(day.getTime()) && day.toISOString().slice(0,10) === date, 'Проверьте дату обеда');
-        requireSchedule(target?.active && target.start <= date && (!target.end || date <= target.end)
+        requireSchedule(target?.active && target.mode!=='ration' && target.start <= date && (!target.end || date <= target.end)
           && target.weekdays.includes((day.getUTCDay()+6)%7), 'На эту дату меню не действует');
         validateMealDay({items},true);
         target.dayOverrides ||= {};
@@ -556,9 +589,10 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
         const index = data.menus.findIndex(entry => entry.id === menu.id);
         if (menu.id == null) menu.id = Math.max(Date.now(), ...data.menus.map(entry => entry.id + 1));
         else requireSchedule(index >= 0, 'Меню не найдено');
-        if (menu.active && !menu.end) {
-          requireSchedule(hasDailyMenu([menu],data.timezone),'Основное меню должно действовать ежедневно с сегодняшнего дня или раньше');
-          const previous=data.menus.find(m=>m.active && !m.end && m.id!==menu.id);
+        if (menu.active) {
+          if (!menu.end) requireSchedule(hasDailyMenu([menu],data.timezone),'Основное меню должно действовать ежедневно с сегодняшнего дня или раньше');
+          const previous=data.menus.find(m=>m.active && m.id!==menu.id &&
+            (m.mode==='ration' || !m.end && (!menu.end || menu.mode==='ration')));
           if (previous) {
             requireSchedule(req.body.replaceId===previous.id,'Подтвердите смену основного меню');
             previous.active=false;
@@ -567,13 +601,49 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
         }
         delete menu.wins;
         const old=data.menus[index];
+        if (menu.active) requireSchedule(!data.menus.some(m=>m.id!==menu.id && m.active &&
+          (m.mode==='ration' || menu.mode==='ration')), 'Сначала отключите меню другого типа');
+        if (menu.mode==='ration') {
+          const tariffs=menu.tariffs || [menu];
+          const ids=[...new Set(tariffs.flatMap(t=>t.days.flatMap(d=>d.items.map(i=>i.block_id))))];
+          const [links]=ids.length ? await db.query('SELECT block_id,product_id FROM prod_combo_block_products WHERE tenant_id=? AND block_id IN (?)',[tenant,ids]) : [[]];
+          const allowed=new Set(links.map(i=>i.block_id+':'+i.product_id));
+          const signature=d=>JSON.stringify(d.items.map(i=>[i.block_id,i.product_id]));
+          for (const tariff of tariffs) {
+            const previous=old?.mode==='ration' && (old.tariffs
+              ? old.tariffs.find(t=>t.id===tariff.id)
+              : !menu.tariffs || tariff.id===0 ? old : null);
+            tariff.days=tariff.days.map((d,i)=>{
+              const before=previous?.days?.[i];
+              const presets={};
+              for (const {block_id} of d.items) {
+                for (const [id,config] of Object.entries(d.presets?.[block_id] || {})) {
+                  if (!allowed.has(block_id+':'+id)) continue;
+                  requireSchedule(config && typeof config==='object' && !Array.isArray(config),'Проверьте настройки блюда');
+                  const {variant_group_id,variant_value_index,variant_label,ingredients,option_items,option_item_ids}=config;
+                  (presets[block_id] ||= {})[id]={variant_group_id,variant_value_index,variant_label,ingredients,option_items,option_item_ids};
+                }
+              }
+              const same=before && signature(before)===signature(d) &&
+                require('node:util').isDeepStrictEqual(before.presets || {},JSON.parse(JSON.stringify(presets)));
+              requireSchedule(!menu.active || !tariff.active || d.items.every(item=>allowed.has(item.block_id+':'+item.product_id)),
+                'Тариф «'+tariff.title+'» содержит удалённое блюдо. Проверьте день '+(i+1));
+              return {items:d.items,presets,revision:same ? before.revision : revision+1};
+            });
+          }
+          if (menu.tariffs) {
+            const first=tariffs.find(t=>t.active) || tariffs[0];
+            menu.days=first.days;
+            menu.ration_pricing=first.ration_pricing;
+          }
+        } else delete menu.tariffs;
         if (old?.wins && menu.end) {
           menu.wins=Object.fromEntries(Object.entries(old.wins).filter(([date])=>
             menu.start<=date && date<=menu.end && menu.weekdays.includes((new Date(date).getUTCDay()+6)%7)));
         }
         // Calendar edits are independent of the repeating menu draft.
         delete menu.dayOverrides;
-        if (data.menus[index]?.dayOverrides) menu.dayOverrides = data.menus[index].dayOverrides;
+        if (menu.mode!=='ration' && data.menus[index]?.dayOverrides) menu.dayOverrides = data.menus[index].dayOverrides;
         if (index < 0) data.menus.push(menu);
         else data.menus[index] = menu;
       } else if (!choices) {
@@ -588,7 +658,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
         data.intervals = intervals;
       }
       if (menu || deleteId!=null || choices) {
-        if (!hasDailyMenu(data.menus,data.timezone)) {
+        if (!data.menus.some(m=>m.active && m.mode==='ration') && !hasDailyMenu(data.menus,data.timezone)) {
           const [plans]=await db.query('SELECT settings_json FROM mkt_subscription_plans WHERE tenant_id=? AND store_id=? AND is_active=1',[tenant,store]);
           requireSchedule(!plans.some(p=>{
             const settings=normalizeJsonObject(p.settings_json);
@@ -624,6 +694,10 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
     const payload = normalizePlanPayload(req.body);
     const settings = JSON.parse(payload.settings_json);
     const range=(a,b)=>Number.isSafeInteger(a)&&a>0&&Number.isSafeInteger(b)&&b>=a;
+    if (settings.subscription_mode==='ration') {
+      Object.assign(settings,{menu_id:'active',pricing_mode:'fixed_meal',day_count_mode:'customer_select',min_days:settings.min_days || 1});
+      payload.items_json='[]';
+    }
     if (settings.day_count_mode==='customer_select') {
       requireSchedule(range(settings.min_days,settings.max_days ?? settings.min_days),'Проверьте диапазон дней');
       requireSchedule(settings.pricing_mode!=='fixed_plan' && (!settings.special_price || settings.pricing_mode==='fixed_meal'),'Для выбора дней укажите цену обеда или расчёт по меню');
@@ -642,7 +716,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
         settings.photos.every(url => typeof url === 'string' && /^(?:\/[^/]|https?:\/\/)/i.test(url)), 'Проверьте фотографии плана');
     }
     if (settings.pricing_mode!=null) {
-      requireSchedule(settings.subscription_mode==='lunch' && ['menu','fixed_meal','fixed_plan'].includes(settings.pricing_mode),'Проверьте способ расчёта');
+      requireSchedule(['lunch','ration'].includes(settings.subscription_mode) && ['menu','fixed_meal','fixed_plan'].includes(settings.pricing_mode),'Проверьте способ расчёта');
       settings.special_price=settings.pricing_mode!=='menu';
       if (settings.pricing_mode==='fixed_meal') {
         const cents=Math.round(Number(settings.meal_price)*100);
@@ -662,7 +736,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
     if (settings.subscription_mode === 'lunch') {
       const { menus,timezone } = await readSchedule(tenant, store);
       if (payload.is_active && settings.menu_id==='active') requireSchedule(hasDailyMenu(menus,timezone),'Включите ежедневное бессрочное меню');
-      const selected = menus.filter(menu => settings.menu_id === 'active' ? menu.active : menu.id === settings.menu_id);
+      const selected = menus.filter(menu => menu.mode!=='ration' && (settings.menu_id === 'active' ? menu.active : menu.id === settings.menu_id));
       requireSchedule(selected.length, 'Выберите меню');
       requireSchedule(selected.every(menu => menu.days.every(day => day.items.length)), 'Заполните все дни выбранного меню');
       payload.item_selection_mode = 'exact';

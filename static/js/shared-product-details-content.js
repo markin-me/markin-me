@@ -29,6 +29,8 @@ function buildProductDetailsContent(
     presentation = false,
     showIngredientControls = true,
     expandOptions = false,
+    rationProduct = false,
+    rationSummary = [],
     getPreorderConfiguration = () => null,
   } = {}
 ) {
@@ -39,7 +41,7 @@ function buildProductDetailsContent(
   scroll.className = "shop-pd-scroll";
 
   const isStorefront = presentation || document.body?.matches(".page-shop");
-  const usePackagingAccordion = isStorefront || groupPackaging;
+  const usePackagingAccordion = !rationProduct && (isStorefront || groupPackaging);
   const canShowProductField = (key) => !isStorefront || product?.[key] == null || Number(product[key]) === 1;
   let refreshPackaging = () => {};
 
@@ -866,6 +868,17 @@ function buildProductDetailsContent(
   refreshPreorder();
 
   scroll.appendChild(meta);
+  if (rationSummary.length) {
+    const summary=document.createElement('section');
+    summary.className='shop-pd-info-card shop-pd-composition-card';
+    summary.innerHTML='<div class="shop-pd-info-card-title">Состав</div><div class="shop-pd-info-card-body"></div>';
+    for (const line of rationSummary) {
+      const entry=document.createElement('div');
+      entry.textContent=line;
+      summary.lastChild.append(entry);
+    }
+    scroll.append(summary);
+  }
 
   /* ================= VARIANTS (SHOP) ================= */
   if (Array.isArray(variants) && variants.length) {
@@ -925,7 +938,7 @@ function buildProductDetailsContent(
       const knownAvailable = variantAvailabilityByIndex.has(Number(idx))
         ? variantAvailabilityByIndex.get(Number(idx)) !== false
         : true;
-      const shouldDisable = !knownAvailable && !isSelected;
+      const shouldDisable = !knownAvailable && (useVariantCapsule || !isSelected);
       if (useVariantCapsule) btn.setAttribute('aria-pressed', String(isSelected));
       btn.classList.toggle("is-unavailable", shouldDisable);
       btn.disabled = shouldDisable;
@@ -973,7 +986,7 @@ function buildProductDetailsContent(
       const desiredQty = getDraftQtyForVariantCheck();
 
       values.forEach((_, idx) => {
-        const available = canSelectVariantIndex(idx, { desiredQty }) !== false;
+        const available = canSelectVariantIndex(idx, desiredQty) !== false;
         variantAvailabilityByIndex.set(Number(idx), available);
         applyVariantButtonState(idx);
       });
@@ -4984,7 +4997,9 @@ function buildProductDetailsContent(
           return {
             ...selection.configuration,
             option_items: optionItems, option_item_ids: optionItems.map(option => Number(option.id)),
-            variant_label: selection.rows.find(row => row.rowKind === 'product')?.unitLabel || chosen.variant_label || '',
+            variant_group_id: variant ? Number(variant.id || variant.variant_group_id) : null,
+            variant_value_index: variant ? Number(chosen.variant_value_index ?? variant.default_value_index ?? 0) : null,
+            variant_label: selection.rows.find(row => row.rowKind === 'product')?.unitLabel || '',
             variant_group_title: variant?.title || '', variant_unit: variant?.unit_short_title || variant?.unit_code || '',
             unit_id: variant?.unit_id ?? null, ingredients_display: [],
             hasConfigurable: groups.length > 0
@@ -5549,6 +5564,11 @@ function buildProductDetailsContent(
         }
         await context.mountProductDetails({ container: target, productId: prod.product_id,
           product: context.getProductPassport(prod.product_id).product, mode: 'selection', inlineActions: true, presentation, cartContext,
+          canUseComboVariant: document.body.matches('.page-shop') && !context.isKsoCatalogCache
+            ? (index, label) => canUseComboBlockSelectionAtIndex(blockIndex, productIndex, {
+                preview: { ...preview, variant_value_index: index, variant_label: label },
+              })
+            : null,
           transformPrice: price => context.roundPrice(context.comboDiscountedPrice(price, discountPercent)),
           isCurrent: () => isComboRenderCurrent() && current && target.isConnected,
           initialValue: { ...preview, qty: 1 }, onBack: back,
@@ -5797,47 +5817,7 @@ function buildProductDetailsContent(
         ? [selectedPickerEntry].concat(pickerProducts.filter((entry) => entry.originalIndex !== currentSelected))
         : pickerProducts;
 
-      const categories = (context.state.categories || window.CatalogRepository?.getAllCategories?.() || [])
-        .filter(category => category.code !== 'all' && Number(category.active ?? category.is_active ?? 1) === 1)
-        .slice().sort((a, b) => Number(a.sort_order ?? a.sortOrder ?? 0) - Number(b.sort_order ?? b.sortOrder ?? 0) || Number(a.id) - Number(b.id));
-      const categoryMap = new Map(categories.map((category, rank) => [Number(category.id), { category, rank }]));
-      for (const entry of orderedPickerProducts) {
-        const id = Number(entry.prod.product_id);
-        const product = context.state.productCache?.get(id) || context.getProductPassport?.(id)?.product;
-        const ids = [...new Set([...(product?.category_ids || product?.categoryIds || []),
-          product?.category_id ?? product?.categoryId].map(Number).filter(id => id > 0))];
-        const paths = ids.map(id => {
-          const path = [], visited = new Set();
-          let current = categoryMap.get(id);
-          while (current && !visited.has(Number(current.category.id))) {
-            visited.add(Number(current.category.id));
-            path.unshift(current);
-            current = categoryMap.get(Number(current.category.parent_id ?? current.category.parentId));
-          }
-          return path;
-        }).filter(path => path.length);
-        entry.categoryPath = paths.sort((a, b) => b.length - a.length || a[a.length - 1].rank - b[b.length - 1].rank)[0] || [];
-      }
-      orderedPickerProducts.sort((a, b) => {
-        const left = a.categoryPath, right = b.categoryPath;
-        if (!left.length || !right.length) return right.length - left.length;
-        for (let index = 0; index < Math.min(left.length, right.length); index += 1) {
-          if (left[index].rank !== right[index].rank) return left[index].rank - right[index].rank;
-        }
-        return left.length - right.length;
-      });
-      let lastCategoryId = null;
-      const appendPickerCard = (card, path) => {
-        const categoryId = Number(path[path.length - 1]?.category.id || 0);
-        if (lastCategoryId !== categoryId) {
-          const heading = document.createElement('div');
-          heading.className = 'shop-combo-picker-category';
-          heading.textContent = path.map(entry => entry.category.name || entry.category.title).join(' \u203a ') || '\u0411\u0435\u0437 \u043a\u0430\u0442\u0435\u0433\u043e\u0440\u0438\u0438';
-          listWrap.appendChild(heading);
-          lastCategoryId = categoryId;
-        }
-        listWrap.appendChild(card);
-      };
+      const appendPickerCard = context.getSharedShopProductRuntime().prepareComboPickerCategories(orderedPickerProducts, listWrap, context);
 
       const animateOpenPickerCardCollapse = () => {
         const expandEl = container.querySelector(".shop-combo-picker-expand");

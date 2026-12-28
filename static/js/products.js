@@ -276,6 +276,7 @@
   const categoriesNav = $("#categoriesNav");
   const addCategoryBtn = $("#addCategoryBtn");
   const productsAccordion = $("#productsAccordion");
+  const productsCenter = document.querySelector(".page-col-center > .center-stack:not(#clientsCenterStack)");
 
   // center
   const toolbarText = $("#productsToolbarText");
@@ -2908,8 +2909,8 @@
   // ---------------- Views ----------------
 
   function showView(name) {
-    $$(".content-view").forEach((v) => v.classList.add("hidden"));
-    const target = document.querySelector(`.content-view[data-view-content="${name}"]`);
+    $$(".content-view", productsCenter).forEach((v) => v.classList.add("hidden"));
+    const target = productsCenter.querySelector(`.content-view[data-view-content="${name}"]`);
     if (target) target.classList.remove("hidden");
   }
 
@@ -3069,7 +3070,7 @@
   }
 
   function syncActiveMenuItems() {
-    if (!productsAccordion) return;
+    if (!productsAccordion || document.body.classList.contains("subscriptions-center")) return;
     
     // Убираем класс is-active у всех пунктов меню
     $$(".stage-item", productsAccordion).forEach((item) => {
@@ -14806,22 +14807,27 @@ function updateOptionGroupSelectionUi() {
   let comboSetBlockPickerSavedFooterState = null;
   let comboSetBlockPickerSavedHandlers = null;
 
-  async function openComboSetBlockPicker() {
-    state.comboSetPanel.blockPickerOpen = true;
-    state.comboSetPanel.blockPickerSelection = new Set();
-    state.comboSetPanel.blockPickerSelectedId = null;
-    let res;
-    try {
-      res = await apiGetComboBlocks();
-    } catch (e) {
-      res = { ok: false, data: [] };
+  const mealEditor=document.getElementById("mealForm");
+  if (mealEditor) mealEditor.openComboBlockPicker=(host,entries,selected,change)=>openComboSetBlockPicker({host,entries,selected,change});
+
+  async function openComboSetBlockPicker(embedded) {
+    const picker=embedded ? {blockPickerBlocks:embedded.entries} : state.comboSetPanel;
+    if (!embedded) {
+      picker.blockPickerOpen = true;
+      picker.blockPickerSelection = new Set();
+      picker.blockPickerSelectedId = null;
+      let res;
+      try {
+        res = await apiGetComboBlocks();
+      } catch (e) {
+        res = { ok: false, data: [] };
+      }
+      picker.blockPickerBlocks = res?.ok ? (res.data || []) : [];
     }
-    const blocks = res?.ok ? (res.data || []) : [];
-    state.comboSetPanel.blockPickerBlocks = blocks;
 
     const pickerOverlay = document.createElement("div");
     pickerOverlay.className = "picker-overlay";
-    comboSetBlockPickerOverlay = pickerOverlay;
+    if (!embedded) comboSetBlockPickerOverlay = pickerOverlay;
 
     const pickerContent = document.createElement("div");
     pickerContent.className = "picker-overlay-content";
@@ -14845,10 +14851,10 @@ function updateOptionGroupSelectionUi() {
 
     function renderList() {
       const query = String(searchInput?.value || "").trim().toLowerCase();
-      const blocksFiltered = (state.comboSetPanel?.blockPickerBlocks ?? []).filter(
+      const blocksFiltered = (picker.blockPickerBlocks ?? []).filter(
         (b) => !query || String(b.title || "").toLowerCase().includes(query)
       );
-      const selectedId = state.comboSetPanel?.blockPickerSelectedId ?? null;
+      const selectedId = picker.blockPickerSelectedId ?? null;
       if (!listContent) return;
       if (!blocksFiltered.length) {
         listContent.innerHTML = `<div class="empty-hint">Нет блоков</div>`;
@@ -14856,12 +14862,12 @@ function updateOptionGroupSelectionUi() {
       }
       listContent.innerHTML = blocksFiltered.map((b) => {
         const id = Number(b.id);
-        const selected = Number.isFinite(id) && id === selectedId;
+        const selected = embedded ? embedded.selected.has(id) : Number.isFinite(id) && id === selectedId;
         const title = (b.title || "").trim() || `Блок #${id}`;
         return `
           <div class="option-picker-row ${selected ? "is-selected" : ""}" data-block-id="${id}">
-            <div class="option-picker-title">${escapeHtml(title)}</div>
-            <input class="option-picker-checkbox" type="radio" name="combo-set-block-picker" ${selected ? "checked" : ""} />
+            <div class="option-picker-title">${escapeHtml(title)}${embedded?`<span class="meal-thumbs">${b.photos.map(src=>`<img loading="lazy" alt="" src="${escapeHtml(src)}">`).join('')}${b.products_count>b.photos.length?'+'+(b.products_count-b.photos.length):''}</span>`:''}</div>
+            <input class="option-picker-checkbox" type="${embedded?'checkbox':'radio'}" name="combo-set-block-picker" ${selected ? "checked" : ""} />
           </div>
         `;
       }).join("");
@@ -14869,6 +14875,13 @@ function updateOptionGroupSelectionUi() {
         row.addEventListener("click", () => {
           const id = Number(row.dataset.blockId);
           if (!Number.isFinite(id)) return;
+          if (embedded) {
+            if (embedded.selected.has(id)) embedded.selected.delete(id);
+            else embedded.selected.add(id);
+            row.classList.toggle('is-selected',embedded.selected.has(id));
+            row.querySelector('input').checked=embedded.selected.has(id);
+            return embedded.change();
+          }
           state.comboSetPanel.blockPickerSelectedId = id;
           renderList();
         });
@@ -14877,6 +14890,12 @@ function updateOptionGroupSelectionUi() {
 
     if (searchInput) searchInput.addEventListener("input", renderList);
     renderList();
+    if (embedded) {
+      searchInput.addEventListener("keydown",event=>{if (event.key==="Enter") event.preventDefault();});
+      embedded.host.replaceChildren(searchInput.parentElement,listContent);
+      searchInput.focus();
+      return;
+    }
 
     const productInfoPanel = $("#productInfoPanel");
     if (productInfoPanel) {
@@ -15367,18 +15386,41 @@ function updateOptionGroupSelectionUi() {
     return `${type}:${id}`;
   }
 
+  function showSubscriptionWorkspace(opening) {
+    if (opening === document.body.classList.contains("subscriptions-open")) return;
+    const current = tabsState.tabs.find(tab => tab.key === tabsState.activeKey);
+    if (opening && current) {
+      saveCurrentTabEditingStateBeforeSwitch(current);
+      saveTabFooterState(current);
+    }
+    document.body.classList.toggle("subscriptions-open", opening);
+    const panel = opening ? $(".page-col-right .client-info-panel") : $("#productInfoPanel");
+    panel.prepend(productTabsHeader);
+  }
+
+  let renderedTabMarkup = "";
+  productTabs?.addEventListener("subscription-tabs-changed", event => {
+    if (event.detail?.activate) showSubscriptionWorkspace(true);
+    renderTabs();
+  });
+
   function renderTabs() {
     if (!productTabsHeader || !productTabs) return;
-    const hasTabs = tabsState.tabs.length > 0;
+    const subscriptions = window.__clientsDashboardApi?.subscriptionTabs;
+    const inSubscriptions = document.body.classList.contains("subscriptions-open");
+    const activeKey = inSubscriptions ? subscriptions?.activeKey : tabsState.activeKey;
+    const allTabs = [...tabsState.tabs, ...(subscriptions?.tabs || [])].sort((a,b) => a.openedAt - b.openedAt);
+    const hasTabs = allTabs.length > 0;
     productTabsHeader.classList.toggle("hidden", !hasTabs);
     if (!hasTabs) {
+      renderedTabMarkup = "";
       productTabs.innerHTML = "";
       syncProductTabSaving();
       return;
     }
 
-    productTabs.innerHTML = tabsState.tabs.map((tab) => {
-      const isActive = tab.key === tabsState.activeKey;
+    const markup = allTabs.map((tab) => {
+      const isActive = tab.key === activeKey;
       return `
         <div class="product-tab ${isActive ? "is-active" : ""}" data-tab-key="${tab.key}">
           <span class="product-tab-title">${escapeHtml(tab.title || "Без названия")}</span>
@@ -15386,6 +15428,17 @@ function updateOptionGroupSelectionUi() {
         </div>
       `;
     }).join("");
+    if (renderedTabMarkup !== markup) {
+      renderedTabMarkup = markup;
+      productTabs.innerHTML = markup;
+      const active = productTabs.querySelector(".is-active");
+      if (active) {
+        const rect = active.getBoundingClientRect();
+        const strip = productTabs.getBoundingClientRect();
+        if (rect.left < strip.left) productTabs.scrollLeft += rect.left - strip.left;
+        else if (rect.right > strip.right) productTabs.scrollLeft += rect.right - strip.right;
+      }
+    }
     syncProductTabSaving();
   }
 
@@ -15446,6 +15499,7 @@ function updateOptionGroupSelectionUi() {
         onActivate,
         footerState: { mode: "hidden" } // Инициализируем состояние футера
       };
+      tab.openedAt = performance.now();
       tabsState.tabs.push(tab);
     } else {
       tab.title = title;
@@ -15455,6 +15509,7 @@ function updateOptionGroupSelectionUi() {
         tab.footerState = { mode: "hidden" };
       }
     }
+    showSubscriptionWorkspace(false);
     setActiveTabKey(key, { activate });
     return tab;
   }
@@ -15674,7 +15729,7 @@ function updateOptionGroupSelectionUi() {
       return;
     }
     const newKey = buildTabKey(type, id);
-    tabsState.tabs[idx] = { key: newKey, type, id, title, onActivate, savingEditor: tabsState.tabs[idx].savingEditor };
+    tabsState.tabs[idx] = { key: newKey, type, id, title, onActivate, openedAt: tabsState.tabs[idx].openedAt, savingEditor: tabsState.tabs[idx].savingEditor };
     if (tabsState.activeKey === oldKey) {
       tabsState.activeKey = newKey;
     }
@@ -26424,29 +26479,6 @@ function updateOptionGroupSelectionUi() {
         if (event.key === "Escape") closeProductsCatalogMenu();
       });
     }
-    if (productTabs) {
-      productTabs.addEventListener("click", (e) => {
-        const closeBtn = e.target.closest("[data-tab-close]");
-        if (closeBtn) {
-          e.stopPropagation();
-          const key = closeBtn.dataset.tabClose;
-          if (key) closeTab(key);
-          return;
-        }
-        const tabEl = e.target.closest("[data-tab-key]");
-        if (tabEl) {
-          const key = tabEl.dataset.tabKey;
-          if (key) setActiveTabKey(key);
-        }
-      });
-      productTabs.addEventListener("wheel", (e) => {
-        if (e.deltaY !== 0) {
-          e.preventDefault();
-          productTabs.scrollLeft += e.deltaY;
-        }
-      }, { passive: false });
-    }
-
     if (categoriesNav) {
       categoriesNav.addEventListener("click", async (e) => {
         const btn = e.target.closest("[data-category-id]");
@@ -29572,8 +29604,62 @@ function updateOptionGroupSelectionUi() {
         photo.parentElement.textContent = "Нет фото";
       }
     }, true);
-    connectProductsStockSocket();
+    if (productTabs) {
+      productTabs.addEventListener("click", (e) => {
+        const key = e.target.closest("[data-tab-key]")?.dataset.tabKey;
+        if (!key) return;
+        const subscriptions = window.__clientsDashboardApi?.subscriptionTabs;
+        const subscription = subscriptions?.tabs.some(tab => tab.key === key);
+        if (e.target.closest("[data-tab-close]")) {
+          e.stopPropagation();
+          return subscription ? subscriptions.close(key) : closeTab(key);
+        }
+        const returning = document.body.classList.contains("subscriptions-open") && !subscription;
+        showSubscriptionWorkspace(!!subscription);
+        if (subscription) subscriptions.activate(key);
+        else if (returning && tabsState.activeKey === key) renderTabs();
+        else setActiveTabKey(key);
+      });
+      productTabs.addEventListener("wheel", (e) => {
+        if (e.deltaY !== 0) {
+          e.preventDefault();
+          productTabs.scrollLeft += e.deltaY;
+        }
+      }, { passive: false });
+    }
+
     bindAccordionContainer(productsAccordion);
+    productsAccordion?.addEventListener("click", (event) => {
+      const item = event.target.closest(".stage-item:not([data-acc-trigger])");
+      if (!item) return;
+      const opening = !!item.closest("#productsSubscriptions");
+      if (document.body.classList.contains("subscriptions-center") !== opening) {
+        document.body.classList.toggle("subscriptions-center", opening);
+        productsAccordion.querySelectorAll(".stage-item.is-active").forEach(button => button.classList.remove("is-active"));
+      }
+      const returning = document.body.classList.contains("subscriptions-open") && !opening;
+      showSubscriptionWorkspace(opening);
+      if (!opening && tabsState.activeKey) {
+        const current = tabsState.tabs.find(tab => tab.key === tabsState.activeKey);
+        if (!returning && current) {
+          saveCurrentTabEditingStateBeforeSwitch(current);
+          saveTabFooterState(current);
+        }
+        tabsState.activeKey = null;
+      }
+      if (!opening) renderTabs();
+    }, true);
+    const access = window.AdminAccessContext || await window.AdminAccessContextPromise;
+    const permissions = new Set(access?.permissions?.map(entry => typeof entry === 'string' ? entry : entry.key));
+    if (access && !permissions.has('*') && !permissions.has('products.access')) {
+      const firstSubscription = productsAccordion.querySelector('#productsSubscriptions .acc-panel button:not(.hidden)');
+      if (firstSubscription) {
+        productsAccordion.querySelector('#productsSubscriptions [data-acc-trigger]').click();
+        firstSubscription.click();
+      }
+      return;
+    }
+    connectProductsStockSocket();
     bindAccordionContainer(optionGroupInfo);
     bindAccordionContainer(variantGroupInfo);
     bindAccordionContainer(autoAddGroupInfo);

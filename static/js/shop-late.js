@@ -2589,7 +2589,7 @@ async function mountProductDetails(options = {}) {
           standaloneDetailsPage.style.setProperty('--product-header-progress', String(presentationContent.headerProgress?.() ?? Math.min(1, presentationContent.scrollTop / 80)));
         };
         presentationContent.addEventListener('scroll', syncPresentationHeader, { passive: true });
-        const cleanupCollection = (presentationContent.classList.contains('subscription-plan-detail') || presentationContent.classList.contains('marketing-banner-collection') || presentationContent.classList.contains('marketing-banner-photo')
+        const cleanupCollection = (presentationContent.matches('.subscription-plan-detail,.ration-replacement') || presentationContent.classList.contains('marketing-banner-collection') || presentationContent.classList.contains('marketing-banner-photo')
           || (mobileBanner && presentationContent.classList.contains('marketing-banner-content--stories')))
           ? window.SharedProductDetails.bindCollectionNavigation({collection:presentationContent,container:standaloneDetailsContent,
             shell:standaloneDetailsPage,title:presentationTitle,enterStep:mobileBanner?enterBannerStep:null,loadCombo:resolveComboDetails,renderCombo:renderComboDetailsInto,isCurrent:()=>loadSeq===standaloneComboLoadSeq && standaloneDetailsContent.isConnected}) : null;
@@ -2677,7 +2677,7 @@ async function mountProductDetails(options = {}) {
           modal.style.setProperty('--product-header-progress', String(presentationContent.headerProgress?.() ?? Math.min(1, presentationContent.scrollTop / 80)));
         };
         presentationContent.addEventListener('scroll', syncPresentationHeader, { passive: true });
-        const cleanupCollection = (presentationContent.classList.contains('subscription-plan-detail') || presentationContent.classList.contains('marketing-banner-collection') || presentationContent.classList.contains('marketing-banner-photo'))
+        const cleanupCollection = (presentationContent.matches('.subscription-plan-detail,.ration-replacement') || presentationContent.classList.contains('marketing-banner-collection') || presentationContent.classList.contains('marketing-banner-photo'))
           ? window.SharedProductDetails.bindCollectionNavigation({collection:presentationContent,container:content,
             shell:modal,title:presentationTitle,loadCombo:resolveComboDetails,renderCombo:renderComboDetailsInto,isCurrent:()=>loadSeq===standaloneComboLoadSeq && content.isConnected}) : null;
         content.__shopProductPresentationCleanup = () => {
@@ -23730,10 +23730,11 @@ function renderSheetAddressList() {
           resolveProductIngredients(productId),
         ]);
         if (product) {
-          const variantGroup = Array.isArray(variants) && variants.length ? variants[0] : null;
+          const variantGroup = Array.isArray(variants) ? variants.find(group =>
+            Number(group.id || group.variant_group_id) === Number(selection.variant_group_id)) || variants[0] : null;
           const values = Array.isArray(variantGroup?.values) ? variantGroup.values : [];
 
-          let variantValueIndex = Number(selection.variant_value_index);
+          let variantValueIndex = selection.variant_value_index == null ? NaN : Number(selection.variant_value_index);
           if (!Number.isFinite(variantValueIndex) && values.length) {
             const wantedLabel = str(selection.variant_label || "").trim();
             if (wantedLabel) {
@@ -23833,28 +23834,12 @@ function renderSheetAddressList() {
             product_id: productId,
             product_name: str(selection.product_name || product.name || ""),
             product_photo: str(selection.product_photo || safePhotos(product)[0] || ""),
-            variant_label: str(selection.variant_label || variantLabel || ""),
-            variant_group_id:
-              selection?.variant_group_id != null && Number.isFinite(Number(selection.variant_group_id))
-                ? Number(selection.variant_group_id)
-                : (
-                  variantGroup && (variantGroup.id || variantGroup.variant_group_id) != null
-                    ? Number(variantGroup.id || variantGroup.variant_group_id)
-                    : null
-                ),
-            variant_value_index: variantValueIndex,
-            variant_group_title: str(
-              selection.variant_group_title ||
-              (variantGroup ? (variantGroup.title || variantGroup.title_label || "") : "")
-            ),
-            variant_unit: str(
-              selection.variant_unit ||
-              (variantGroup ? (variantGroup.unit_short_title || variantGroup.unit_title || variantGroup.unit_code || "") : "")
-            ),
-            unit_id:
-              selection.unit_id != null && Number.isFinite(Number(selection.unit_id))
-                ? Number(selection.unit_id)
-                : (variantGroup?.unit_id != null ? Number(variantGroup.unit_id) : null),
+            variant_label: variantGroup ? formatRootVariantValueLabel(variantGroup, variantValueIndex) : "",
+            variant_group_id: variantGroup ? Number(variantGroup.id || variantGroup.variant_group_id) : null,
+            variant_value_index: variantGroup ? variantValueIndex : null,
+            variant_group_title: str(variantGroup?.title || variantGroup?.title_label || ""),
+            variant_unit: str(variantGroup?.unit_short_title || variantGroup?.unit_title || variantGroup?.unit_code || ""),
+            unit_id: variantGroup?.unit_id ?? null,
             ingredients_display: normalizedIngredientsDisplay.length ? normalizedIngredientsDisplay : ingredientSource,
             unit_price_before_discount: roundPrice(unitBeforeDiscount),
           };
