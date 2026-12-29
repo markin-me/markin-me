@@ -587,6 +587,15 @@ module.exports = function makePublicShopRouter({ db, helpers, ordersEvents, pres
       effects.flatMap(effect=>[order.tenant_id,order.store_id,order.id,effect]));
   }
 
+  function notifyEmployeesOfNewOrder(tenantId, storeId, payload) {
+    sendNewOrderNotification(tenantId, storeId, payload, { db }).catch((error) =>
+      console.error('Telegram new order notify:', payload.id, error.code || error.name)
+    );
+    sendNewOrderMaxNotification(tenantId, storeId, payload, { db }).catch((error) =>
+      console.error('MAX new order notify:', payload.id, error.code || error.name)
+    );
+  }
+
   async function deliverPaymentReleaseEffects(order,payload){
     const actions={print:async()=>{
         const sent=await sendOrderToPrintBot({db,order:payload,tenantId:order.tenant_id,storeId:order.store_id,strictErrors:true});
@@ -14685,6 +14694,18 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         try {await synchronizeOnlinePayment(await onlinePayments.load(tenantId,first.public_id),result.payment);}
         catch(error){console.error('Subscription payment synchronization',first.id,error);}
       }
+      if (!online) {
+        setImmediate(async () => {
+          try {
+            const payload = await fetchOrderPayload(tenantId, storeId, first.id);
+            if (payload && isOrderEligibleForFulfillment(payload)) {
+              notifyEmployeesOfNewOrder(tenantId, storeId, payload);
+            }
+          } catch (error) {
+            console.error('Subscription order notification payload:', first.id, error.code || error.name);
+          }
+        });
+      }
       return res.json({ok:true,...result,data:{...result.data,id:first.id,public_id:first.public_id,subscription_id:sub.id,total_price:total}});
     } catch(error) {
       if(error.subscriptionInput) return res.status(409).json({ok:false,error:error.message});
@@ -28639,12 +28660,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
                 console.error('Order creation push failed:', err && err.message ? err.message : err);
               });
             }
-            sendNewOrderNotification(tenantId, orderStoreId, payload, { db }).catch((err) =>
-              console.error('Telegram new order notify:', err.code || err.name)
-            );
-            sendNewOrderMaxNotification(tenantId, orderStoreId, payload, { db }).catch((err) =>
-              console.error('MAX new order notify:', err)
-            );
+            notifyEmployeesOfNewOrder(tenantId, orderStoreId, payload);
           }
 
         } catch (postErr) {
