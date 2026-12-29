@@ -16769,7 +16769,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
     }
   });
 
-  async function buildPublicProductPassportDetails(tenantId, storeId, sortedIds, includeOptionPackaging = false, packagingOnly = false, structural = false) {
+  async function buildPublicProductPassportDetails(tenantId, storeId, sortedIds, includeOptionPackaging = false, packagingOnly = false, structural = false, includeHiddenOptionProducts = false) {
     const empty = { assignments: {}, ingredients: {}, variants: {}, optionGroupsByProduct: {}, defaultConfigs: {} };
     const ids = Array.isArray(sortedIds)
       ? sortedIds.map(Number).filter((id) => Number.isFinite(id) && id > 0)
@@ -17033,7 +17033,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
            AND i.target_type='product'
            AND i.is_active=1
            AND p.is_active=1
-           AND (p.site_visibility=1 OR og.is_packaging=1)
+           ${includeHiddenOptionProducts ? '' : 'AND (p.site_visibility=1 OR og.is_packaging=1)'}
            ${structural ? '' : 'AND (ps.qty IS NULL OR ps.qty > 0)'}
          ORDER BY i.group_id ASC, i.sort_order ASC, i.id ASC`,
         [storeId, tenantId, ...optionGroupIds]
@@ -18132,7 +18132,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       }
       const rowIds = rows.map((row) => Number(row.id || 0)).filter((id) => id > 0).sort((a, b) => a - b);
       // Stock changes refresh availability independently of the saved option structure.
-      const detailsTask = buildPublicProductPassportDetails(tenantId, storeId, rowIds, !includeInactiveHidden, false, true);
+      const detailsTask = buildPublicProductPassportDetails(tenantId, storeId, rowIds, !includeInactiveHidden, false, true, includeInactiveHidden);
       const [details, support] = await Promise.all([
         detailsTask,
         detailsTask.then(details => buildPublicFullProductPassportSupport(tenantId, storeId, rowIds, {
