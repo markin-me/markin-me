@@ -14171,7 +14171,13 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         WHERE m.tenant_id=? AND m.store_id=? AND COALESCE(cfg.storefront_enabled,1)=1`,[tenant,store]);
       const today=require('../helpers/orderFulfillment').storeDay(await getStoreTimezone(tenant,store),helpers);
       const tariffId=Number((write ? req.body.tariff_id : req.query.tariff_id) ?? 0);
-      const menu=rationTariff(scheduledSubscriptionMenu(safeJsonArray(row?.menus_json),today),tariffId);
+      let menu;
+      if (!write && req.query.plan_id!=null) {
+        const [[plan]]=await db.query('SELECT id,settings_json,storefront_revision FROM mkt_subscription_plans WHERE tenant_id=? AND store_id=? AND id=? AND is_active=1',[tenant,store,Number(req.query.plan_id)]);
+        const settings=typeof plan?.settings_json==='string'?JSON.parse(plan.settings_json):plan?.settings_json;
+        if (row && settings?.subscription_mode==='ration' && settings.ration_days && !tariffId)
+          menu=planRation(null,settings,plan);
+      } else menu=rationTariff(scheduledSubscriptionMenu(safeJsonArray(row?.menus_json),today),tariffId);
       if (!menu) return res.status(409).json({ok:false,error:'MENU_CHANGED'});
       const scope=[tenant,store,customer?.id,menu.id,tariffId];
       if (write) {
@@ -14194,7 +14200,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           [...scope,weekday,block_id,revision,product_id,configuration,tenant,block_id,product_id,revision,product_id,configuration]);
         if (!result.affectedRows) return res.status(409).json({ok:false,error:'PRODUCT_CHANGED'});
       }
-      const [saved]=customer ? await db.query(`SELECT menu_id,tariff_id,weekday,block_id,product_id,day_revision,configuration_json FROM mkt_subscription_ration_choices
+      const [saved]=customer && !menu.own ? await db.query(`SELECT menu_id,tariff_id,weekday,block_id,product_id,day_revision,configuration_json FROM mkt_subscription_ration_choices
         WHERE tenant_id=? AND store_id=? AND customer_id=? AND menu_id=? AND tariff_id=? ORDER BY block_id`,scope) : [[]];
       const choices=require('../../services/stock-websocket').rationChoiceVersions(saved)[menu.id+':'+tariffId] || [];
       if (write) {
@@ -14372,6 +14378,36 @@ window.location.replace(${JSON.stringify(redirectUrl)});
 
   const isRationMenuId=id=>typeof id==='string' && /^ration-\d+(?:-\d+)?$/.test(id);
   const rationPlanId=(menu,id)=>'ration-'+menu.id+(id?'-'+id:'');
+  function planRation(menu,settings,plan) {
+    if (settings.ration_days) {
+      const revision=Number(plan.storefront_revision);
+      return {id:-Number(plan.id),own:true,mode:'ration',revision,weekdays:[0,1,2,3,4,5,6],
+        days:settings.ration_days.map(day=>({...day,revision})),ration_pricing:{method:'price',value:settings.meal_price}};
+    }
+    if (settings.menu_id!=='active' && settings.menu_id!==menu?.id) return null;
+    const weekly=rationTariff(menu,settings.tariff_id ?? 0);
+    if (!weekly) return null;
+    if (settings.use_tariff_price || isRationMenuId(plan.id)) return weekly;
+    return {...weekly,planPrice:{method:'price',value:settings.meal_price}};
+  }
+
+  async function subscriptionCategoryProducts(tenantId,storeId,ids) {
+    const catalog=await productPassportSnapshots.readPublishedCatalog({db,tenantId,storeId});
+    const selected=new Set(ids);
+    const refs=[];
+    for (const root of catalog.payload.categories) {
+      for (const category of [root,...(root.children || [])]) {
+        if (selected.has(Number(root.id)) || selected.has(Number(category.id))) {
+          const ref=catalog.refs.category[category.id];
+          if (ref) refs.push(ref);
+        }
+      }
+    }
+    if (!refs.length) return new Set();
+    const records=await productPassportSnapshots.readCatalogRecords({db,tenantId,storeId,snapshotIds:refs});
+    return new Set([...records.values()].flatMap(row=>row.payload.product_ids.map(Number)).filter(id=>catalog.refs.product[id]));
+  }
+
   function rationTariff(menu,id) {
     if (menu?.mode!=='ration') return null;
     if (!menu.tariffs) return id===0 ? menu : null;
@@ -14383,7 +14419,8 @@ window.location.replace(${JSON.stringify(redirectUrl)});
   async function pricedRationMenu(tenant,store,id,connection=db,lock=false) {
     const [[row]]=await connection.query(`SELECT m.revision,m.intervals_json,m.menus_json,
       EXISTS (SELECT 1 FROM mkt_subscription_plans p WHERE p.tenant_id=m.tenant_id AND p.store_id=m.store_id
-        AND p.is_active=1 AND JSON_UNQUOTE(JSON_EXTRACT(p.settings_json,'$.subscription_mode'))='ration') has_plan
+        AND p.is_active=1 AND JSON_UNQUOTE(JSON_EXTRACT(p.settings_json,'$.subscription_mode'))='ration'
+        AND JSON_EXTRACT(p.settings_json,'$.ration_days') IS NULL) has_plan
       FROM mkt_subscription_menus m JOIN ten_stores s ON s.id=m.store_id AND s.tenant_id=m.tenant_id AND s.is_active=1
       LEFT JOIN mkt_subscription_storefront_settings cfg ON cfg.tenant_id=m.tenant_id AND cfg.store_id=m.store_id
       WHERE m.tenant_id=? AND m.store_id=? AND COALESCE(cfg.storefront_enabled,1)=1
@@ -14435,8 +14472,9 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const intervals=safeJsonArray(plan.intervals_json),menus=safeJsonArray(plan.menus_json);
       const ready=safeJsonArray(plan.items_json);
       const activeWeekly=menus.find(m=>m.active && m.mode==='ration');
-      const weekly=rationTariff(activeWeekly,settings.tariff_id ?? 0);
-      if (ration) check(weekly && (!activeWeekly.tariffs || fromMenu),'Тариф изменился');
+      const weekly=ration ? planRation(activeWeekly,settings,fromMenu ? {id:input.plan_id} : plan) : activeWeekly;
+      if (ration) check(weekly,'Тариф изменился');
+      const allowedProducts=custom && settings.category_ids ? await subscriptionCategoryProducts(tenantId,storeId,settings.category_ids) : null;
       if (lunch) check(ration===!!weekly,'Тип меню изменился');
       const blocks=ration ? await rationBlocks(tenantId,storeId,weekly,priceForPlan) : null;
       const deliveries=[];
@@ -14470,8 +14508,8 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         check(pickup ? Number(day.pickup_store_id)===Number(storeId) : address,'Проверьте адрес или точку самовывоза');
         let source=day.items;
         if (lunch) {
-          const menu=scheduledSubscriptionMenu(menus,day.date);
-          check(menu && (settings.menu_id==='active'||menu.id===settings.menu_id),'Меню изменилось');
+          const menu=weekly?.own ? weekly : scheduledSubscriptionMenu(menus,day.date);
+          check(menu && (weekly?.own || settings.menu_id==='active'||menu.id===settings.menu_id),'Меню изменилось');
           const scheduledDay=subscriptionDay(ration ? weekly : menu,day.date);
           source=scheduledDay?.items;
           if (ration) {
@@ -14495,6 +14533,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         for (const item of source) {
           const product_id=Number(item.product_id||item.id),qty=Number(item.qty??1);
           check(Number.isSafeInteger(product_id)&&product_id>0&&Number.isSafeInteger(qty)&&qty>0,'Проверьте состав заказа');
+          if (allowedProducts) check(allowedProducts.has(product_id),'Блюдо не входит в доступные категории подписки');
           const config=await normalizeProductConfiguration(db,tenantId,product_id,{
             variant_group_id:item.variant_group_id,variant_value_index:item.variant_value_index,
             option_items:item.option_items||item.options||[],option_item_ids:item.option_item_ids||[],ingredients:item.ingredients||[]
@@ -14521,7 +14560,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         gross+=day.gross;
       }
       gross=money(gross);
-      const rule=ration && weekly.ration_pricing;
+      const rule=ration && (weekly.planPrice || weekly.ration_pricing);
       if (rule) for (const day of deliveries)
         day.subtotal=priceForPlan(rule.method==='price'?rule.value:day.gross*(1-rule.value/100));
       const discount=Number(settings.discount_reward_value||0);
@@ -14839,17 +14878,18 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         if (known?.has(plan.id+':'+plan.storefront_revision)) return [];
         const settings = typeof plan.settings_json === 'string' ? JSON.parse(plan.settings_json) : plan.settings_json;
         const mode = settings?.subscription_mode;
-        if (mode==='ration' && current?.tariffs && !menuPlan) return [];
-        if (!['lunch','ration','ready','custom'].includes(mode) || (mode==='ration' && current?.mode!=='ration') || (mode==='lunch' && current?.mode==='ration')) return [];
+        const weekly=mode==='ration' && planRation(current,settings,plan);
+        if (!['lunch','ration','ready','custom'].includes(mode) || (mode==='ration' && !weekly) || (mode==='lunch' && current?.mode==='ration')) return [];
         return [{ id:plan.id, title:plan.title, description:plan.description, mode,
           photo:settings.photos?.[0] || plan.icon_url, menuId:settings.menu_id,
-          ...(mode==='ration'?{menuRevision:current.revision,tariffId:settings.tariff_id ?? 0,rationPricing:settings.ration_pricing || current.ration_pricing,menuEnd:current.end}:{}),
+          ...(weekly?{ownRation:!!weekly.own,menuRevision:weekly.revision,tariffId:settings.tariff_id ?? 0,rationPricing:weekly.planPrice || weekly.ration_pricing,menuEnd:weekly.end}:{}),
+          ...(mode==='custom' && settings.category_ids ? {categoryIds:settings.category_ids}:{}),
           flexible:settings.day_count_mode==='customer_select' && mode!=='ready',
           minDays:settings.min_days || 1,maxDays:settings.max_days || null,
           minItems:settings.limit_items===false ? 1 : settings.min_items || (plan.item_selection_mode==='exact'?Number(plan.items_per_order):1),
           items:settings.limit_items===false ? null : settings.max_items || Number(plan.items_per_order),
           exact:plan.item_selection_mode==='exact',
-          pricingMode:settings.pricing_mode,
+          pricingMode:weekly ? (weekly.planPrice || weekly.ration_pricing)?.method==='percent'?'menu':'fixed_meal' : settings.pricing_mode,
           special:!!settings.special_price, price:priceForPlan(['lunch','ration'].includes(mode) && settings.pricing_mode==='fixed_meal'
             ? priceForPlan(settings.meal_price)*Number(plan.delivery_count) : plan.price_total), original:priceForPlan(settings.old_price_total || 0),
           discountType:settings.discount_reward_type, discount:Number(settings.discount_reward_value || 0),
@@ -14930,6 +14970,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           const from=Math.max(start,first);
           return res.set('Cache-Control','no-store').json({ok:true,data:{versions,choices:dateChoices((from-start)/86400000,(next-from)/86400000)}});
         }
+        if (plan.categoryIds) plan.allowedProducts=[...await subscriptionCategoryProducts(helpers.getTenantId(req),helpers.getStoreId(req),plan.categoryIds)];
         const deliveries = [];
         let offer = {total:plan.price,original:plan.original};
         if (plan.mode==='lunch') {

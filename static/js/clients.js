@@ -3373,7 +3373,7 @@
       event.preventDefault();
       track.scrollLeft += event.deltaY;
   }
-  for (const track of [elBannersPlacementTrack, $('#mealCalendar'), right$('#mealDays')].filter(Boolean)) {
+  for (const track of [elBannersPlacementTrack, $('#mealCalendar'), right$('#mealDays'), right$('#planRationDays')].filter(Boolean)) {
     track.addEventListener('wheel', scrollPlacementTrack, { passive: false });
   }
   if (bannerPhotoRail) {
@@ -15903,13 +15903,13 @@
     elDiscountPickerApplyBtn.disabled=!state.discountPickerSelection.size;
   }
 
-  function changeBannerCategorySelection(ids,id,checked) {
-    const selected=new Set(ids.map(Number)),category=state.catalogCategories.find(category=>Number(category.id)===Number(id));
-    const children=state.catalogCategories.filter(child=>Number(child.parent_id)===Number(id));
+  function changeBannerCategorySelection(ids,id,checked,categories=state.catalogCategories) {
+    const selected=new Set(ids.map(Number)),category=categories.find(category=>Number(category.id)===Number(id));
+    const children=categories.filter(child=>Number(child.parent_id)===Number(id));
     const parent=Number(category?.parent_id || 0);
     if(parent && selected.has(parent)){
       selected.delete(parent);
-      state.catalogCategories.filter(child=>Number(child.parent_id)===parent).forEach(child=>selected.add(Number(child.id)));
+      categories.filter(child=>Number(child.parent_id)===parent).forEach(child=>selected.add(Number(child.id)));
     }
     if(checked)selected.add(Number(id));else selected.delete(Number(id));
     children.forEach(child=>selected.delete(Number(child.id)));
@@ -26115,7 +26115,7 @@
   function updateRationSummary(tab) {
     const day=tab.draft.days[tab.week ?? 0];
     const total=subscriptionDayTotal(1,day.items),rule=tab.draft.ration_pricing;
-    const target=right$('#mealDays .ration-total');
+    const target=right$(tab.plan?'#planRationDays .ration-total':'#mealDays .ration-total');
     if (!target) return;
     target.textContent='Стоимость блюд · '+money(total);
     if (!rule || !rule.value || !day.items.length) return;
@@ -26125,14 +26125,14 @@
   }
 
   function renderRationDays(tab) {
-    const host=right$('#mealDays'),days=tab.draft.days;
+    const host=right$(tab.plan?'#planRationDays':'#mealDays'),days=tab.draft.days;
     const index=tab.week ?? 0,day=days[index];
     void prepareRationPicker(mealSession).catch(error=>console.error('Не удалось подготовить комбо-блоки',error));
     host.innerHTML=`<nav class="ration-week">${days.map((d,i)=>`<button type="button" aria-pressed="${index===i}">${mealWeek[i]}${mealDaySummary(d,tab.draft,i)}</button>`).join('')}</nav>
       <section class="meal-row"><strong></strong><span></span><button class="icon-btn" type="button" aria-label="Добавить блоки"><i class="fas fa-plus"></i></button></section>
       <div class="ration-items"></div><strong class="ration-total"></strong>`;
     const heading=host.querySelector('section'),list=host.querySelector('.ration-items');
-    const valid=()=>list.isConnected && activeMealTab()===tab && tab.draft.days===days;
+    const valid=()=>list.isConnected && (tab.plan ? state.subscriptionPlanDraft===tab.plan && tab.plan.ownRation && tab.plan.subscription_mode==='ration' : activeMealTab()===tab) && tab.draft.days===days;
     heading.firstChild.textContent=['Понедельник','Вторник','Среда','Четверг','Пятница','Суббота','Воскресенье'][index];
     host.querySelectorAll('nav button').forEach((button,i)=>button.onclick=()=>{
       if (index!==i) {tab.week=i;renderRationDays(tab);}
@@ -26879,6 +26879,8 @@
     } else if (state.currentView==='subscription-info' && tabsState.activeKey===deliveryKey) {
       const tab = tabsState.tabs.find(item=>item.key===deliveryKey);
       if (tab && !tab.dirtyIntervals) renderMealDelivery(tab);
+    } else if (state.currentView==='subscription-settings' && state.subscriptionPlanDraft?.subscription_mode==='ration' && !state.subscriptionPlanDraft.ownRation) {
+      void renderPlanSource(state.subscriptionPlanDraft,session);
     } else if (state.currentView==='subscription-settings' && state.subscriptionPlanDraft?.subscription_mode==='lunch') {
       void loadPlanMenuOptions(state.subscriptionPlanDraft,session.data);
     }
@@ -27303,7 +27305,7 @@
         <strong>${escapeHtml(plan.title)} <small class="stage-count" title="Действующие подписки">${Number(plan.active_count||0)}</small></strong>
         <span>${escapeHtml(ready ? 'Готовая' : plan.settings?.subscription_mode==='ration'?'Рацион питания':plan.settings?.subscription_mode === 'lunch' ? 'Обед дня' : 'Клиент выбирает сам')}</span>
         <span>${escapeHtml(String(days))}</span>
-        <span>${plan.settings?.pricing_mode==='fixed_meal'?money(plan.settings.meal_price)+(plan.settings.subscription_mode==='ration'?'/день<br>':'/обед<br>'):''}${ready || special ? (plan.settings?.day_count_mode==='customer_select'?'от ':'')+money(plan.price_total) : plan.settings?.subscription_mode==='lunch' ? 'По меню' : 'По составу'}</span>
+        <span>${plan.settings?.use_tariff_price?'По тарифу':plan.settings?.pricing_mode==='fixed_meal'?money(plan.settings.meal_price)+(plan.settings.subscription_mode==='ration'?'/день<br>':'/обед<br>'):''}${plan.settings?.use_tariff_price?'':ready || special ? (plan.settings?.day_count_mode==='customer_select'?'от ':'')+money(plan.price_total) : plan.settings?.subscription_mode==='lunch' ? 'По меню' : 'По составу'}</span>
         <span>${escapeHtml(benefits.join(' · ') || '—')}</span>
         <label class="switch subscription-plan-list-status" title="${plan.is_active ? 'Активна' : 'Неактивна'}">
           <input class="switch-input" type="checkbox" data-subscription-plan-status="${Number(plan.id || 0)}" ${plan.is_active ? 'checked' : ''} />
@@ -27373,6 +27375,13 @@
       bonus_reward_type: ['none', 'percent', 'fixed'].includes(String(plan?.bonus_reward_type || '')) ? plan.bonus_reward_type : 'none',
       bonus_reward_value: Number(plan?.bonus_reward_value || 0),
       menu_id: plan?.settings?.menu_id || null,
+      rationMenuId: plan?.settings?.subscription_mode==='ration' ? plan.settings.menu_id : null,
+      tariffId: plan?.settings?.tariff_id ?? (plan?.settings?.subscription_mode==='ration'?0:null),
+      inheritPrice: plan?.settings?.use_tariff_price ?? (plan?.settings?.subscription_mode!=='ration'),
+      ownRation: !!plan?.settings?.ration_days,
+      rationDays: structuredClone(plan?.settings?.ration_days || Array.from({length:7},()=>({items:[]}))),
+      allCategories: !plan?.settings?.category_ids,
+      categoryIds: [...(plan?.settings?.category_ids || [])],
       subscription_mode: ['ready', 'custom', 'lunch','ration'].includes(String(plan?.settings?.subscription_mode || '')) ? plan.settings.subscription_mode : 'custom',
       day_count_mode: ['fixed', 'customer_select'].includes(String(plan?.settings?.day_count_mode || '')) ? plan.settings.day_count_mode : 'fixed',
       discount_reward_type: ['none', 'percent', 'fixed'].includes(String(plan?.settings?.discount_reward_type || '')) ? plan.settings.discount_reward_type : 'none',
@@ -27945,7 +27954,124 @@
     syncSubscriptionPlanModeUi();
   }
 
-  function syncSubscriptionPlanModeUi() {
+  async function renderPlanSource(draft,session) {
+    const own=draft.ownRation, host=right$('#planTariffs'), days=right$('#planRationDays');
+    right$('#planLinked').classList.toggle('is-active',!own);
+    right$('#planOwn').classList.toggle('is-active',own);
+    right$('#planInherit').checked=draft.inheritPrice;
+    right$('#planPriceSource').classList.toggle('hidden',own);
+    host.classList.toggle('hidden',own);
+    days.classList.toggle('hidden',!own);
+    if (!session && !own) host.textContent='Загрузка тарифов…';
+    if (days.planTab?.plan!==draft) {
+      days.replaceChildren();
+      days.planTab=null;
+    }
+    const current=()=>state.subscriptionPlanDraft===draft && draft.subscription_mode==='ration' && own===draft.ownRation;
+    try {
+      session ||= await getMealSession();
+      if (!current()) return;
+      if (own) {
+        if (days.planTab?.plan!==draft) {
+          days.planTab={plan:draft,draft:{mode:'ration',days:draft.rationDays,ration_pricing:{method:'price',value:Number(mealPrice.value)}}};
+        }
+        renderRationDays(days.planTab);
+        return;
+      }
+      host.replaceChildren();
+      const menus=session.data.menus.filter(m=>m.mode==='ration' && m.active);
+      for (const menu of menus) {
+        const title=document.createElement('strong');
+        title.textContent=menu.title;
+        host.append(title);
+        for (const t of (menu.tariffs || [{...menu,id:0}]).filter(t=>t.active)) {
+          const card=document.createElement('button');
+          card.type='button';
+          card.className='ration-tariff';
+          card.setAttribute('aria-pressed',String((!draft.rationMenuId || draft.rationMenuId==='active' || draft.rationMenuId===menu.id) && draft.tariffId===t.id));
+          window.SharedProductDetails.renderRationTariff(card,{...t,minDays:t.min_days,maxDays:t.max_days,rationPricing:t.ration_pricing},money);
+          card.onclick=()=>{
+            draft.rationMenuId=menu.id;
+            draft.tariffId=t.id;
+            host.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed','false');
+            card.setAttribute('aria-pressed','true');
+          };
+          host.append(card);
+        }
+      }
+      if (!menus.length) host.textContent='Включите рацион в разделе «Меню для подписки» или составьте свой.';
+    } catch(error) {
+      if (current()) (own?days:host).textContent=error.message;
+    }
+  }
+
+  if (subscriptionPlanModeTabs) for (const own of [true,false]) right$(own?'#planOwn':'#planLinked').onclick=()=>{
+    const draft=state.subscriptionPlanDraft;
+    if (draft.ownRation===own) return;
+    draft.ownRation=own;
+    void renderPlanSource(draft);
+    syncPlanPricingFields();
+  };
+  if (subscriptionPlanModeTabs) right$('#planInherit').onchange=event=>{
+    state.subscriptionPlanDraft.inheritPrice=event.target.checked;
+    syncPlanPricingFields();
+  };
+  mealPrice?.addEventListener('input',()=>{
+    const tab=right$('#planRationDays').planTab;
+    if (tab && tab.plan===state.subscriptionPlanDraft && tab.plan.ownRation) {
+      tab.draft.ration_pricing.value=Number(mealPrice.value);
+      updateRationSummary(tab);
+    }
+  });
+
+  async function renderPlanCategories(draft) {
+    const tree=right$('#planCategoryTree'),search=tree.firstElementChild,list=tree.lastElementChild;
+    right$('#planAllCategories').checked=draft.allCategories;
+    tree.classList.toggle('hidden',draft.allCategories);
+    if (draft.allCategories) return;
+    const expanded=new Set();
+    search.value='';
+    list.textContent='Загрузка категорий…';
+    try {
+      const repo=window.CatalogRepository;
+      await repo.init();
+      await repo.loadCategories();
+      if (state.subscriptionPlanDraft!==draft || draft.allCategories) return;
+      const categories=repo.getAllCategories().map(c=>({...c,title:c.title || c.name,parent_id:Number(c.parentId ?? c.parent_id)||null}));
+      const draw=()=>{
+        list.innerHTML=window.SharedProductDetails.renderCategoryPickerRows(categories,{
+          query:search.value.trim().toLowerCase(),selection:new Set(draft.categoryIds),expanded,inheritParentSelection:true
+        });
+      };
+      search.oninput=draw;
+      list.onclick=event=>{
+        const expand=event.target.closest('[data-cat-expand]'),row=event.target.closest('.category-picker-row');
+        if (expand) {
+          const id=Number(expand.dataset.catExpand);
+          if (!expanded.delete(id)) expanded.add(id);
+        } else if (row && !row.dataset.disabled) {
+          draft.categoryIds=changeBannerCategorySelection(draft.categoryIds,Number(row.dataset.catId),!row.classList.contains('is-selected'),categories);
+        } else return;
+        draw();
+      };
+      draw();
+    } catch(error) {if (state.subscriptionPlanDraft===draft) list.textContent=error.message;}
+  }
+  if (subscriptionPlanModeTabs) right$('#planAllCategories').onchange=event=>{
+    const draft=state.subscriptionPlanDraft;
+    draft.allCategories=event.target.checked;
+    void renderPlanCategories(draft);
+  };
+
+  function syncSubscriptionPlanModeUi(event) {
+    const draft=state.subscriptionPlanDraft;
+    if (!draft) return;
+    right$('#planRationSource').classList.toggle('hidden',draft.subscription_mode!=='ration');
+    right$('#planCategories').classList.toggle('hidden',draft.subscription_mode!=='custom');
+    if (!event) {
+      if (draft.subscription_mode==='ration') void renderPlanSource(draft);
+      if (draft.subscription_mode==='custom') void renderPlanCategories(draft);
+    }
     const mode = state.subscriptionPlanDraft?.subscription_mode || 'custom';
     const lunch = mode === 'lunch',ration=mode==='ration';
     if (ration) {
@@ -28068,6 +28194,11 @@
   }
 
   function updateMealPriceHint() {
+    const draft=state.subscriptionPlanDraft;
+    if (draft?.subscription_mode==='ration' && !draft.ownRation && draft.inheritPrice) {
+      right$('#mealPriceHint').textContent='';
+      return;
+    }
     const flexible=subscriptionPlanCustomerSelectDaysSwitch.checked;
     const count=Number(flexible?right$('#planMinDays').value:subscriptionPlanDeliveryCountInput.value);
     const perMeal=mealPricingMode.value==='fixed_meal';
@@ -28080,8 +28211,8 @@
   function syncPlanPricingFields() {
     const mode = state.subscriptionPlanDraft.subscription_mode;
     const perMeal=['lunch','ration'].includes(mode) && mealPricingMode.value==='fixed_meal';
-    mealPrice.disabled=!perMeal;
-    right$('#mealPriceField').classList.toggle('hidden',!perMeal);
+    mealPrice.disabled=!perMeal || (mode==='ration' && !state.subscriptionPlanDraft.ownRation && state.subscriptionPlanDraft.inheritPrice);
+    right$('#mealPriceField').classList.toggle('hidden',mealPrice.disabled);
     if (['lunch','ration'].includes(mode)) updateMealPriceHint();
     const special = ['lunch','ration'].includes(mode) ? mealPricingMode.value!=='menu' : mode==='ready' && planSpecial.checked;
     subscriptionPlanDiscountRewardValueInput.closest('label').classList.toggle('hidden',special);
@@ -29456,12 +29587,31 @@
   async function saveSubscriptionPlan() {
     const draft = state.subscriptionPlanDraft;
     if (draft.uploading) return alert('Дождитесь загрузки фото');
-    const perMeal=['lunch','ration'].includes(draft.subscription_mode) && mealPricingMode.value==='fixed_meal';
-    const special=['lunch','ration'].includes(draft.subscription_mode) ? mealPricingMode.value!=='menu' : draft.subscription_mode==='ready' && planSpecial.checked;
+    const inherited=draft.subscription_mode==='ration' && !draft.ownRation && draft.inheritPrice;
+    const perMeal=!inherited && ['lunch','ration'].includes(draft.subscription_mode) && mealPricingMode.value==='fixed_meal';
+    const special=['lunch','ration'].includes(draft.subscription_mode) ? !inherited && mealPricingMode.value!=='menu' : draft.subscription_mode==='ready' && planSpecial.checked;
     const custom=draft.subscription_mode==='custom';
     const flexible=draft.subscription_mode!=='ready' && subscriptionPlanCustomerSelectDaysSwitch.checked;
     const limited=custom && subscriptionPlanExactItemsSwitch.checked;
     const limits={};
+    if (custom && !draft.allCategories) {
+      if (!draft.categoryIds.length && subscriptionPlanActiveSwitch.checked) return alert('Выберите категории подписки');
+      limits.category_ids=draft.categoryIds;
+    }
+    if (draft.subscription_mode==='ration') {
+      if (draft.ownRation) {
+        const empty=draft.rationDays.findIndex(day=>!day.items.length);
+        if (subscriptionPlanActiveSwitch.checked && empty>=0) {
+          right$('#planRationDays nav')?.children[empty]?.click();
+          return alert('Добавьте блюда на каждый день недели');
+        }
+        limits.ration_days=draft.rationDays.map(day=>({items:day.items.map(({block_id,product_id})=>({block_id,product_id})),presets:day.presets || {}}));
+      } else {
+        if (!right$('#planTariffs [aria-pressed=true]')) return alert('Выберите тариф рациона');
+        limits.tariff_id=draft.tariffId;
+        limits.use_tariff_price=inherited;
+      }
+    }
     if (flexible) Object.assign(limits,{min_days:Number(right$('#planMinDays').value),max_days:right$('#planUnlimitedDays').checked?null:Number(right$('#planMaxDays').value)});
     if (custom) limits.limit_items=limited;
     if (limited) Object.assign(limits,{min_items:Number(right$('#planMinItems').value),max_items:Number(subscriptionPlanItemsPerOrderInput.value)});
@@ -29496,7 +29646,7 @@
         ...limits,
         subscription_mode: state.subscriptionPlanDraft?.subscription_mode || 'custom',
         photos:draft.photo_square ? [draft.photo_square] : [], special_price:special,
-        ...(['lunch','ration'].includes(draft.subscription_mode) ? {menu_id:lunch?menuId:'active',pricing_mode:mealPricingMode.value,meal_price:perMeal?roundSubscriptionPrice(mealPrice.value):undefined} : {}),
+        ...(['lunch','ration'].includes(draft.subscription_mode) ? {menu_id:lunch?menuId:draft.rationMenuId || 'active',pricing_mode:mealPricingMode.value,meal_price:perMeal?roundSubscriptionPrice(mealPrice.value):undefined} : {}),
         day_count_mode: flexible ? 'customer_select' : 'fixed',
         discount_reward_type: special ? 'none' : getSubscriptionRewardPayloadType('discount', subscriptionPlanDiscountRewardValueInput?.value),
         discount_reward_value: special ? 0 : subscriptionPlanDiscountRewardValueInput?.value || 0,

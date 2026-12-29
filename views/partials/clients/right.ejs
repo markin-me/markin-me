@@ -181,6 +181,24 @@
                 <button class="subscription-mode-tab" type="button" data-subscription-mode="lunch">Обед дня</button>
                 <button class="subscription-mode-tab" type="button" data-subscription-mode="ration">Рацион питания</button>
               </div>
+              <section class="hidden subscription-inline-reward-field" id="planRationSource">
+                <strong>Состав рациона</strong>
+                <div class="subscription-mode-tabs">
+                  <button type="button" class="subscription-mode-tab" id="planLinked">Из тарифа</button>
+                  <button type="button" class="subscription-mode-tab" id="planOwn">Свой рацион</button>
+                </div>
+                <div id="planTariffs"></div>
+                <label class="switch" id="planPriceSource"><input class="switch-input" type="checkbox" id="planInherit"><span class="switch-ui"></span><span class="switch-text">Цена из тарифа</span></label>
+                <div id="planRationDays"></div>
+              </section>
+              <section class="hidden subscription-inline-reward-field" id="planCategories">
+                <strong>Доступные блюда</strong>
+                <label class="switch"><input class="switch-input" type="checkbox" id="planAllCategories"><span class="switch-ui"></span><span class="switch-text">Все категории</span></label>
+                <div id="planCategoryTree" data-product-option-items-picker>
+                  <input type="search" class="control" placeholder="Поиск категорий" aria-label="Поиск категорий">
+                  <div class="option-picker-list"></div>
+                </div>
+              </section>
               <div class="hidden subscription-inline-reward-field" id="subscriptionMenuField">
                 <span>Источник меню</span>
                 <select aria-label="Источник меню" id="subscriptionMenuSelect"></select>

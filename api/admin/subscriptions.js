@@ -407,6 +407,28 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
     if (!condition) throw Object.assign(new Error(message), { statusCode: 400 });
   }
 
+  function validateRationDays(days,active) {
+    for (const day of days) {
+      const items=day?.items;
+      requireSchedule(Array.isArray(items) && (!active || items.length) &&
+        items.every(i=>Number.isSafeInteger(i?.block_id) && i.block_id>0 && Number.isSafeInteger(i.product_id) && i.product_id>0)
+        && new Set(items.map(i=>i.block_id)).size===items.length,'Заполните дни рациона без повторения блоков');
+    }
+  }
+
+  function rationPresets(d,allowed) {
+    const presets={};
+    for (const {block_id} of d.items) {
+      for (const [id,config] of Object.entries(d.presets?.[block_id] || {})) {
+        if (!allowed.has(block_id+':'+id)) continue;
+        requireSchedule(config && typeof config==='object' && !Array.isArray(config),'Проверьте настройки блюда');
+        const {variant_group_id,variant_value_index,variant_label,ingredients,option_items,option_item_ids}=config;
+        (presets[block_id] ||= {})[id]={variant_group_id,variant_value_index,variant_label,ingredients,option_items,option_item_ids};
+      }
+    }
+    return presets;
+  }
+
   function validateMenu(menu) {
     for (const url of [menu.photo_square, menu.photo_wide]) {
       requireSchedule(!url || (typeof url === 'string' && /^(?:\/[^/]|https?:\/\/)/i.test(url)), 'Проверьте обложки меню');
@@ -445,11 +467,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
       const rule=menu.ration_pricing;
       if (rule!=null) requireSchedule(['price','percent'].includes(rule.method) && Number.isFinite(rule.value) && rule.value>0 && (rule.method!=='percent' || rule.value<=100),'Проверьте цену или скидку рациона');
       requireSchedule(menu.weekdays.length===7 && menu.days.length===7,'Рацион должен охватывать всю неделю');
-      for (const {items} of menu.days) {
-        requireSchedule(Array.isArray(items) && (!menu.active || items.length) &&
-          items.every(i=>Number.isSafeInteger(i.block_id) && i.block_id>0 && Number.isSafeInteger(i.product_id) && i.product_id>0)
-          && new Set(items.map(i=>i.block_id)).size===items.length,'Заполните дни рациона без повторения блоков');
-      }
+      validateRationDays(menu.days,menu.active);
       return;
     }
     for (const day of menu.days) validateMealDay(day,menu.active);
@@ -617,15 +635,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
               : !menu.tariffs || tariff.id===0 ? old : null);
             tariff.days=tariff.days.map((d,i)=>{
               const before=previous?.days?.[i];
-              const presets={};
-              for (const {block_id} of d.items) {
-                for (const [id,config] of Object.entries(d.presets?.[block_id] || {})) {
-                  if (!allowed.has(block_id+':'+id)) continue;
-                  requireSchedule(config && typeof config==='object' && !Array.isArray(config),'Проверьте настройки блюда');
-                  const {variant_group_id,variant_value_index,variant_label,ingredients,option_items,option_item_ids}=config;
-                  (presets[block_id] ||= {})[id]={variant_group_id,variant_value_index,variant_label,ingredients,option_items,option_item_ids};
-                }
-              }
+              const presets=rationPresets(d,allowed);
               const same=before && signature(before)===signature(d) &&
                 require('node:util').isDeepStrictEqual(before.presets || {},JSON.parse(JSON.stringify(presets)));
               requireSchedule(!menu.active || !tariff.active || d.items.every(item=>allowed.has(item.block_id+':'+item.product_id)),
@@ -700,14 +710,55 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
     }
   });
 
+  async function checkPlanSource(settings,tenant,store,active) {
+    if (settings.subscription_mode==='custom' && settings.category_ids!=null) {
+      const ids=settings.category_ids;
+      requireSchedule(Array.isArray(ids) && (!active || ids.length) && ids.every(id=>Number.isSafeInteger(id) && id>0),'Выберите категории подписки');
+      settings.category_ids=[...new Set(ids)];
+    }
+    if (settings.subscription_mode!=='ration') return;
+    if (settings.ration_days!=null) {
+      requireSchedule(Array.isArray(settings.ration_days) && settings.ration_days.length===7,'Заполните неделю рациона');
+      const days=settings.ration_days;
+      validateRationDays(days,active);
+      const ids=[...new Set(days.flatMap(d=>d.items.map(i=>i.block_id)))];
+      const [links]=ids.length ? await db.query('SELECT block_id,product_id FROM prod_combo_block_products WHERE tenant_id=? AND block_id IN (?)',[tenant,ids]) : [[]];
+      const allowed=new Set(links.map(i=>i.block_id+':'+i.product_id));
+      settings.ration_days=days.map(day=>{
+        const items=day.items.map(({block_id,product_id})=>{
+          requireSchedule(allowed.has(block_id+':'+product_id),'Блюдо удалено из блока рациона');
+          return {block_id,product_id};
+        });
+        return {items,presets:rationPresets(day,allowed)};
+      });
+      delete settings.tariff_id;
+      settings.use_tariff_price=false;
+      return;
+    }
+    const {menus}=await readSchedule(tenant,store);
+    const menu=menus.find(m=>m.mode==='ration' && (settings.menu_id==='active'?m.active:m.id===settings.menu_id));
+    const tariff=menu?.tariffs?.find(t=>t.id===(settings.tariff_id ?? 0));
+    requireSchedule(menu && (!active || menu.active) && (menu.tariffs ? tariff && (!active || tariff.active) : !settings.tariff_id),'Проверьте меню и тариф рациона');
+    settings.menu_id=menu.id;
+    settings.tariff_id=tariff?.id ?? 0;
+    if (settings.use_tariff_price) {
+      const rule=(tariff || menu).ration_pricing;
+      requireSchedule(rule?.value>0,'У тарифа нет цены');
+      if (rule.method==='price') settings.meal_price=rule.value;
+      else settings.pricing_mode='menu';
+    }
+  }
+
   async function checkedPlan(req, tenant, store) {
     const payload = normalizePlanPayload(req.body);
     const settings = JSON.parse(payload.settings_json);
     const range=(a,b)=>Number.isSafeInteger(a)&&a>0&&Number.isSafeInteger(b)&&b>=a;
     if (settings.subscription_mode==='ration') {
-      Object.assign(settings,{menu_id:'active',pricing_mode:'fixed_meal',day_count_mode:'customer_select',min_days:settings.min_days || 1});
+      Object.assign(settings,{menu_id:settings.ration_days ? null : settings.menu_id ?? 'active',pricing_mode:'fixed_meal',day_count_mode:'customer_select',min_days:settings.min_days || 1});
       payload.items_json='[]';
     }
+    await checkPlanSource(settings,tenant,store,payload.is_active);
+    payload.settings_json=JSON.stringify(settings);
     if (settings.day_count_mode==='customer_select') {
       requireSchedule(range(settings.min_days,settings.max_days ?? settings.min_days),'Проверьте диапазон дней');
       requireSchedule(settings.pricing_mode!=='fixed_plan' && (!settings.special_price || settings.pricing_mode==='fixed_meal'),'Для выбора дней укажите цену обеда или расчёт по меню');
@@ -890,6 +941,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
           const schedule=await readSchedule(helpers.getTenantId(req),helpers.getStoreId(req));
           requireSchedule(hasDailyMenu(schedule.menus,schedule.timezone),'Включите ежедневное бессрочное меню');
         }
+        if (plan) await checkPlanSource(plan.settings,tenantId,storeId,true);
         if (plan?.settings.subscription_mode==='ready') readyPlanSize({...plan,is_active:true});
       }
       const result=await saveWithEvent(req,'plan_status_changed',{enabled:!!isActive},conn=>conn.query(

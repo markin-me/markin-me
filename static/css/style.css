@@ -34746,7 +34746,7 @@ body.page-products #productInfoPanel > .product-tab-saving-overlay{
 #mealMonthNav{flex:none;gap:4px}
 #mealMonthNav .date-popover-title{min-width:115px;text-align:center;font-size:14px}
 #subscriptionMenus .banners-placement-head{justify-content:space-between;align-items:center;gap:12px}
-#mealDays>div,#mealForm .meal-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0}
+:is(#mealDays,#planRationDays)>div,#mealForm .meal-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0}
 #mealMenusList,#subscriptionHistoryList{display:block;overflow-x:auto;min-width:0}
 :is(#mealMenusList,#subscriptionHistoryList) tbody tr{cursor:pointer}
 #mealMenusList tr.is-running{background:rgba(22,185,119,.08)}
@@ -34791,20 +34791,20 @@ body.page-products #productInfoPanel > .product-tab-saving-overlay{
 #rationPricing .subscription-mode-tab{flex:none;padding-inline:16px;white-space:nowrap}
 #rationPricing .tariff-range{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 #rationPricing textarea{height:auto;resize:vertical}
-#mealDays .ration-week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px}
-#mealDays .ration-week button{min-width:0;padding:10px 0;border:0;border-radius:16px;background:var(--color-surface-2);color:inherit;font-weight:700;cursor:pointer}
-#mealDays .ration-week [aria-pressed=true]{color:var(--color-primary);background:var(--color-surface);border-radius:16px 16px 0 0;box-shadow:0 -1px 5px #0001}
-#mealDays .ration-week :is(strong,small){display:none}
-#mealDays .ration-week .meal-thumbs{min-height:22px;margin-top:5px}
-#mealDays .ration-week .meal-extra{height:17px;flex-basis:17px;font-size:10px}
-#mealDays .ration-items section{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
-#mealDays .ration-items .meal-cards.banners-placement-track{display:flex;overflow-x:auto;scroll-snap-type:x proximity;padding:2px;gap:1px}
-#mealDays .ration-items .meal-cards .shop-combo-picker-row{position:relative;flex:0 0 153px;scroll-snap-align:start}
-#mealDays .ration-items .meal-cards .is-selected{outline:2px solid var(--color-primary);outline-offset:-2px}
-#mealDays .ration-items .is-selected .shop-pd-option-product-choose::before{content:"✓ "}
-#mealDays .ration-items .plan-dish-edit{position:absolute;top:0;left:0}
-#mealDays .ration-items .plan-dish-controls{align-items:center}
-#mealDays .ration-total{display:block;padding:12px 0;line-height:1.6}
+:is(#mealDays,#planRationDays) .ration-week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px}
+:is(#mealDays,#planRationDays) .ration-week button{min-width:0;padding:10px 0;border:0;border-radius:16px;background:var(--color-surface-2);color:inherit;font-weight:700;cursor:pointer}
+:is(#mealDays,#planRationDays) .ration-week [aria-pressed=true]{color:var(--color-primary);background:var(--color-surface);border-radius:16px 16px 0 0;box-shadow:0 -1px 5px #0001}
+:is(#mealDays,#planRationDays) .ration-week :is(strong,small){display:none}
+:is(#mealDays,#planRationDays) .ration-week .meal-thumbs{min-height:22px;margin-top:5px}
+:is(#mealDays,#planRationDays) .ration-week .meal-extra{height:17px;flex-basis:17px;font-size:10px}
+:is(#mealDays,#planRationDays) .ration-items section{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+:is(#mealDays,#planRationDays) .ration-items .meal-cards.banners-placement-track{display:flex;overflow-x:auto;scroll-snap-type:x proximity;padding:2px;gap:1px}
+:is(#mealDays,#planRationDays) .ration-items .meal-cards .shop-combo-picker-row{position:relative;flex:0 0 153px;scroll-snap-align:start}
+:is(#mealDays,#planRationDays) .ration-items .meal-cards .is-selected{outline:2px solid var(--color-primary);outline-offset:-2px}
+:is(#mealDays,#planRationDays) .ration-items .is-selected .shop-pd-option-product-choose::before{content:"✓ "}
+:is(#mealDays,#planRationDays) .ration-items .plan-dish-edit{position:absolute;top:0;left:0}
+:is(#mealDays,#planRationDays) .ration-items .plan-dish-controls{align-items:center}
+:is(#mealDays,#planRationDays) .ration-total{display:block;padding:12px 0;line-height:1.6}
 #rationPricing .meal-row .control{text-align:left}
 .ration-block-list .option-picker-row{display:flex;align-items:center;justify-content:space-between;padding:14px;border:1px solid var(--color-border);border-radius:16px;cursor:pointer}
 .ration-block-list .option-picker-row.is-selected{border-color:var(--color-primary);background:var(--primary-10)}
@@ -34814,9 +34814,12 @@ body.page-products #productInfoPanel > .product-tab-saving-overlay{
 #appModal .meal-picker .shop-combo-footer [data-subscription-picker-save-selection]{display:block;width:100%;border:0;border-radius:999px;background:var(--color-primary);color:white;min-height:48px;font-weight:700;cursor:pointer}
 .ration-block-list .option-picker-checkbox{display:block;position:static;opacity:1;accent-color:var(--color-primary);width:20px;height:20px}
 .ration-block-list .option-picker-list{display:grid;gap:8px;max-height:none}
-#mealDays .ration-items .shop-combo-picker-row{cursor:pointer}
+:is(#mealDays,#planRationDays) .ration-items .shop-combo-picker-row{cursor:pointer}
 #mealDateDetails small{display:block;color:var(--color-text-muted);margin-top:4px}
-#mealDays{margin-top:16px}
+#planTariffs,#planRationDays,#planCategoryTree{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+#planCategoryTree .option-picker-list{max-height:340px;overflow:auto}
+#planTariffs .ration-tariff{width:100%}
+:is(#mealDays,#planRationDays){margin-top:16px}
 body.page-products .client-info-panel .subscription-plan-editor > .subscription-plan-form,
 #subscriptionMenuPanel #mealForm,#subscriptionDelivery #mealDeliveryForm{width:100%;max-width:none;box-sizing:border-box;margin:0;padding:10px 6px 12px;flex:1;min-height:0;overflow-y:auto;min-width:0;overflow-x:hidden}
 #mealForm .meal-fields{gap:16px}
@@ -34833,7 +34836,7 @@ body.page-products .client-info-panel .subscription-plan-editor > .subscription-
 #tariffCover .ration-tariff{cursor:default}
 :is(#mealCovers,#planGallery,#tariffCover) .promo-photo-actions{flex-direction:row;gap:4px;justify-content:center}
 :is(#mealCovers,#planGallery,#tariffCover) .icon-btn{width:32px;height:32px}
-#mealDays>div,#subscriptionItemsGrid.plan-days>div{padding:8px 0;border-top:1px solid var(--color-border)}
+:is(#mealDays,#planRationDays)>div,#subscriptionItemsGrid.plan-days>div{padding:8px 0;border-top:1px solid var(--color-border)}
 #subscriptionItemsGrid.plan-days{grid-template-columns:minmax(0,1fr)}
 #subscriptionItemsGrid.plan-days>div{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
 #subscriptionPlansList{overflow:auto}
@@ -34849,8 +34852,8 @@ body.page-products .client-info-panel .subscription-plan-editor > .subscription-
 #subscriptionPlanForm #subscriptionItemsSection{min-width:0}
 .meal-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .meal-row .control,.meal-row span{min-width:0;flex:1;text-align:right}
-:is(#mealDays,#subscriptionItemsGrid.plan-days) .meal-cards{height:auto;gap:1px;padding-inline:2px;align-items:stretch}
-:is(#mealDays,#subscriptionItemsGrid.plan-days) .shop-combo-picker-row:where(:not(.ration-items *)){flex:0 0 136px;background:var(--color-surface-2);--color-text:inherit;color:inherit}
+:is(#mealDays,#planRationDays,#subscriptionItemsGrid.plan-days) .meal-cards{height:auto;gap:1px;padding-inline:2px;align-items:stretch}
+:is(#mealDays,#planRationDays,#subscriptionItemsGrid.plan-days) .shop-combo-picker-row:where(:not(.ration-items *)){flex:0 0 136px;background:var(--color-surface-2);--color-text:inherit;color:inherit}
 body.page-products .meal-cards:where(:not(.ration-items *)) .shop-combo-picker-row{
   display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(88px,auto);
   align-content:start;gap:0;min-width:0;padding:0;overflow:hidden;border:0;border-radius:28px;
