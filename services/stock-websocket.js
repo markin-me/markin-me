@@ -9,6 +9,19 @@ function positiveId(value) {
   return Number.isFinite(number) && number > 0 ? Math.trunc(number) : null;
 }
 
+function rationChoiceVersions(rows) {
+  const versions={};
+  for (const row of rows) {
+    const key=row.menu_id+':'+row.tariff_id;
+    const days=versions[key] ||= Array(7).fill('');
+    days[row.weekday]+=row.block_id+':'+row.day_revision+':'+row.product_id+':'+JSON.stringify(row.configuration_json)+';';
+  }
+  for (const days of Object.values(versions)) {
+    days.forEach((value,i)=>{if(value) days[i]=require('node:crypto').createHash('sha256').update(value).digest('hex');});
+  }
+  return versions;
+}
+
 async function readSubscriptionVersions(db,tenantId,storeId) {
   const key=[tenantId,storeId];
   const [rows] = await db.query(`
@@ -31,9 +44,20 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
   function broadcast(room, payload) {
     room.sockets.forEach((socket) => send(socket, payload));
   }
-  async function sendSubscriptionVersions(room, client) {
+  async function sendRationChoices(room,socket) {
+    const customer=socket.customerId;
+    if (!customer || !socket.subscriptionActive) return;
+    const request=socket.choiceRequest=Symbol();
+    const [rows]=await db.query(`SELECT menu_id,tariff_id,weekday,block_id,day_revision,product_id,configuration_json
+      FROM mkt_subscription_ration_choices WHERE tenant_id=? AND store_id=? AND customer_id=? ORDER BY block_id`,
+      [room.tenantId,room.storeId,customer]);
+    if (customer===socket.customerId && request===socket.choiceRequest)
+      send(socket,{type:'subscription.choices',versions:rationChoiceVersions(rows)});
+  }
+  async function sendSubscriptionVersions(room, client, change) {
     const versions=await readSubscriptionVersions(db,room.tenantId,room.storeId);
     const payload = {type:'subscription.versions',versions};
+    if (change?.rationDays && change.revision===versions.schedule) payload.change=change;
     if (client) send(client,payload);
     else room.sockets.forEach(socket=>{if(socket.subscriptionActive) send(socket,payload);});
   }
@@ -46,10 +70,16 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
     room.unsubscribe = ordersEvents?.subscribe?.(tenantId, storeId, (event) => {
       if (['promo.published','promo.stats.changed','promo.event.created'].includes(event?.event)) {
         broadcast(room,{type:event.event,...event.data});
+      } else if (event?.event==='subscription.choice.changed') {
+        const {customer_id,...change}=event.data;
+        room.sockets.forEach(client=>{
+          if (client.customerId===Number(customer_id) && client.subscriptionActive)
+            send(client,{type:event.event,...change});
+        });
       } else if (['subscription.schedule.changed','subscription.storefront.changed'].includes(event?.event)) {
         if (event.event==='subscription.schedule.changed') broadcast(room,{type:'customer.delivery.changed'});
         if ([...room.sockets].some(client=>client.subscriptionActive))
-          void sendSubscriptionVersions(room).catch(error=>console.error('Subscription versions',error));
+          void sendSubscriptionVersions(room,null,event.data).catch(error=>console.error('Subscription versions',error));
       } else if (event?.event === "stock.changed") {
         broadcast(room, { type: "stock.changed", cursor: event.id, ...(event.data || {}) });
       } else if (['catalog.published', 'catalog.state.changed'].includes(event?.event)) {
@@ -200,6 +230,7 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
           if (!socket.subscriptionActive) {
             socket.subscriptionActive=true;
             await sendSubscriptionVersions(room,socket);
+            await sendRationChoices(room,socket);
           }
           return;
         }
@@ -239,6 +270,7 @@ function createStockWebSocketHub({ server, db, ordersEvents, authenticateCustome
           if (version !== authVersion || socket.readyState !== WebSocket.OPEN) return;
           socket.customerId = customer ? Number(customer.id) : null;
           send(socket, { type: customer ? "customer.ready" : "customer.expired" });
+          await sendRationChoices(room,socket);
         }
         if(message.type==='checkout.settings.get' && loadCheckoutSettings) {
           if(settingsLoading)return;
@@ -590,4 +622,4 @@ function createAdminOrderCommandsHub({ server, dispatch, ordersEvents }) {
   return { wss };
 }
 
-module.exports = { readSubscriptionVersions, createStockWebSocketHub, createOrdersWebSocketHub, createAdminOrderCommandsHub };
+module.exports = { rationChoiceVersions, readSubscriptionVersions, createStockWebSocketHub, createOrdersWebSocketHub, createAdminOrderCommandsHub };

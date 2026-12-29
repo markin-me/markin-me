@@ -641,6 +641,7 @@
   let preparedCatalogAppliedId = "";
   let preparedCatalogUnavailable = false;
   let preparedCatalogVersions = {};
+  let preparedBlockVersions = {};
   let preparedCategoryVersions = {};
   let preparedPublicationTask = null;
   let preparedPublicationWanted = "";
@@ -748,6 +749,7 @@
       preparedCatalogAppliedId = "";
       preparedCatalogUnavailable = false;
       preparedCatalogVersions = {};
+      preparedBlockVersions = {};
       preparedCategoryVersions = {};
       storefrontCatalogGeneration++;
       storefrontStockRevisions.clear();
@@ -771,6 +773,7 @@
           storefrontCatalogRevision = String(request.result?.revision || '0');
           preparedCatalogId = String(request.result?.catalog_id || '');
           preparedCatalogVersions = request.result?.snapshot_versions || {};
+          preparedBlockVersions = request.result?.block_versions || {};
         }
         resolve();
       };
@@ -6580,6 +6583,7 @@
     preparedCatalogId = next;
     preparedCatalogUnavailable = false;
     preparedCatalogVersions = head.snapshot_versions;
+    preparedBlockVersions = head.block_versions || {};
     storefrontCatalogRevision = String(head.checkpoint_revision || head.catalog_revision || '0');
   }
 
@@ -6589,7 +6593,7 @@
     await new Promise((resolve, reject) => {
       const tx = db.transaction('catalog', 'readwrite');
       tx.objectStore('catalog').put({ revision: storefrontCatalogRevision, catalog_id: preparedCatalogId,
-        snapshot_versions: preparedCatalogVersions }, scope + 'checkpoint');
+        snapshot_versions: preparedCatalogVersions, block_versions: preparedBlockVersions }, scope + 'checkpoint');
       tx.oncomplete = resolve;
       tx.onabort = tx.onerror = () => reject(tx.error || new Error('CATALOG_CHECKPOINT_WRITE_FAILED'));
     });
@@ -6651,6 +6655,7 @@
         }
         await persistPreparedCatalogCheckpoint(scope);
         preparedCatalogAppliedId = wanted;
+        refreshVisibleRation();
         storefrontValidatedScope = scope;
         storefrontValidatedAt = Date.now();
         clearTimeout(storefrontStartupRetryTimer);
@@ -7392,8 +7397,20 @@
         }
         stockEventsLastReplyAt = Date.now();
         reportShopConnection('socket');
-        if (payload.type==='subscription.versions' && socket===subscriptionSocket) syncSubscriptionVersions(payload.versions);
-        if(['subscription.progress.changed','subscription.versions','customer.ready','order.updated'].includes(payload.type)){
+        if (payload.type==='subscription.versions' && socket===subscriptionSocket) syncSubscriptionVersions(payload.versions,payload.change);
+        if (payload.type==='subscription.choice.changed' && socket===subscriptionSocket && token===getCustomerToken()) {
+          const key=payload.menu_id+':'+payload.tariff_id;
+          const versions=socket.rationChoices || {};
+          const days=(versions[key] || Array(7).fill('')).slice();
+          days[payload.weekday]=payload.version;
+          socket.rationChoices={...versions,[key]:days};
+          refreshVisibleRation();
+        }
+        if (payload.type==='subscription.choices' && socket===subscriptionSocket && token===getCustomerToken()) {
+          socket.rationChoices=payload.versions;
+          refreshVisibleRation();
+        }
+        if(['subscription.progress.changed','customer.ready','order.updated'].includes(payload.type)){
           const page=document.querySelector('.subscription-plan-detail,.purchased-details')?.purchaseSource ||
             document.querySelector('#shopBonusProgramPage:not(.hidden) .subscription-calendar-panel')?.closest('[data-subscription-view]');
           if(page && (payload.type!=='order.updated'||page.purchases?.data.some(p=>p.days.some(d=>Number(d.order)===Number(payload.order_id)))))
@@ -21913,10 +21930,30 @@ function updateCartBadge() {
       subscriptionSocket.send(JSON.stringify({type:'subscription.subscribe'}));
     }
   }
+  function refreshVisibleRation() {
+    document.querySelector('#shopBonusProgramPage:not(.hidden) .subscription-calendar-panel')?.refreshRation?.();
+  }
+  function rationDependencies(blocks) {
+    return Object.fromEntries(Object.entries(blocks).map(([id,items])=>[id,{
+      block:preparedBlockVersions[id],
+      products:Object.fromEntries(items.map(item=>[item.id,preparedCatalogVersions[item.id]]))
+    }]));
+  }
+  function rationBlockCurrent(record,id) {
+    if (record.catalogId===preparedCatalogId) return true;
+    const saved=record.dependencies?.[id];
+    return !!saved?.block && saved.block===preparedBlockVersions[id] &&
+      Object.entries(saved.products).every(([product,version])=>version===preparedCatalogVersions[product]);
+  }
   function subscriptionCurrent(key,record) {
     if (!record || record.expires<=Date.now()) return false;
     const versions=subscriptionVersions;
-    if (key.startsWith('ration:') && record.catalogId!==preparedCatalogId) return false;
+    if (key.startsWith('ration:')) {
+      if (!record.data.choices || (record.catalogId!==preparedCatalogId &&
+          (!Object.keys(record.data.blocks).length || Object.keys(record.data.blocks).some(id=>!rationBlockCurrent(record,id))))) return false;
+      const choices=subscriptionSocket===stockEventsSource && stockEventsToken===getCustomerToken() && subscriptionSocket?.rationChoices;
+      if (choices && !record.saving && JSON.stringify(choices[record.data.menu_id+':'+record.data.tariffId] || [])!==JSON.stringify(record.data.choices)) return false;
+    }
     if(key!=='info' && record.rounding!==priceRoundingRuntime.mode+':'+priceRoundingRuntime.precision)return false;
     if (!versions) return true;
     const saved=record.data.versions;
@@ -21969,6 +22006,7 @@ function updateCartBadge() {
     const personal=key.startsWith('ration:');
     const session=personal && getCustomerToken();
     const catalogId=preparedCatalogId;
+    const requestedChoices=subscriptionSocket?.rationChoices;
     if (!subscriptionRequests.has(storageKey)) {
       const task=(async()=>{
         let record=subscriptionCache.get(key);
@@ -21991,10 +22029,26 @@ function updateCartBadge() {
           } else if (key==='calendar' && record) {
             requestUrl+='?days='+record.data.dates.map(d=>d.revision).join(',');
           }
+          if (personal && !refresh && record?.data.choices && record.expires>Date.now() && record.rounding===mode+':'+precision) {
+            const previous=record.data;
+            const days=previous.week.map((day,i)=>day.items.length && day.items.every(item=>rationBlockCurrent(record,item.block_id))
+              ? day.revision+':'+(previous.choices[i] || '') : '');
+            requestUrl+='&menu_id='+previous.menu_id+'&method='+encodeURIComponent(previous.rationPricing?.method || '')+'&days='+days.join(',');
+          }
           const requestedAt=record?.at;
           const {data}=key==='calendar' || personal ? await apiJson(requestUrl) : await readSubscriptionData(requestUrl,scope);
           if (personal && session!==getCustomerToken()) throw new Error('SUBSCRIPTION_SCOPE_CHANGED');
           if (refresh && requestedAt!==subscriptionCache.get(key)?.at) return subscriptionCache.get(key) || record;
+          if (personal && data.week.some(day=>!day)) {
+            const previous=record.data;
+            data.week=data.week.map((day,i)=>{
+              if (day) return day;
+              for (const {block_id} of previous.week[i].items) {
+                if (!(block_id in data.blocks) && previous.blocks[block_id]) data.blocks[block_id]=previous.blocks[block_id];
+              }
+              return previous.week[i];
+            });
+          }
           if (data.delta) {
             const previous=record.data;
             const unchanged=id=>data.versions['plan:'+id] && data.versions['plan:'+id]===previous.versions['plan:'+id];
@@ -22011,8 +22065,12 @@ function updateCartBadge() {
           }
           const at=Date.now();
           const local=data.local && Date.parse(data.local.replace(' ','T')+'Z');
-          record={data,at,rounding:mode+':'+precision,expires:data.local ? at+86400000-local%86400000 : Infinity};
-          if (personal) Object.assign(record,{storageKey,catalogId,expires:at+86400000});
+          record={data,at,storageKey,rounding:mode+':'+precision,expires:data.local ? at+86400000-local%86400000 : Infinity};
+          if (personal) {
+            const rollover=subscriptionCache.get('calendar')?.expires;
+            Object.assign(record,{catalogId,dependencies:rationDependencies(data.blocks),
+              expires:rollover>at ? Math.min(at+86400000,rollover) : at+86400000});
+          }
           if (scope!==checkoutSettingsScope()) throw new Error('SUBSCRIPTION_SCOPE_CHANGED');
           void checkoutSettingsStorage('readwrite',storageKey,record).catch(error=>console.error('Subscription cache write',error));
         }
@@ -22024,7 +22082,8 @@ function updateCartBadge() {
     }
     const record=await subscriptionRequests.get(storageKey);
     if (key!=='info' && record.rounding!==priceRoundingRuntime.mode+':'+priceRoundingRuntime.precision)return subscriptionResource(key,url);
-    if (requestedVersions!==subscriptionVersions && !subscriptionCurrent(key,record)) return subscriptionResource(key,url,onMiss);
+    if ((requestedVersions!==subscriptionVersions || personal && (requestedChoices!==subscriptionSocket?.rationChoices || catalogId!==preparedCatalogId)) &&
+        !subscriptionCurrent(key,record)) return subscriptionResource(key,url,onMiss);
     const result={...clonePassportValue(record.data),loadedAt:record.at};
     if(key.startsWith('plan:')){
       result.rounding=record.rounding;
@@ -22032,21 +22091,34 @@ function updateCartBadge() {
     }
     return result;
   }
-  function syncSubscriptionVersions(versions) {
+  function syncSubscriptionVersions(versions,change) {
     if (subscriptionScope!==checkoutSettingsScope()) return;
     subscriptionVersions=versions;
     subscriptionCheckedAt=Date.now();
     clearTimeout(subscriptionVersionRetry);
     const calendar=subscriptionCache.get('calendar');
-
+    const menu=calendar?.data.menu;
+    const panel=document.querySelector('#shopBonusProgramPage:not(.hidden) .subscription-calendar-panel');
+    if (change?.rationDays && panel?.updateRationDays && calendar?.storageKey && menu?.tariffs && menu.id===change.menu_id &&
+        calendar.data.versions.schedule+1===versions.schedule && calendar.expires>Date.now() &&
+        menu.tariffs.every(t=>change.rationDays.some(d=>d.tariffId===t.tariffId))) {
+      calendar.data.versions.schedule=menu.revision=versions.schedule;
+      for (const tariff of menu.tariffs) {
+        const updated=change.rationDays.find(d=>d.tariffId===tariff.tariffId);
+        tariff.dayRevisions=updated.days;
+        tariff.photo_wide=updated.photo_wide;
+      }
+      void checkoutSettingsStorage('readwrite',calendar.storageKey,calendar).catch(error=>console.error('Subscription calendar write',error));
+      if (subscriptionCurrent('calendar',calendar)) panel.updateRationDays(menu);
+    }
     if (calendar && !subscriptionCurrent('calendar',calendar)) {
-      const content=document.querySelector('#shopBonusProgramPage:not(.hidden) .subscription-calendar-panel')?.closest('[data-subscription-view]');
+      const content=panel?.closest('[data-subscription-view]');
       if (content) void loadSubscriptionCalendar(content);
     }
     const info=subscriptionCache.get('info');
     if (info && !subscriptionCurrent('info',info)) subscriptionCache.delete('info');
     for (const [key,record] of subscriptionCache) {
-      if ((key.startsWith('plan:') || key.startsWith('ration:')) && !subscriptionCurrent(key,record)) subscriptionCache.delete(key);
+      if (key.startsWith('plan:') && !subscriptionCurrent(key,record)) subscriptionCache.delete(key);
     }
     window.dispatchEvent(new Event('shop:subscription-versions'));
   }
@@ -22166,6 +22238,22 @@ function updateCartBadge() {
     const label = new Intl.DateTimeFormat("ru-RU",{dateStyle:"full",timeZone:"UTC"});
     const last = dates.map(day => day.available).lastIndexOf(true);
     let active = -1;
+    function updateThumbs(thumbs,items,available) {
+      const photos=items.slice(0,2).map(item=>item.photo).filter(Boolean);
+      const signature=JSON.stringify([available,items.length,photos]);
+      if (thumbs.dataset.signature===signature) return;
+      thumbs.dataset.signature=signature;
+      thumbs.replaceChildren();
+      for (const photo of photos) {
+        const image=new Image();
+        image.alt="";
+        image.loading="lazy";
+        image.src=photo;
+        thumbs.append(image);
+      }
+      if (items.length>2) thumbs.append("+"+(items.length-2));
+      if (!available) thumbs.textContent="—";
+    }
     const tabs = dates.map(({date,available,items},i) => {
       const day = new Date(date);
       const tab = document.createElement("button");
@@ -22181,17 +22269,7 @@ function updateCartBadge() {
       tab.innerHTML = `<span>${["Вс","Пн","Вт","Ср","Чт","Пт","Сб"][day.getUTCDay()]}</span>
         <strong>${day.getUTCDate()}</strong><small></small>`;
       if (weekly) tab.querySelector('strong').remove();
-      const thumbs = tab.lastElementChild;
-      for (const item of items.slice(0,2)) {
-        const image = new Image();
-        image.alt = "";
-        image.loading = "lazy";
-        if (!item.photo) continue;
-        image.src = item.photo;
-        thumbs.append(image);
-      }
-      if (items.length > 2) thumbs.append("+"+(items.length-2));
-      if (!available) thumbs.textContent = "—";
+      updateThumbs(tab.lastElementChild,items,available);
       tab.onclick = () => select(i);
       strip.append(tab);
       return tab;
@@ -22299,6 +22377,16 @@ function updateCartBadge() {
       if(target>=0 && active>=0 && target!==active)select(target);
       else if(active>=0)renderPurchasedDay(panel,body,dates[active].date);
     };
+    panel.updateWeek=weekly ? (week,previous)=>{
+      for (let i=0;i<dates.length;i++) {
+        const day=dates[i], index=rationWeekday(day.date);
+        if (previous?.week[index]===week.week[index]) continue;
+        day.items=week.week[index].items.slice();
+        updateThumbs(tabs[i].querySelector('small'),day.items,day.available);
+      }
+      const selected=rationWeekday(dates[active].date);
+      if (previous?.week[selected]!==week.week[selected]) renderDay(dates[active],body,panel.lastElementChild,true);
+    } : null;
     panel.refreshMarkers();
     const previous=selectedIndex();
     select(previous<0?first:previous);
@@ -22315,18 +22403,20 @@ function updateCartBadge() {
     for(let i=0;i<products.length;i+=100) await preloadProductPassportsBatch(products.slice(i,i+100),{details:true});
   }
 
-  function createMealRow(item,open,selected=false,catalog=false) {
+  function createMealRow(item,open,selected=false,catalog=false,showPrice=true) {
     const runtime=getSharedShopProductRuntime();
     const photo=item.photo || safePhotos(item)[0] || safePhotos(state.productCache.get(Number(item.id)))[0];
     const content=catalog ? {title:getCatalogProductTitle(item),
       description:runtime.getCatalogProductDefaultLines(item).map(line=>"• "+line).join("\n")}
       : runtime.getMealCardContent(item);
     const {row,mid}=runtime.createComboProductRow({picker:true,selected,photo,...content});
-    const price=document.createElement("strong");
-    price.className="shop-combo-candidate-price";
-    const amount=item.display_price ?? item.price;
-    price.textContent=amount==null?"Цена недоступна":(item.qty>1?item.qty+" × ":"")+subscriptionMoney(amount);
-    mid.append(price);
+    if (showPrice) {
+      const price=document.createElement("strong");
+      price.className="shop-combo-candidate-price";
+      const amount=item.display_price ?? item.price;
+      price.textContent=amount==null?"Цена недоступна":(item.qty>1?item.qty+" × ":"")+subscriptionMoney(amount);
+      mid.append(price);
+    }
     row.onclick=async ()=>{
       if (row.ariaBusy==="true") return;
       row.ariaBusy="true";
@@ -22340,7 +22430,7 @@ function updateCartBadge() {
 
   const rationWeekday=date=>(new Date(date).getUTCDay()+6)%7;
   const rationTotal=items=>roundSubscriptionPrice(items.reduce((sum,item)=>sum+item.price,0));
-  async function loadRation(schedule,onChanged,tariffId=0) {
+  async function loadRation(schedule,tariffId=0,previous=null) {
     const token=getCustomerToken(),scope=checkoutSettingsScope();
     const profile=!token || token.startsWith('g_') ? 'guest' : await subscriptionRequestKey('ration');
     if (!profile || token!==getCustomerToken() || scope!==checkoutSettingsScope()) throw new Error('SUBSCRIPTION_SCOPE_CHANGED');
@@ -22349,19 +22439,20 @@ function updateCartBadge() {
     let data=await subscriptionResource(cacheKey,url);
     if (schedule!=null && data.versions.schedule!==schedule) {
       if (token!==getCustomerToken() || scope!==checkoutSettingsScope()) throw new Error('SUBSCRIPTION_SCOPE_CHANGED');
+      if (subscriptionVersions && schedule!==subscriptionVersions.schedule && data.versions.schedule===subscriptionVersions.schedule)
+        throw new Error('MENU_CHANGED');
       data=await subscriptionResource(cacheKey,url,null,true);
       if (data.versions.schedule!==schedule) throw new Error('MENU_CHANGED');
     }
     if (token!==getCustomerToken() || scope!==checkoutSettingsScope()) throw new Error('SUBSCRIPTION_SCOPE_CHANGED');
     const cached=subscriptionCache.get(cacheKey);
-    if (onChanged && cached && Date.now()-cached.at>60000) {
-      void subscriptionResource(cacheKey,url,null,true).then(()=>{
-        const current=subscriptionCache.get(cacheKey);
-        if (token===getCustomerToken() && scope===checkoutSettingsScope() && current && current!==cached &&
-            JSON.stringify(current.data)!==JSON.stringify(cached.data)) onChanged();
-      }).catch(error=>console.error('Subscription ration refresh',error));
-    }
-    for (const day of data.week) {
+    const changed=[];
+    for (const [index,day] of data.week.entries()) {
+      if (previous?.token===token && previous?.scope===scope && previous.record.data.week[index]===cached.data.week[index]) {
+        data.week[index]=previous.week[index];
+        continue;
+      }
+      changed.push(day);
       day.blocks={...data.blocks};
       for (const [blockId,presets] of Object.entries(day.presets || {})) {
         day.blocks[blockId]=data.blocks[blockId].map(item=>{
@@ -22375,8 +22466,10 @@ function updateCartBadge() {
       });
       if (day.items.some(item=>!item)) day.items=[];
     }
-    await prepareMealOptions(data.week);
-    return {...data,token,scope,cacheKey,catalogId:cached?.catalogId};
+    await prepareMealOptions(changed);
+    const week={...data,token,scope,cacheKey,catalogId:cached.catalogId};
+    Object.defineProperty(week,'record',{value:cached});
+    return week;
   }
 
   function applyRationDate(ration,day,previous) {
@@ -22433,7 +22526,7 @@ function updateCartBadge() {
     edit.innerHTML='<i class="fas fa-pen" aria-hidden="true"></i>';
     const spin=document.createElement("div");
     spin.className="plan-dish-controls";
-    spin.onclick=e=>e.stopPropagation();
+    if (!ration) spin.onclick=e=>e.stopPropagation();
     const heart=document.createElement("button");
     heart.type="button";
     heart.className="plan-dish-favorite";
@@ -22470,7 +22563,7 @@ function updateCartBadge() {
       choose.setAttribute('aria-label',(selected?'Выбрано, ':'Выбрать, ')+price.textContent);
       spin.append(choose);
     }
-    return {row,spin};
+    return {row,spin,edit};
   }
 
   function configuredRationDish(item,configured) {
@@ -22504,7 +22597,7 @@ function updateCartBadge() {
       if (list.inert) return;
       list.inert=true;
       try {
-        if (candidate.id!==item.id || candidate.configuration) await commit(candidate);
+        if (candidate!==item && (candidate.id!==item.id || candidate.configuration)) await commit(candidate);
         if (step.isConnected) back();
       } catch(error) {
         console.error(error);
@@ -22528,9 +22621,15 @@ function updateCartBadge() {
     const groups=new Map();
     for (const {prod:candidate,categoryPath,categoryIds} of entries) {
       const selected=candidate.id===item.id ? item : null;
-      const {row,spin}=createPlanDishCard(candidate,selected,()=>
+      const {row,edit}=createPlanDishCard(candidate,selected,()=>
         openRationProduct(step,ration,selected || candidate),favoritesRequest,null,true);
-      spin.firstChild.onclick=()=>choose(selected || candidate);
+      const openDetails=row.onclick;
+      edit.setAttribute('aria-label',ration.rationPricing?.method==='percent'?'Настроить блюдо':'Посмотреть блюдо');
+      edit.onclick=event=>{
+        event.stopPropagation();
+        return openDetails();
+      };
+      row.onclick=()=>choose(selected || candidate);
       const category=categoryPath[0]?.category;
       appendCard(row,categoryPath.slice(0,1));
       if (category) {
@@ -22588,7 +22687,7 @@ function updateCartBadge() {
       mid.append(bottom);
       return row;
     }
-    const row=createMealRow(item,open);
+    const row=createMealRow(item,open,false,false,false);
     row.classList.add('ration-dish');
     const title=document.createElement('strong');
     title.textContent=item.block_title;
@@ -22598,7 +22697,7 @@ function updateCartBadge() {
     const replace=document.createElement('button');
     replace.type='button';
     replace.className='shop-combo-replace';
-    replace.append('Заменить',row.querySelector('.shop-combo-candidate-price'));
+    replace.innerHTML='<i class="fas fa-exchange-alt" aria-hidden="true"></i>Заменить';
     row.append(replace);
     return block;
   }
@@ -22665,7 +22764,7 @@ function updateCartBadge() {
         const weekly=summary.weeklySelection;
         result.ration=weekly && weekly.token===getCustomerToken() && weekly.scope===checkoutSettingsScope()
           && weekly.catalogId===preparedCatalogId && weekly.tariffId===result.plan.tariffId && weekly.revision===result.plan.menuRevision && weekly.versions.schedule===result.versions.schedule
-          ? clonePassportValue(weekly) : await loadRation(result.versions.schedule,null,result.plan.tariffId);
+          ? clonePassportValue(weekly) : await loadRation(result.versions.schedule,result.plan.tariffId);
         if (weekly && weekly.versions.schedule===result.versions.schedule && (!result.ration.token || result.ration.token.startsWith('g_')) && weekly.token===result.ration.token) {
           const guest=summary.weeklySelection;
           if (guest?.menu_id===result.ration.menu_id && guest.tariffId===result.ration.tariffId) result.ration.week.forEach((day,i)=>{
@@ -22897,7 +22996,8 @@ function updateCartBadge() {
           <div class="plan-mode-info"><span></span><button type="button"></button></div>
           <div class="plan-selected-count" aria-live="polite"></div>
           <div class="plan-month-nav"><button type="button"></button><strong aria-live="polite"></strong><button type="button"></button></div>
-          <div class="plan-dates"></div>
+          <div class="plan-month-window"><div class="plan-dates"></div></div>
+          <div class="plan-month-dots" aria-hidden="true"></div>
           <small class="plan-subscription-key" hidden> Уже есть подписка. Можно оформить ещё одну на этот день.</small>
         </section>
         <details class="plan-overlaps" hidden>
@@ -23168,7 +23268,7 @@ function updateCartBadge() {
         draftKey=context.draftKey=key;
         if (ration) {
           try {
-            const personal=await loadRation(data.versions.schedule,null,ration.tariffId);
+            const personal=await loadRation(data.versions.schedule,ration.tariffId);
             if (!current() || session!==getCustomerToken()) return;
             if (personal.menu_id!==ration.menu_id || personal.revision!==ration.revision) throw new Error('MENU_CHANGED');
             Object.assign(ration,personal);
@@ -23221,20 +23321,34 @@ function updateCartBadge() {
       date.setUTCMonth(date.getUTCMonth()+step);
       return date.toISOString().slice(0,7);
     }
+    const dots=calendar.querySelector('.plan-month-dots');
+    function updateMonthDots() {
+      const serial=key=>Number(key.slice(0,4))*12+Number(key.slice(5,7));
+      const first=serial(availabilityData.local);
+      const index=plan.flexible ? serial(month)-first : months.indexOf(month);
+      const total=plan.flexible ? (plan.menuEnd ? serial(plan.menuEnd)-first+1 : Infinity) : months.length;
+      const count=Math.max(0,Math.min(5,total));
+      dots.hidden=count<2;
+      if (dots.hidden) return;
+      const start=Math.max(0,Math.min(index-2,total-count));
+      if (dots.childElementCount!==count) dots.replaceChildren(...Array.from({length:count},()=>document.createElement('i')));
+      Array.from(dots.children).forEach((dot,i)=>{
+        const distance=Math.abs(start+i-index);
+        dot.style.opacity=[1,.5,.28,.16,.08][distance];
+        dot.style.transform='scale('+[1,.8,.65,.5,.4][distance]+')';
+        dot.classList.toggle('is-current',distance===0);
+      });
+    }
     function updateMonthButtons() {
       prev.disabled=plan.flexible ? month<=availabilityData.local.slice(0,7) : months.indexOf(month)<=0;
       next.disabled=plan.menuEnd ? month>=plan.menuEnd.slice(0,7) : !plan.flexible && (!months.length || month===months.at(-1));
     }
     async function moveMonth(step) {
+      if ((step<0 ? prev : next).disabled) return;
       const key=adjacentMonth(step);
       if (plan.menuEnd && key>plan.menuEnd.slice(0,7)) return;
-      if (!plan.flexible) {
-        month=key;
-        renderMonth();
-        return;
-      }
       const source=availabilityData;
-      if (!loadedMonths.has(key)) {
+      if (plan.flexible && !loadedMonths.has(key)) {
         prev.disabled=next.disabled=true;
         try {
           const extra=new Map();
@@ -23251,7 +23365,52 @@ function updateCartBadge() {
       }
       month=key;
       renderMonth();
+      if (!reducedMotion.matches) dates.animate([
+        {transform:'translateX('+step*24+'%)',opacity:.25},
+        {transform:'none',opacity:1}
+      ],{duration:230,easing:'ease-out'});
     }
+    let gesture=null, dragged=false;
+    dates.onpointerdown=event=>{
+      if (!event.isPrimary || event.button!==0) return;
+      dragged=false;
+      gesture={id:event.pointerId,x:event.clientX,y:event.clientY};
+      (event.target.closest('button') || dates).setPointerCapture(event.pointerId);
+    };
+    dates.onpointermove=event=>{
+      if (gesture?.id!==event.pointerId) return;
+      const dx=event.clientX-gesture.x,dy=event.clientY-gesture.y;
+      if (!dragged) {
+        if (Math.max(Math.abs(dx),Math.abs(dy))<9) return;
+        if (Math.abs(dx)<Math.abs(dy)*1.3) {gesture=null;return;}
+        dragged=true;
+      }
+      const limit=(dx>0 ? prev : next).disabled ? 10 : 52;
+      if (!reducedMotion.matches) dates.style.transform='translateX('+Math.max(-limit,Math.min(limit,dx*.45))+'px)';
+    };
+    dates.onpointerup=dates.onpointercancel=dates.onlostpointercapture=event=>{
+      if (gesture?.id!==event.pointerId) return;
+      const dx=event.clientX-gesture.x;
+      gesture=null;
+      const offset=dates.style.transform;
+      dates.style.transform='';
+      if (!dragged) return;
+      if (offset) dates.animate([{transform:offset},{transform:'none'}],{duration:140,easing:'ease-out'});
+      if (event.type==='pointerup' && Math.abs(dx)>=42) void moveMonth(dx<0?1:-1);
+    };
+    let wheelTotal=0,wheelTime=-Infinity,wheelMoved=false;
+    dates.addEventListener('wheel',event=>{
+      if (event.ctrlKey || Math.abs(event.deltaX)<=Math.abs(event.deltaY)) return;
+      event.preventDefault();
+      if (event.timeStamp-wheelTime>180) {wheelTotal=0;wheelMoved=false;}
+      wheelTime=event.timeStamp;
+      if (wheelMoved) return;
+      wheelTotal+=event.deltaX*(event.deltaMode===1?16:event.deltaMode===2?dates.clientWidth:1);
+      if (Math.abs(wheelTotal)>=42) {
+        wheelMoved=true;
+        void moveMonth(wheelTotal>0?1:-1);
+      }
+    },{passive:false});
     prev.onclick=()=>moveMonth(-1);
     next.onclick=()=>moveMonth(1);
     function renderMonth() {
@@ -23265,6 +23424,7 @@ function updateCartBadge() {
         button.setAttribute("aria-label","Перейти на "+label);
       }
       updateMonthButtons();
+      updateMonthDots();
       const fragment=document.createDocumentFragment();
       for (const name of ["Пн","Вт","Ср","Чт","Пт","Сб","Вс"]) {
         const label=document.createElement("span");
@@ -23381,6 +23541,7 @@ function updateCartBadge() {
       scheduleAvailability();
     };
     dates.onclick=async event=>{
+      if (dragged && event.detail) {event.preventDefault();return;}
       const button=event.target.closest("button");
       if (!button || button.disabled) return;
       const date=button.parentElement.dataset.date;
@@ -23936,7 +24097,8 @@ function updateCartBadge() {
         if (photo && image.getAttribute("src")!==photo) image.src=photo;
         image.hidden=!photo;
         thumbs.classList.toggle("is-empty",custom && !day.items.length);
-        thumbs.setAttribute("aria-label",custom?"Выбрать блюда":ration?"Состав рациона":"Состав обеда");
+        thumbs.classList.toggle("ration-change",!!ration);
+        thumbs.setAttribute("aria-label",custom?"Выбрать блюда":ration?"Изменить состав":"Состав обеда");
         thumbs.replaceChildren();
         for (const item of day.items.slice(0,4)) {
           const img = new Image();
@@ -23945,7 +24107,7 @@ function updateCartBadge() {
           img.alt = "";
           thumbs.append(img);
         }
-        if (!thumbs.childElementCount) thumbs.append(custom?"Выбрать блюда":ration?"Состав рациона":"Состав обеда");
+        if (!ration && !thumbs.childElementCount) thumbs.append(custom?"Выбрать блюда":"Состав обеда");
         if (day.items.length>4) thumbs.append("+"+(day.items.length-4));
         if (ration) {
           const price=rationPrice(plan,day.total);
@@ -24986,7 +25148,15 @@ function updateCartBadge() {
   async function openPurchasedOrder(order,origin){
     await ensureShopLateLoaded();
     if(!origin.isConnected)return;
-    await window.openShopOrderDetailsFromPush(order,{sourceScreen:'my-subscription',onBack:()=>origin.focus({preventScroll:true})});
+    const checkout=origin.closest('.subscription-plan-detail .plan-overlaps');
+    const nav=checkout && document.querySelector('.shop-nav-btn.is-active')?.dataset.tab;
+    await window.openShopOrderDetailsFromPush(order,{
+      sourceScreen:checkout?'subscription-checkout':'my-subscription',
+      onBack:()=>{
+        if (nav) setActiveNav(nav);
+        origin.focus({preventScroll:true});
+      }
+    });
   }
 
 
@@ -25067,15 +25237,7 @@ function updateCartBadge() {
       card.type='button';
       card.className='ration-tariff';
       card.setAttribute('aria-pressed',String(panel.tariffId===tariff.id));
-      const rule=tariff.rationPricing;
-      const price=rule?.method==='percent'?'−'+rule.value+'%':subscriptionMoney(rule?.value ?? tariff.price/tariff.count)+' / день';
-      card.innerHTML='<strong></strong><span></span><small></small><b></b>';
-      card.children[0].textContent=tariff.title;
-      card.children[1].textContent=tariff.description || '';
-      const min=tariff.minDays || 1;
-      card.children[2].textContent=tariff.maxDays ? min+'–'+tariff.maxDays+' дн.' :
-        'От '+min+(min%10===1 && min%100!==11?' дня':' дней');
-      card.lastChild.textContent=price;
+      window.SharedProductDetails.renderRationTariff(card,tariff,subscriptionMoney);
       card.onclick=()=>panel.selectTariff(tariff);
       list.append(card);
     }
@@ -25147,6 +25309,7 @@ function updateCartBadge() {
   async function loadSubscriptionCalendar(content) {
     const panel = content.querySelector(".subscription-calendar-panel");
     const load=content.calendarLoad=Symbol();
+    panel.updateRationDays=null;
     void refreshPurchasedPlans(content);
     try {
       const data = await subscriptionResource('calendar','/api/public/shop/subscription-calendar',()=>{
@@ -25154,13 +25317,48 @@ function updateCartBadge() {
       });
       clearTimeout(content.calendarRetry);
       content.retryDelay=0;
-      if (!content.isConnected || content.closest("#shopBonusProgramPage")?.classList.contains("hidden")) return;
+      if (content.calendarLoad!==load || !content.isConnected || content.closest("#shopBonusProgramPage")?.classList.contains("hidden")) return;
       const { menu, dates } = data;
       const tariffs=menu?.tariffs || data.plans.filter(p=>p.mode==='ration');
       let plan=tariffs.find(t=>t.id===panel.tariffId) || tariffs[0];
-      const fetchWeek=t=>loadRation(data.versions.schedule,()=>{
-        if (content.calendarLoad===load && content.isConnected && plan===t) void loadSubscriptionCalendar(content);
-      },t?.tariffId);
+      const weeks=panel.weeks ||= new Map(), pending=new Map();
+      function syncWeeks() {
+        for (const [id,week] of weeks) {
+          const tariff=tariffs.find(t=>t.tariffId===id);
+          if (!menu || menu.id!==week.menu_id || !tariff || week.token!==getCustomerToken() || week.scope!==checkoutSettingsScope() ||
+              week.record!==subscriptionCache.get(week.cacheKey) || week.record.expires<=Date.now()) {
+            weeks.delete(id);
+            continue;
+          }
+          if (week.versions.schedule===data.versions.schedule || !tariff.dayRevisions ||
+              week.rationPricing?.method!==tariff.rationPricing?.method ||
+              week.week.some((day,i)=>day.revision!==tariff.dayRevisions[i])) continue;
+          for (const target of [week,week.record.data]) {
+            target.versions.schedule=data.versions.schedule;
+            target.revision=menu.revision;
+            target.rationPricing=tariff.rationPricing;
+          }
+          void checkoutSettingsStorage('readwrite',week.record.storageKey,week.record).catch(error=>console.error('Subscription cache write',error));
+        }
+      }
+      syncWeeks();
+      const fetchWeek=t=>{
+        const id=t?.tariffId ?? 0;
+        const week=weeks.get(id);
+        if (week && week.menu_id===menu.id && week.versions.schedule===data.versions.schedule &&
+            week.token===getCustomerToken() && week.scope===checkoutSettingsScope() &&
+            week.record===subscriptionCache.get(week.cacheKey) && subscriptionCurrent(week.cacheKey,week.record)) return week;
+        const schedule=data.versions.schedule;
+        const key=id+':'+schedule;
+        if (!pending.has(key)) {
+          const task=loadRation(schedule,id,week).then(value=>{
+            if (content.calendarLoad===load && value.menu_id===menu.id && value.revision===menu.revision) weeks.set(id,value);
+            return value;
+          }).finally(()=>pending.delete(key));
+          pending.set(key,task);
+        }
+        return pending.get(key);
+      };
       let ration=menu?.mode==='ration' ? await fetchWeek(plan) : null;
       if (ration && !plan && ration.rationPricing) {
         plan={id:'ration-'+ration.menu_id,title:menu.title,mode:'ration',minDays:1,tariffId:0,rationPricing:ration.rationPricing};
@@ -25169,7 +25367,7 @@ function updateCartBadge() {
       if (content.calendarLoad!==load) return;
       panel.tariffs=ration ? tariffs : [];
       panel.tariffId=plan?.id;
-      const weeks=new Map([[plan?.id,ration]]);
+      panel.updateWeek=null;
       panel.selectTariff=async next=>{
         const request=panel.tariffRequest=Symbol();
         if (plan?.id===next.id) {
@@ -25177,18 +25375,16 @@ function updateCartBadge() {
           return;
         }
         try {
-          let week=weeks.get(next.id);
-          if (!week || week.token!==getCustomerToken() || week.catalogId!==preparedCatalogId || Date.now()-week.loadedAt>60000)
-            week=await fetchWeek(next);
+          const week=await fetchWeek(next);
           if (content.calendarLoad!==load || panel.tariffRequest!==request || !panel.isConnected) return;
           if (week.tariffId!==(next.tariffId ?? 0) || week.menu_id!==menu.id || week.revision!==menu.revision) throw new Error('MENU_CHANGED');
-          weeks.set(next.id,week);
           plan=next;
           ration=week;
           panel.tariffId=next.id;
           panel.rationTab=matchMedia('(max-width:768px)').matches?'menu':'tariffs';
-          content.renderPurchasedCalendar();
+          panel.updateWeek(week);
         } catch(error) {
+          if (content.calendarLoad!==load || panel.tariffRequest!==request) return;
           console.error('Subscription tariff',error);
           showToast('Не удалось загрузить тариф');
         }
@@ -25387,25 +25583,25 @@ function updateCartBadge() {
         renderPlans(dates[0],section);
         return;
       }
-      CalendarTabs(panel,visibleDays,(day,body,section) => {
+      CalendarTabs(panel,visibleDays,(day,body,section,updateWeek=false) => {
         panel.dataset.selectedDate=day.date;
         const saved=!ration && (day.ordersOnly || !day.items.length);
         const items=saved?savedItems(day.date):day.items;
         const date = new Date(day.date);
         const weekday = ["Вс","Пн","Вт","Ср","Чт","Пт","Сб"][date.getUTCDay()];
         const label = date.toLocaleDateString("ru-RU",{day:"numeric",month:"short",timeZone:"UTC"});
-        body.innerHTML = `<section class="day-menu"><h2>${buildSiteMenuIconHtml({icon_path:"M6 3v4M18 3v4M3 10h18M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z"})} Меню на ${weekday}, ${label}</h2>
+        if (!updateWeek) body.innerHTML = `<section class="day-menu"><h2>${buildSiteMenuIconHtml({icon_path:"M6 3v4M18 3v4M3 10h18M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z"})} Меню на ${weekday}, ${label}</h2>
           <div class="meal-products meal-cards no-scrollbar" tabindex="0" aria-label="Блюда"></div>
           <div class="meal-cost"></div></section>`;
         const products = body.querySelector(".meal-products");
-        products.addEventListener("wheel",event=>{
+        if (!updateWeek) products.addEventListener("wheel",event=>{
           if (!event.ctrlKey && products.scrollWidth>products.clientWidth && Math.abs(event.deltaY)>Math.abs(event.deltaX)) scrollCardsOnWheel(event);
         },{passive:false});
         if (ration) {
           const weekday=rationWeekday(day.date);
           const source=ration.week[weekday];
-          const displayedWeek=ration;
-          body.querySelector('h2').textContent='Рацион на '+['понедельник','вторник','среду','четверг','пятницу','субботу','воскресенье'][weekday];
+          const currentDish=()=>ration.week[weekday]===source && ration.token===getCustomerToken() && ration.scope===checkoutSettingsScope();
+          if (!updateWeek) body.querySelector('h2').textContent='Рацион на '+['понедельник','вторник','среду','четверг','пятницу','субботу','воскресенье'][weekday];
           const cost=body.querySelector('.meal-cost');
           cost.classList.add('ration-cost');
           const open=async()=>{
@@ -25423,16 +25619,26 @@ function updateCartBadge() {
           function card(index) {
             const item=items[index];
             const row=rationDish(item,()=>replaceRationDish(null,ration,source,item,async choice=>{
-              if (ration!==displayedWeek || ration.token!==getCustomerToken() || ration.scope!==checkoutSettingsScope()) throw new Error('SCOPE_CHANGED');
-              if (ration.token && !ration.token.startsWith('g_')) {
-                await apiJson('/api/public/shop/subscription-ration',{method:'PUT',body:{
-                  menu_id:ration.menu_id,tariff_id:ration.tariffId,weekday,revision:source.revision,block_id:item.block_id,product_id:choice.id,configuration:choice.configuration}});
-              }
-              if (ration!==displayedWeek || ration.token!==getCustomerToken() || ration.scope!==checkoutSettingsScope()) return;
+              if (!currentDish()) throw new Error('SCOPE_CHANGED');
               const record=subscriptionCache.get(ration.cacheKey);
+              let version;
+              if (ration.token && !ration.token.startsWith('g_')) {
+                if (record!==ration.record) throw new Error('MENU_CHANGED');
+                Object.defineProperty(record,'saving',{value:true,configurable:true});
+                try {
+                  const response=await apiJson('/api/public/shop/subscription-ration',{method:'PUT',body:{
+                    menu_id:ration.menu_id,tariff_id:ration.tariffId,weekday,revision:source.revision,block_id:item.block_id,product_id:choice.id,configuration:choice.configuration}});
+                  version=response.data.version;
+                } finally {
+                  delete record.saving;
+                }
+              }
+              if (!currentDish() || record!==subscriptionCache.get(ration.cacheKey)) return;
               if (record?.data.menu_id===ration.menu_id && record.data.week[weekday].revision===source.revision) {
                 const saved=record.data.week[weekday].items.find(entry=>entry.block_id===item.block_id);
                 if (saved && ration.token && !ration.token.startsWith('g_')) {
+                  if (!record.data.choices.length) record.data.choices=Array(7).fill('');
+                  record.data.choices[weekday]=version;
                   saved.id=choice.id;
                   saved.configuration=choice.configuration;
                   saved.price=choice.price;
@@ -25442,14 +25648,25 @@ function updateCartBadge() {
               }
               source.items[index]=items[index]=choice;
               row.replaceWith(card(index));
-              const thumb=panel.querySelectorAll('[role=tab]')[weekday]?.querySelectorAll('small img')[index];
-              if (thumb && choice.photo) thumb.src=choice.photo;
+              const thumbs=panel.querySelectorAll('[role=tab]')[weekday]?.querySelector('small');
+              if (thumbs) {
+                delete thumbs.dataset.signature;
+                const thumb=thumbs.querySelectorAll('img')[index];
+                if (thumb && choice.photo) thumb.src=choice.photo;
+              }
               update();
             }));
             return row;
           }
-          products.append(...items.map((_,i)=>card(i)));
+          products.replaceChildren(...items.map((_,i)=>card(i)));
           update();
+          if (updateWeek) {
+            for (const [i,button] of body.querySelectorAll('.ration-tariff').entries())
+              button.setAttribute('aria-pressed',String(panel.tariffs[i].id===panel.tariffId));
+            if (body.dataset.rationTab!==panel.rationTab)
+              body.querySelector('.day-tabs [data-tab="'+panel.rationTab+'"]')?.click();
+            return;
+          }
           const other=data.plans.some(p=>p.mode!=='ration');
           section.hidden=!other;
           if (other) renderPlans(day,section);
@@ -25485,6 +25702,45 @@ function updateCartBadge() {
       },!!ration);
       };
       content.renderPurchasedCalendar();
+      if (ration) {
+        const current=()=>content.calendarLoad===load && content.isConnected && ration.token===getCustomerToken() && ration.scope===checkoutSettingsScope();
+        const preload=async()=>{
+          for (const tariff of tariffs) {
+            if (tariff===plan) continue;
+            await new Promise(resolve=>setTimeout(resolve,0));
+            if (!current()) return;
+            try {await fetchWeek(tariff);}
+            catch(error) {console.error('Subscription tariff preload',error);}
+          }
+        };
+        panel.updateRationDays=next=>{
+          if (!current() || next.id!==menu.id) return;
+          menu.revision=data.versions.schedule=next.revision;
+          const cards=panel.querySelectorAll('.ration-tariff');
+          tariffs.forEach((tariff,i)=>{
+            const updated=next.tariffs.find(t=>t.id===tariff.id);
+            tariff.dayRevisions=updated.dayRevisions;
+            if (tariff.photo_wide===updated.photo_wide) return;
+            tariff.photo_wide=updated.photo_wide;
+            if (cards[i]) window.SharedProductDetails.renderRationTariff(cards[i],tariff,subscriptionMoney);
+          });
+          syncWeeks();
+          void panel.refreshRation();
+        };
+        panel.refreshRation=async()=>{
+          if (!current()) return;
+          const before=ration;
+          void preload();
+          try {
+            const week=await fetchWeek(plan);
+            if (!current() || before!==ration || week===ration || week.versions.schedule!==data.versions.schedule ||
+                week.menu_id!==menu.id || week.revision!==menu.revision || week.record!==subscriptionCache.get(week.cacheKey)) return;
+            ration=week;
+            panel.updateWeek?.(week,before);
+          } catch(error) {console.error('Subscription ration refresh',error);}
+        };
+        void panel.refreshRation();
+      } else panel.refreshRation=panel.updateRationDays=null;
       const draw=content.drawPurchases;
       content.drawPurchases=()=>{
         const previous=panel.purchasedDays;

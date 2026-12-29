@@ -30,7 +30,7 @@ function buildProductDetailsContent(
     showIngredientControls = true,
     expandOptions = false,
     rationProduct = false,
-    rationSummary = [],
+    rationPreview = false,
     getPreorderConfiguration = () => null,
   } = {}
 ) {
@@ -868,17 +868,6 @@ function buildProductDetailsContent(
   refreshPreorder();
 
   scroll.appendChild(meta);
-  if (rationSummary.length) {
-    const summary=document.createElement('section');
-    summary.className='shop-pd-info-card shop-pd-composition-card';
-    summary.innerHTML='<div class="shop-pd-info-card-title">Состав</div><div class="shop-pd-info-card-body"></div>';
-    for (const line of rationSummary) {
-      const entry=document.createElement('div');
-      entry.textContent=line;
-      summary.lastChild.append(entry);
-    }
-    scroll.append(summary);
-  }
 
   /* ================= VARIANTS (SHOP) ================= */
   if (Array.isArray(variants) && variants.length) {
@@ -1482,7 +1471,7 @@ function buildProductDetailsContent(
         if (typeof onSelectionChange === "function") onSelectionChange();
       };
 
-      if (groupType === "single" && group?.is_required && (!groupState.selectedId || Number(groupState.selectedId) <= 0)) {
+      if (!rationPreview && groupType === "single" && group?.is_required && (!groupState.selectedId || Number(groupState.selectedId) <= 0)) {
         const firstAvailable = (group.items || []).find((item) => {
           const itemId = Number(item.id);
           const optionProductId = Number(item.target_product_id || 0);
@@ -1599,6 +1588,7 @@ function buildProductDetailsContent(
         const card = createOptionProductCard({
           item,
           existingCard: existingCards.get(itemId),
+          readOnly: rationPreview,
           groupState,
           groupType,
           allowVariants,

@@ -187,6 +187,8 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
   const giftItem = editingItem || prefillItem;
   const isAutoAddGift = Number(giftItem?.auto_add) === 1 && Number(giftItem?.auto_add_group_id) > 0;
   const mealPreview = readOnly === true && prefillItem?.subscriptionPreview === true;
+  const rationProduct=prefillItem?.rationProduct===true;
+  const rationPreview=rationProduct && mealPreview;
   const isReadOnlyView = readOnly === true || isAutoAddGift || Number(giftItem?.is_gift_reward) === 1;
   if (!giftQuantity && isAutoAddGift && typeof runtime.getAutoAddGiftQuantityContext === 'function') {
     giftQuantity = runtime.getAutoAddGiftQuantityContext(product.id, giftItem.auto_add_group_id, cartKey);
@@ -320,6 +322,13 @@ async function renderProductDetailsInto(container, product, { onBack, cartKey, p
     const id = Number(opt?.id);
     if (!Number.isFinite(id)) return;
     const q = Math.max(0, Number(opt?.qty || opt?.quantity || 1)) || 1;
+    if (rationPreview) {
+      if (Number(opt.qty ?? opt.quantity ?? 1)<=0) {
+        editOptionIds.delete(id);
+        return;
+      }
+      editOptionIds.add(id);
+    }
     editOptionQty.set(id, q);
   });
 
@@ -375,7 +384,7 @@ optionGroups.forEach((group) => {
   if (type === "single") {
     const preselected = group.items.find(item => editOptionIds.has(Number(item.id)))?.id;
 
-    const required = !!group.is_required; // NEW
+    const required = !rationPreview && !!group.is_required;
     const fallback = required ? (group.items.find(item => item.effective_default_selected)?.id ?? group.items[0]?.id) : null;
 
     stateEntry.selectedId = preselected || fallback || null;
@@ -387,7 +396,7 @@ optionGroups.forEach((group) => {
       }
     });
     let selectedQuantity = [...stateEntry.qtyById.values()].reduce((sum, qty) => sum + Number(qty), 0);
-    if (selectedQuantity < minSelect) {
+    if (!rationPreview && selectedQuantity < minSelect) {
       for (const item of group.items) {
         if (selectedQuantity >= minSelect) break;
         if (stateEntry.selectedIds.has(Number(item.id))) continue;
@@ -405,7 +414,7 @@ optionGroups.forEach((group) => {
       const q = savedQty > 0 ? savedQty : 0;
       if (q > 0) stateEntry.qtyById.set(id, q);
     });
-    if (stateEntry.qtyById.size < minSelect) {
+    if (!rationPreview && stateEntry.qtyById.size < minSelect) {
       for (const item of group.items) {
         if (stateEntry.qtyById.size >= minSelect) break;
         const id = Number(item?.id);
@@ -1191,16 +1200,18 @@ optionGroups.forEach((group) => {
   };
 
   // Only filter the controls. Pricing and the submitted selection keep required components.
-  const rationProduct=prefillItem?.rationProduct===true;
-  const visibleGroups=rationProduct ? optionGroups.filter(group=>!mealPreview && !group.is_packaging &&
-    group.items.some(item=>!item.is_locked) && !(group.selection_type==='single' && group.is_required && group.items.length===1)) : optionGroups;
+  const visibleGroups=rationProduct ? optionGroups.filter(group=>{
+    if (group.is_packaging) return false;
+    if (rationPreview) return true;
+    return group.items.some(item=>!item.is_locked) && !(group.selection_type==='single' && group.is_required && group.items.length===1);
+  }) : optionGroups;
   const { wrap, actionBtn, basePriceEl, refreshVariantAvailability, refreshNutritionCard, refreshPackaging, refreshPreorder, heroMedia } = runtime.buildProductDetailsContent(
     product,
     visibleGroups,
     selectionState,
-    rationProduct ? ingredients.filter(i=>!mealPreview && (i.is_variable==null || Number(i.is_variable)===1)) : ingredients,
+    rationProduct && !rationPreview ? ingredients.filter(i=>i.is_variable==null || Number(i.is_variable)===1) : ingredients,
     ingredientState,
-    rationProduct && (mealPreview || variants[0]?.values?.length<=1) ? [] : variants,
+    rationProduct && !rationPreview && variants[0]?.values?.length<=1 ? [] : variants,
     variantState,
     {
       onBack,
@@ -1218,8 +1229,8 @@ optionGroups.forEach((group) => {
         refreshQtyPlusStockGate();
         refreshVariantAvailabilityUi();
       },
-      canSelectVariantIndex: canUseDraftQtyWithVariantLocal,
-      canDraftMutationApply: canDraftMutationApplyPreview,
+      canSelectVariantIndex: rationPreview ? null : canUseDraftQtyWithVariantLocal,
+      canDraftMutationApply: rationPreview ? null : canDraftMutationApplyPreview,
       qtyPill: configurationOnly || isSelectionMode || mealPreview ? null : qtyPill,
       onQtyMinus,
       onQtyPlus,
@@ -1228,14 +1239,10 @@ optionGroups.forEach((group) => {
       getQuantity: () => qty,
       groupPackaging: isAdminOrderMode,
       presentation,
-      showIngredientControls,
-      expandOptions,
+      showIngredientControls: rationPreview || showIngredientControls,
+      expandOptions: rationPreview || expandOptions,
       rationProduct,
-      rationSummary:rationProduct && mealPreview ? [
-        prefillItem.variant_label,
-        ...(prefillItem.ingredients || []).map(ing=>runtime.formatIngredientLineForOrder(ing)),
-        ...runtime.getCatalogProductDefaultLines(product,prefillItem,Infinity)
-      ].filter(Boolean) : [],
+      rationPreview,
       getPreorderConfiguration: () => ({ option_items: runtime.collectSelectedOptionItems(optionGroups, selectionState) }),
     }
   );
@@ -1985,8 +1992,8 @@ optionGroups.forEach((group) => {
   });
 
   if (isReadOnlyView) {
-    wrap.classList.add("shop-pd-read-only-gift");
-    if (Array.isArray(variants) && variants.length) {
+    wrap.classList.add(rationPreview ? "shop-pd-ration-preview" : "shop-pd-read-only-gift");
+    if (!rationPreview && Array.isArray(variants) && variants.length) {
       const topVariantSection = wrap.querySelector(".shop-pd-scroll > .shop-pd-options, .shop-product-immersive-surface > .shop-pd-options");
       if (topVariantSection) {
         const variantNodes = Array.from(topVariantSection.querySelectorAll("[data-variant-index]"));

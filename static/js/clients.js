@@ -25877,10 +25877,38 @@
     } catch (error) { alert(error.message); }
   }
 
+  function mealCoverOwner(tab,node) {
+    if (!tab) return state.subscriptionPlanDraft;
+    return node.id==='tariffCover' ? tab.draft.tariffs?.find(t=>t.id===tab.tariffId) : tab.draft;
+  }
+
+  function updateTariffCover(tariff) {
+    const card=right$('#tariffCover .ration-tariff');
+    if (card) window.SharedProductDetails.renderRationTariff(card,{
+      title:tariff.title,description:tariff.description,minDays:tariff.min_days,maxDays:tariff.max_days,
+      rationPricing:tariff.ration_pricing,photo_wide:tariff.photo_wide
+    },money);
+  }
+
   function renderMealCover(node,menu) {
     const key = node.dataset.cover;
     const label = key==='photo_square'?'1:1':'21:9';
-    node.innerHTML = `<span class="field-label">Фото ${label}</span>` + buildPromoPhoto({image_url:menu[key]},'Фото меню '+label);
+    const tariff=node.id==='tariffCover';
+    const title=tariff?'Фото тарифа '+label:'Фото '+label;
+    node.innerHTML = `<span class="field-label">${title}</span>` + buildPromoPhoto({image_url:menu[key]},tariff?title:'Фото меню '+label);
+    if (tariff) {
+      const card=document.createElement('div');
+      card.className='ration-tariff';
+      card.setAttribute('aria-pressed','true');
+      const image=node.querySelector('.promo-editor-photo');
+      (image || node.querySelector('.promo-photo-empty')).replaceWith(card);
+      if (image) {
+        image.classList.remove('promo-editor-photo');
+        image.alt='';
+        card.append(image);
+      }
+      updateTariffCover(menu);
+    }
   }
 
   function mealProductPhoto(item) {
@@ -26036,6 +26064,7 @@
     tab.tariffId=t.id;
     menu.days=t.days;
     menu.ration_pricing=t.ration_pricing;
+    renderMealCover(right$('#tariffCover'),t);
     nav.replaceChildren(...tariffs.map(entry=>{
       const button=document.createElement('button');
       button.type='button';
@@ -26063,6 +26092,9 @@
     fields.tariffMin.oninput=e=>{t.min_days=Number(e.target.value);};
     fields.tariffMax.value=t.max_days ?? '';
     fields.tariffMax.oninput=e=>{t.max_days=e.target.value?Number(e.target.value):null;};
+    host.oninput=event=>{
+      if (['tariffTitle','tariffDescription','tariffMin','tariffMax'].includes(event.target.name)) updateTariffCover(t);
+    };
     const method=fields.rationMethod,amount=fields.rationValue;
     method.value=t.ration_pricing.method;
     amount.value=t.ration_pricing.value ?? '';
@@ -26072,6 +26104,7 @@
       amount.placeholder=method.value==='percent'?'Скидка, %':'Цена за день, ₽';
       amount.setAttribute('aria-label',amount.placeholder);
       t.ration_pricing=menu.ration_pricing={method:method.value,value:Number(amount.value)};
+      updateTariffCover(t);
       updateRationSummary(tab);
     };
     amount.oninput=sync;
@@ -26284,7 +26317,7 @@
       const candidates=mealCandidates(tab.date);
       details.innerHTML = `${candidates.length>1?`<div class="meal-choices">${mealChoiceTabs(candidates,tab.menuId)}</div>`:''}<strong>${escapeHtml(tab.menuTitle)}</strong><small>${tab.title} · День ${tab.cycleIndex+1} цикла</small>`;
     } else {
-      $$('[data-cover]',mealForm).forEach(node=>renderMealCover(node,menu));
+      $$('#mealCovers [data-cover]',mealForm).forEach(node=>renderMealCover(node,menu));
       const fields = mealForm.elements;
       right$('#rationPricing').classList.toggle('hidden',!ration);
       if (ration) editRationTariffs(tab,fields);
@@ -26470,7 +26503,7 @@
   });
 
   async function changeMealCover(tab,node,file) {
-    const draft = tab ? tab.draft : state.subscriptionPlanDraft;
+    const draft = mealCoverOwner(tab,node);
     if (!draft || draft.uploading) return;
     const key = node.dataset.cover;
     const square = key==='photo_square';
@@ -26482,22 +26515,23 @@
         if (!response.ok) throw new Error('Не удалось прочитать фото');
         file = new File([await response.blob()],'menu-photo',{type:response.headers.get('Content-Type')});
       }
-      const cropped = await cropBannerCover(file,{aspectRatio:square?1:21/9,outputWidth:square?1200:1680,title:tab?'Фото меню':'Фото подписки',cornerRadius:0});
+      const cropped = await cropBannerCover(file,{aspectRatio:square?1:21/9,outputWidth:square?1200:1680,title:node.id==='tariffCover'?'Фото тарифа':tab?'Фото меню':'Фото подписки',cornerRadius:0});
       if (!cropped || (tab ? !tabsState.tabs.includes(tab) : draft!==state.subscriptionPlanDraft)) return;
       draft[key] = (await uploadTenantAsset('subscription_menu_photo',cropped)).url;
     } catch (error) { alert(error.message); }
     finally {
       if (tab) setMealBusy(tab,false);
       else draft.uploading = false;
-      if (tab ? activeMealTab()===tab : draft===state.subscriptionPlanDraft) renderMealCover(node,draft);
+      if ((!tab || activeMealTab()===tab) && mealCoverOwner(tab,node)===draft) renderMealCover(node,draft);
     }
   }
 
-  for (const host of [right$('#mealCovers'),right$('#planGallery')]) host?.addEventListener('click',event=>{
+  for (const host of [right$('#mealCovers'),right$('#tariffCover'),right$('#planGallery')]) host?.addEventListener('click',event=>{
     const plan = host.id==='planGallery';
     const tab = plan ? null : activeMealTab(), node = event.target.closest('[data-cover]');
-    const draft = plan ? state.subscriptionPlanDraft : tab?.draft;
-    if (!draft || !node || tab?.busy || draft.uploading) return;
+    if (!node || (!plan && !tab)) return;
+    const draft = mealCoverOwner(tab,node);
+    if (!draft || tab?.busy || draft.uploading) return;
     if (event.target.closest('[data-promo-photo-replace]')) $('input',node).click();
     if (event.target.closest('[data-promo-photo-crop]')) void changeMealCover(tab,node);
     if (event.target.closest('[data-promo-photo-remove]')) {

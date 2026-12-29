@@ -34826,11 +34826,13 @@ body.page-products .client-info-panel .subscription-plan-editor > .subscription-
 #mealForm .weekday-checkbox{width:100%;min-width:0;border-radius:14px}
 #mealForm .weekday-checkbox:has(input:checked){color:var(--color-primary);background:var(--primary-10);border-color:var(--color-primary)}
 #mealCovers{display:grid;grid-template-columns:minmax(0,9fr) minmax(0,21fr);gap:12px}
-:is(#mealCovers,#planGallery) .promo-inline-photo{display:grid;gap:8px;margin-top:6px}
-:is(#mealCovers,#planGallery) :is(.promo-editor-photo,.promo-photo-empty){width:100%;min-height:0;aspect-ratio:1;border-radius:22px}
-#mealCovers [data-cover=photo_wide] :is(.promo-editor-photo,.promo-photo-empty){aspect-ratio:21/9}
-:is(#mealCovers,#planGallery) .promo-photo-actions{flex-direction:row;gap:4px;justify-content:center}
-:is(#mealCovers,#planGallery) .icon-btn{width:32px;height:32px}
+:is(#mealCovers,#planGallery,#tariffCover) .promo-inline-photo{display:grid;gap:8px;margin-top:6px}
+:is(#mealCovers,#planGallery,#tariffCover) :is(.promo-editor-photo,.promo-photo-empty){width:100%;min-height:0;aspect-ratio:1;border-radius:22px}
+:is(#mealCovers [data-cover=photo_wide],#tariffCover) :is(.promo-editor-photo,.promo-photo-empty){aspect-ratio:21/9}
+#tariffCover .promo-inline-photo{grid-template-columns:minmax(0,1fr)}
+#tariffCover .ration-tariff{cursor:default}
+:is(#mealCovers,#planGallery,#tariffCover) .promo-photo-actions{flex-direction:row;gap:4px;justify-content:center}
+:is(#mealCovers,#planGallery,#tariffCover) .icon-btn{width:32px;height:32px}
 #mealDays>div,#subscriptionItemsGrid.plan-days>div{padding:8px 0;border-top:1px solid var(--color-border)}
 #subscriptionItemsGrid.plan-days{grid-template-columns:minmax(0,1fr)}
 #subscriptionItemsGrid.plan-days>div{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
@@ -34847,7 +34849,7 @@ body.page-products .client-info-panel .subscription-plan-editor > .subscription-
 #subscriptionPlanForm #subscriptionItemsSection{min-width:0}
 .meal-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .meal-row .control,.meal-row span{min-width:0;flex:1;text-align:right}
-:is(#mealDays,#subscriptionItemsGrid.plan-days) .meal-cards{height:auto;gap:8px;align-items:stretch}
+:is(#mealDays,#subscriptionItemsGrid.plan-days) .meal-cards{height:auto;gap:1px;padding-inline:2px;align-items:stretch}
 :is(#mealDays,#subscriptionItemsGrid.plan-days) .shop-combo-picker-row:where(:not(.ration-items *)){flex:0 0 136px;background:var(--color-surface-2);--color-text:inherit;color:inherit}
 body.page-products .meal-cards:where(:not(.ration-items *)) .shop-combo-picker-row{
   display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(88px,auto);
@@ -34879,7 +34881,7 @@ body.page-products .meal-cards .shop-combo-candidate-price{font-size:13px;font-w
 @container (max-width:340px){#mealPeriod{grid-template-columns:1fr}}
 .meal-cards .cart-title{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;white-space:normal;color:inherit}
 .meal-cards .shop-combo-candidate-price{margin-top:auto}
-#appModal .meal-picker .subscription-picker-product-list.meal-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+#appModal .meal-picker .subscription-picker-product-list.meal-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 1px;padding-inline:2px}
 body.page-products:not(.subscriptions-center) #clientsCenterStack,
 body.page-products:not(.subscriptions-open) .page-col-right > .client-info-panel,
 body.page-products.subscriptions-center .page-col-center > .center-stack:not(#clientsCenterStack),
@@ -34916,7 +34918,7 @@ body.page-clients #appModal.shared-product-presentation[data-mobile-page="1"]{in
   #mealCalendar.date-grid .date-cell{font-size:11px;padding:4px 1px;overflow-wrap:anywhere;border-radius:10px}
   #mealCalendar.date-grid small{display:none}
   :is(#mealMenusList,#subscriptionHistoryList) td{min-width:72px}
-  :is(#mealCovers,#planGallery) .icon-btn{width:27px;height:27px}
+  :is(#mealCovers,#planGallery,#tariffCover) .icon-btn{width:27px;height:27px}
 }
 .subscription-mode-tabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:6px 0 10px;}
 .subscription-mode-tab{height:42px;border:1px solid var(--color-border);border-radius:999px;background:var(--color-surface-2);color:var(--color-text);font-weight:800;cursor:pointer;}

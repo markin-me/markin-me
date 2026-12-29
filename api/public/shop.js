@@ -14070,7 +14070,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
       const catalog = await productPassportSnapshots.readPublishedCatalog({ db, tenantId, storeId });
       return { payload: { ok: true, prepared_catalog: true, data: catalog.payload.categories,
         catalog_id: catalog.id, catalog_revision: catalog.source_revision, checkpoint_revision: catalog.payload.checkpoint_revision, category_versions: catalog.payload.category_versions,
-        combo_versions: catalog.refs.combo || {}, snapshot_versions: catalog.refs.product || {} }, cacheHit: true };
+        block_versions: catalog.refs.combo_block || {}, combo_versions: catalog.refs.combo || {}, snapshot_versions: catalog.refs.product || {} }, cacheHit: true };
     }
     const cacheParts = { tenantId, storeId };
     if (contentRevision) cacheParts.contentRevision = String(contentRevision);
@@ -14193,19 +14193,28 @@ window.location.replace(${JSON.stringify(redirectUrl)});
           ON DUPLICATE KEY UPDATE day_revision=?,product_id=?,configuration_json=?`,
           [...scope,weekday,block_id,revision,product_id,configuration,tenant,block_id,product_id,revision,product_id,configuration]);
         if (!result.affectedRows) return res.status(409).json({ok:false,error:'PRODUCT_CHANGED'});
-        return res.json({ok:true});
       }
-      const [saved]=customer ? await db.query(`SELECT weekday,block_id,product_id,day_revision,configuration_json FROM mkt_subscription_ration_choices
-        WHERE tenant_id=? AND store_id=? AND customer_id=? AND menu_id=? AND tariff_id=?`,scope) : [[]];
-      const blocks=await rationBlocks(tenant,store,menu,subscriptionPriceRounder(row),saved);
-      const week=menu.days.map((day,weekday)=>({revision:day.revision,presets:day.resolvedPresets,items:day.items.map(item=>{
+      const [saved]=customer ? await db.query(`SELECT menu_id,tariff_id,weekday,block_id,product_id,day_revision,configuration_json FROM mkt_subscription_ration_choices
+        WHERE tenant_id=? AND store_id=? AND customer_id=? AND menu_id=? AND tariff_id=? ORDER BY block_id`,scope) : [[]];
+      const choices=require('../../services/stock-websocket').rationChoiceVersions(saved)[menu.id+':'+tariffId] || [];
+      if (write) {
+        const {weekday,block_id}=req.body;
+        ordersEvents?.publish(tenant,store,'subscription.choice.changed',{customer_id:customer.id,menu_id:menu.id,tariff_id:tariffId,weekday,block_id,version:choices[weekday]});
+        return res.json({ok:true,data:{version:choices[weekday]}});
+      }
+      const known=Number(req.query.menu_id)===menu.id && req.query.method===(menu.ration_pricing?.method || '')
+        ? String(req.query.days || '').split(',') : [];
+      const changed=menu.days.map((day,i)=>known[i]!==day.revision+':'+(choices[i] || ''));
+      const partial={...menu,days:menu.days.map((day,i)=>changed[i]?day:{items:[]})};
+      const blocks=partial.days.some(day=>day.items.length) ? await rationBlocks(tenant,store,partial,subscriptionPriceRounder(row),saved) : {};
+      const week=menu.days.map((day,weekday)=>!changed[weekday]?null:({revision:day.revision,presets:day.resolvedPresets,items:day.items.map(item=>{
         const choices=blocks[item.block_id] || [];
         const selected=saved.find(r=>Number(r.weekday)===weekday && Number(r.day_revision)===day.revision && Number(r.block_id)===item.block_id);
         const choice=choices.find(i=>i.id===Number(selected?.product_id)) || choices.find(i=>i.id===item.product_id)
           || choices.find(i=>i.is_default) || choices[0];
         return {block_id:item.block_id,id:choice?.id,...(choice?.id===Number(selected?.product_id)?selected.choice:null)};
       })}));
-      return res.json({ok:true,data:{tariffId,versions:{schedule:Number(row.revision)},menu_id:menu.id,revision:menu.revision,rationPricing:menu.ration_pricing,blocks,week}});
+      return res.json({ok:true,data:{tariffId,versions:{schedule:Number(row.revision)},menu_id:menu.id,revision:menu.revision,rationPricing:menu.ration_pricing,blocks,week,choices}});
     } catch(error) {
       if (error.status===400) return res.status(400).json({ok:false,error:error.message});
       console.error('Subscription ration',error);
@@ -14958,7 +14967,7 @@ window.location.replace(${JSON.stringify(redirectUrl)});
         local,versions,delta,order:rows.map(plan=>plan.id),
         menu: current ? { mode:current.mode,id:current.id,revision:current.revision,title:current.title, photo_square:current.photo_square, photo_wide:current.photo_wide,
           tariffs:current.tariffs?.filter(t=>t.active).map(t=>({id:rationPlanId(current,t.id),tariffId:t.id,
-            title:t.title,description:t.description,minDays:t.min_days,maxDays:t.max_days,mode:'ration',rationPricing:t.ration_pricing}))
+            title:t.title,description:t.description,minDays:t.min_days,maxDays:t.max_days,mode:'ration',rationPricing:t.ration_pricing,photo_wide:t.photo_wide || null,dayRevisions:t.days.map(day=>day.revision)}))
         } : null,
         dates, plans:plans.filter(plan => plan.mode!=='lunch' || dates.some(day => day.offers.some(offer => offer.id === plan.id)))
       } });

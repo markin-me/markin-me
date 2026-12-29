@@ -2470,7 +2470,7 @@ async function mountProductDetails(options = {}) {
   bindKsoPageBackSwipe(standaloneDetailsPage, () => standaloneDetailsBackBtn?.click());
   window.addEventListener("popstate", (event) => {
     if (!document.body?.classList.contains("shop-details-page-active")) return;
-    if (document.body.classList.contains("shop-orders-page-active") && standaloneDetailsContent?.querySelector(".purchased-details, .plan-receipt")) return;
+    if (document.body.classList.contains("shop-orders-page-active") && standaloneDetailsContent?.querySelector(".purchased-details, .plan-receipt, .subscription-plan-detail .plan-overlaps")) return;
     event.stopImmediatePropagation();
     const immediate = window.matchMedia("(max-width: 768px)").matches && !standaloneDetailsAnimateBack;
     standaloneDetailsAnimateBack = false;
@@ -27835,7 +27835,7 @@ function renderSheetAddressList() {
     let currentOrderId = null;
     let orderDetailsReturnHandler = null;
 
-    function returnFromExternalOrderDetails() {
+    function returnFromExternalOrderDetails(closingSubpage=false) {
       if (!orderDetailsReturnHandler) return false;
       const restore = orderDetailsReturnHandler;
       orderDetailsReturnHandler = null;
@@ -27847,10 +27847,11 @@ function renderSheetAddressList() {
       const ordersPage = document.getElementById("shopProfileOrdersPage");
       if (ordersPage && document.body.classList.contains("shop-orders-page-active") && !window.AppModal?.isOpen?.()) {
         ordersPage._shopOrdersClosePage({ restoreNavigation: false });
-      } else if (window.AppModal?.isOpen?.()) {
+      } else if (!closingSubpage && window.AppModal?.isOpen?.()) {
         window.AppModal.close("back", { immediate: true });
       }
-      restore();
+      if (closingSubpage) queueMicrotask(restore);
+      else restore();
       return true;
     }
 
@@ -29342,7 +29343,9 @@ function renderSheetAddressList() {
 
     const profileOrders = ordersOnly && returnToProfile && !isMobile;
     if (profileOrders && !window.AppModal?.body?.classList.contains("shop-profile-sheet-body")) return;
-    if (!subscription && !profileOrders && window.AppModal?.isOpen?.()) await window.AppModal.close("sheet");
+    const fromCheckout=ordersOnly && sourceScreen==="subscription-checkout";
+    if (fromCheckout && !document.querySelector('.subscription-plan-detail .plan-overlaps')) return;
+    if (!fromCheckout && !subscription && !profileOrders && window.AppModal?.isOpen?.()) await window.AppModal.close("sheet");
     resetShopModalHeaderUi();
     document.getElementById("shopCartPage")?.classList.add("hidden");
     document.body.classList.remove("shop-cart-page-active");
@@ -29565,6 +29568,7 @@ function renderSheetAddressList() {
     }
     if (!window.AppModal) return;
 
+    const nestedOrders=!!subscription || sourceScreen==="subscription-checkout";
     let ordersPagePopHandler = null;
     const cleanupOrdersPageState = () => {
       document.body.classList.remove("shop-orders-page-active");
@@ -29623,8 +29627,8 @@ function renderSheetAddressList() {
       title: ordersOnly ? subscription?.title || "Мои заказы" : "Профиль",
       skipSheetHistory: sourceScreen === "today-orders" || sourceScreen === "placed-order",
       content: wrap,
-      subpage: ordersOnly && (returnToProfile || !!subscription),
-      returnOnDismiss: !!subscription,
+      subpage: ordersOnly && (returnToProfile || nestedOrders),
+      returnOnDismiss: nestedOrders,
       onSuspend: () => {
         window.AppModal.body.classList.remove("shop-profile-sheet-body");
         if (pageParent) {
@@ -29649,7 +29653,7 @@ function renderSheetAddressList() {
         shopPaymentWidgetSession?.cleanup();
         restoreProfileSettingsPage();
         cleanupOrdersPageState();
-        if(subscription && reason==='subpage-back' && history.state?.shopOrdersPage && history.state.shopOrdersSource===sourceScreen)history.back();
+        if(nestedOrders && reason==='subpage-back' && history.state?.shopOrdersPage && history.state.shopOrdersSource===sourceScreen)history.back();
         clearProfileModalMenu();
         activeProfileModalPage = null;
         const settingsPage = document.getElementById("shopProfileSettingsPage");
@@ -29688,7 +29692,7 @@ function renderSheetAddressList() {
         if (typeof window.updateActiveOrdersBadge === "function") {
           window.updateActiveOrdersBadge();
         }
-        ctx.returnFromExternalOrderDetails();
+        ctx.returnFromExternalOrderDetails(reason==='subpage-back');
       },
     });
     if (window.AppModal?.body) {

@@ -1492,6 +1492,31 @@
     createCatalogSurface: host => createSurface(host, "shared-product-catalog"),
     createCard: (product, context) => getRuntime().createCatalogProductCard(product, context),
     createComboCard: (combo, context) => getRuntime().createCatalogComboCard(combo, context),
+    renderRationTariff(card,tariff,formatMoney) {
+      const rule=tariff.rationPricing;
+      const price=rule && !rule.value ? '' : rule?.method==='percent'?'−'+rule.value+'%':formatMoney(rule?.value ?? tariff.price/tariff.count)+' / день';
+      const min=tariff.minDays || 1;
+      const range=tariff.maxDays ? min+'–'+tariff.maxDays+' дн.' :
+        'От '+min+(min%10===1 && min%100!==11?' дня':' дней');
+      if (!card.querySelector('strong')) card.insertAdjacentHTML('afterbegin','<strong></strong><span></span><small></small><b></b>');
+      const text=[tariff.title,tariff.description || '',range,price];
+      text.forEach((value,i)=>{
+        if (card.children[i].textContent!==value) card.children[i].textContent=value;
+      });
+      const photo=tariff.photo_wide;
+      let image=card.querySelector('img');
+      card.classList.toggle('has-cover',!!photo);
+      if (!photo) image?.remove();
+      else {
+        if (!image) {
+          image=new Image();
+          image.alt='';
+          card.append(image);
+        }
+        if (image.getAttribute('src')!==photo) image.src=photo;
+      }
+      card.title=text.filter(Boolean).join(' · ');
+    },
     createComboProductRow: options => getRuntime().createComboProductRow(options),
     createComboPickerFooter: options => getRuntime().createComboPickerFooter(options),
     getConfigurationLabel: (product, { showIngredientControls = true } = {}) => {

@@ -431,6 +431,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
           requireSchedule(t && Number.isSafeInteger(t.id) && t.id>=0 && typeof t.title==='string' && t.title.trim() &&
             t.title.length<=120 && typeof t.description==='string' && t.description.length<=1000 && typeof t.active==='boolean',
             'Проверьте название и условия тарифа');
+          requireSchedule(!t.photo_wide || (typeof t.photo_wide==='string' && /^(?:\/[^/]|https?:\/\/)/i.test(t.photo_wide)), 'Проверьте обложку тарифа');
           requireSchedule(Number.isSafeInteger(t.min_days) && t.min_days>0 &&
             (t.max_days==null || Number.isSafeInteger(t.max_days) && t.max_days>=t.min_days),
             'Проверьте количество дней тарифа «'+t.title+'»');
@@ -557,6 +558,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
       const { revision, intervals, deleteId, dayChange, choices, toggle } = req.body;
       if (revision !== data.revision) return conflict();
       let menu=req.body.menu;
+      let rationDays;
       if (toggle) {
         const original=data.menus.find(m=>m.id===toggle.id);
         requireSchedule(original && typeof toggle.active==='boolean','Проверьте меню');
@@ -643,6 +645,14 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
         }
         // Calendar edits are independent of the repeating menu draft.
         delete menu.dayOverrides;
+        if (menu.active && menu.tariffs && old?.active && old.tariffs && !choices) {
+          const metadata=({days,revision,tariffs,...fields})=>({
+            ...fields,tariffs:tariffs.map(({days,photo_wide,...tariff})=>tariff)
+          });
+          if (require('node:util').isDeepStrictEqual(metadata(old),metadata(menu))) {
+            rationDays=menu.tariffs.filter(t=>t.active).map(t=>({tariffId:t.id,photo_wide:t.photo_wide || null,days:t.days.map(day=>day.revision)}));
+          }
+        }
         if (menu.mode!=='ration' && data.menus[index]?.dayOverrides) menu.dayOverrides = data.menus[index].dayOverrides;
         if (index < 0) data.menus.push(menu);
         else data.menus[index] = menu;
@@ -681,7 +691,7 @@ module.exports = function makeAdminSubscriptionsRouter({ db, helpers, ordersEven
         ordersEvents.publish(tenant,0,'reference.changed',{names:['delivery-settings'],store_id:store});
         await require('../../services/catalog-sync').recordTenantChange({db,tenantId:tenant,entityType:'checkout_settings',operation:'upsert'});
       }
-      ordersEvents.publish(tenant, store, 'subscription.schedule.changed', {revision:data.revision});
+      ordersEvents.publish(tenant, store, 'subscription.schedule.changed', {revision:data.revision,menu_id:menu?.id || deleteId || dayChange?.menuId,rationDays});
       res.json({ ok: true, data });
     } catch (err) {
       if (err.code === 'ER_DUP_ENTRY') return conflict();

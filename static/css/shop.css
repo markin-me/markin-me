@@ -31880,11 +31880,14 @@ body.page-shop .shop-product-immersive:has(.subscription-plan-detail,.subscripti
 .ration-rows .shop-combo-mid>small{padding-right:24px;color:var(--color-text-muted)}
 .ration-rows .shop-combo-row-bottom .shop-combo-price{margin-left:auto}
 .ration-step .shop-combo-picker-row{cursor:pointer}
-.subscription-plan-step .plan-options.ration-picker{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 1px}
-.ration-picker .shop-category-subcategory-row{grid-column:1/-1}
+.subscription-plan-step .plan-options.ration-picker{padding-inline:2px;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 1px}
+body.page-shop .subscription-plan-step .ration-picker .shop-category-subcategory-row{grid-column:1/-1;margin-inline:10px}
 .ration-picker .shop-combo-picker-row[hidden]{display:none}
 .ration-picker .plan-dish-favorite[aria-pressed]{outline:none}
-.ration-picker .shop-combo-picker-category{box-sizing:border-box;color:var(--color-text);padding:10px 0 4px;font-size:16px}
+body.page-shop .shop-pd.shop-pd-ration-preview :is(.shop-pd-option-card,.shop-pd-option-product-card,.shop-pd-option-variant-btn){cursor:default}
+body.page-shop .shop-pd.shop-pd-ration-preview :is(.shop-pd-option-card,.shop-pd-option-product-card,.shop-pd-option-variant-btn):not(.is-selected){opacity:.42}
+body.page-shop .shop-pd.shop-pd-ration-preview :is(.shop-pd-option-card,.shop-pd-option-product-card,.shop-pd-option-variant-btn).is-selected{opacity:1}
+.ration-picker .shop-combo-picker-category{box-sizing:border-box;color:var(--color-text);padding:10px 10px 4px;font-size:16px}
 .ration-picker .shop-combo-picker-row.is-selected{outline:2px solid var(--color-primary);outline-offset:-2px}
 .subscription-plan-detail .plan-body:first-child{margin-top:0;padding-top:calc(80px + var(--product-safe-top,0px))}
 .plan-heading{display:grid;gap:16px;justify-items:center;margin-bottom:16px;overflow-wrap:anywhere;text-align:center}
@@ -32009,6 +32012,13 @@ body.shop-plan-address-active #shopBonusProgramPage[data-bonus-program-screen="m
 .plan-first-address svg{width:22px;height:22px}
 .plan-month.needs-address .plan-mode-info~*,.subscription-plan-detail:has(.plan-month.needs-address)>footer>button{display:none}
 .plan-selected-count{text-align:center;font-weight:850;font-size:clamp(19px,5.5cqw,24px);margin:6px 0 8px}
+.plan-month-window{overflow:clip;touch-action:pan-y pinch-zoom;user-select:none;-webkit-user-select:none}
+.plan-month-dots:not([hidden]){display:flex;justify-content:center;align-items:center;gap:6px;margin-top:12px}
+.plan-month-dots i{width:8px;height:8px;background:#64748b;border-radius:50%}
+.plan-month-dots i.is-current{background:#388118}
+@media(prefers-reduced-motion:no-preference){
+  .plan-month-dots i{transition:opacity .2s,transform .2s,background-color .2s}
+}
 .plan-dates{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:clamp(2px,1cqw,5px);text-align:center}
 .plan-dates>span{font-size:12px;font-weight:600;color:var(--color-text-muted);padding:4px 0}
 .plan-dates>div{min-width:0;position:relative}
@@ -32284,6 +32294,12 @@ body.page-shop:is(.shop-orders-page-active,.shop-details-page-active) #shopBonus
 .plan-day .plan-thumbs{grid-column:1;grid-row:2;justify-self:start;display:flex;align-items:center;gap:4px;font-weight:700;max-width:100%}
 .plan-thumbs img{width:clamp(28px,8vw,40px);aspect-ratio:1;border:2px solid #fff;object-fit:cover;border-radius:50%}
 .plan-thumbs img+img{margin-left:-16px}
+.plan-day-actions .plan-thumbs.ration-change{padding:0;background:transparent;flex-wrap:wrap}
+.plan-thumbs.ration-change img{border:0}
+.plan-thumbs.ration-change::after{content:"Изменить состав";font-size:12px;padding:8px 10px;border-radius:999px;background:white;white-space:nowrap;margin-left:2px}
+@container (max-width:305px){
+  .plan-thumbs.ration-change::after{content:"Настроить"}
+}
 .plan-day>b{grid-column:2;grid-row:2;justify-self:end}
 .plan-options>button{background:white}
 :is(.subscription-plan-detail,.subscription-plan-step,.shop-checkout-receipt)>footer{
@@ -32460,12 +32476,29 @@ body.page-shop .subscription-plan-step .plan-dish-sections .shop-category-subcat
 .with-tariffs .purchased-day h2{display:none}
 .ration-calendar .with-tariffs .purchased-day:has(.all-day-orders){grid-template-rows:repeat(3,minmax(0,1fr)) 38px}
 .ration-tariff-list{display:grid;gap:8px;align-content:start;overflow-y:auto}
-.ration-tariff{display:grid;grid-template-columns:1fr auto;align-items:center;gap:6px;text-align:left;border:1px solid var(--color-border);border-radius:18px;background:var(--color-surface);color:inherit;font:inherit;font-size:14px;padding:12px 14px;cursor:pointer;overflow-wrap:anywhere}
-.ration-tariff strong,.ration-tariff span{grid-column:1/-1;white-space:pre-line}
-.ration-tariff span:empty{display:none}
-.ration-tariff b{color:#367711}
-.ration-tariff[aria-pressed=true]{border-color:#79aa56;background:#f3fbe9;color:#1f2937}
-.ration-tariff[aria-pressed=true] strong:after{content:'✓';float:right;color:#367711}
+.ration-tariff{
+  text-align:left;background:var(--color-surface);font:inherit;cursor:pointer;
+  position:relative;isolation:isolate;overflow:hidden;container-type:inline-size;box-sizing:border-box;
+  width:100%;aspect-ratio:21/9;padding:0;border:0;border-radius:20px;color:#192331;
+  grid-template-columns:100%;grid-template-rows:100%;gap:0;align-items:start
+}
+.ration-tariff:not(.has-cover){box-shadow:inset 0 0 0 1px var(--color-border)}
+.ration-tariff:not(.has-cover)[aria-pressed=true]{background:#f3fbe9}
+.ration-tariff:not(.has-cover) :is(strong,span,small,b){width:81cqi}
+.ration-tariff img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-1}
+.ration-tariff :is(strong,span,small,b){
+  grid-area:1/1;position:absolute;left:5cqi;width:49cqi;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.15
+}
+.ration-tariff strong{top:9%;font-size:8cqi;font-weight:900}
+.ration-tariff span{top:34%;font-size:5cqi;font-weight:600}
+.ration-tariff small{top:51%;font-size:4.2cqi}
+.ration-tariff b{bottom:9%;font-size:6.4cqi;font-weight:850;color:#185407;width:61cqi}
+.ration-tariff::after{
+  content:"";position:absolute;right:3%;top:6%;width:8cqi;aspect-ratio:1;display:grid;place-items:center;
+  border-radius:50%;background:white;box-shadow:inset 0 0 0 1px #6b7280,0 1px 5px #0002
+}
+.ration-tariff[aria-pressed=true]::before{content:"";position:absolute;inset:0;border:2px solid #388118;border-radius:inherit}
+.ration-tariff[aria-pressed=true]::after{content:"✓";background:#388118;color:white;box-shadow:0 0 0 2px white;font-size:5cqi;font-weight:800}
 .with-tariffs[data-ration-tab=orders] .ration-tariff-list,.with-tariffs:not([data-ration-tab=orders]) .purchased-day{display:none}
 @media(min-width:769px){
   .with-tariffs .day-menu{grid-area:1/2/3/3}
@@ -32488,10 +32521,10 @@ body.page-shop .subscription-plan-step .plan-dish-sections .shop-category-subcat
 .ration-calendar .day-menu .meal-products .ration-dish>:is(picture,img.cart-thumb),
 .ration-calendar .day-menu .meal-products .ration-dish>picture>img.cart-thumb{height:100%;object-fit:contain}
 .ration-calendar .ration-dish .shop-combo-replace{
-  grid-area:3/1;display:flex;align-items:center;justify-content:space-evenly;align-self:center;
+  grid-area:3/1;display:flex;align-items:center;justify-content:center;align-self:center;
   gap:4px;padding:0 4px;margin:0 4px;border:0;background:white;color:#1f2937;font-size:12px
 }
-.ration-calendar .meal-products .ration-dish .shop-combo-replace .shop-combo-candidate-price{margin:0;font-size:13px;font-weight:800}
+.ration-calendar .ration-dish .shop-combo-replace i{margin-right:2px}
 .meal-cost.ration-cost{grid-template-columns:1fr}
 .meal-cost.ration-cost .meal-offer-open s{display:inline}
 .meal-cost.ration-cost button:disabled{opacity:1;cursor:default}
